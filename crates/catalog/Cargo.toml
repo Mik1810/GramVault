@@ -1,0 +1,10 @@
+[package]
+name = "gramvault-catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gramvault-domain.workspace = true
+gramvault-protocol.workspace = true

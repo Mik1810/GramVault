@@ -6,4 +6,4 @@ publish = false
 
 [dependencies]
 serde_json = "1"
-dotenvy = "0.15.7"
+gramvault-platform = { path = "../../crates/platform" }
