@@ -67,6 +67,8 @@ Un risultato positivo produce JSON con status=ok, versione, symbols=4 e closed=t
 
 L'esecuzione con PATH minimo dimostra l'assenza di dipendenze dai path di sviluppo; non sostituisce una futura prova su un'installazione Windows pulita per il pacchetto finale.
 
+Il workflow [.github/workflows/windows-tdlib-smoke.yml](../.github/workflows/windows-tdlib-smoke.yml) ripete setup, build e smoke su un nuovo runner Windows 2022. Non riceve il .env del PC o credenziali Telegram; conserva solo DLL/eseguibile, notice e checksum degli artefatti nativi. Un run verde prova lo smoke su quel runner, mentre installer e flusso completo su Windows pulito restano verifiche della release.
+
 ## Credenziali Telegram
 
 Per la successiva fase di autenticazione serve api_id/api_hash ottenuto da [my.telegram.org secondo la procedura ufficiale](https://core.telegram.org/api/obtaining_api_id). Non è necessario per lo smoke test di questa fase. Non inserirlo in issue, PR, log, fixture o file tracciati; la successiva implementazione del credential store dovrà riceverlo localmente.
