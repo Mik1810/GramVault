@@ -7,7 +7,7 @@ Il workflow segue [ADR 0002](decisions/0002-wsl-development.md). Il prodotto fin
 - Rust 1.99.1, components rustfmt/clippy e target x86_64-pc-windows-msvc: [rust-toolchain.toml](../rust-toolchain.toml).
 - TDLib e vcpkg a commit esatti: [native/tdlib.lock.json](../native/tdlib.lock.json). La revisione vcpkg è quella indicata dal generatore ufficiale TDLib consultato durante il setup.
 - Build nativa: Visual Studio Build Tools 2022, workload C++ con SDK Windows e CMake. La revisione realmente verificata viene registrata nel report GV-01, non dedotta dall'etichetta latest.
-- Artefatti temporanei in .local, esclusi da Git; cache sorgenti nativi in LOCALAPPDATA/GramVault/native-src, senza spazi. I lockfile di Cargo sono invece tracciati.
+- Artefatti temporanei in .local, esclusi da Git; cache sorgenti nativi in USERPROFILE/.cache/gramvault-native, senza spazi e con percorso corto. I lockfile di Cargo sono invece tracciati.
 
 ## Sviluppare da Ubuntu WSL
 
@@ -45,7 +45,7 @@ Il processo segue il flusso del [build generator ufficiale](https://tdlib.github
 
 Lo script non cancella ricorsivamente directory di build. Se cambia il lock nativo, utilizzare una directory di build coerente e riconfigurare soltanto dopo aver controllato i path/cache esistenti; non riutilizzare inconsapevolmente una cache CMake per un'altra revisione.
 
-I port autotools di vcpkg richiedono un percorso cache fisicamente privo di spazi: vcpkg risolve i nomi brevi NTFS nel percorso lungo e quindi il solo alias TELEGR~1 non risolve il problema. La cache predefinita è LOCALAPPDATA/GramVault/native-src. Se anche quel percorso contiene spazi, specificare NativeSourceRoot esplicitamente. Il repository non viene rinominato o spostato.
+I port autotools di vcpkg richiedono un percorso cache fisicamente privo di spazi: vcpkg risolve i nomi brevi NTFS nel percorso lungo e quindi il solo alias TELEGR~1 non risolve il problema. Ninja può inoltre fallire su percorsi oltre 260 caratteri; in un processo desktop packaged, LOCALAPPDATA può essere rediretto a un path ancora più lungo. La cache predefinita è quindi USERPROFILE/.cache/gramvault-native, con radice di massimo 64 caratteri. Se il profilo contiene spazi o la radice è troppo lunga, specificare NativeSourceRoot esplicitamente. Il repository non viene rinominato o spostato.
 
 Risultati previsti:
 
