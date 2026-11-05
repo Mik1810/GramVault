@@ -88,3 +88,7 @@ bash scripts/dev-wsl.sh run --locked --manifest-path tools/tdlib-smoke/Cargo.tom
 ```
 
 Il codice di login e l'eventuale password 2FA vengono richiesti solo dal flusso di autorizzazione dell'applicazione. Non si inventano credenziali e non si considera superato lo spike autenticato usando soltanto un client non autenticato.
+
+## Esecuzione locale e scelta attuale
+
+L'utente ha scelto di proseguire con sviluppo/test in WSL e verifica nativa Windows CI, mantenendo Smart App Control attivo. Windows Sandbox resta un'opzione futura, non un prerequisito dello sviluppo e non è stato attivato. Una configurazione locale di prova `.local/GramVault-native-smoke.wsb` è disponibile sul PC: rete e clipboard disabilitate, solo bundle binario condiviso in lettura, nessun `.env`. Prima di usarla, verificare nuovamente i percorsi e concordare l'attivazione del componente Windows e l'eventuale riavvio. Per distribuire il client sul sistema principale mantenendo Smart App Control, valutare separatamente una firma riconosciuta.
