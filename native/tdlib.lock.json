@@ -1,0 +1,16 @@
+{
+  "format_version": 1,
+  "tdlib": {
+    "repository": "https://github.com/tdlib/td",
+    "revision": "4c6377aa7386c39217878a9a56d581922ad37ca4"
+  },
+  "vcpkg": {
+    "repository": "https://github.com/microsoft/vcpkg",
+    "revision": "c3867e714dd3a51c272826eea77267876517ed99"
+  },
+  "triplet": "x64-windows",
+  "generator": "Visual Studio 17 2022",
+  "architecture": "x64",
+  "configuration": "Release",
+  "rust_target": "x86_64-pc-windows-msvc"
+}
