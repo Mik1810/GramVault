@@ -175,6 +175,9 @@ fn run(
     let outcome = (|| {
         loop {
             let now = Instant::now();
+            if updates.is_closed() {
+                stopping.store(true, Ordering::Release);
+            }
             let expired: Vec<_> = pending
                 .iter()
                 .filter(|(_, waiter)| waiter.deadline <= now || waiter.reply.is_closed())

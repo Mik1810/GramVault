@@ -268,6 +268,23 @@ async fn close_has_deadline_when_consumer_does_not_drain() {
     assert!(!h.closed.load(Ordering::SeqCst));
 }
 
+#[tokio::test]
+async fn losing_the_consumer_stops_new_network_work_and_closes() {
+    let (client, updates, mut h) = Harness::start(1, false).await;
+    drop(updates);
+    let close = h.sent().await;
+    assert_eq!(close["@type"], "close");
+    assert_eq!(
+        client
+            .request(get_version(), Duration::from_secs(1))
+            .await
+            .unwrap_err(),
+        Error::Closed
+    );
+    client.shutdown().await.unwrap();
+    assert!(h.closed.load(Ordering::SeqCst));
+}
+
 #[test]
 fn early_confirmation_can_be_found_by_operation_or_marker_and_overflow_is_explicit() {
     let mut journal = ConfirmationJournal::new(1, Duration::from_secs(10)).unwrap();
