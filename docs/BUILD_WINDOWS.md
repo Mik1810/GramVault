@@ -69,6 +69,8 @@ L'esecuzione con PATH minimo dimostra l'assenza di dipendenze dai path di svilup
 
 Il workflow [.github/workflows/windows-tdlib-smoke.yml](../.github/workflows/windows-tdlib-smoke.yml) ripete setup, build e smoke su un nuovo runner Windows 2022. Non riceve il .env del PC o credenziali Telegram; conserva solo DLL/eseguibile, notice e checksum degli artefatti nativi. Un run verde prova lo smoke su quel runner, mentre installer e flusso completo su Windows pulito restano verifiche della release.
 
+Le build successive possono riusare la cache binaria vcpkg o un bundle TDLib per lo stesso lock/script di build. Prima di caricare un bundle, lo smoke verifica revisioni, dimensioni e SHA-256 di tutte le DLL del manifest; lo strumento Rust viene comunque ricompilato. La cache evita di ricompilare C++ per una modifica al solo CLI e non sostituisce la prova nativa di esecuzione.
+
 ## Credenziali Telegram
 
 Per la successiva fase di autenticazione serve api_id/api_hash ottenuto da [my.telegram.org secondo la procedura ufficiale](https://core.telegram.org/api/obtaining_api_id). Non è necessario per lo smoke test di questa fase. Non inserirlo in issue, PR, log, fixture o file tracciati; la successiva implementazione del credential store dovrà riceverlo localmente.

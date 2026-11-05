@@ -31,7 +31,21 @@ jobs:
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: ./scripts/Setup-Rust.ps1
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('native/tdlib.lock.json') }}
+      - name: Restore pinned native bundle
+        id: native-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local/tdlib
+            native/artifacts.windows-x64.json
+          key: tdlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/Build-TdLib.ps1') }}
       - name: Build pinned TDLib and native dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./scripts/Build-TdLib.ps1 -Jobs 2
       - name: Run native smoke with minimal PATH

@@ -73,7 +73,7 @@ foreach ($taskPort in @('openssl', 'zlib', 'gperf')) {
     $taskCopyright = Join-Path $taskVcpkg "installed/x64-windows/share/$taskPort/copyright"
     Copy-Item -LiteralPath $taskCopyright -Destination (Join-Path $taskInstall "licenses/$taskPort.txt") -Force
 }
-$taskArtifacts = @(Get-ChildItem -LiteralPath (Join-Path $taskInstall 'bin') -File | Sort-Object Name | ForEach-Object {
+$taskArtifacts = @(Get-ChildItem -LiteralPath (Join-Path $taskInstall 'bin') -File -Filter '*.dll' | Sort-Object Name | ForEach-Object {
     [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); bytes = $_.Length }
 })
 $taskManifest = [ordered]@{
