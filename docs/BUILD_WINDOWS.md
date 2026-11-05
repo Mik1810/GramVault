@@ -1,0 +1,84 @@
+# Sviluppo WSL e build nativa Windows
+
+Il workflow segue [ADR 0002](decisions/0002-wsl-development.md). Il prodotto finale è Windows x64 MSVC, anche quando il codice viene sviluppato in Ubuntu WSL 2.
+
+## Ambiente fissato
+
+- Rust 1.99.1, components rustfmt/clippy e target x86_64-pc-windows-msvc: [rust-toolchain.toml](../rust-toolchain.toml).
+- TDLib e vcpkg a commit esatti: [native/tdlib.lock.json](../native/tdlib.lock.json). La revisione vcpkg è quella indicata dal generatore ufficiale TDLib consultato durante il setup.
+- Build nativa: Visual Studio Build Tools 2022, workload C++ con SDK Windows e CMake. La revisione realmente verificata viene registrata nel report GV-01, non dedotta dall'etichetta latest.
+- Artefatti temporanei in .local, esclusi da Git; cache sorgenti nativi in LOCALAPPDATA/GramVault/native-src, senza spazi. I lockfile di Cargo sono invece tracciati.
+
+## Sviluppare da Ubuntu WSL
+
+Rust Linux deve essere gestito da rustup e avere installata la versione fissata. Lo script non usa silenziosamente /usr/bin/cargo se Ubuntu contiene una versione differente.
+
+```bash
+bash scripts/dev-wsl.sh --version
+bash scripts/dev-wsl.sh fmt --manifest-path tools/tdlib-smoke/Cargo.toml -- --check
+bash scripts/dev-wsl.sh check --locked --manifest-path tools/tdlib-smoke/Cargo.toml --target x86_64-pc-windows-msvc
+bash scripts/dev-wsl.sh clippy --locked --manifest-path tools/tdlib-smoke/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
+```
+
+Output in .local/target-linux. Il cargo check cross-target verifica il codice Windows ma non linka o esegue l'eseguibile. I test del dominio e del protocollo saranno eseguiti sul target host Linux dopo la creazione del workspace; lo smoke test DLL rifiuta di fingere un'esecuzione Windows se avviato su Linux.
+
+## Preparare Rust su Windows
+
+Da PowerShell nella root del repository, dopo aver installato i prerequisiti Microsoft:
+
+```powershell
+& .\scripts\Setup-Rust.ps1
+. .\scripts\Use-DevEnvironment.ps1
+rustc --version
+cargo --version
+```
+
+Setup-Rust scarica l'installer dal dominio ufficiale Rust e confronta SHA-256 con il checksum pubblicato. Installa Rust in .local/cargo e .local/rustup senza modificare il PATH globale. Il developer environment viene importato soltanto nel processo PowerShell corrente, usando vswhere per individuare una installazione C++.
+
+## Compilare TDLib
+
+```powershell
+& .\scripts\Build-TdLib.ps1 -Jobs 2
+```
+
+Il processo segue il flusso del [build generator ufficiale](https://tdlib.github.io/td/build.html): sorgenti TDLib, vcpkg fissato, bootstrap, gperf/openssl/zlib x64-windows, toolchain CMake vcpkg e configurazione Release MSVC x64. Non richiede bot, login o api_id per compilare.
+
+Lo script non cancella ricorsivamente directory di build. Se cambia il lock nativo, utilizzare una directory di build coerente e riconfigurare soltanto dopo aver controllato i path/cache esistenti; non riutilizzare inconsapevolmente una cache CMake per un'altra revisione.
+
+I port autotools di vcpkg richiedono un percorso cache fisicamente privo di spazi: vcpkg risolve i nomi brevi NTFS nel percorso lungo e quindi il solo alias TELEGR~1 non risolve il problema. La cache predefinita è LOCALAPPDATA/GramVault/native-src. Se anche quel percorso contiene spazi, specificare NativeSourceRoot esplicitamente. Il repository non viene rinominato o spostato.
+
+Risultati previsti:
+
+- .local/tdlib/bin: tdjson.dll, runtime vcpkg e CRT MSVC copiati accanto alla DLL.
+- .local/tdlib/licenses: notice dei componenti nativi; gli obblighi di distribuzione MSVC/SDK vanno verificati prima di un pacchetto pubblico.
+- native/artifacts.windows-x64.json: hash/size dei binari generati e SHA-256 dello schema td_api.tl. Questo file viene prodotto solo da una build completata, non contiene hash inventati.
+
+Non aggiungere DLL, SDK, sessioni o file personali al repository. Il manifest identifica gli artefatti della macchina che li ha compilati: non promette riproducibilità bit-identica fra toolchain native differenti.
+
+## Eseguire lo smoke test Windows
+
+```powershell
+& .\scripts\Test-TdLib.ps1
+```
+
+Compila il piccolo eseguibile Rust con lockfile e target MSVC, poi lo esegue con PATH ridotto alle directory di sistema. Il programma richiede un percorso DLL assoluto e usa LoadLibraryExW con directory DLL e default di sistema sicuri. Verifica i simboli td_create_client_id, td_send, td_receive e td_execute; legge la versione, crea un client e attende authorizationStateClosed dopo close. Non avvia login e non richiede credenziali.
+
+Un risultato positivo produce JSON con status=ok, versione, symbols=4 e closed=true. Errori, timeout, DLL mancante o percorso relativo restituiscono exit code non-zero. Il test non scarica file Telegram e non dimostra la correttezza di trasferimenti, sessioni o protocollo applicativo.
+
+L'esecuzione con PATH minimo dimostra l'assenza di dipendenze dai path di sviluppo; non sostituisce una futura prova su un'installazione Windows pulita per il pacchetto finale.
+
+## Credenziali Telegram
+
+Per la successiva fase di autenticazione serve api_id/api_hash ottenuto da [my.telegram.org secondo la procedura ufficiale](https://core.telegram.org/api/obtaining_api_id). Non è necessario per lo smoke test di questa fase. Non inserirlo in issue, PR, log, fixture o file tracciati; la successiva implementazione del credential store dovrà riceverlo localmente.
+
+Per preferenza dell'utente, lo sviluppo locale usa un normale file .env nella root, escluso da Git. Copiare [.env.example](../.env.example) e valorizzare TELEGRAM_API_ID e TELEGRAM_API_HASH sul PC. Le credenziali in questo file sono in chiaro: non allegarlo a report, commit o backup condivisi. Il loader applicativo deve leggere solo i due campi previsti, validare senza stamparli e non dipendere implicitamente dalla directory corrente; verrà collegato prima dei test autenticati. L'esistenza del file non significa login completato.
+
+Nessuna modifica alla execution policy di sistema è richiesta dalla configurazione tramite file. Il client deve evitare di includere valori delle credenziali nei log o negli errori di parsing.
+
+Il tool iniziale permette di verificare la configurazione senza autenticarsi o mostrare valori:
+
+```bash
+bash scripts/dev-wsl.sh run --locked --manifest-path tools/tdlib-smoke/Cargo.toml -- --validate-env /percorso/assoluto/al/.env
+```
+
+Il codice di login e l'eventuale password 2FA vengono richiesti solo dal flusso di autorizzazione dell'applicazione. Non si inventano credenziali e non si considera superato lo spike autenticato usando soltanto un client non autenticato.

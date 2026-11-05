@@ -1,0 +1,11 @@
+/.local/
+/target/
+/.env
+/.env.*
+!/.env.example
+/data/
+*.log
+
+# Application lockfile is tracked. Never commit sessions or native build output.
+**/tdlib-db/
+**/tdlib-files/

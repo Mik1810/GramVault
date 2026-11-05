@@ -63,6 +63,12 @@ Non scegliere oggi numeri di versione sulla base di una pagina latest: questa is
 
 ## Fonti tecniche verificate
 
+### Aggiornamento GV-01
+
+Il setup successivo alla baseline ha fissato Rust 1.99.1 e le revisioni native nel [lock TDLib/vcpkg](../native/tdlib.lock.json), aggiunto il [workflow WSL/Windows](BUILD_WINDOWS.md) e lo smoke tool con Cargo.lock. Il [report GV-01](validation/GV-01.md) distingue tool installati, compilazioni già provate e verifica DLL ancora pendente. La tabella iniziale sopra descrive lo stato al momento di GV-00, non annulla le evidenze successive.
+
+La compilazione native usa le licenze dei sorgenti/port effettivi e le copia nel bundle locale; gli obblighi del runtime Microsoft e la prova su macchina pulita restano da verificare prima della distribuzione. Nessun artefatto nativo è dichiarato funzionante finché lo smoke reale non passa.
+
 - [TDLib JSON API](https://core.telegram.org/tdlib/docs/td__json__client_8h.html): API asincrona, correlazione @extra, ricevitore unico e chiusura. Implementazione da riallineare alla revisione fissata.
 - [TDLib LICENSE_1_0.txt](https://github.com/tdlib/td/blob/master/LICENSE_1_0.txt): testo upstream da conservare/verificare sulla revisione scelta; non certifica da solo le dipendenze transitive.
 - [rusqlite](https://docs.rs/rusqlite/latest/rusqlite/): wrapper SQLite e supporto backup; versioni/feature effettive da fissare.
