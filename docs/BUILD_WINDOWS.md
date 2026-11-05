@@ -71,6 +71,8 @@ Il workflow [.github/workflows/windows-tdlib-smoke.yml](../.github/workflows/win
 
 Le build successive possono riusare la cache binaria vcpkg o un bundle TDLib per lo stesso lock/script di build. Prima di caricare un bundle, lo smoke verifica revisioni, dimensioni e SHA-256 di tutte le DLL del manifest; lo strumento Rust viene comunque ricompilato. La cache evita di ricompilare C++ per una modifica al solo CLI e non sostituisce la prova nativa di esecuzione.
 
+Il job viene eseguito anche sulle modifiche pertinenti a main per popolare una cache del branch base, riutilizzabile dalle PR successive secondo le regole GitHub. Una build già avviata non viene cancellata per un normale aggiornamento della stessa PR: il controllo successivo può riusare il bundle verificato.
+
 ## Credenziali Telegram
 
 Per la successiva fase di autenticazione serve api_id/api_hash ottenuto da [my.telegram.org secondo la procedura ufficiale](https://core.telegram.org/api/obtaining_api_id). Non è necessario per lo smoke test di questa fase. Non inserirlo in issue, PR, log, fixture o file tracciati; la successiva implementazione del credential store dovrà riceverlo localmente.
