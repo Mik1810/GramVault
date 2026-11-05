@@ -7,3 +7,6 @@ publish = false
 [dependencies]
 serde_json = "1"
 gramvault-platform = { path = "../../crates/platform" }
+gramvault-telegram = { path = "../../crates/telegram" }
+tokio.workspace = true
+serde.workspace = true

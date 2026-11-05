@@ -1,0 +1,336 @@
+use crate::requests::{Error, Request, Response, result, valid_type};
+use crate::updates::{Observation, ObservationKind, ObservationSink};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+pub(crate) trait Transport {
+    fn client_id(&self) -> i32;
+    fn send(&mut self, json: &str) -> Result<(), Error>;
+    fn receive(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, Error>;
+    fn confirmed_closed(&mut self);
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub command_capacity: usize,
+    pub update_capacity: usize,
+    pub max_pending: usize,
+    pub close_timeout: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            command_capacity: 64,
+            update_capacity: 256,
+            max_pending: 64,
+            close_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+struct Command {
+    request: Request,
+    deadline: Instant,
+    reply: oneshot::Sender<Result<Response, Error>>,
+}
+
+struct Waiter {
+    deadline: Instant,
+    reply: oneshot::Sender<Result<Response, Error>>,
+}
+
+/// A session owns its receive thread. Dropping it requests close, never logOut.
+pub struct Client {
+    commands: mpsc::Sender<Command>,
+    stopping: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<Result<(), Error>>>,
+}
+
+impl Client {
+    pub async fn open(
+        path: PathBuf,
+        options: Options,
+        sink: impl ObservationSink,
+    ) -> Result<(Self, mpsc::Receiver<Observation>), Error> {
+        Self::start(
+            move || Ok(Box::new(crate::ffi::Native::open(&path)?) as Box<dyn Transport>),
+            options,
+            Box::new(sink),
+        )
+        .await
+    }
+
+    async fn start(
+        factory: impl FnOnce() -> Result<Box<dyn Transport>, Error> + Send + 'static,
+        options: Options,
+        sink: Box<dyn ObservationSink>,
+    ) -> Result<(Self, mpsc::Receiver<Observation>), Error> {
+        if options.command_capacity == 0
+            || options.update_capacity == 0
+            || options.max_pending == 0
+            || options.command_capacity > 65536
+            || options.update_capacity > 65536
+            || options.max_pending > 65536
+            || options.close_timeout.is_zero()
+            || options.close_timeout > Duration::from_secs(300)
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let (commands, rx) = mpsc::channel(options.command_capacity);
+        let (updates, observations) = mpsc::channel(options.update_capacity);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stop = stopping.clone();
+        let (ready, started) = oneshot::channel();
+        let thread = thread::Builder::new()
+            .name("gramvault-td-receive".into())
+            .spawn(move || {
+                let transport = match factory() {
+                    Ok(transport) => transport,
+                    Err(error) => {
+                        let _ = ready.send(Err(error.clone()));
+                        return Err(error);
+                    }
+                };
+                let _ = ready.send(Ok(()));
+                run(transport, rx, updates, worker_stop, options, sink)
+            })
+            .map_err(|_| Error::Native)?;
+        // Construct before awaiting: cancellation of open also requests safe close.
+        let client = Self {
+            commands,
+            stopping,
+            thread: Some(thread),
+        };
+        started.await.map_err(|_| Error::Native)??;
+        Ok((client, observations))
+    }
+
+    pub async fn request(&self, request: Request, timeout: Duration) -> Result<Response, Error> {
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(Error::InvalidRequest)?;
+        if timeout.is_zero() {
+            return Err(Error::Timeout);
+        }
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .try_send(Command {
+                request,
+                deadline,
+                reply,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => Error::Backpressure,
+                mpsc::error::TrySendError::Closed(_) => Error::Closed,
+            })?;
+        // Closing this receiver never means the remote side cancelled an operation.
+        tokio::time::timeout(timeout, response)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?
+    }
+
+    /// Keep draining the observation receiver concurrently until this completes.
+    pub async fn shutdown(mut self) -> Result<(), Error> {
+        self.stopping.store(true, Ordering::Release);
+        let thread = self.thread.take().ok_or(Error::Closed)?;
+        tokio::task::spawn_blocking(move || thread.join().map_err(|_| Error::Native)?)
+            .await
+            .map_err(|_| Error::Native)?
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+    }
+}
+
+fn run(
+    mut transport: Box<dyn Transport>,
+    mut commands: mpsc::Receiver<Command>,
+    updates: mpsc::Sender<Observation>,
+    stopping: Arc<AtomicBool>,
+    options: Options,
+    mut sink: Box<dyn ObservationSink>,
+) -> Result<(), Error> {
+    let mut pending: HashMap<u64, Waiter> = HashMap::new();
+    let mut next_id = 0_u64;
+    let mut sequence = 0_u64;
+    let mut held_update = None;
+    let mut close_deadline = None;
+    let mut closed = false;
+    let outcome = (|| {
+        loop {
+            let now = Instant::now();
+            let expired: Vec<_> = pending
+                .iter()
+                .filter(|(_, waiter)| waiter.deadline <= now || waiter.reply.is_closed())
+                .map(|(id, _)| *id)
+                .collect();
+            for id in expired {
+                if let Some(waiter) = pending.remove(&id) {
+                    let _ = waiter.reply.send(Err(Error::Timeout));
+                }
+            }
+            if (stopping.load(Ordering::Acquire) || commands.is_closed())
+                && close_deadline.is_none()
+            {
+                commands.close();
+                while let Ok(command) = commands.try_recv() {
+                    let _ = command.reply.send(Err(Error::Closed));
+                }
+                transport.send(r#"{"@type":"close"}"#)?;
+                close_deadline = Some(now + options.close_timeout);
+            }
+            if close_deadline.is_some_and(|deadline| now >= deadline) {
+                return Err(Error::CloseTimeout);
+            }
+            if let Some(observation) = held_update.take() {
+                match updates.try_send(observation) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(observation)) => {
+                        held_update = Some(observation);
+                        thread::sleep(Duration::from_millis(5));
+                        continue; // No receive or new requests while consumers lag.
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        // Already committed to sink. Stop session rather than continue without a consumer.
+                        stopping.store(true, Ordering::Release);
+                    }
+                }
+            }
+            if closed {
+                return Ok(());
+            }
+            if close_deadline.is_none() {
+                // At most one command per turn: incoming updates cannot be starved.
+                if let Ok(command) = commands.try_recv() {
+                    if command.deadline <= now {
+                        let _ = command.reply.send(Err(Error::Timeout));
+                    } else if command.reply.is_closed() { /* abandoned before send */
+                    } else if pending.len() >= options.max_pending {
+                        let _ = command.reply.send(Err(Error::Backpressure));
+                    } else {
+                        next_id = next_id.checked_add(1).ok_or(Error::IdExhausted)?;
+                        let json = command.request.with_id(next_id);
+                        // Install correlation before send: even synchronous fake transports may reply immediately.
+                        pending.insert(
+                            next_id,
+                            Waiter {
+                                deadline: command.deadline,
+                                reply: command.reply,
+                            },
+                        );
+                        transport.send(&json)?;
+                    }
+                }
+            }
+            let Some(bytes) = transport.receive(Duration::from_millis(10))? else {
+                continue;
+            };
+            sequence = sequence.checked_add(1).ok_or(Error::IdExhausted)?;
+            let value: Value = match serde_json::from_slice(&bytes) {
+                Ok(value) => value,
+                Err(_) => {
+                    let observation = Observation {
+                        sequence,
+                        client_id: transport.client_id(),
+                        kind: ObservationKind::MalformedEnvelope,
+                        payload: Value::Null,
+                    };
+                    sink.commit(&observation)
+                        .map_err(|_| Error::ObservationNotCommitted)?;
+                    held_update = Some(observation);
+                    continue;
+                }
+            };
+            let client_id = value["@client_id"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok());
+            let valid = client_id == Some(transport.client_id())
+                && value["@type"].as_str().is_some_and(valid_type);
+            if !valid {
+                let kind = match client_id {
+                    Some(id) if id != transport.client_id() => ObservationKind::ForeignClient(id),
+                    _ => ObservationKind::MalformedEnvelope,
+                };
+                let observation = Observation {
+                    sequence,
+                    client_id: transport.client_id(),
+                    kind,
+                    payload: Value::Null,
+                };
+                sink.commit(&observation)
+                    .map_err(|_| Error::ObservationNotCommitted)?;
+                held_update = Some(observation);
+                continue;
+            }
+            if let Some(extra) = value.get("@extra") {
+                if let Some(id) = extra.as_str().and_then(|v| v.parse::<u64>().ok()) {
+                    if let Some(waiter) = pending.remove(&id) {
+                        if waiter.deadline > Instant::now() && !waiter.reply.is_closed() {
+                            if waiter.reply.send(result(value.clone())).is_ok() {
+                                continue;
+                            }
+                        } else {
+                            let _ = waiter.reply.send(Err(Error::Timeout));
+                        }
+                    }
+                    let observation = Observation {
+                        sequence,
+                        client_id: transport.client_id(),
+                        kind: ObservationKind::LateResponse(id),
+                        payload: value,
+                    };
+                    sink.commit(&observation)
+                        .map_err(|_| Error::ObservationNotCommitted)?;
+                    held_update = Some(observation);
+                    continue;
+                }
+                let observation = Observation {
+                    sequence,
+                    client_id: transport.client_id(),
+                    kind: ObservationKind::MalformedEnvelope,
+                    payload: Value::Null,
+                };
+                sink.commit(&observation)
+                    .map_err(|_| Error::ObservationNotCommitted)?;
+                held_update = Some(observation);
+                continue;
+            }
+            let observation = Observation::update(sequence, transport.client_id(), value)?;
+            if observation.is_closed() {
+                transport.confirmed_closed();
+                closed = true;
+            }
+            sink.commit(&observation)
+                .map_err(|_| Error::ObservationNotCommitted)?;
+            held_update = Some(observation);
+        }
+    })();
+    commands.close();
+    while let Ok(command) = commands.try_recv() {
+        let _ = command.reply.send(Err(Error::Closed));
+    }
+    for (_, waiter) in pending {
+        let _ = waiter.reply.send(Err(Error::Closed));
+    }
+    // Native Drop unloads only after confirmed_closed. Error paths keep DLL resident.
+    outcome
+}
+
+#[cfg(test)]
+mod tests;

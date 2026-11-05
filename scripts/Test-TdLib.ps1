@@ -33,6 +33,8 @@ try {
     $env:PATH = (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
     & $taskBundledExecutable $taskDll
     if ($LASTEXITCODE -ne 0) { throw "Native TDLib smoke test failed: $LASTEXITCODE" }
+    & $taskBundledExecutable --adapter $taskDll
+    if ($LASTEXITCODE -ne 0) { throw "TDLib adapter smoke test failed: $LASTEXITCODE" }
 } finally {
     $env:PATH = $taskOriginalPath
 }

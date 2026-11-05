@@ -1,0 +1,31 @@
+# Adattatore TDLib
+
+Implementazione di [GV-03 / issue #4](https://github.com/Mik1810/GramVault/issues/4) nel package `gramvault-telegram`. Riferimento ABI: `td_json_client.h` della revisione fissata in `native/tdlib.lock.json`; [contratto JSON ufficiale](https://core.telegram.org/tdlib/docs/td__json__client_8h.html).
+
+## Proprietà e sequenza
+
+`Client::open` avvia un solo thread ricevitore. La DLL Windows è aperta su quel thread da percorso assoluto, con ricerca dipendenze limitata alla directory DLL e ai default sicuri del sistema. Tutto l'unsafe dell'adattatore è confinato in `ffi.rs`. Il modulo è mantenuto caricato per tutta la vita del client; i puntatori restituiti da TDLib vengono copiati immediatamente in byte Rust. Un guard process-wide impedisce due sessioni native con due receive loop concorrenti. Per il v1 a singolo vault/account è una limitazione intenzionale: un futuro multi-account richiede un dispatcher globale condiviso.
+
+Le richieste entrano in una coda limitata e ricevono ID monotoni u64 serializzati come stringhe in `@extra`. La mappa dei waiter è installata prima di `td_send`. Ogni risposta deve avere il `@client_id` della sessione: una risposta di un altro client non può risolvere un waiter locale. Non viene usato alcun intermedio f64 per gli ID; gli int64 TDLib codificati come stringhe restano stringhe JSON. `Response::decode` richiede il DTO dell'operazione; errori di deserializzazione non includono il payload.
+
+Un timeout o l'abbandono della future rimuove il waiter, senza inviare una cancellazione remota. Le risposte successive diventano `LateResponse`, da riconciliare con le operazioni persistenti. Le descrizioni degli errori TDLib sono richieste dal parser ma scartate; restano codice e classe retry/auth/permission/parameters/other. Request, Response e Observation hanno Debug oscurato.
+
+## Ordine, persistenza e pressione
+
+`ObservationSink::commit` viene chiamato sincronicamente prima di inoltrare un'osservazione al consumer. L'apertura richiede un sink esplicito: non esiste un default di produzione che accetta aggiornamenti senza registrarli. L'implementazione catalogo/SQLite arriverà nella sua issue; i test usano un sink registratore, lo smoke senza login usa solo un contatore. Non si dichiara già disponibile la persistenza catalogo.
+
+Gli aggiornamenti noti e futuri restano nello stesso ordine di ricezione. Tipi ignoti validi sono inoltrati con il payload opaco; JSON malformato produce una segnalazione senza testo originale. La coda notifiche è limitata e il dispatcher trattiene al massimo un aggiornamento già registrato: quando è piena, non riceve altri oggetti e non invia nuove richieste. Deadline e richiesta di arresto continuano a essere controllate. Un errore del sink ferma il dispatcher senza notificare il consumer; il processo deve considerare la sessione guasta e riconciliare al riavvio.
+
+`ConfirmationJournal` conserva conferme precoci con chat/message ID e operation_id/marker forniti dal protocollo. Il registro ha capacità e TTL espliciti: nessuna eviction silenziosa; overflow restituisce un errore, scadenza restituisce le chiavi da riconciliare. La correlazione concreta dei marker degli upload verrà collegata al protocollo e all'outbox nelle rispettive issue. Il journal non sostituisce le osservazioni persistenti del sink.
+
+## Chiusura
+
+`shutdown` chiude l'ingresso, rifiuta i comandi non inviati, invia `close` e continua a ricevere fino a `authorizationStateClosed`, con deadline. `logOut` non è usato e viene rifiutato dalla API generica delle richieste. Il consumer deve continuare a drenare la coda durante shutdown: avviare un task consumer indipendente prima delle richieste, poi attendere shutdown e la fine del task.
+
+Solo l'osservazione di Closed permette lo scaricamento DLL. Su errore o deadline senza Closed la DLL rimane residente e il guard globale resta occupato fino all'uscita del processo; tentare una nuova sessione nello stesso processo restituisce errore. Questa scelta evita accessi a memoria scaricata da thread TDLib ancora vivi. Drop richiede la chiusura sul thread dedicato, senza bloccare il chiamante; per verificarne l'esito usare sempre shutdown esplicito. Un sink che blocca indefinitamente blocca anche il thread: le implementazioni devono limitare il tempo delle transazioni, senza chiamare l'adattatore dal sink.
+
+## Verifica
+
+In WSL: `bash scripts/dev-wsl.sh test --workspace`, `clippy --workspace --all-targets -- -D warnings` e `check --workspace --all-targets --target x86_64-pc-windows-msvc`.
+
+Su runner Windows, `scripts/Test-TdLib.ps1` esegue sia lo smoke ABI originale sia `gramvault-tdlib-smoke --adapter ABSOLUTE_DLL_PATH`. La seconda modalità carica l'adattatore reale, legge la versione con risposta tipizzata, drena gli aggiornamenti e richiede Closed. Nessuna credenziale o login necessario. Il successo dei test con transport simulato non dimostra il successo di questo test DLL reale.

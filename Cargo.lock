@@ -274,7 +274,10 @@ name = "gramvault-tdlib-smoke"
 version = "0.1.0"
 dependencies = [
  "gramvault-platform",
+ "gramvault-telegram",
+ "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -282,6 +285,10 @@ name = "gramvault-telegram"
 version = "0.1.0"
 dependencies = [
  "gramvault-domain",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

@@ -1,1 +1,5 @@
-//! GramVault telegram boundary; implementation follows its dedicated issue.
+//! Ordered TDLib adapter. Raw payloads deliberately have redacted Debug output.
+pub mod client;
+mod ffi;
+pub mod requests;
+pub mod updates;
