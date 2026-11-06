@@ -7,7 +7,7 @@ Il workflow segue [ADR 0002](decisions/0002-wsl-development.md). Il prodotto fin
 - Rust 1.99.1, components rustfmt/clippy e target x86_64-pc-windows-msvc: [rust-toolchain.toml](../rust-toolchain.toml).
 - TDLib e vcpkg a commit esatti: [native/tdlib.lock.json](../native/tdlib.lock.json). La revisione vcpkg è quella indicata dal generatore ufficiale TDLib consultato durante il setup.
 - Build nativa: Visual Studio Build Tools 2022, workload C++ con SDK Windows e CMake. La revisione realmente verificata viene registrata nel report GV-01, non dedotta dall'etichetta latest.
-- Artefatti temporanei in .local, esclusi da Git; cache sorgenti nativi in LOCALAPPDATA/GramVault/native-src, senza spazi. I lockfile di Cargo sono invece tracciati.
+- Artefatti temporanei in .local, esclusi da Git; cache sorgenti nativi in USERPROFILE/.cache/gramvault-native, senza spazi e con percorso corto. I lockfile di Cargo sono invece tracciati.
 
 ## Sviluppare da Ubuntu WSL
 
@@ -45,7 +45,7 @@ Il processo segue il flusso del [build generator ufficiale](https://tdlib.github
 
 Lo script non cancella ricorsivamente directory di build. Se cambia il lock nativo, utilizzare una directory di build coerente e riconfigurare soltanto dopo aver controllato i path/cache esistenti; non riutilizzare inconsapevolmente una cache CMake per un'altra revisione.
 
-I port autotools di vcpkg richiedono un percorso cache fisicamente privo di spazi: vcpkg risolve i nomi brevi NTFS nel percorso lungo e quindi il solo alias TELEGR~1 non risolve il problema. La cache predefinita è LOCALAPPDATA/GramVault/native-src. Se anche quel percorso contiene spazi, specificare NativeSourceRoot esplicitamente. Il repository non viene rinominato o spostato.
+I port autotools di vcpkg richiedono un percorso cache fisicamente privo di spazi: vcpkg risolve i nomi brevi NTFS nel percorso lungo e quindi il solo alias TELEGR~1 non risolve il problema. Ninja può inoltre fallire su percorsi oltre 260 caratteri; in un processo desktop packaged, LOCALAPPDATA può essere rediretto a un path ancora più lungo. La cache predefinita è quindi USERPROFILE/.cache/gramvault-native, con radice di massimo 64 caratteri. Se il profilo contiene spazi o la radice è troppo lunga, specificare NativeSourceRoot esplicitamente. Il repository non viene rinominato o spostato.
 
 Risultati previsti:
 
@@ -67,6 +67,12 @@ Un risultato positivo produce JSON con status=ok, versione, symbols=4 e closed=t
 
 L'esecuzione con PATH minimo dimostra l'assenza di dipendenze dai path di sviluppo; non sostituisce una futura prova su un'installazione Windows pulita per il pacchetto finale.
 
+Il workflow [.github/workflows/windows-tdlib-smoke.yml](../.github/workflows/windows-tdlib-smoke.yml) ripete setup, build e smoke su un nuovo runner Windows 2022. Non riceve il .env del PC o credenziali Telegram; conserva solo DLL/eseguibile, notice e checksum degli artefatti nativi. Un run verde prova lo smoke su quel runner, mentre installer e flusso completo su Windows pulito restano verifiche della release.
+
+Le build successive possono riusare la cache binaria vcpkg o un bundle TDLib per lo stesso lock/script di build. Prima di caricare un bundle, lo smoke verifica revisioni, dimensioni e SHA-256 di tutte le DLL del manifest; lo strumento Rust viene comunque ricompilato. La cache evita di ricompilare C++ per una modifica al solo CLI e non sostituisce la prova nativa di esecuzione.
+
+Il job viene eseguito anche sulle modifiche pertinenti a main per popolare una cache del branch base, riutilizzabile dalle PR successive secondo le regole GitHub. Una build già avviata non viene cancellata per un normale aggiornamento della stessa PR: il controllo successivo può riusare il bundle verificato.
+
 ## Credenziali Telegram
 
 Per la successiva fase di autenticazione serve api_id/api_hash ottenuto da [my.telegram.org secondo la procedura ufficiale](https://core.telegram.org/api/obtaining_api_id). Non è necessario per lo smoke test di questa fase. Non inserirlo in issue, PR, log, fixture o file tracciati; la successiva implementazione del credential store dovrà riceverlo localmente.
@@ -82,3 +88,7 @@ bash scripts/dev-wsl.sh run --locked --manifest-path tools/tdlib-smoke/Cargo.tom
 ```
 
 Il codice di login e l'eventuale password 2FA vengono richiesti solo dal flusso di autorizzazione dell'applicazione. Non si inventano credenziali e non si considera superato lo spike autenticato usando soltanto un client non autenticato.
+
+## Esecuzione locale e scelta attuale
+
+L'utente ha scelto di proseguire con sviluppo/test in WSL e verifica nativa Windows CI, mantenendo Smart App Control attivo. Windows Sandbox resta un'opzione futura, non un prerequisito dello sviluppo e non è stato attivato. Una configurazione locale di prova `.local/GramVault-native-smoke.wsb` è disponibile sul PC: rete e clipboard disabilitate, solo bundle binario condiviso in lettura, nessun `.env`. Prima di usarla, verificare nuovamente i percorsi e concordare l'attivazione del componente Windows e l'eventuale riavvio. Per distribuire il client sul sistema principale mantenendo Smart App Control, valutare separatamente una firma riconosciuta.

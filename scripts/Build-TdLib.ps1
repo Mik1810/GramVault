@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 32)][int]$Jobs = 2,
-    [string]$NativeSourceRoot = (Join-Path $env:LOCALAPPDATA 'GramVault/native-src')
+    [string]$NativeSourceRoot = (Join-Path $env:USERPROFILE '.cache/gramvault-native')
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
@@ -9,8 +9,8 @@ $taskRoot = Split-Path -Parent $PSScriptRoot
 # vcpkg canonicalizes NTFS short names back to long names. Its autotools host ports
 # therefore need a physically space-free cache, separate from the user's source tree.
 $NativeSourceRoot = [IO.Path]::GetFullPath($NativeSourceRoot)
-if ($NativeSourceRoot.Contains(' ')) {
-    throw 'NativeSourceRoot must be an absolute path without embedded spaces.'
+if ($NativeSourceRoot.Contains(' ') -or $NativeSourceRoot.Length -gt 64) {
+    throw 'NativeSourceRoot must be a short absolute path (at most 64 characters) without embedded spaces.'
 }
 $taskLock = Get-Content -LiteralPath (Join-Path $taskRoot 'native/tdlib.lock.json') -Raw | ConvertFrom-Json
 if ($taskLock.format_version -ne 1) { throw 'Unsupported native lock format.' }
@@ -73,7 +73,7 @@ foreach ($taskPort in @('openssl', 'zlib', 'gperf')) {
     $taskCopyright = Join-Path $taskVcpkg "installed/x64-windows/share/$taskPort/copyright"
     Copy-Item -LiteralPath $taskCopyright -Destination (Join-Path $taskInstall "licenses/$taskPort.txt") -Force
 }
-$taskArtifacts = @(Get-ChildItem -LiteralPath (Join-Path $taskInstall 'bin') -File | Sort-Object Name | ForEach-Object {
+$taskArtifacts = @(Get-ChildItem -LiteralPath (Join-Path $taskInstall 'bin') -File -Filter '*.dll' | Sort-Object Name | ForEach-Object {
     [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); bytes = $_.Length }
 })
 $taskManifest = [ordered]@{

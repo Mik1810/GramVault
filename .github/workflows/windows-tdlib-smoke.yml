@@ -1,0 +1,75 @@
+name: Windows TDLib smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-tdlib-smoke.yml'
+      - 'native/**'
+      - 'scripts/**'
+      - 'tools/tdlib-smoke/**'
+      - 'rust-toolchain.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  pull_request:
+    paths:
+      - '.github/workflows/windows-tdlib-smoke.yml'
+      - 'native/**'
+      - 'scripts/**'
+      - 'tools/tdlib-smoke/**'
+      - 'rust-toolchain.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tdlib-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: ./scripts/Setup-Rust.ps1
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('native/tdlib.lock.json') }}
+      - name: Restore pinned native bundle
+        id: native-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local/tdlib
+            native/artifacts.windows-x64.json
+          key: tdlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/Build-TdLib.ps1') }}
+      - name: Build pinned TDLib and native dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/Build-TdLib.ps1 -Jobs 2
+      - name: Run native smoke with minimal PATH
+        shell: pwsh
+        run: ./scripts/Test-TdLib.ps1
+      - name: Preserve native bundle and checksums
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tdlib-windows-x64-smoke
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            .local/tdlib/bin/*.dll
+            .local/tdlib/bin/gramvault-tdlib-smoke.exe
+            .local/tdlib/licenses/*.txt
+            native/artifacts.windows-x64.json
