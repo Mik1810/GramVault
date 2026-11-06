@@ -9,3 +9,4 @@
 *.md text eol=lf
 Cargo.lock text eol=lf
 tests/fixtures/protocol/** -text
+*.sql text eol=lf

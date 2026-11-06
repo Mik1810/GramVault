@@ -26,6 +26,8 @@ zeroize = "1.8"
 rpassword = "7"
 sha2 = "=0.10.9"
 unicode-normalization = "=0.1.25"
+rusqlite = { version = "=0.41.1", features = ["bundled", "backup", "functions"] }
+fs2 = "=0.4.3"
 gramvault-domain = { path = "crates/domain" }
 gramvault-protocol = { path = "crates/protocol" }
 gramvault-catalog = { path = "crates/catalog" }

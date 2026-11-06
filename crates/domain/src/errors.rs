@@ -94,6 +94,7 @@ pub enum DomainError {
         reason: ReadOnlyReason,
     },
     RemoteUnavailable,
+    CatalogUnavailable,
     SourceChanged,
     DiskBudgetExceeded {
         requested: u64,
@@ -130,6 +131,7 @@ impl DomainError {
             Self::NotFile { .. } => "not_file",
             Self::ReadOnly { .. } => "read_only",
             Self::RemoteUnavailable => "remote_unavailable",
+            Self::CatalogUnavailable => "catalog_unavailable",
             Self::SourceChanged => "source_changed",
             Self::DiskBudgetExceeded { .. } => "disk_budget_exceeded",
             Self::IntegrityMismatch => "integrity_mismatch",

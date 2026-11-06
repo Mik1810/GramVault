@@ -8,3 +8,13 @@ publish.workspace = true
 [dependencies]
 gramvault-domain.workspace = true
 gramvault-protocol.workspace = true
+gramvault-platform.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+fs2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

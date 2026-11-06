@@ -1,0 +1,267 @@
+use crate::{
+    CatalogError, connection, migrations,
+    queries::{self, CatalogInfo, CheckpointInfo, VaultRecord},
+    transactions::{self, FileMetadata, VaultSeed},
+};
+use gramvault_domain::{
+    commands::{Command, ValidatedCommand},
+    *,
+};
+use gramvault_platform::lock::WriterLock;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Debug, Clone)]
+pub struct CatalogOptions {
+    pub path: PathBuf,
+    pub backups: PathBuf,
+    pub queue_capacity: usize,
+    pub busy_timeout: Duration,
+    pub backup_timeout: Duration,
+    pub min_free_disk_bytes: u64,
+}
+impl CatalogOptions {
+    pub fn new(path: PathBuf, backups: PathBuf) -> Self {
+        Self {
+            path,
+            backups,
+            queue_capacity: 64,
+            busy_timeout: Duration::from_secs(5),
+            backup_timeout: Duration::from_secs(60),
+            min_free_disk_bytes: 1024 * 1024 * 1024,
+        }
+    }
+    fn validate(&self) -> Result<(), CatalogError> {
+        if !self.path.is_absolute()
+            || !self.backups.is_absolute()
+            || !(1..=1024).contains(&self.queue_capacity)
+            || self.busy_timeout.is_zero()
+            || self.busy_timeout > Duration::from_secs(30)
+            || self.backup_timeout.is_zero()
+            || self.backup_timeout > Duration::from_secs(3600)
+        {
+            return Err(CatalogError::InvalidOptions);
+        }
+        Ok(())
+    }
+}
+type Reply<T> = oneshot::Sender<Result<T, CatalogError>>;
+enum Request {
+    Info(Reply<CatalogInfo>),
+    Integrity(Reply<()>),
+    Checkpoint(Reply<CheckpointInfo>),
+    Vault(VaultId, Reply<VaultRecord>),
+    Node(VaultId, NodeId, Reply<Option<Node>>),
+    Seed(VaultSeed, Reply<()>),
+    Directory(VaultId, NodeId, NodeId, LogicalName, Reply<()>),
+    File(FileMetadata, Reply<()>),
+    Validate(Command, Reply<ValidatedCommand>),
+    Wake,
+    #[cfg(test)]
+    Barrier(
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<()>,
+    ),
+}
+#[derive(Clone)]
+pub struct CatalogHandle {
+    sender: mpsc::Sender<Request>,
+    stop: Arc<AtomicBool>,
+}
+impl CatalogHandle {
+    async fn call<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, CatalogError> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(CatalogError::Closed);
+        }
+        let (send, receive) = oneshot::channel();
+        self.sender.try_send(build(send)).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => CatalogError::Busy,
+            mpsc::error::TrySendError::Closed(_) => CatalogError::Closed,
+        })?;
+        receive.await.map_err(|_| CatalogError::Closed)?
+    }
+    pub async fn info(&self) -> Result<CatalogInfo, CatalogError> {
+        self.call(Request::Info).await
+    }
+    pub async fn check_integrity(&self) -> Result<(), CatalogError> {
+        self.call(Request::Integrity).await
+    }
+    pub async fn checkpoint(&self) -> Result<CheckpointInfo, CatalogError> {
+        self.call(Request::Checkpoint).await
+    }
+    pub async fn vault(&self, id: VaultId) -> Result<VaultRecord, CatalogError> {
+        self.call(|r| Request::Vault(id, r)).await
+    }
+    pub async fn node(&self, vault: VaultId, id: NodeId) -> Result<Option<Node>, CatalogError> {
+        self.call(|r| Request::Node(vault, id, r)).await
+    }
+    pub async fn validate(&self, command: Command) -> Result<ValidatedCommand, CatalogError> {
+        self.call(|r| Request::Validate(command, r)).await
+    }
+    pub async fn create_local_vault(&self, seed: VaultSeed) -> Result<(), CatalogError> {
+        self.call(|r| Request::Seed(seed, r)).await
+    }
+    /// Materialize already-authoritative metadata; NOT a UI command or remote commit.
+    pub async fn materialize_directory(
+        &self,
+        vault: VaultId,
+        id: NodeId,
+        parent: NodeId,
+        name: LogicalName,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::Directory(vault, id, parent, name, r))
+            .await
+    }
+    pub async fn materialize_file(&self, file: FileMetadata) -> Result<(), CatalogError> {
+        self.call(|r| Request::File(file, r)).await
+    }
+}
+
+/// Owns the worker. The caller's writer guard is moved into that worker, so even
+/// cloned handles or a shutdown error cannot release the lock before SQLite closes.
+pub struct Catalog {
+    handle: CatalogHandle,
+    join: Option<JoinHandle<Result<(), CatalogError>>>,
+    interrupt: Arc<rusqlite::InterruptHandle>,
+}
+impl Catalog {
+    pub fn open_with_guard(
+        options: CatalogOptions,
+        guard: WriterLock,
+    ) -> Result<Self, CatalogError> {
+        options.validate()?;
+        let (sender, mut receiver) = mpsc::channel(options.queue_capacity);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let (ready_send, ready) = std::sync::mpsc::sync_channel(1);
+        let join = std::thread::Builder::new()
+            .name("gramvault-catalog".into())
+            .spawn(move || {
+                let _guard = guard;
+                let startup = (|| {
+                    std::fs::create_dir_all(absolute_parent(&options.path)?)?;
+                    let mut conn = connection::open(&options.path, options.busy_timeout)?;
+                    migrations::migrate(
+                        &mut conn,
+                        &options.backups,
+                        options.backup_timeout,
+                        options.min_free_disk_bytes,
+                    )?;
+                    queries::integrity(&conn)?;
+                    Ok::<_, CatalogError>(conn)
+                })();
+                let mut conn = match startup {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = ready_send.send(Err(e));
+                        return Ok(());
+                    }
+                };
+                let interrupt = Arc::new(conn.get_interrupt_handle());
+                if ready_send.send(Ok(interrupt)).is_err() {
+                    return Ok(());
+                }
+                while let Some(request) = receiver.blocking_recv() {
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match request {
+                        Request::Info(r) => {
+                            let _ = r.send(queries::info(&conn, &options.path));
+                        }
+                        Request::Integrity(r) => {
+                            let _ = r.send(queries::integrity(&conn));
+                        }
+                        Request::Checkpoint(r) => {
+                            let _ = r.send(queries::checkpoint(&conn, false));
+                        }
+                        Request::Vault(v, r) => {
+                            let _ = r.send(queries::vault(&conn, v));
+                        }
+                        Request::Node(v, n, r) => {
+                            let _ = r.send(queries::get_node(&conn, v, n));
+                        }
+                        Request::Seed(seed, r) => {
+                            let _ = r.send(transactions::create_vault(&mut conn, &seed));
+                        }
+                        Request::Directory(v, n, p, name, r) => {
+                            let _ = r.send(transactions::directory(&mut conn, v, n, p, &name));
+                        }
+                        Request::File(file, r) => {
+                            let _ = r.send(transactions::file(&mut conn, &file));
+                        }
+                        Request::Validate(command, r) => {
+                            let _ = r.send(queries::validate(&mut conn, &command, &stopping));
+                        }
+                        Request::Wake => {}
+                        #[cfg(test)]
+                        Request::Barrier(entered, release) => {
+                            let _ = entered.send(());
+                            let _ = release.recv();
+                        }
+                    }
+                }
+                receiver.close();
+                drop(receiver);
+                // PASSIVE never waits for an external reader to release its snapshot.
+                // Auto-checkpoint and journal_size_limit bound the normal unpinned case.
+                let _ = queries::checkpoint(&conn, false);
+                conn.close().map_err(|(c, e)| {
+                    drop(c);
+                    CatalogError::from(e)
+                })?;
+                Ok(())
+            })?;
+        match ready.recv() {
+            Ok(Ok(interrupt)) => Ok(Self {
+                handle: CatalogHandle { sender, stop },
+                join: Some(join),
+                interrupt,
+            }),
+            Ok(Err(error)) => {
+                let _ = join.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = join.join();
+                Err(CatalogError::Worker)
+            }
+        }
+    }
+    pub fn handle(&self) -> CatalogHandle {
+        self.handle.clone()
+    }
+    fn finish(&mut self) -> Result<(), CatalogError> {
+        self.handle.stop.store(true, Ordering::Release);
+        self.interrupt.interrupt();
+        let _ = self.handle.sender.try_send(Request::Wake);
+        self.join
+            .take()
+            .map_or(Ok(()), |j| j.join().map_err(|_| CatalogError::Worker)?)
+    }
+    pub fn close(mut self) -> Result<(), CatalogError> {
+        self.finish()
+    }
+}
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+pub(crate) fn absolute_parent(path: &Path) -> Result<&Path, CatalogError> {
+    path.parent()
+        .filter(|p| p.is_absolute())
+        .ok_or(CatalogError::InvalidOptions)
+}
+
+#[cfg(test)]
+mod tests;
