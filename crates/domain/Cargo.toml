@@ -6,3 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+uuid.workspace = true
+serde.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

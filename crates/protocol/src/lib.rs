@@ -8,6 +8,7 @@
 
 pub mod caption;
 pub mod checkpoint;
+pub mod domain;
 mod error;
 pub mod hashing;
 pub mod limits;

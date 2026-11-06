@@ -1,0 +1,26 @@
+{
+  "normalization_version": 1,
+  "normalization_unicode": [17, 0, 0],
+  "lowercase_unicode": [17, 0, 0],
+  "cases": [
+    {"input":"CAFÉ","key":"café"},
+    {"input":"cafe\u0301","key":"café"},
+    {"input":"Ångström","key":"ångström"},
+    {"input":"A\u030angstro\u0308m","key":"ångström"},
+    {"input":"Å","key":"å"},
+    {"input":"İ","key":"i\u0307"},
+    {"input":"I","key":"i"},
+    {"input":"ı","key":"ı"},
+    {"input":"ΟΣ","key":"ος"},
+    {"input":"ΟΣΑ","key":"οσα"},
+    {"input":"Σ","key":"σ"},
+    {"input":"Straße","key":"straße"},
+    {"input":"STRASSE","key":"strasse"},
+    {"input":"ẞ","key":"ß"},
+    {"input":"ﬀ","key":"ﬀ"},
+    {"input":"ＦＯＯ","key":"ｆｏｏ"},
+    {"input":"Résumé.PDF","key":"résumé.pdf"},
+    {"input":"  Report  ","key":"  report  "},
+    {"input":"文件📁","key":"文件📁"}
+  ]
+}
