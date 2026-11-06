@@ -2,7 +2,7 @@ name: Windows TDLib smoke
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths:
       - '.github/workflows/windows-tdlib-smoke.yml'
       - 'native/**'
@@ -16,6 +16,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
   pull_request:
+    branches: [dev]
     paths:
       - '.github/workflows/windows-tdlib-smoke.yml'
       - 'native/**'
