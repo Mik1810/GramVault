@@ -1,0 +1,7 @@
+{"header":{"checkpoint_version":1,"vault_id":"10000001-a000-4000-8000-000000000001","checkpoint_id":"80000001-a000-4000-8000-000000000001","part":0}}
+{"node":{"node_id":"30000001-a000-4000-8000-000000000001","parent_id":null,"kind":"dir","name":null,"revision":1,"current_version_id":null,"deleted_at":null}}
+{"node":{"node_id":"30000002-a000-4000-8000-000000000002","parent_id":"30000001-a000-4000-8000-000000000001","kind":"dir","name":"Documenti","revision":1,"current_version_id":null,"deleted_at":null}}
+{"node":{"node_id":"30000003-a000-4000-8000-000000000003","parent_id":"30000002-a000-4000-8000-000000000002","kind":"file","name":"tesi.pdf","revision":2,"current_version_id":"40000003-a000-4000-8000-000000000003","deleted_at":null}}
+{"node":{"node_id":"30000004-a000-4000-8000-000000000004","parent_id":"30000001-a000-4000-8000-000000000001","kind":"file","name":"Tesi ripristinata.pdf","revision":5,"current_version_id":"40000002-a000-4000-8000-000000000002","deleted_at":null}}
+{"blob":{"blob_id":"50000001-a000-4000-8000-000000000001","size":22,"sha256":"8bdd262202e883fdf9714cb3f58c8e67ee80621f9dc984fb543fc6b7a78857ba"}}
+{"blob":{"blob_id":"50000002-a000-4000-8000-000000000002","size":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}

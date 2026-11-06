@@ -1,6 +1,6 @@
 # GramVault — specifica iniziale del protocollo v1
 
-Stato: bozza di implementazione per [GV-00 / issue #1](https://github.com/Mik1810/GramVault/issues/1), estratta e resa esplicita dai passi 10–11 della [guida](IMPLEMENTATION_GUIDE.md). Nessun serializer, parser o replay implementato. Prima di M3, [GV-10 / #11](https://github.com/Mik1810/GramVault/issues/11) deve fissare schema completo, tabelle Unicode, limiti del parser e fixture interoperabili; GV-11/#12 realizza il committer/reducer.
+Stato: wire format v1 fissato da [GV-10 / #11](https://github.com/Mik1810/GramVault/issues/11) con parser, serializer e fixture byte-level nel crate `gramvault-protocol`; lo schema esatto è nella [sezione 12](#12-schema-wire-congelato-gv-10). Nato come bozza per [GV-00 / issue #1](https://github.com/Mik1810/GramVault/issues/1) dai passi 10–11 della [guida](IMPLEMENTATION_GUIDE.md). Replay, committer e reducer restano a GV-11/#12; le tabelle Unicode di `name_key` restano a GV-06/#7. Nessun dato reale va caricato prima che anche questi siano completati.
 
 Le parole DEVE e NON DEVE descrivono i requisiti da implementare, non garanzie già verificate. Per perimetro, budget e read_only_reason vale [ADR 0001](decisions/0001-v1-scope.md). Una modifica incompatibile a questa baseline richiede aggiornamento esplicito di ADR, protocollo e issue interessate prima di caricare dati reali.
 
@@ -131,7 +131,7 @@ Checkpoint e blob sono verifiche diverse: recuperare tutti i metadati NON dimost
 - Snapshot: numero parti, record e byte aggregati limitati e configurabili; controllare spazio del volume temporaneo. Un singolo documento piccolo non autorizza import illimitato.
 - Name/depth come nel bootstrap e nell'ADR; policy di normalization fissata, non dipendente implicitamente dall'aggiornamento della toolchain.
 
-Da chiudere in #11 prima di chiamare il formato congelato: schema completo di ogni mutazione e record checkpoint, limiti numerici del parser, liste campi/tipizzazione, tabelle Unicode/versione esatta, fixture byte-level positive/negative e test round-trip che mantengano intatti gli originali. Restano lavoro delle issue tecniche dedicate, non funzionalità già presenti.
+Chiuso in #11 (sezione 12): schema completo di ogni mutazione e record checkpoint, limiti numerici del parser, campi e tipi, fixture byte-level positive/negative e test round-trip che mantengono intatti i byte originali. Ancora aperto: tabelle Unicode/versione esatta della normalizzazione, assegnate a GV-06/#7, perché il wire trasporta il nome originale e non `name_key`.
 
 ## 11. Verifica richiesta alle milestone successive
 
@@ -148,3 +148,89 @@ Da chiudere in #11 prima di chiamare il formato congelato: schema completo di og
 | Blob cancellato dopo commit | Struttura conservata, missing segnalato |
 
 Questa issue verifica la presenza/coerenza del contratto; questi scenari saranno eseguiti con parser, DB, fake backend e TDLib nelle rispettive milestone. Riferimenti tecnici delle dipendenze nel [registro](DEPENDENCIES.md); il protocollo applicativo qui descritto è una scelta di GramVault, non una capacità garantita da Telegram.
+
+## 12. Schema wire congelato (GV-10)
+
+Implementazione di riferimento: `crates/protocol` (`wire.rs`, `checkpoint.rs`, `caption.rs`, `scalars.rs`, `limits.rs`, `hashing.rs`). Fixture: [tests/fixtures/protocol/v1](../tests/fixtures/protocol/v1), con `manifest.json` che elenca hash dei positivi e codice d'errore atteso dei negativi. Il test `crates/protocol/tests/v1_fixtures.rs` fallisce se il producer scriverebbe byte diversi: cambiare le fixture è un cambio di formato da revisionare.
+
+### 12.1 Regole comuni
+
+- JSON UTF-8 senza BOM e senza dati dopo il valore. Il parser rigoroso rifiuta chiavi duplicate a ogni livello, numeri non interi o fuori da u64, campi inattesi e campi mancanti. I campi annullabili devono essere presenti con `null`: l'omissione non vale come null.
+- Il producer serializza in forma compatta, con i campi nell'ordine delle tabelle sotto. Il consumer accetta spazi JSON arbitrari, ma l'hash riguarda sempre i byte ricevuti (testato con un evento pretty-printed: stesso contenuto, hash diverso).
+- Prima della decodifica tipizzata si leggono `protocol_version` (e `checkpoint_version` nel root). Un valore diverso da 1 produce `unknown_protocol_version` o `unknown_checkpoint_version` invece di un errore di schema, anche se il documento contiene campi nuovi. `unknown_protocol_version`, `unknown_normalization_version` e `unknown_event_kind` corrispondono a `read_only_reason=unknown_protocol`; un checkpoint con versione ignota si scarta in favore di un altro percorso di recupero.
+- Scalari: UUID minuscolo con trattini, mai nil né max; SHA-256 di 64 cifre hex minuscole; `chat_id` e `message_id` come stringhe decimali canoniche (nessun `+`, zero iniziale o `-0`), con `chat_id < 0` (solo canali) e `message_id > 0` (solo ID definitivo); seq, revision, size e contatori interi in `0..=9223372036854775807`; timestamp `YYYY-MM-DDTHH:MM:SS[.f{1,9}]Z` con data reale, solo informativo.
+- Nome: nome originale non normalizzato, 1–255 byte UTF-8, diverso da `.` e `..`, senza `/`, `\` o caratteri di controllo Unicode (Cc, NUL compreso). `name_key` non viaggia nel wire.
+
+### 12.2 Limiti del parser
+
+| Documento | Byte massimi | Profondità | Stringa/chiave | Array | Chiavi per oggetto |
+| --- | --- | --- | --- | --- | --- |
+| Bootstrap, evento | 1 MiB | 6 | 1024 byte | nessun array | 16 |
+| Root checkpoint | 1 MiB | 5 | 1024 byte | 1024 parti | 16 |
+| Record checkpoint (una riga) | 16 KiB, newline compreso | 4 | 1024 byte | nessun array | 16 |
+| Parte checkpoint | 16 MiB | — | — | — | — |
+
+Budget di restore configurabili (`CheckpointBudget`), con questi default: 1024 parti, 16 GiB totali, 20 milioni di record. Si verificano sul root prima di scaricare le parti.
+
+### 12.3 Bootstrap
+
+`{"protocol_version":1,"vault_id","root_node_id","writer_id","normalization_version":1,"created_at","policy":{"max_depth","max_name_utf8_bytes"}}`
+
+`vault_id`, `root_node_id` e `writer_id` sono distinti; `max_depth` vale 1–256 e `max_name_utf8_bytes` 1–255 (default 256 e 255). `genesis_hash = SHA256(bytes)`.
+
+### 12.4 Evento
+
+`{"protocol_version":1,"vault_id","writer_id","seq","event_id","operation_id","prev_event_hash","created_at","kind","payload"}`
+
+Aggiunta rispetto alla bozza: `created_at` (UTC, informativo) è obbligatorio nell'envelope, perché il replay deve ricostruire `versions.created_at` in modo deterministico; non ordina la catena. `seq >= 1`. `event_id`, `operation_id` e gli ID nuovi introdotti dalla mutazione (node, version, blob nuovo) sono distinti fra loro, e `node_id != parent_id`. `check_vault` lega l'evento al bootstrap: stesso vault e writer, nessuna mutazione sulla root, nomi entro la policy. Seq rispetto alla head, prev hash e precondizioni sul catalogo restano al reducer.
+
+| kind | payload |
+| --- | --- |
+| dir_create | node_id, parent_id, name |
+| file_create | node_id, parent_id, name, version_id, blob |
+| node_rename | node_id, expected_revision, name |
+| node_move | node_id, expected_revision, parent_id |
+| file_version_add | node_id, expected_revision, version_id, blob |
+| node_trash | node_id, expected_revision, deleted_at |
+| node_restore | node_id, expected_revision, parent_id, name |
+
+`expected_revision >= 1`. `blob` è un oggetto con esattamente una chiave: `{"existing":{"blob_id"}}` oppure `{"new":{"blob_id","size","sha256","remote":{"chat_id","message_id"}}}`. Le due varianti non si combinano.
+
+### 12.5 Caption
+
+Grammatica esatta con spazi singoli, nessuno spazio finale e nessuna riga aggiuntiva, al massimo 256 byte:
+
+```text
+GV1 BOOTSTRAP vault=<uuid>
+GV1 DATA vault=<uuid> op=<uuid> blob=<uuid>
+GV1 EVENT vault=<uuid> op=<uuid> seq=<intero >= 1>
+GV1 CHECKPOINT_PART vault=<uuid> cp=<uuid> part=<intero >= 0>
+GV1 CHECKPOINT vault=<uuid> cp=<uuid>
+```
+
+Classificazione: testo che non inizia con `GV<cifre> ` → esterno; `GV<n>` con n diverso da 1 → versione sconosciuta; `GV1 ` fuori grammatica → marker invalido, che resta in diagnostica senza mutazione. Gli interi seguono la forma canonica.
+
+### 12.6 Checkpoint
+
+Root: `{"protocol_version":1,"checkpoint_version":1,"normalization_version":1,"vault_id","root_node_id","writer_id","checkpoint_id","created_at","seq","head_hash","genesis_hash","counts":{"nodes","blobs","versions","remote_objects","applied_events"},"parts":[{"index","size","sha256","remote"}]}`
+
+- I quattro ID sono distinti. Con `seq=0` vale `head_hash=genesis_hash`. `counts.applied_events = seq`, cioè una voce di registro per evento applicato, e `counts.nodes >= 1`.
+- `parts` non è vuoto; gli indici sono 0, 1, 2… in ordine, ogni `size` vale 1 byte–16 MiB e i locator remoti sono distinti.
+
+Parte: JSONL, con ogni riga terminata da LF (niente CRLF, righe vuote o ultima riga senza LF). La prima riga è `{"header":{"checkpoint_version":1,"vault_id","checkpoint_id","part"}}` e deve corrispondere a root e indice. Seguono record con una sola chiave di tipo:
+
+| Tipo | Campi | Chiave d'ordine |
+| --- | --- | --- |
+| node | node_id, parent_id\|null, kind `dir`/`file`, name\|null, revision, current_version_id\|null, deleted_at\|null | node_id |
+| blob | blob_id, size, sha256 | blob_id |
+| version | version_id, node_id, blob_id, created_at | version_id |
+| remote_object | blob_id, remote | blob_id, message_id |
+| applied_event | seq, event_id, operation_id, event_hash, prev_event_hash, remote | seq |
+
+Le sezioni compaiono nell'ordine della tabella, anche attraverso le parti, e dentro ciascuna sezione le chiavi sono strettamente crescenti: così l'unicità si prova senza memoria aggiuntiva. Solo la root ha `parent_id` e `name` null ed è una directory attiva a revision 1. Un file ha `current_version_id`, una directory no. La disponibilità dei blob è un'osservazione e non entra nello snapshot.
+
+`CheckpointAssembler` verifica: header di ogni parte, dimensione e SHA-256 rispetto al root, ordine e unicità, conteggi esatti, presenza della root e continuità della catena `applied_event` dal genesis fino a `seq` e `head_hash`. I record letti sono provvisori finché `end_part` e `finish` non riescono: il restore li scrive soltanto in un DB temporaneo. Foreign key e invarianti dell'albero restano al restore (GV-20/#21).
+
+### 12.7 Fuori da GV-10
+
+Conversione verso i newtype del dominio (GV-06/#7), tabelle Unicode di `name_key` (GV-06/#7), catena e reducer (GV-11/#12), creazione dei checkpoint dal catalogo e restore (GV-20/#21), uso nella scansione history e validazione dei byte bootstrap in GV-04 (GV-19/#20).

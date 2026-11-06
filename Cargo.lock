@@ -329,6 +329,11 @@ name = "gramvault-protocol"
 version = "0.1.0"
 dependencies = [
  "gramvault-domain",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
