@@ -76,6 +76,8 @@ jobs:
           name: tdlib-windows-x64-smoke
           retention-days: 7
           if-no-files-found: warn
+          # The explicit allowlist below lives inside .local; never upload that directory wholesale.
+          include-hidden-files: true
           path: |
             .local/tdlib/bin/*.dll
             .local/tdlib/bin/gramvault-tdlib-smoke.exe
