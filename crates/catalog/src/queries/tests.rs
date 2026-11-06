@@ -1,0 +1,637 @@
+use super::{navigation::*, *};
+use crate::{
+    connection, migrations,
+    transactions::{self, VaultSeed},
+};
+use rusqlite::{TransactionBehavior, params};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+
+struct Fixture {
+    conn: Connection,
+    state: NavigationState,
+    seed: VaultSeed,
+    dir: tempfile::TempDir,
+}
+fn fresh() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn =
+        connection::open(&dir.path().join("test.sqlite3"), Duration::from_millis(100)).unwrap();
+    migrations::migrate(
+        &mut conn,
+        &dir.path().join("backups"),
+        Duration::from_secs(10),
+        0,
+    )
+    .unwrap();
+    let seed = crate::tests::seed();
+    transactions::create_vault(&mut conn, &seed).unwrap();
+    Fixture {
+        conn,
+        state: NavigationState::new(),
+        seed,
+        dir,
+    }
+}
+fn add(f: &mut Fixture, parent: NodeId, name: &str) -> NodeId {
+    let id = NodeId::new_random();
+    transactions::directory(
+        &mut f.conn,
+        f.seed.vault_id,
+        id,
+        parent,
+        &LogicalName::new(name).unwrap(),
+    )
+    .unwrap();
+    id
+}
+fn children(
+    f: &mut Fixture,
+    query: children::ChildrenQuery,
+    cursor: Option<PageCursor>,
+) -> Result<CatalogPage, CatalogError> {
+    children::list(&mut f.conn, &mut f.state, query, cursor)
+}
+fn search(
+    f: &mut Fixture,
+    query: search::SearchQuery,
+    cursor: Option<PageCursor>,
+) -> Result<CatalogPage, CatalogError> {
+    search::find(&mut f.conn, &mut f.state, query, cursor)
+}
+
+#[test]
+fn prefix_bounds_cover_scalar_boundaries_and_frozen_unicode_keys() {
+    for (p, upper) in [
+        ("", None),
+        ("a", Some("b")),
+        ("a\u{10ffff}", Some("b")),
+        ("\u{10ffff}", None),
+        ("\u{10ffff}\u{10ffff}", None),
+        ("\u{d7ff}", Some("\u{e000}")),
+        ("\u{ffff}", Some("\u{10000}")),
+    ] {
+        assert_eq!(search::prefix_successor(p).as_deref(), upper);
+    }
+    assert_eq!(search::SearchPrefix::new("E\u{301}").unwrap().as_str(), "é");
+    assert_eq!(search::SearchPrefix::new("ΟΣ").unwrap().as_str(), "ος");
+    assert!(search::SearchPrefix::new(&"a".repeat(1025)).is_err());
+    assert!(PageSize::new(0).is_err());
+    assert!(PageSize::new(1001).is_err());
+}
+
+#[test]
+fn children_keyset_and_unicode_search_have_no_skips_at_equal_keys() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let a = add(&mut f, root, "A");
+    let b = add(&mut f, root, "B");
+    add(&mut f, a, "École");
+    add(&mut f, b, "E\u{301}COLE");
+    add(&mut f, a, "\u{10ffff}a");
+    add(&mut f, b, "\u{10ffff}b");
+    let mut query = search::SearchQuery::new(f.seed.vault_id, "é").unwrap();
+    query.limit = PageSize::new(1).unwrap();
+    let first = search(&mut f, query.clone(), None).unwrap();
+    assert_eq!(first.items.len(), 1);
+    let second = search(&mut f, query, first.next).unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert!(second.next.is_none());
+    assert_ne!(first.items[0].node.id, second.items[0].node.id);
+    assert_eq!(
+        first.items[0].node.name.as_ref().unwrap().key(),
+        second.items[0].node.name.as_ref().unwrap().key()
+    );
+    assert!(first.items[0].node.id.as_bytes() < second.items[0].node.id.as_bytes());
+    let query = search::SearchQuery::new(f.seed.vault_id, "\u{10ffff}").unwrap();
+    assert_eq!(search(&mut f, query, None).unwrap().items.len(), 2);
+    let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
+    query.limit = PageSize::new(1).unwrap();
+    let first = children(&mut f, query.clone(), None).unwrap();
+    assert_eq!(first.items[0].node.id, a);
+    let second = children(&mut f, query, first.next).unwrap();
+    assert_eq!(second.items[0].node.id, b);
+    assert!(second.next.is_none());
+    let all = search::SearchQuery::new(f.seed.vault_id, "").unwrap();
+    assert_eq!(search(&mut f, all, None).unwrap().items.len(), 6);
+}
+
+#[test]
+fn cursors_bind_scope_filters_limit_and_snapshot_including_restart() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let a = add(&mut f, root, "A");
+    add(&mut f, root, "B");
+    let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
+    query.limit = PageSize::new(1).unwrap();
+    let cursor = children(&mut f, query.clone(), None).unwrap().next.unwrap();
+    for changed in [
+        children::ChildrenQuery {
+            parent_id: a,
+            ..query.clone()
+        },
+        children::ChildrenQuery {
+            visibility: Visibility::All,
+            ..query.clone()
+        },
+        children::ChildrenQuery {
+            kind: KindFilter::Files,
+            ..query.clone()
+        },
+        children::ChildrenQuery {
+            limit: PageSize::new(2).unwrap(),
+            ..query.clone()
+        },
+    ] {
+        assert!(matches!(
+            children(&mut f, changed, Some(cursor.clone())),
+            Err(CatalogError::InvalidCursor)
+        ));
+    }
+    let all = search::SearchQuery::new(f.seed.vault_id, "").unwrap();
+    assert!(matches!(
+        search(&mut f, all, Some(cursor.clone())),
+        Err(CatalogError::InvalidCursor)
+    ));
+    // A rolled-back write must not invalidate an otherwise valid page.
+    f.conn
+        .execute_batch("BEGIN; UPDATE vaults SET head_seq=head_seq+1; ROLLBACK;")
+        .unwrap();
+    assert_eq!(
+        children(&mut f, query.clone(), Some(cursor.clone()))
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    add(&mut f, root, "0-before-cursor");
+    assert!(matches!(
+        children(&mut f, query.clone(), Some(cursor.clone())),
+        Err(CatalogError::StaleCursor)
+    ));
+    let current = children(&mut f, query.clone(), None).unwrap().next.unwrap();
+    f.state = NavigationState::new();
+    assert!(matches!(
+        children(&mut f, query, Some(current)),
+        Err(CatalogError::StaleCursor)
+    ));
+}
+
+#[test]
+fn empty_search_is_paginated_and_sql_wildcards_are_literal_characters() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    for name in ["%_alpha", "a%_beta", "_alpha"] {
+        add(&mut f, root, name);
+    }
+    for prefix in ["%", "_", "a%_"] {
+        let query = search::SearchQuery::new(f.seed.vault_id, prefix).unwrap();
+        let page = search(&mut f, query, None).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert!(
+            page.items[0]
+                .node
+                .name
+                .as_ref()
+                .unwrap()
+                .key()
+                .as_str()
+                .starts_with(prefix)
+        );
+    }
+    let mut query = search::SearchQuery::new(f.seed.vault_id, "").unwrap();
+    query.limit = PageSize::new(1).unwrap();
+    let mut cursor = None;
+    let mut ids = HashSet::new();
+    loop {
+        let page = search(&mut f, query.clone(), cursor).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert!(ids.insert(page.items[0].node.id));
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(ids.len(), 3);
+}
+
+#[test]
+fn another_connection_and_head_only_updates_invalidate_pages() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    add(&mut f, root, "A");
+    add(&mut f, root, "B");
+    let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
+    query.limit = PageSize::new(1).unwrap();
+    let cursor = children(&mut f, query.clone(), None).unwrap().next.unwrap();
+    let other = connection::open(
+        &f.dir.path().join("test.sqlite3"),
+        Duration::from_millis(100),
+    )
+    .unwrap();
+    other
+        .execute(
+            "UPDATE vaults SET head_seq=1 WHERE vault_id=?1",
+            [f.seed.vault_id.as_bytes()],
+        )
+        .unwrap();
+    assert!(matches!(
+        children(&mut f, query.clone(), Some(cursor)),
+        Err(CatalogError::StaleCursor)
+    ));
+    let cursor = children(&mut f, query.clone(), None).unwrap().next.unwrap();
+    other.execute("UPDATE nodes SET name='Z',name_key='z',revision=revision+1 WHERE vault_id=?1 AND name='A'",[f.seed.vault_id.as_bytes()]).unwrap();
+    assert!(matches!(
+        children(&mut f, query, Some(cursor)),
+        Err(CatalogError::StaleCursor)
+    ));
+}
+
+#[test]
+fn current_version_join_has_one_row_and_metadata_availability_changes_invalidate() {
+    let mut f = fresh();
+    let mut file = crate::tests::metadata(&f.seed, "file.pdf");
+    transactions::file(&mut f.conn, &file).unwrap();
+    let old = file.version_id;
+    file.version_id = VersionId::new_random();
+    file.blob_id = BlobId::new_random();
+    file.size = 999;
+    file.sha256 = Hash256::from_bytes([9; 32]);
+    let tx = f.conn.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO blobs VALUES(?1,?2,?3,?4)",
+        params![
+            file.vault_id.as_bytes(),
+            file.blob_id.as_bytes(),
+            file.sha256.as_bytes(),
+            999
+        ],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO versions VALUES(?1,?2,?3,?4,'2026-11-06T00:00:00Z')",
+        params![
+            file.vault_id.as_bytes(),
+            file.version_id.as_bytes(),
+            file.node_id.as_bytes(),
+            file.blob_id.as_bytes()
+        ],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE nodes SET current_version_id=?1 WHERE vault_id=?2 AND node_id=?3",
+        params![
+            file.version_id.as_bytes(),
+            file.vault_id.as_bytes(),
+            file.node_id.as_bytes()
+        ],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_ne!(old, file.version_id);
+    let root = f.seed.root_id;
+    add(&mut f, root, "z-folder");
+    let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
+    query.limit = PageSize::new(1).unwrap();
+    let page = children(&mut f, query.clone(), None).unwrap();
+    let row = &page.items[0];
+    assert_eq!(row.size, Some(999));
+    assert_eq!(row.current_version_id, Some(file.version_id));
+    assert_eq!(row.availability, Some(RemoteAvailability::Unknown));
+    for (id, status) in [(1, "missing"), (2, "available"), (3, "available")] {
+        f.conn.execute("INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,-100123,?3,?4)",params![file.vault_id.as_bytes(),file.blob_id.as_bytes(),id,status]).unwrap();
+    }
+    assert!(matches!(
+        children(&mut f, query.clone(), page.next),
+        Err(CatalogError::StaleCursor)
+    ));
+    let page = children(&mut f, query, None).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(
+        page.items[0].availability,
+        Some(RemoteAvailability::Available)
+    );
+    let mut all = search::SearchQuery::new(f.seed.vault_id, "").unwrap();
+    all.kind = KindFilter::Files;
+    assert_eq!(search(&mut f, all, None).unwrap().items.len(), 1);
+}
+
+#[test]
+fn filters_missing_parent_and_vault_scope_are_enforced() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let a = add(&mut f, root, "A");
+    add(&mut f, root, "B");
+    f.conn
+        .execute(
+            "UPDATE nodes SET deleted_at='2026-11-06' WHERE node_id=?1",
+            [a.as_bytes()],
+        )
+        .unwrap();
+    let query = children::ChildrenQuery::new(f.seed.vault_id, root);
+    assert_eq!(
+        children(&mut f, query.clone(), None).unwrap().items.len(),
+        1
+    );
+    assert_eq!(
+        children(
+            &mut f,
+            children::ChildrenQuery {
+                visibility: Visibility::Trashed,
+                ..query.clone()
+            },
+            None
+        )
+        .unwrap()
+        .items[0]
+            .node
+            .id,
+        a
+    );
+    assert_eq!(
+        children(
+            &mut f,
+            children::ChildrenQuery {
+                visibility: Visibility::All,
+                ..query.clone()
+            },
+            None
+        )
+        .unwrap()
+        .items
+        .len(),
+        2
+    );
+    assert!(matches!(
+        children(
+            &mut f,
+            children::ChildrenQuery {
+                parent_id: NodeId::new_random(),
+                ..query
+            },
+            None
+        ),
+        Err(CatalogError::NotFound)
+    ));
+    let file = crate::tests::metadata(&f.seed, "file");
+    transactions::file(&mut f.conn, &file).unwrap();
+    let query = children::ChildrenQuery::new(f.seed.vault_id, file.node_id);
+    assert!(matches!(
+        children(&mut f, query, None),
+        Err(CatalogError::Domain(DomainError::ParentNotDirectory { .. }))
+    ));
+    let other = crate::tests::seed();
+    transactions::create_vault(&mut f.conn, &other).unwrap();
+    let query = search::SearchQuery::new(other.vault_id, "").unwrap();
+    assert!(search(&mut f, query, None).unwrap().items.is_empty());
+    let query = children::ChildrenQuery::new(other.vault_id, root);
+    assert!(matches!(
+        children(&mut f, query, None),
+        Err(CatalogError::NotFound)
+    ));
+}
+
+#[test]
+fn breadcrumb_cache_refreshes_after_ancestor_rename_move_and_trash() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let a = add(&mut f, root, "A");
+    let b = add(&mut f, a, "B");
+    let c = add(&mut f, b, "C");
+    let d = add(&mut f, root, "D");
+    let first = ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, c).unwrap();
+    assert_eq!(
+        first.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![root, a, b, c]
+    );
+    let cached = ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, c).unwrap();
+    assert_eq!(first.snapshot, cached.snapshot);
+    f.conn.execute("UPDATE nodes SET name='Renamed',name_key='renamed',parent_id=?1,revision=revision+1 WHERE node_id=?2",params![d.as_bytes(),b.as_bytes()]).unwrap();
+    let moved = ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, c).unwrap();
+    assert_ne!(first.snapshot, moved.snapshot);
+    assert_eq!(
+        moved.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+        vec![root, d, b, c]
+    );
+    assert_eq!(moved.nodes[2].name.as_ref().unwrap().as_str(), "Renamed");
+    f.conn
+        .execute(
+            "UPDATE nodes SET deleted_at='2026-11-06' WHERE node_id=?1",
+            [b.as_bytes()],
+        )
+        .unwrap();
+    assert!(
+        ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, c)
+            .unwrap()
+            .nodes[2]
+            .trashed
+    );
+    assert_eq!(
+        ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, root)
+            .unwrap()
+            .nodes
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn breadcrumb_detects_cycles_and_depth_overflow_instead_of_looping() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let a = add(&mut f, root, "A");
+    let b = add(&mut f, a, "B");
+    f.conn
+        .execute(
+            "UPDATE nodes SET parent_id=?1 WHERE node_id=?2",
+            params![b.as_bytes(), a.as_bytes()],
+        )
+        .unwrap();
+    assert!(matches!(
+        ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, b),
+        Err(CatalogError::Corrupt)
+    ));
+    f.conn
+        .execute(
+            "UPDATE nodes SET parent_id=?1 WHERE node_id=?2",
+            params![root.as_bytes(), a.as_bytes()],
+        )
+        .unwrap();
+    // Simulate metadata imported without the application's depth validation.
+    let tx = f.conn.transaction().unwrap();
+    let mut parent = b;
+    for i in 0..256 {
+        let id = NodeId::new_random();
+        let name = format!("depth-{i}");
+        tx.execute("INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision) VALUES(?1,?2,?3,'dir',?4,?4,1)",params![f.seed.vault_id.as_bytes(),id.as_bytes(),parent.as_bytes(),name]).unwrap();
+        parent = id;
+    }
+    tx.commit().unwrap();
+    assert!(matches!(
+        ancestors::path(&mut f.conn, &mut f.state, f.seed.vault_id, parent),
+        Err(CatalogError::Corrupt)
+    ));
+}
+
+#[test]
+fn actual_joined_queries_use_ordered_indexes_for_first_and_later_pages() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    add(&mut f, root, "a");
+    add(&mut f, root, "b");
+    let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
+    query.limit = PageSize::new(1).unwrap();
+    let cursor = children(&mut f, query, None).unwrap().next.unwrap();
+    for visibility in [Visibility::Active, Visibility::Trashed, Visibility::All] {
+        for prefix in [None, Some(""), Some("a"), Some("\u{10ffff}")] {
+            for after in [false, true] {
+                let mut q = PageSql::new(f.seed.vault_id, visibility, KindFilter::Any);
+                if let Some(prefix) = prefix {
+                    q.sql.push_str(" AND n.parent_id IS NOT NULL");
+                    q.prefix(&search::SearchPrefix::new(prefix).unwrap());
+                } else {
+                    q.parent(f.seed.root_id);
+                }
+                let q = q.finish(PageSize::new(10).unwrap(), after.then_some(&cursor));
+                let mut stmt = f
+                    .conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {}", q.sql))
+                    .unwrap();
+                let plan = stmt
+                    .query_map(rusqlite::params_from_iter(q.values.iter()), |r| {
+                        r.get::<_, String>(3)
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+                    .join("\n");
+                assert!(plan.contains("SEARCH n USING INDEX"), "{plan}");
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+                assert!(!plan.contains("SCAN n"), "{plan}");
+                if after {
+                    assert!(
+                        plan.contains("name_key>?") || plan.contains("(name_key,node_id)>(?,?)"),
+                        "cursor must seek into the index: {plan}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn paginates_one_hundred_thousand_children_with_bounded_pages() {
+    let mut f = fresh();
+    let start = Instant::now();
+    let tx = f
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let blob = BlobId::new_random();
+    tx.execute(
+        "INSERT INTO blobs VALUES(?1,?2,?3,123)",
+        params![f.seed.vault_id.as_bytes(), blob.as_bytes(), [7u8; 32]],
+    )
+    .unwrap();
+    tx.execute("INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,-100123,1,'available')",params![f.seed.vault_id.as_bytes(),blob.as_bytes()]).unwrap();
+    {
+        let mut stmt=tx.prepare("INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision,current_version_id) VALUES(?1,?2,?3,'file',?4,?4,1,?5)").unwrap();
+        let mut version = tx
+            .prepare("INSERT INTO versions VALUES(?1,?2,?3,?4,'2026-11-06T00:00:00Z')")
+            .unwrap();
+        for i in 0u64..100_000 {
+            let mut bytes = [4; 16];
+            bytes[8..].copy_from_slice(&i.to_be_bytes());
+            let mut version_bytes = [5; 16];
+            version_bytes[8..].copy_from_slice(&i.to_be_bytes());
+            let name = format!("item-{i:06}");
+            stmt.execute(params![
+                f.seed.vault_id.as_bytes(),
+                bytes,
+                f.seed.root_id.as_bytes(),
+                name,
+                version_bytes
+            ])
+            .unwrap();
+            version
+                .execute(params![
+                    f.seed.vault_id.as_bytes(),
+                    version_bytes,
+                    bytes,
+                    blob.as_bytes()
+                ])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let seeded = start.elapsed();
+    let browsing = Instant::now();
+    let mut query = children::ChildrenQuery::new(f.seed.vault_id, f.seed.root_id);
+    query.limit = PageSize::new(997).unwrap();
+    let mut cursor = None;
+    let mut ids = HashSet::new();
+    let mut seen = 0;
+    loop {
+        let page = children(&mut f, query.clone(), cursor).unwrap();
+        assert!(page.items.len() <= 997);
+        for item in page.items {
+            assert_eq!(item.size, Some(123));
+            assert_eq!(item.availability, Some(RemoteAvailability::Available));
+            assert_eq!(item.node.name.unwrap().as_str(), format!("item-{seen:06}"));
+            assert!(ids.insert(item.node.id));
+            seen += 1;
+        }
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, 100_000);
+    let mut query = search::SearchQuery::new(f.seed.vault_id, "item-099").unwrap();
+    query.limit = PageSize::new(1000).unwrap();
+    let page = search(&mut f, query, None).unwrap();
+    assert_eq!(page.items.len(), 1000);
+    assert!(page.next.is_none());
+    eprintln!(
+        "100k catalog: seed={seeded:?}, browse+search={:?}",
+        browsing.elapsed()
+    );
+}
+
+#[test]
+fn migration_v2_to_v3_preserves_nodes_and_generation_changes_transactionally() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn =
+        connection::open(&dir.path().join("db.sqlite3"), Duration::from_secs(1)).unwrap();
+    migrations::migrate_to(
+        &mut conn,
+        &dir.path().join("backups"),
+        Duration::from_secs(10),
+        0,
+        2,
+        None,
+    )
+    .unwrap();
+    let seed = crate::tests::seed();
+    transactions::create_vault(&mut conn, &seed).unwrap();
+    let saved = migrations::migrate(
+        &mut conn,
+        &dir.path().join("backups"),
+        Duration::from_secs(10),
+        0,
+    )
+    .unwrap();
+    assert!(saved.unwrap().is_file());
+    let mut state = NavigationState::new();
+    let (first, _) = state.snapshot(&conn, seed.vault_id).unwrap();
+    assert_eq!(first.generation(), 0);
+    conn.execute_batch("BEGIN; UPDATE vaults SET head_seq=1; ROLLBACK;")
+        .unwrap();
+    assert_eq!(state.snapshot(&conn, seed.vault_id).unwrap().0, first);
+    conn.execute_batch("UPDATE catalog_generation SET generation=9223372036854775807;")
+        .unwrap();
+    assert!(conn.execute("UPDATE vaults SET head_seq=1", []).is_err());
+    assert_eq!(super::vault(&conn, seed.vault_id).unwrap().head_seq, 0);
+}

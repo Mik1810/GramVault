@@ -29,6 +29,13 @@ impl NameKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Frozen v1 normalization for search input, including empty/partial names.
+    /// This constructs an equivalence key, not a valid file name.
+    pub fn for_prefix(text: &str) -> Self {
+        let normalized: String = text.nfc().collect();
+        Self(normalized.to_lowercase().nfc().collect())
+    }
 }
 
 /// Original spelling plus its frozen Unicode equivalence key; never a host path.
@@ -65,9 +72,8 @@ impl LogicalName {
                 max_utf8_bytes,
             });
         }
-        let normalized: String = original.nfc().collect();
         // str lowercase includes contextual Greek final sigma. This is NOT case folding.
-        let key = NameKey(normalized.to_lowercase().nfc().collect());
+        let key = NameKey::for_prefix(&original);
         Ok(Self { original, key })
     }
     pub fn as_str(&self) -> &str {

@@ -1,6 +1,9 @@
 use crate::{
     CatalogError, connection, migrations,
-    queries::{self, CatalogInfo, CheckpointInfo, VaultRecord},
+    queries::{
+        self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor, VaultRecord,
+        ancestors::Breadcrumb, children::ChildrenQuery, search::SearchQuery,
+    },
     transactions::{self, FileMetadata, VaultSeed},
 };
 use gramvault_domain::{
@@ -64,6 +67,9 @@ enum Request {
     Directory(VaultId, NodeId, NodeId, LogicalName, Reply<()>),
     File(FileMetadata, Reply<()>),
     Validate(Command, Reply<ValidatedCommand>),
+    Children(ChildrenQuery, Option<PageCursor>, Reply<CatalogPage>),
+    Search(SearchQuery, Option<PageCursor>, Reply<CatalogPage>),
+    Breadcrumb(VaultId, NodeId, Reply<Breadcrumb>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -105,6 +111,27 @@ impl CatalogHandle {
     }
     pub async fn validate(&self, command: Command) -> Result<ValidatedCommand, CatalogError> {
         self.call(|r| Request::Validate(command, r)).await
+    }
+    pub async fn children(
+        &self,
+        query: ChildrenQuery,
+        cursor: Option<PageCursor>,
+    ) -> Result<CatalogPage, CatalogError> {
+        self.call(|r| Request::Children(query, cursor, r)).await
+    }
+    pub async fn search(
+        &self,
+        query: SearchQuery,
+        cursor: Option<PageCursor>,
+    ) -> Result<CatalogPage, CatalogError> {
+        self.call(|r| Request::Search(query, cursor, r)).await
+    }
+    pub async fn breadcrumb(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<Breadcrumb, CatalogError> {
+        self.call(|r| Request::Breadcrumb(vault, node, r)).await
     }
     pub async fn create_local_vault(&self, seed: VaultSeed) -> Result<(), CatalogError> {
         self.call(|r| Request::Seed(seed, r)).await
@@ -169,6 +196,7 @@ impl Catalog {
                 if ready_send.send(Ok(interrupt)).is_err() {
                     return Ok(());
                 }
+                let mut navigation = NavigationState::new();
                 while let Some(request) = receiver.blocking_recv() {
                     if stopping.load(Ordering::Acquire) {
                         break;
@@ -200,6 +228,30 @@ impl Catalog {
                         }
                         Request::Validate(command, r) => {
                             let _ = r.send(queries::validate(&mut conn, &command, &stopping));
+                        }
+                        Request::Children(query, cursor, r) => {
+                            let _ = r.send(queries::children::list(
+                                &mut conn,
+                                &mut navigation,
+                                query,
+                                cursor,
+                            ));
+                        }
+                        Request::Search(query, cursor, r) => {
+                            let _ = r.send(queries::search::find(
+                                &mut conn,
+                                &mut navigation,
+                                query,
+                                cursor,
+                            ));
+                        }
+                        Request::Breadcrumb(vault, node, r) => {
+                            let _ = r.send(queries::ancestors::path(
+                                &mut conn,
+                                &mut navigation,
+                                vault,
+                                node,
+                            ));
                         }
                         Request::Wake => {}
                         #[cfg(test)]

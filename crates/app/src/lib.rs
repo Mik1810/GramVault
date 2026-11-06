@@ -6,4 +6,5 @@ pub mod logging;
 pub mod probe;
 pub mod profile;
 pub mod runtime;
+pub mod search;
 pub mod session;

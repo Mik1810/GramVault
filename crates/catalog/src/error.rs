@@ -22,6 +22,12 @@ pub enum CatalogError {
     Corrupt,
     #[error("catalog record not found")]
     NotFound,
+    #[error("catalog cursor belongs to another query")]
+    InvalidCursor,
+    #[error("catalog changed; reload from the first page")]
+    StaleCursor,
+    #[error("search request was superseded")]
+    Superseded,
     #[error("catalog request queue is full")]
     Busy,
     #[error("catalog is closed")]

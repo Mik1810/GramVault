@@ -9,11 +9,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::VecDeque, path::Path};
 
+pub mod ancestors;
+pub mod children;
+mod navigation;
+pub mod search;
+#[cfg(test)]
+mod tests;
+pub(crate) use navigation::NavigationState;
+pub use navigation::{
+    CatalogPage, KindFilter, NavigationSnapshot, NodeEntry, PageCursor, PageSize,
+    RemoteAvailability, Visibility,
+};
+
 pub(crate) const NODE_COLUMNS: &str =
     "node_id,parent_id,kind,name,name_key,revision,deleted_at IS NOT NULL,vault_id";
-pub const CHILDREN_FIRST: &str = "SELECT node_id,name,kind,revision FROM nodes WHERE vault_id=?1 AND parent_id=?2 AND deleted_at IS NULL ORDER BY name_key COLLATE BINARY,node_id LIMIT ?3";
-pub const CHILDREN_NEXT: &str = "SELECT node_id,name,kind,revision FROM nodes WHERE vault_id=?1 AND parent_id=?2 AND deleted_at IS NULL AND (name_key,node_id)>(?3,?4) ORDER BY name_key COLLATE BINARY,node_id LIMIT ?5";
-pub const SEARCH_RANGE: &str = "SELECT node_id,name FROM nodes WHERE vault_id=?1 AND deleted_at IS NULL AND name_key>=?2 COLLATE BINARY AND name_key<?3 COLLATE BINARY ORDER BY name_key COLLATE BINARY,node_id LIMIT ?4";
 
 #[derive(Debug, Clone)]
 pub struct VaultRecord {

@@ -17,7 +17,7 @@ async fn actor_owns_real_lock_and_cloned_handles_cannot_keep_writer_after_close(
         WriterLock::acquire(dir.path()),
         Err(LockError::AlreadyRunning)
     ));
-    assert_eq!(handle.info().await.unwrap().schema_version, 2);
+    assert_eq!(handle.info().await.unwrap().schema_version, 3);
     let seed = crate::tests::seed();
     handle.create_local_vault(seed.clone()).await.unwrap();
     let id = NodeId::new_random();
@@ -31,6 +31,31 @@ async fn actor_owns_real_lock_and_cloned_handles_cannot_keep_writer_after_close(
         .await
         .unwrap();
     assert!(handle.node(seed.vault_id, id).await.unwrap().is_some());
+    let page = handle
+        .children(
+            queries::children::ChildrenQuery::new(seed.vault_id, seed.root_id),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].node.id, id);
+    let matches = handle
+        .search(
+            queries::search::SearchQuery::new(seed.vault_id, "EXA").unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(matches.items[0].node.id, id);
+    assert_eq!(
+        handle
+            .breadcrumb(seed.vault_id, id)
+            .await
+            .unwrap()
+            .nodes
+            .len(),
+        2
+    );
     handle.check_integrity().await.unwrap();
     let _ = handle.checkpoint().await.unwrap();
     catalog.close().unwrap();
