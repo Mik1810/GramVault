@@ -8,3 +8,4 @@
 *.yaml text eol=lf
 *.md text eol=lf
 Cargo.lock text eol=lf
+tests/fixtures/protocol/** -text
