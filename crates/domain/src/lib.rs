@@ -1,1 +1,12 @@
-//! GramVault domain boundary; implementation follows its dedicated issue.
+//! Storage-independent identities, name policy and mutation preconditions.
+//! Validation reads a consistent catalog snapshot; it never performs I/O or commits.
+pub mod commands;
+pub mod errors;
+pub mod ids;
+pub mod names;
+pub mod nodes;
+
+pub use errors::DomainError;
+pub use ids::{BlobId, EventId, Hash256, NodeId, OperationId, VaultId, VersionId, WriterId};
+pub use names::{ExportPath, LogicalName, NameKey};
+pub use nodes::{Node, NodeKind, Revision, TreeView, VaultPolicy};

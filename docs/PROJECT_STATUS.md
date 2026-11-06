@@ -11,13 +11,14 @@ Aggiornato il 6 novembre 2026, dopo il merge delle PR #36 e #38 su main. Questa 
 | #3 | Workspace, configurazione, isolamento e lock | docs/validation/GV-02.md, PR #34 |
 | #4 | Adattatore JSON TDLib ordinato | docs/validation/GV-03.md, PR #35 |
 | #6 | Spike reale invio/download e lifecycle | docs/validation/GV-05.md, PR #38 |
+| #7 | Identità di dominio, nomi Unicode v1 e precondizioni dell'albero | docs/validation/GV-06.md |
 | #11 | Formato remoto v1, parser e fixture | docs/validation/GV-10.md, PR #39 inclusa in #38 |
 
 La PR #37 contiene autenticazione, profili DPAPI e selezione canale. È stata unita alla catena di lavoro e poi inclusa su main dalla PR #38. La PR #40 con il README del prodotto è preservata. La PR #36 integra palette e sincronizzazione delle label.
 
 Le PR precedenti #34, #35 e #37 erano state unite in branch intermedi: il merge #38, commit 7badfe43ce102ca80806a8d5ee5ae88f1e9e3317, porta su main l'intera implementazione e il protocollo #39.
 
-Issue #1–4, #6 e #11 chiuse con resoconti Markdown; #5 rimane aperta per i requisiti elencati sotto. I dieci branch remoti superati e i relativi branch locali sono stati rimossi dopo verifica di inclusione o equivalenza del merge. Dopo il consolidamento è stato creato dev: i branch persistenti sono main e dev. Un bundle Git di recupero e le copie di lavoro sono conservati localmente sotto .local/consolidation-20261106; i worktree storici sono detached, con i file preservati.
+Issue #1–4, #6 e #11 chiuse; #7 implementata e verificata localmente, con chiusura tracciata nella PR e nella issue; #5 rimane aperta per i requisiti elencati sotto. I dieci branch remoti superati e i relativi branch locali sono stati rimossi dopo verifica di inclusione o equivalenza del merge. Dopo il consolidamento è stato creato dev: i branch persistenti sono main e dev. Un bundle Git di recupero e le copie di lavoro sono conservati localmente sotto .local/consolidation-20261106; i worktree storici sono detached, con i file preservati.
 
 Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLOW.md), con tre skill locali per sviluppo, attese e merge.
 
@@ -30,7 +31,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 ## Requisiti ancora aperti
 
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- **#7–10:** dominio, SQLite, query e outbox da implementare. Il protocollo usa temporaneamente tipi wire indipendenti, da collegare al dominio quando disponibile.
+- **#8–10:** SQLite, query e outbox da implementare. Il protocollo mantiene tipi wire indipendenti con conversioni esplicite al dominio.
 - **#12–29:** reducer, trasferimenti, recupero, interfaccia e release restano da implementare secondo le rispettive specifiche.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

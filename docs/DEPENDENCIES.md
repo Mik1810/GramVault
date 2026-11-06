@@ -98,3 +98,11 @@ I testi dei sorgenti/port effettivi sono copiati in `.local/tdlib/licenses` e in
 | gperf 3.3 | strumento di generazione durante la build | testo GNU GPL v3 | 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903 |
 
 gperf è uno strumento della build, non una DLL runtime del pacchetto. Il bundle locale raccoglie inoltre DLL del runtime MSVC dalla toolchain installata: il manifest ne registra nomi, size e hash. La scelta fra runtime app-local e redistributable Microsoft, i relativi termini e l'inclusione delle notice nel pacchetto finale restano gate espliciti di #28/#29, prima della distribuzione. Non è stato pubblicato un installer né dichiarato completato un audit legale delle dipendenze transitive.
+
+## Adozione GV-06 — 6 novembre 2026
+
+- unicode-normalization =0.1.25, default-features std: MIT OR Apache-2.0; tabelle Unicode 17.0.0 per NFC. La versione esatta è intenzionale per normalization_version=1, non un vincolo a usare sempre la latest.
+- tinyvec 1.13.3 nel Cargo.lock, transitiva di unicode-normalization: Zlib OR Apache-2.0 OR MIT, con feature alloc della dipendenza risolta. Versione/licenze lette nei manifest effettivamente scaricati in WSL.
+- Lowercase: str::to_lowercase della toolchain Rust 1.99.1, char::UNICODE_VERSION=(17,0,0) verificata localmente; guardie compile time per entrambe le tabelle. Non si usa char::to_lowercase al posto della conversione contestuale della stringa.
+- uuid e serde riusati dal workspace per gli ID di ruolo; nessun nuovo binding nativo o dipendenza TDLib.
+- [Contratto dominio](DOMAIN.md), fixture tests/fixtures/domain/names-v1.json e [verifica GV-06](validation/GV-06.md). Un aggiornamento delle equivalenze richiede migrazione/versione esplicita, anche se Cargo accetta la nuova libreria/toolchain.
