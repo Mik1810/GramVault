@@ -8,6 +8,10 @@ on:
       - 'native/**'
       - 'scripts/**'
       - 'tools/tdlib-smoke/**'
+      - 'apps/cli/**'
+      - 'crates/telegram/**'
+      - 'crates/app/**'
+      - 'crates/platform/**'
       - 'rust-toolchain.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -17,6 +21,10 @@ on:
       - 'native/**'
       - 'scripts/**'
       - 'tools/tdlib-smoke/**'
+      - 'apps/cli/**'
+      - 'crates/telegram/**'
+      - 'crates/app/**'
+      - 'crates/platform/**'
       - 'rust-toolchain.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -68,8 +76,12 @@ jobs:
           name: tdlib-windows-x64-smoke
           retention-days: 7
           if-no-files-found: warn
+          # The explicit allowlist below lives inside .local; never upload that directory wholesale.
+          include-hidden-files: true
           path: |
             .local/tdlib/bin/*.dll
             .local/tdlib/bin/gramvault-tdlib-smoke.exe
+            .local/tdlib/bin/gramvault-cli.exe
+            .local/tdlib/tools.windows-x64.json
             .local/tdlib/licenses/*.txt
             native/artifacts.windows-x64.json

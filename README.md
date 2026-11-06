@@ -94,9 +94,9 @@ Durante lo sviluppo l'app usa credenziali API Telegram personali (api_id/api_has
 | Fase | Contenuto | Stato |
 | --- | --- | --- |
 | Fondamenta | Decisioni di progetto, toolchain Windows, libreria Telegram (TDLib) compilata e verificata | ✅ Fatto |
-| Prototipo Telegram | Login con verifica in due passaggi, scelta del canale, upload/download reali verificati con SHA-256 | ✅ Quasi completo |
-| Catalogo locale | Modello di cartelle e file, database SQLite, coda delle operazioni | 🚧 In corso |
-| Formato remoto | Registro delle modifiche e checkpoint nel canale | 🚧 In corso |
+| Prototipo Telegram | Login con verifica in due passaggi, scelta del canale, upload/download reali verificati con SHA-256 | ✅ Prove reali concluse |
+| Catalogo locale | Modello di cartelle e file, database SQLite, coda delle operazioni | ⏳ Da fare |
+| Formato remoto | Schema wire, parser rigoroso e fixture; integrazione e replay da implementare | ✅ Formato definito |
 | Trasferimenti | Import/export, cache, deduplicazione, ripresa dopo crash | ⏳ Da fare |
 | Recupero | Ricostruzione completa su un PC nuovo | ⏳ Da fare |
 | App desktop | Interfaccia explorer completa | ⏳ Da fare |

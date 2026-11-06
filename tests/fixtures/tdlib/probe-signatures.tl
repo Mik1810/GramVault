@@ -1,0 +1,17 @@
+formattedText text:string entities:vector<textEntity> = FormattedText;
+inputFileLocal path:string = InputFile;
+inputDocument document:InputFile thumbnail:inputThumbnail disable_content_type_detection:Bool = InputDocument;
+messageSendOptions suggested_post_info:inputSuggestedPostInfo disable_notification:Bool from_background:Bool protect_content:Bool allow_paid_broadcast:Bool paid_message_star_count:int53 update_order_of_installed_sticker_sets:Bool scheduling_state:MessageSchedulingState effect_id:int64 sending_id:int32 only_preview:Bool = MessageSendOptions;
+inputMessageDocument document:inputDocument caption:formattedText = InputMessageContent;
+searchMessagesFilterDocument = SearchMessagesFilter;
+networkTypeNone = NetworkType;
+networkTypeOther = NetworkType;
+getMessage chat_id:int53 message_id:int53 = Message;
+getFile file_id:int32 = File;
+searchChatMessages chat_id:int53 topic_id:MessageTopic query:string sender_id:MessageSender from_message_id:int53 offset:int32 limit:int32 filter:SearchMessagesFilter = FoundChatMessages;
+sendMessage chat_id:int53 topic_id:MessageTopic reply_to:InputMessageReplyTo options:messageSendOptions reply_markup:ReplyMarkup input_message_content:InputMessageContent = Message;
+deleteMessages chat_id:int53 message_ids:vector<int53> revoke:Bool = Ok;
+downloadFile file_id:int32 priority:int32 offset:int53 limit:int53 synchronous:Bool = File;
+deleteFile file_id:int32 = Ok;
+getOption name:string = OptionValue;
+setNetworkType type:NetworkType = Ok;

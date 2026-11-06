@@ -1,0 +1,33 @@
+[workspace]
+members = ["crates/domain", "crates/protocol", "crates/catalog", "crates/telegram", "crates/platform", "crates/app", "apps/cli", "apps/desktop", "tools/tdlib-smoke"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "registry"] }
+directories = "6"
+dotenvy = "0.15.7"
+uuid = { version = "1", features = ["v4", "serde"] }
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+base64 = "0.22.1"
+getrandom = "0.4.3"
+zeroize = "1.8"
+rpassword = "7"
+sha2 = "=0.10.9"
+gramvault-domain = { path = "crates/domain" }
+gramvault-protocol = { path = "crates/protocol" }
+gramvault-catalog = { path = "crates/catalog" }
+gramvault-telegram = { path = "crates/telegram" }
+gramvault-platform = { path = "crates/platform" }
+gramvault-app = { path = "crates/app" }
