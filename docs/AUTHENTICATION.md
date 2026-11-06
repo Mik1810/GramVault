@@ -1,6 +1,6 @@
 # Autenticazione e selezione del canale
 
-Implementazione in corso di [GV-04 / #5](https://github.com/Mik1810/GramVault/issues/5). Target applicativo Windows; sviluppo e test del core in WSL. Non sono stati eseguiti login con un account personale per validare questo codice.
+Implementazione in corso di [GV-04 / #5](https://github.com/Mik1810/GramVault/issues/5). Target applicativo Windows; sviluppo e test del core in WSL. Il 6 novembre 2026 un test personale autorizzato nella Sandbox ha verificato login con 2FA, identificazione dell'account, elenco completo dei canali e riapertura autenticata senza nuovi input. La scelta e verifica del canale dedicato e il logout finale restano da completare; non sono stati inviati messaggi o file nel canale.
 
 ## Componenti
 
