@@ -28,6 +28,16 @@ pub enum CatalogError {
     StaleCursor,
     #[error("search request was superseded")]
     Superseded,
+    #[error("invalid or unsupported local intention")]
+    InvalidIntention,
+    #[error("operation revision changed")]
+    OperationChanged,
+    #[error("operation transition is not allowed")]
+    InvalidTransition,
+    #[error("operation dependencies are not complete")]
+    DependenciesPending,
+    #[error("an immutable outbox event already occupies the committer")]
+    CommitterOccupied,
     #[error("catalog request queue is full")]
     Busy,
     #[error("catalog is closed")]

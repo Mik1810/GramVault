@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 6 novembre 2026 per il blocco GV-07. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare; PLAN.md rimane il piano del prodotto completo. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 6 novembre 2026 per il blocco GV-09. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare; PLAN.md rimane il piano del prodotto completo. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -13,13 +13,14 @@ Aggiornato il 6 novembre 2026 per il blocco GV-07. Questa pagina distingue imple
 | #6 | Spike reale invio/download e lifecycle | docs/validation/GV-05.md, PR #38 |
 | #7 | Identità di dominio, nomi Unicode v1 e precondizioni dell'albero | docs/validation/GV-06.md |
 | #8 | Catalog actor SQLite, 15 tabelle, backup e migrazioni verificate | docs/validation/GV-07.md |
+| #9 | Navigazione paginata, prefissi Unicode, cursori e breadcrumb | docs/validation/GV-08.md, PR #44 |
 | #11 | Formato remoto v1, parser e fixture | docs/validation/GV-10.md, PR #39 inclusa in #38 |
 
 La PR #37 contiene autenticazione, profili DPAPI e selezione canale. È stata unita alla catena di lavoro e poi inclusa su main dalla PR #38. La PR #40 con il README del prodotto è preservata. La PR #36 integra palette e sincronizzazione delle label.
 
 Le PR precedenti #34, #35 e #37 erano state unite in branch intermedi: il merge #38, commit 7badfe43ce102ca80806a8d5ee5ae88f1e9e3317, porta su main l'intera implementazione e il protocollo #39.
 
-Issue #1–4, #6 e #11 chiuse; #7 implementata e verificata localmente, con chiusura tracciata nella PR e nella issue; #5 rimane aperta per i requisiti elencati sotto. I dieci branch remoti superati e i relativi branch locali sono stati rimossi dopo verifica di inclusione o equivalenza del merge. Dopo il consolidamento è stato creato dev: i branch persistenti sono main e dev. Un bundle Git di recupero e le copie di lavoro sono conservati localmente sotto .local/consolidation-20261106; i worktree storici sono detached, con i file preservati.
+Issue #1–4, #6–9 e #11 chiuse; #5 rimane aperta per i requisiti elencati sotto. I dieci branch remoti superati e i relativi branch locali sono stati rimossi dopo verifica di inclusione o equivalenza del merge. Dopo il consolidamento è stato creato dev: i branch persistenti sono main e dev. Un bundle Git di recupero e le copie di lavoro sono conservati localmente sotto .local/consolidation-20261106; i worktree storici sono detached, con i file preservati.
 
 Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLOW.md), con tre skill locali per sviluppo, attese e merge.
 
@@ -31,10 +32,10 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Requisiti ancora aperti
 
-- **#9 su dev, in revisione prima del merge:** query paginate, prefissi Unicode, cursori invalidabili, join metadati e breadcrumb; [contratto](NAVIGATION.md), [verifiche](validation/GV-08.md). Le prove sono locali; nessun elemento Telegram creato o cancellato. Main rimane al blocco #8 fino a nuova istruzione dell'utente.
+- **Blocco corrente #10:** intenzioni durabili, transizioni separate di operazione/trasferimento/outbox, byte evento immutabili, dipendenze/revisioni e recovery dopo terminazione del processo. [Contratto](OPERATIONS.md), [verifiche](validation/GV-09.md); evidenze di CI/promozione nella issue. Nessun effetto Telegram eseguito.
 
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- **#10:** macchina a stati outbox da implementare; la #8 introduce schema e infrastruttura. Il protocollo mantiene tipi wire indipendenti con conversioni esplicite al dominio.
+- Il protocollo mantiene tipi wire indipendenti dalle intenzioni locali, con conversioni esplicite al dominio. I servizi della #10 non costituiscono ancora un runner di invii o un reducer.
 - **#12–29:** reducer, trasferimenti, recupero, interfaccia e release restano da implementare secondo le rispettive specifiche.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

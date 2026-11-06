@@ -1,5 +1,9 @@
 # GramVault — registro delle dipendenze
 
+## Adozione GV-09 — intenzioni e outbox
+
+Nessuna nuova libreria scaricata: il catalogo riutilizza serde 1.x già risolta e fissata in Cargo.lock per i payload locali tipizzati. Il JSON delle intenzioni è indipendente dai byte wire immutabili dell'evento. La migrazione schema 0004 conserva le revisioni precedenti; contratto e verifiche in OPERATIONS.md e validation/GV-09.md.
+
 ## Adozione GV-07 — catalogo SQLite
 
 - rusqlite =0.41.1, feature `bundled`, `backup`, `functions` e default; MIT, MSRV dichiarata 1.89.0.

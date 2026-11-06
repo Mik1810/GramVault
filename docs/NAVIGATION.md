@@ -62,6 +62,6 @@ La cancellazione è logica: non interrompe la connessione SQL condivisa con le a
 
 La cache LRU contiene al massimo 128 percorsi, ciascuno limitato dalla policy di profondità (massimo 256 più root). Ogni modifica rilevante invalida le generazioni precedenti: rinominare o spostare un antenato non lascia breadcrumb vecchi. Non è una cache dell'intero albero.
 
-## Revisione prima del merge
+## Promozione
 
-Per questa consegna il lavoro rimane su dev e nella PR di revisione. Main viene aggiornato solo dopo una successiva istruzione dell'utente. Non vengono creati elementi Telegram da ripulire durante le prove locali della #9.
+La #9 è stata promossa su main nella PR #44 dopo l'autorizzazione dell'utente e le verifiche Windows/Linux. Non sono stati creati elementi Telegram da ripulire durante queste prove locali.

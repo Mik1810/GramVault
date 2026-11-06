@@ -1,0 +1,500 @@
+//! Durable local intentions and outbox state. No transport, scheduler or reducer.
+mod codec;
+mod types;
+use crate::{
+    CatalogError,
+    queries::{self, SqlTreeView},
+};
+use gramvault_domain::{commands::Action, *};
+use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+pub use types::*;
+
+fn require(allowed: bool) -> Result<(), CatalogError> {
+    if allowed {
+        Ok(())
+    } else {
+        Err(CatalogError::InvalidTransition)
+    }
+}
+fn validate(conn: &Connection, op: &OperationSnapshot) -> Result<(), CatalogError> {
+    if !op.dependencies_complete {
+        return Err(CatalogError::DependenciesPending);
+    }
+    let record = queries::vault(conn, op.intention.command.vault_id)?;
+    for required in &op.intention.revisions {
+        let node = queries::get_node(conn, record.vault_id, required.node_id)?.ok_or(
+            DomainError::MissingNode {
+                node: required.node_id,
+            },
+        )?;
+        if node.revision != required.revision {
+            return Err(DomainError::RevisionMismatch {
+                node: node.id,
+                expected: required.revision,
+                actual: node.revision,
+            }
+            .into());
+        }
+    }
+    gramvault_domain::commands::validate(
+        &op.intention.command,
+        &SqlTreeView::new(conn, record.vault_id),
+        &record.context(),
+    )?;
+    if !op.intention.data.requires_upload()
+        && let Some(blob) = codec::blob_id(&op.intention.command.action)
+    {
+        let known: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2)",
+            params![record.vault_id.as_bytes(), blob.as_bytes()],
+            |r| r.get(0),
+        )?;
+        require(known)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn enqueue(
+    conn: &mut Connection,
+    intention: Intention,
+    created_at: Timestamp,
+) -> Result<OperationSnapshot, CatalogError> {
+    let intention = codec::canonical(intention)?;
+    let payload = serde_json::to_string(&intention).map_err(|_| CatalogError::InvalidIntention)?;
+    if payload.len() > 1_048_576 {
+        return Err(CatalogError::InvalidIntention);
+    }
+    let vault = intention.command.vault_id;
+    let id = intention.command.operation_id;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT payload_json FROM operations WHERE operation_id=?1",
+            [id.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        if previous != payload {
+            return Err(CatalogError::InvalidIntention);
+        }
+        let existing = codec::load(&tx, vault, id)?;
+        tx.commit()?;
+        return Ok(existing);
+    }
+    let record = queries::vault(&tx, vault)?;
+    if let Some(reason) = record.read_only {
+        return Err(DomainError::ReadOnly { reason }.into());
+    }
+    for dep in &intention.dependencies {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE vault_id=?1 AND operation_id=?2)",
+            params![vault.as_bytes(), dep.as_bytes()],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(CatalogError::InvalidIntention);
+        }
+    }
+    tx.execute("INSERT INTO operations(operation_id,vault_id,kind,payload_json,state,created_at) VALUES(?1,?2,?3,?4,'queued',?5)",params![id.as_bytes(),vault.as_bytes(),codec::kind(&intention.command.action),payload,created_at.as_str()])?;
+    for dep in &intention.dependencies {
+        tx.execute(
+            "INSERT INTO operation_dependencies VALUES(?1,?2,?3)",
+            params![vault.as_bytes(), id.as_bytes(), dep.as_bytes()],
+        )?;
+    }
+    let op = codec::load(&tx, vault, id)?;
+    tx.commit()?;
+    Ok(op)
+}
+pub(crate) fn get(
+    conn: &mut Connection,
+    vault: VaultId,
+    id: OperationId,
+) -> Result<OperationSnapshot, CatalogError> {
+    let tx = conn.transaction()?;
+    let result = codec::load(&tx, vault, id)?;
+    tx.commit()?;
+    Ok(result)
+}
+pub(crate) fn pending(
+    conn: &Connection,
+    vault: VaultId,
+    after: Option<OperationId>,
+    limit: u16,
+) -> Result<PendingPage, CatalogError> {
+    if !(1..=1000).contains(&limit) {
+        return Err(CatalogError::InvalidOptions);
+    }
+    let mut stmt=conn.prepare_cached(if after.is_some(){"SELECT operation_id,state,transition_revision FROM operations WHERE vault_id=?1 AND state NOT IN ('complete','failed','cancelled') AND operation_id>?2 ORDER BY operation_id LIMIT ?3"}else{"SELECT operation_id,state,transition_revision FROM operations WHERE vault_id=?1 AND state NOT IN ('complete','failed','cancelled') ORDER BY operation_id LIMIT ?3"})?;
+    let mut rows = stmt.query(params![
+        vault.as_bytes(),
+        after.map(OperationId::into_bytes),
+        i64::from(limit) + 1
+    ])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        items.push(OperationSummary {
+            operation_id: OperationId::from_bytes(queries::bytes16(row.get(0)?)?)?,
+            state: OperationState::parse(&row.get::<_, String>(1)?)?,
+            revision: codec::number(row.get(2)?)?,
+        });
+    }
+    let next = if items.len() > usize::from(limit) {
+        items.pop();
+        items.last().map(|i| i.operation_id)
+    } else {
+        None
+    };
+    Ok(PendingPage { items, next })
+}
+
+pub(crate) fn change(
+    conn: &mut Connection,
+    update: OperationUpdate,
+) -> Result<OperationSnapshot, CatalogError> {
+    change_inner(conn, update, false)
+}
+fn change_inner(
+    conn: &mut Connection,
+    update: OperationUpdate,
+    fault: bool,
+) -> Result<OperationSnapshot, CatalogError> {
+    use OperationChange as C;
+    use OperationState as S;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let op = codec::load(&tx, update.vault_id, update.operation_id)?;
+    if op.revision != update.expected_revision {
+        return Err(CatalogError::OperationChanged);
+    }
+    let id = update.operation_id;
+    let vault = update.vault_id;
+    let mut state = op.state;
+    let mut resume = None;
+    let mut due = None;
+    let mut failure = None;
+    let mut attempts = op.attempts;
+    let mut cancelled = op.cancel_requested;
+    match update.change {
+        C::BeginPreparation => {
+            require(op.state == S::Queued)?;
+            validate(&tx, &op)?;
+            state = S::Preparing;
+            if op.intention.data.requires_upload() {
+                tx.execute("INSERT INTO transfers(transfer_id,operation_id,direction,phase) VALUES(?1,?2,'upload','preparing')",params![OperationId::new_random().as_bytes(),id.as_bytes()])?;
+            }
+        }
+        C::DataPrepared {
+            staging_path,
+            size,
+            sha256,
+        } => {
+            require(op.state == S::Preparing && op.intention.data.requires_upload())?;
+            let path = staging_path
+                .to_str()
+                .filter(|p| p.len() <= 32768 && !p.contains('\0'))
+                .ok_or(CatalogError::InvalidOptions)?;
+            if !staging_path.is_absolute() {
+                return Err(CatalogError::InvalidOptions);
+            }
+            let size = i64::try_from(size).map_err(|_| CatalogError::InvalidOptions)?;
+            tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,bytes_done=0 WHERE operation_id=?4 AND direction='upload'",params![path,size,sha256.as_bytes(),id.as_bytes()])?;
+        }
+        C::BeginDataSend => {
+            require(
+                op.state == S::Preparing
+                    || (op.state == S::DataSending
+                        && op
+                            .transfer
+                            .as_ref()
+                            .is_some_and(|t| t.phase == TransferState::Preparing)),
+            )?;
+            let t = op
+                .transfer
+                .as_ref()
+                .ok_or(CatalogError::InvalidTransition)?;
+            require(t.sha256.is_some() && t.size.is_some() && t.staging_path.is_some())?;
+            tx.execute("UPDATE transfers SET phase='sending',temp_message_id=NULL,bytes_done=0 WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
+            state = S::DataSending;
+            attempts = attempts
+                .checked_add(1)
+                .ok_or(CatalogError::InvalidTransition)?;
+        }
+        C::DataPending {
+            temporary_message_id,
+        } => {
+            require(
+                op.state == S::DataSending
+                    && temporary_message_id != 0
+                    && op.transfer.as_ref().is_some_and(|t| {
+                        t.phase == TransferState::Sending
+                            && t.temporary_message_id
+                                .is_none_or(|id| id == temporary_message_id)
+                    }),
+            )?;
+            tx.execute("UPDATE transfers SET temp_message_id=?1 WHERE operation_id=?2 AND direction='upload'",params![temporary_message_id,id.as_bytes()])?;
+        }
+        C::DataAmbiguous => {
+            require(
+                op.state == S::DataSending
+                    && op
+                        .transfer
+                        .as_ref()
+                        .is_some_and(|t| t.phase == TransferState::Sending),
+            )?;
+            state = S::DataUnknown;
+            tx.execute(
+                "UPDATE transfers SET phase='unknown' WHERE operation_id=?1 AND direction='upload'",
+                [id.as_bytes()],
+            )?;
+        }
+        C::DataConfirmed {
+            chat_id,
+            message_id,
+        } => {
+            require(
+                matches!(op.state, S::DataSending | S::DataUnknown)
+                    || (op.state == S::RetryWait && op.resume_state == Some(S::DataSending)),
+            )?;
+            require(message_id > 0 && queries::vault(&tx, vault)?.chat_id == chat_id)?;
+            tx.execute("UPDATE transfers SET phase='complete',final_message_id=?1,bytes_done=bytes_total WHERE operation_id=?2 AND direction='upload'",params![message_id,id.as_bytes()])?;
+            state = S::ReadyToCommit;
+        }
+        C::MetadataReady => {
+            require(
+                matches!(op.state, S::Queued | S::Preparing)
+                    && !op.intention.data.requires_upload(),
+            )?;
+            validate(&tx, &op)?;
+            if let Some(blob) = codec::blob_id(&op.intention.command.action) {
+                let found: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2)",
+                    params![vault.as_bytes(), blob.as_bytes()],
+                    |r| r.get(0),
+                )?;
+                require(found)?;
+            }
+            state = S::ReadyToCommit;
+        }
+        C::FreezeEvent { bytes } => {
+            require(op.state == S::ReadyToCommit && op.event.is_none())?;
+            validate(&tx, &op)?;
+            let occupied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE vault_id=?1 AND state<>'applied')",
+                [vault.as_bytes()],
+                |r| r.get(0),
+            )?;
+            if occupied {
+                return Err(CatalogError::CommitterOccupied);
+            }
+            let event =
+                ValidatedEvent::parse(&bytes).map_err(|_| CatalogError::InvalidIntention)?;
+            let record = queries::vault(&tx, vault)?;
+            if OperationId::from(event.event.operation_id) != id
+                || VaultId::from(event.event.vault_id) != vault
+                || WriterId::from(event.event.writer_id) != record.writer_id
+                || event.event.seq.get()
+                    != record
+                        .head_seq
+                        .checked_add(1)
+                        .ok_or(CatalogError::InvalidTransition)?
+                || Hash256::from(event.event.prev_event_hash) != record.head_hash
+                || codec::action_from_event(&event)? != op.intention.command.action
+            {
+                return Err(CatalogError::InvalidIntention);
+            }
+            codec::check_event_data(&op, &event, record.chat_id)?;
+            tx.execute("INSERT INTO outbox(operation_id,vault_id,seq,event_id,prev_hash,event_hash,event_bytes,state) VALUES(?1,?2,?3,?4,?5,?6,?7,'prepared')",params![id.as_bytes(),vault.as_bytes(),i64::try_from(event.event.seq.get()).map_err(|_|CatalogError::InvalidIntention)?,EventId::from(event.event.event_id).as_bytes(),record.head_hash.as_bytes(),event.event_hash.as_bytes(),event.bytes])?;
+            state = S::EventSending;
+        }
+        C::BeginEventSend => {
+            require(
+                op.state == S::EventSending
+                    && op
+                        .event
+                        .as_ref()
+                        .is_some_and(|e| e.state == OutboxState::Prepared),
+            )?;
+            tx.execute(
+                "UPDATE outbox SET state='sending',temp_message_id=NULL WHERE operation_id=?1",
+                [id.as_bytes()],
+            )?;
+            attempts = attempts
+                .checked_add(1)
+                .ok_or(CatalogError::InvalidTransition)?;
+        }
+        C::EventPending {
+            temporary_message_id,
+        } => {
+            require(
+                op.state == S::EventSending
+                    && temporary_message_id != 0
+                    && op
+                        .event
+                        .as_ref()
+                        .is_some_and(|e| e.state == OutboxState::Sending),
+            )?;
+            tx.execute(
+                "UPDATE outbox SET temp_message_id=?1 WHERE operation_id=?2",
+                params![temporary_message_id, id.as_bytes()],
+            )?;
+        }
+        C::EventAmbiguous => {
+            require(
+                op.state == S::EventSending
+                    && op
+                        .event
+                        .as_ref()
+                        .is_some_and(|e| e.state == OutboxState::Sending),
+            )?;
+            state = S::EventUnknown;
+            tx.execute(
+                "UPDATE outbox SET state='unknown' WHERE operation_id=?1",
+                [id.as_bytes()],
+            )?;
+        }
+        C::EventConfirmed {
+            chat_id,
+            message_id,
+            event_hash,
+        } => {
+            require(
+                matches!(op.state, S::EventSending | S::EventUnknown)
+                    || (op.state == S::RetryWait && op.resume_state == Some(S::EventSending)),
+            )?;
+            let e = op.event.as_ref().ok_or(CatalogError::InvalidTransition)?;
+            require(
+                message_id > 0
+                    && queries::vault(&tx, vault)?.chat_id == chat_id
+                    && event_hash == e.hash
+                    && e.state != OutboxState::Applied,
+            )?;
+            tx.execute(
+                "UPDATE outbox SET state='confirmed',final_message_id=?1 WHERE operation_id=?2",
+                params![message_id, id.as_bytes()],
+            )?;
+            state = S::EventSending;
+        }
+        C::MarkApplied => {
+            let event = op.event.as_ref().ok_or(CatalogError::InvalidTransition)?;
+            require(op.state == S::EventSending && event.state == OutboxState::Confirmed)?;
+            let applied:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM applied_events a JOIN vaults v ON v.vault_id=a.vault_id WHERE a.vault_id=?1 AND a.operation_id=?2 AND a.event_id=?3 AND a.seq=?4 AND a.event_hash=?5 AND a.prev_hash=?6 AND a.message_id=?7 AND v.head_seq>=a.seq AND (v.head_seq<>a.seq OR v.head_hash=a.event_hash))",params![vault.as_bytes(),id.as_bytes(),event.event_id.as_bytes(),event.seq as i64,event.hash.as_bytes(),event.previous_hash.as_bytes(),event.final_message_id],|r|r.get(0))?;
+            require(applied)?;
+            tx.execute(
+                "UPDATE outbox SET state='applied' WHERE operation_id=?1",
+                [id.as_bytes()],
+            )?;
+            state = S::Complete;
+        }
+        C::RetryKnownFailure {
+            not_before_ms,
+            code,
+        } => {
+            require(
+                not_before_ms >= 0
+                    && matches!(
+                        op.state,
+                        S::Preparing | S::DataSending | S::ReadyToCommit | S::EventSending
+                    ),
+            )?;
+            if op.state == S::EventSending {
+                require(
+                    op.event
+                        .as_ref()
+                        .is_some_and(|e| e.state == OutboxState::Sending),
+                )?;
+                tx.execute(
+                    "UPDATE outbox SET state='prepared' WHERE operation_id=?1",
+                    [id.as_bytes()],
+                )?;
+            }
+            resume = Some(op.state);
+            due = Some(not_before_ms);
+            failure = Some(code);
+            state = S::RetryWait;
+        }
+        C::ResumeRetry { now_ms } => {
+            require(
+                op.state == S::RetryWait
+                    && now_ms >= op.retry_due_ms.ok_or(CatalogError::Corrupt)?,
+            )?;
+            state = op.resume_state.ok_or(CatalogError::Corrupt)?;
+            if state == S::DataSending {
+                tx.execute("UPDATE transfers SET phase='preparing' WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
+            }
+        }
+        C::FailKnown { code } => {
+            require(
+                op.event.is_none()
+                    && !matches!(
+                        op.state,
+                        S::Complete | S::Cancelled | S::Failed | S::DataUnknown
+                    ),
+            )?;
+            state = S::Failed;
+            failure = Some(code);
+            tx.execute(
+                "UPDATE transfers SET phase='failed' WHERE operation_id=?1 AND direction='upload'",
+                [id.as_bytes()],
+            )?;
+        }
+        C::Cancel => {
+            require(!matches!(op.state, S::Complete | S::Cancelled | S::Failed))?;
+            cancelled = true;
+            if op.event.is_none() {
+                state = S::Cancelled;
+                tx.execute("UPDATE transfers SET phase='cancelled' WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
+            } else {
+                resume = op.resume_state;
+                due = op.retry_due_ms;
+                failure = op.failure;
+            }
+        }
+    }
+    let revision = op
+        .revision
+        .checked_add(1)
+        .and_then(|r| i64::try_from(r).ok())
+        .ok_or(CatalogError::InvalidTransition)?;
+    let not_before = due
+        .map(|ms| {
+            std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_millis(ms as u64))
+                .and_then(Timestamp::from_system_time)
+                .map(|t| t.as_str().to_owned())
+                .ok_or(CatalogError::InvalidOptions)
+        })
+        .transpose()?;
+    tx.execute("UPDATE operations SET state=?1,transition_revision=?2,resume_state=?3,retry_due_ms=?4,not_before=?5,last_error=?6,attempts=?7,cancel_requested=?8 WHERE vault_id=?9 AND operation_id=?10",params![state.as_str(),revision,resume.map(OperationState::as_str),due,not_before,failure.map(FailureCode::as_str),i64::try_from(attempts).map_err(|_|CatalogError::InvalidTransition)?,cancelled,vault.as_bytes(),id.as_bytes()])?;
+    if fault {
+        return Err(CatalogError::Worker);
+    }
+    let result = codec::load(&tx, vault, id)?;
+    tx.commit()?;
+    Ok(result)
+}
+pub(crate) fn progress(conn: &mut Connection, update: ProgressUpdate) -> Result<(), CatalogError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let op = codec::load(&tx, update.vault_id, update.operation_id)?;
+    if update.expected_revision != op.revision {
+        return Err(CatalogError::OperationChanged);
+    }
+    require(op.state == OperationState::DataSending)?;
+    let t = op.transfer.ok_or(CatalogError::Corrupt)?;
+    require(
+        update.bytes_done >= t.bytes_done && t.size.is_some_and(|total| update.bytes_done <= total),
+    )?;
+    tx.execute(
+        "UPDATE transfers SET bytes_done=?1 WHERE operation_id=?2 AND direction='upload'",
+        params![
+            i64::try_from(update.bytes_done).map_err(|_| CatalogError::InvalidOptions)?,
+            update.operation_id.as_bytes()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

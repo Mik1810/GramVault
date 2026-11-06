@@ -4,6 +4,7 @@ pub mod actor;
 mod connection;
 mod error;
 pub mod migrations;
+pub mod outbox;
 pub mod queries;
 pub mod transactions;
 

@@ -1,0 +1,83 @@
+# Intenzioni persistenti e outbox — GV-09 / #10
+
+Il registro salva l'intenzione prima di restituire accettazione all'app. Operazione, trasferimento e documento evento hanno stati distinti. Le nuove API sono servizi locali: non copiano file e non avviano invii Telegram. Copia/hash e trasporti reali, reducer e scheduler rimangono nelle rispettive issue.
+
+## Accettazione e identità
+
+1. L'app crea `OperationService` con un `CatalogHandle`.
+2. `draft(vault_id, action, data_plan)` assegna un operation_id casuale, prima dell'invio al catalogo.
+3. Il chiamante può aggiungere dipendenze da altre operazioni e revisioni richieste dei nodi. Sono limitate a 128 ciascuna, senza duplicati. Le dipendenze devono esistere già nello stesso vault; non si possono aggiungere cicli riferendosi a operazioni future.
+4. `submit(draft.clone()).await` restituisce successo solo dopo COMMIT. Conservare il draft per riprovare se manca l'ack: stessa identità e stessa intenzione restituiscono il record esistente, senza creare una seconda operazione. Una modifica del contenuto richiede un nuovo draft/ID.
+5. L'intenzione può essere salvata mentre attende un genitore locale non ancora applicato; la validazione del dominio avviene quando inizia la preparazione e di nuovo prima di assegnare l'evento.
+
+Il payload JSON locale v1 contiene comando tipizzato, piano dati (`None` oppure sorgente assoluta per upload), dipendenze e precondizioni. Non è il payload wire remoto. Filebytes e documenti evento rimangono separati dal JSON dell'intenzione. I testi di errore sono codici enum stabili; nessuna risposta del server o credenziale viene copiata in last_error.
+
+## Transizioni persistenti
+
+Ogni `OperationUpdate` contiene vault, operation_id ed expected_revision. Se un callback arriva dopo una nuova transizione, `OperationChanged` impedisce di sovrascriverla. Trasferimento/outbox e nuova revisione operazione vengono aggiornati nella medesima transazione IMMEDIATE.
+
+```mermaid
+flowchart LR
+  Q[queued] --> P[preparing]
+  Q --> R[ready_to_commit]
+  P --> D[data_sending]
+  D --> U[data_unknown]
+  D --> R
+  U --> R
+  P --> R
+  R --> E[event_sending]
+  E --> X[event_unknown]
+  X --> E
+  E --> C[complete]
+```
+
+Retry, fallimento e cancellazione sono percorsi aggiuntivi, con regole descritte sotto. Il futuro runner deve persistere BeginDataSend/BeginEventSend **prima** dell'effetto remoto.
+
+| Fase | API / prossimo passo dopo riapertura |
+| --- | --- |
+| queued | BeginPreparation rivalida dominio/dipendenze; metadata-only può usare MetadataReady direttamente |
+| preparing, upload non pronto | Preparare o verificare staging; DataPrepared salva percorso, size e SHA-256 |
+| preparing, upload pronto | DispatchPreparedData; il futuro runner deve verificare lo staging prima di BeginDataSend |
+| data_sending | ReconcileData: non ripetere il send alla cieca; temp ID e contatori restano registrati |
+| data_unknown | Solo riconciliazione o cancellazione esplicita dell'intenzione; nessun retry automatico |
+| ready_to_commit | Rivalidare dominio e revisioni, poi FreezeEvent; nessuna seq riservata durante l'upload |
+| event_sending / outbox prepared | DispatchFrozenEvent con gli esatti byte salvati |
+| event_sending / outbox sending | ReconcileEvent, perché il processo può essere terminato dopo l'invio |
+| event_unknown | ReconcileEvent; nessuna nuova assegnazione nel medesimo vault |
+| event_sending / outbox confirmed | ApplyConfirmedEvent; la sola conferma Telegram non equivale ad applicazione locale |
+| complete | Nessun reinvio |
+| retry_wait | Attendere retry_due_ms, poi ResumeRetry riprende la fase salvata |
+| failed | Intervento o nuovo draft; audit conservato |
+| cancelled | Nessun evento locale assegnato; possibili dati orfani, senza cancellazione remota automatica |
+
+Una ricezione tardiva di conferma dati/evento può risolvere un retry salvato. Conferme dati e conferme evento richiedono il chat_id del vault; quelle evento anche l'hash esatto congelato. Gli identificatori finali devono essere positivi; un temp ID non può essere usato come riferimento finale. Il futuro adattatore è responsabile di verificare la provenienza della ricevuta reale prima di chiamare queste API: qui non viene inventata una conferma Telegram.
+
+## Congelamento dell'evento
+
+`FreezeEvent` riceve i byte prodotti dal protocollo, li riparsa e confronta vault, writer, operation_id, seq=head+1, previous hash e azione con l'intenzione. Ripete la validazione del dominio e delle revisioni nella stessa transazione. Un nuovo blob richiede size/hash e riferimento finale del trasferimento confermato; un blob esistente deve essere ancora nel catalogo. Metadata-only usa lo stesso percorso outbox.
+
+L'indice unico parziale consente un solo evento non applicato per vault. Anche un errore su un evento già assegnato non libera la sequenza. Trigger proteggono seq, event_id, hash e byte dalle modifiche; i retry conosciuti conservano esattamente gli stessi valori. Non vengono creati nuovi byte a partire dal payload dopo un invio ambiguo.
+
+`MarkApplied` richiede outbox confirmed e una riga applied_events coerente con ricevuta, hash, previous hash e head del vault. Non applica il comando: il reducer #12 dovrà produrre quelle modifiche e completare l'operazione nella sua transazione atomica. Il test usa una fixture esplicita di quella futura transazione, non dichiara implementato il reducer. Se il processo termina dopo l'applicazione ma prima della chiusura del record locale, la ripartenza continua con la stessa identità, non con un nuovo invio.
+
+## Retry e cancellazione
+
+`RetryKnownFailure` è per un errore il cui esito è **noto**, non per un timeout ambiguo. Salva fase di ripresa, codice e scadenza UTC in millisecondi; not_before conserva la rappresentazione temporale leggibile a precisione di secondi. retry_due_ms è il valore autoritativo per il timer. `ResumeRetry` rifiuta l'esecuzione anticipata. attempts conta gli inizi di invio dati/evento.
+
+Per un upload noto fallito, la ripresa registra una fase preparata; BeginDataSend apre un nuovo tentativo e azzera i contatori di quel tentativo. Dopo un'interruzione ambigua non viene aperto automaticamente un tentativo nuovo. Per un evento noto fallito vengono riusati i byte immutabili; gli stati unknown non accettano questa scorciatoia.
+
+Prima del congelamento, Cancel conserva l'intenzione, eventuali ricevute dati e stato cancelled. Dopo il congelamento registra solo cancel_requested e mantiene il percorso di riconciliazione: non può rimuovere un evento e creare un buco nella catena. Non viene eliminato alcun messaggio Telegram. Il fallimento terminale locale è ammesso prima dell'outbox; un evento congelato resta un impegno da risolvere.
+
+## Progresso e recovery
+
+La UI può aggiornare i contatori in memoria per ogni callback. `ProgressGate`, uno per task di trasferimento, consente flush ordinari al massimo ogni 500 ms; un flush finale può essere forzato. Una scrittura fallita non avanza il gate. Il catalogo verifica revisione operazione, fase, monotonia e limite size. Le transizioni di fase sono comunque persistite subito, indipendentemente dal gate.
+
+`pending_operations` restituisce pagine di riepiloghi limitate a 1000 righe, senza caricare tutti i payload o i file evento. `operation` riapre una singola intenzione con trasferimento, outbox e `next_step()` deterministico. Le revisioni richieste vengono controllate di nuovo quando sono completate le dipendenze; una rename non segue automaticamente una move applicata nel frattempo alla revisione sbagliata.
+
+Solo nodes/versions/blobs applicati e head autorevole appartengono alla struttura del vault. Salvare intenzioni, progressi o un evento confermato non materializza nodi né fa avanzare head. Il futuro checkpoint writer deve leggere la proiezione autorevole e non unire le intenzioni pendenti.
+
+## Schema e confini
+
+Migrazione 0004: revisione CAS, resume_state, retry_due_ms, SHA-256 del trasferimento, operation_dependencies, indici e trigger. Le migrazioni pubblicate 0001–0003 restano invariate. Backup API e rollback dell'upgrade sono verificati. Nessuna libreria nuova: serde è riutilizzata dal workspace anche nel catalogo.
+
+Il futuro lavoro #12 integra il committer/reducer e il completamento atomico; #14/#15 gestiscono dati reali; #16 il scheduler; #22 la riconciliazione con TDLib e history. Questa consegna rende persistente il loro punto di ripartenza, non effettua quegli effetti remoti.

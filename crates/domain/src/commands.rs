@@ -4,16 +4,19 @@ use crate::{
     BlobId, DomainError, LogicalName, Node, NodeId, NodeKind, OperationId, Revision, TreeView,
     VaultId, VaultPolicy, VersionId,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Command {
     pub operation_id: OperationId,
     pub vault_id: VaultId,
     pub action: Action,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     CreateDirectory {
         node_id: NodeId,
