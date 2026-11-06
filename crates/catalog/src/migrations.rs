@@ -11,11 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const APPLICATION_ID: i32 = 0x47564c54;
 pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0001_core.sql"),
     include_str!("../migrations/0002_operations.sql"),
+    include_str!("../migrations/0003_navigation.sql"),
 ];
 const LEDGER: &str = "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY CHECK(version>0), checksum BLOB NOT NULL CHECK(length(checksum)=32), applied_at TEXT NOT NULL) STRICT";
 
@@ -47,10 +48,12 @@ pub(crate) fn validate_history(conn: &Connection) -> Result<u32, CatalogError> {
         return Err(CatalogError::ForeignDatabase);
     }
     let mut stmt = conn
-        .prepare("SELECT version,checksum FROM schema_migrations ORDER BY version LIMIT 3")
+        .prepare("SELECT version,checksum FROM schema_migrations ORDER BY version LIMIT ?1")
         .map_err(|_| CatalogError::MigrationHistory)?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+        .query_map([SCHEMA_VERSION + 1], |r| {
+            Ok((r.get::<_, u32>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     if rows.len() != current as usize {
         return Err(CatalogError::MigrationHistory);

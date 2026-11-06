@@ -43,7 +43,7 @@ fn fresh(version: u32) -> Fixture {
     transactions::create_vault(&mut conn, &seed).unwrap();
     Fixture { conn, seed, dir }
 }
-fn metadata(seed: &VaultSeed, name: &str) -> FileMetadata {
+pub(crate) fn metadata(seed: &VaultSeed, name: &str) -> FileMetadata {
     FileMetadata {
         vault_id: seed.vault_id,
         node_id: NodeId::new_random(),
@@ -329,7 +329,10 @@ fn migration_upgrade_backs_up_committed_wal_data() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(migrations::validate_history(&f.conn).unwrap(), 2);
+    assert_eq!(
+        migrations::validate_history(&f.conn).unwrap(),
+        migrations::SCHEMA_VERSION
+    );
     let backup = backup_reader(&saved);
     assert_eq!(migrations::validate_history(&backup).unwrap(), 1);
     assert_eq!(count(&backup, "nodes"), 2);
@@ -373,7 +376,10 @@ fn migration_failure_restores_previous_schema_and_retry_succeeds() {
         0
     );
     migrations::migrate(&mut f.conn, &backups, Duration::from_secs(10), 0).unwrap();
-    assert_eq!(migrations::validate_history(&f.conn).unwrap(), 2);
+    assert_eq!(
+        migrations::validate_history(&f.conn).unwrap(),
+        migrations::SCHEMA_VERSION
+    );
 }
 
 #[test]
@@ -509,65 +515,6 @@ fn sql_tree_pages_all_children_and_applies_domain_rules_in_a_snapshot() {
         queries::validate(&mut f.conn, &command, &AtomicBool::new(false)),
         Err(CatalogError::Domain(DomainError::NameConflict { .. }))
     ));
-}
-
-#[test]
-fn actual_children_and_search_queries_use_indexes_without_temp_sort() {
-    let f = fresh(2);
-    let cases = [
-        (
-            queries::CHILDREN_FIRST,
-            vec![
-                rusqlite::types::Value::Blob(f.seed.vault_id.into_bytes().to_vec()),
-                rusqlite::types::Value::Blob(f.seed.root_id.into_bytes().to_vec()),
-                10.into(),
-            ],
-        ),
-        (
-            queries::CHILDREN_NEXT,
-            vec![
-                rusqlite::types::Value::Blob(f.seed.vault_id.into_bytes().to_vec()),
-                rusqlite::types::Value::Blob(f.seed.root_id.into_bytes().to_vec()),
-                "a".to_owned().into(),
-                rusqlite::types::Value::Blob(NodeId::new_random().into_bytes().to_vec()),
-                10.into(),
-            ],
-        ),
-        (
-            queries::SEARCH_RANGE,
-            vec![
-                rusqlite::types::Value::Blob(f.seed.vault_id.into_bytes().to_vec()),
-                "a".to_owned().into(),
-                "b".to_owned().into(),
-                10.into(),
-            ],
-        ),
-    ];
-    for (sql, values) in cases {
-        let mut stmt = f
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .unwrap();
-        let plan = stmt
-            .query_map(rusqlite::params_from_iter(values.iter()), |r| {
-                r.get::<_, String>(3)
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .join(" ");
-        assert!(plan.contains("INDEX"), "{plan}");
-        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
-        let mut actual = f.conn.prepare(sql).unwrap();
-        assert!(
-            actual
-                .query(rusqlite::params_from_iter(values.iter()))
-                .unwrap()
-                .next()
-                .unwrap()
-                .is_none()
-        );
-    }
 }
 
 #[test]

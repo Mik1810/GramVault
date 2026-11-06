@@ -12,7 +12,7 @@ L'avvio è sincrono: una futura GUI dovrà eseguirlo fuori dal thread di renderi
 
 La connessione registra la funzione deterministica e innocua `gv_name_key`, basata sulla policy Unicode v1, e abilita `foreign_keys=ON`, `trusted_schema=OFF`, WAL, `synchronous=FULL`, busy timeout finito (5 secondi predefiniti). L'effettiva configurazione viene riletta. Auto-checkpoint: 1000 pagine; journal size limit: 16 MiB. Il checkpoint esplicito e quello di arresto sono PASSIVE; lettori esterni con snapshot aperti possono comunque trattenere WAL più grandi. `info()` espone dimensione WAL e versione effettiva di SQLite, `checkpoint()` restituisce i contatori SQLite.
 
-Le migrazioni sono SQL incorporato con terminatori LF, ledger SHA-256, `application_id` e `user_version=2`. Le due revisioni iniziali separano core e operazioni. Un DB estraneo, una cronologia alterata o uno schema più nuovo fermano l'avvio; non vengono adottati automaticamente.
+Le migrazioni sono SQL incorporato con terminatori LF, ledger SHA-256 e `application_id`. Le due revisioni iniziali separano core e operazioni (`user_version=2`, GV-07); GV-08 aggiunge la generazione di navigazione con una terza migrazione (`user_version=3`). Un DB estraneo, una cronologia alterata o uno schema più nuovo fermano l'avvio; non vengono adottati automaticamente.
 
 Prima di aggiornare un DB gestito esistente, la SQLite backup API copia anche i commit ancora nel WAL. La copia usa passi di 256 pagine, deadline, verifica del budget disponibile, quick_check, controllo del ledger e sync del file. Il timeout riguarda il ciclo di copia, non promette un limite temporale assoluto alla successiva verifica di integrità. Una copia incompleta viene rimossa; un backup riuscito resta disponibile anche se la migrazione fallisce. I file si trovano in `backups/catalog-vN-to-vM-UUID.sqlite3`. Il controllo spazio è una stima preventiva, non una prenotazione esclusiva del disco.
 
@@ -28,4 +28,4 @@ Le 15 tabelle richieste dalla #8 sono STRICT, più `schema_migrations`. FK compo
 
 ## Confini successivi
 
-La #9 aggiungerà API di navigazione/ricerca con cursori pubblici e invalidazione; la #10 le transizioni outbox; la #12 applicazione atomica degli eventi/head. La presenza delle relative tabelle non implementa questi flussi. Nessun login o test Telegram è necessario per questa consegna.
+La #9 aggiunge su dev [API di navigazione/ricerca](NAVIGATION.md) con cursori opachi e invalidazione; la promozione attende la revisione dell'utente. Restano la #10 per le transizioni outbox e la #12 per l'applicazione atomica degli eventi/head. La presenza delle relative tabelle non implementa questi flussi. Nessun login o test Telegram è necessario per queste query.

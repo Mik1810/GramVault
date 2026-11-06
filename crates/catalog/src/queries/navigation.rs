@@ -1,0 +1,299 @@
+use super::{ancestors::Breadcrumb, *};
+use rusqlite::types::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageSize(u16);
+impl PageSize {
+    pub fn new(value: u16) -> Result<Self, CatalogError> {
+        if !(1..=1000).contains(&value) {
+            return Err(CatalogError::InvalidOptions);
+        }
+        Ok(Self(value))
+    }
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+impl Default for PageSize {
+    fn default() -> Self {
+        Self(200)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    Active,
+    Trashed,
+    All,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindFilter {
+    Any,
+    Files,
+    Directories,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteAvailability {
+    Available,
+    Unknown,
+    Inaccessible,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeEntry {
+    pub node: Node,
+    pub current_version_id: Option<VersionId>,
+    pub blob_id: Option<BlobId>,
+    pub sha256: Option<Hash256>,
+    pub size: Option<u64>,
+    pub availability: Option<RemoteAvailability>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavigationSnapshot {
+    epoch: OperationId,
+    generation: i64,
+    head_seq: u64,
+    head_hash: Hash256,
+}
+impl NavigationSnapshot {
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+    pub fn head_seq(&self) -> u64 {
+        self.head_seq
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Scope {
+    Children(children::ChildrenQuery),
+    Search(search::SearchQuery),
+}
+/// Opaque, process-local cursor. Query scope, BINARY name/id order and snapshot
+/// cannot be edited by callers; it is deliberately not a persisted wire token.
+#[derive(Debug, Clone)]
+pub struct PageCursor {
+    scope: Scope,
+    snapshot: NavigationSnapshot,
+    key: String,
+    id: NodeId,
+}
+#[derive(Debug, Clone)]
+pub struct CatalogPage {
+    pub items: Vec<NodeEntry>,
+    pub next: Option<PageCursor>,
+    pub snapshot: NavigationSnapshot,
+}
+pub(crate) struct NavigationState {
+    epoch: OperationId,
+    breadcrumbs: VecDeque<((VaultId, NodeId), Breadcrumb)>,
+}
+impl NavigationState {
+    pub fn new() -> Self {
+        Self {
+            epoch: OperationId::new_random(),
+            breadcrumbs: VecDeque::new(),
+        }
+    }
+    pub(super) fn snapshot(
+        &mut self,
+        conn: &Connection,
+        vault: VaultId,
+    ) -> Result<(NavigationSnapshot, VaultRecord), CatalogError> {
+        let generation: i64 = conn.query_row(
+            "SELECT generation FROM catalog_generation WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?;
+        if generation < 0 {
+            return Err(CatalogError::Corrupt);
+        }
+        let record = super::vault(conn, vault)?;
+        let snapshot = NavigationSnapshot {
+            epoch: self.epoch,
+            generation,
+            head_seq: record.head_seq,
+            head_hash: record.head_hash,
+        };
+        // All catalog writes relevant to names, ancestors, size or remote status
+        // bump the persisted generation, including writes on other connections.
+        self.breadcrumbs
+            .retain(|(_, b)| b.snapshot.epoch == self.epoch && b.snapshot.generation == generation);
+        Ok((snapshot, record))
+    }
+    pub(super) fn cached(
+        &mut self,
+        key: (VaultId, NodeId),
+        snapshot: &NavigationSnapshot,
+    ) -> Option<Breadcrumb> {
+        let index = self
+            .breadcrumbs
+            .iter()
+            .position(|(k, b)| *k == key && &b.snapshot == snapshot)?;
+        let item = self.breadcrumbs.remove(index)?;
+        let result = item.1.clone();
+        self.breadcrumbs.push_back(item);
+        Some(result)
+    }
+    pub(super) fn cache(&mut self, key: (VaultId, NodeId), value: Breadcrumb) {
+        if self.breadcrumbs.len() == 128 {
+            self.breadcrumbs.pop_front();
+        }
+        self.breadcrumbs.push_back((key, value));
+    }
+}
+
+// Join exactly the current version and its blob. The correlated aggregate
+// prevents multiple Telegram copies from duplicating a node in a page.
+const PROJECTION: &str = "SELECT n.node_id,n.parent_id,n.kind,n.name,n.name_key,n.revision,n.deleted_at IS NOT NULL,n.vault_id,v.version_id,b.blob_id,b.sha256,b.size,COALESCE((SELECT max(CASE r.availability WHEN 'available' THEN 4 WHEN 'unknown' THEN 3 WHEN 'inaccessible' THEN 2 ELSE 1 END) FROM remote_objects r WHERE r.vault_id=b.vault_id AND r.blob_id=b.blob_id),3) FROM nodes n LEFT JOIN versions v ON v.vault_id=n.vault_id AND v.node_id=n.node_id AND v.version_id=n.current_version_id LEFT JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id WHERE n.vault_id=?";
+
+pub(super) struct PageSql {
+    pub sql: String,
+    pub values: Vec<Value>,
+}
+impl PageSql {
+    pub fn new(vault: VaultId, visibility: Visibility, kind: KindFilter) -> Self {
+        let mut q = Self {
+            sql: PROJECTION.into(),
+            values: vec![Value::Blob(vault.into_bytes().to_vec())],
+        };
+        q.sql.push_str(match visibility {
+            Visibility::Active => " AND n.deleted_at IS NULL",
+            Visibility::Trashed => " AND n.deleted_at IS NOT NULL",
+            Visibility::All => "",
+        });
+        q.sql.push_str(match kind {
+            KindFilter::Any => "",
+            KindFilter::Files => " AND n.kind='file'",
+            KindFilter::Directories => " AND n.kind='dir'",
+        });
+        q
+    }
+    pub fn parent(&mut self, parent: NodeId) {
+        self.sql.push_str(" AND n.parent_id=?");
+        self.values.push(Value::Blob(parent.into_bytes().to_vec()));
+    }
+    pub fn prefix(&mut self, prefix: &search::SearchPrefix) {
+        if !prefix.as_str().is_empty() {
+            self.sql.push_str(" AND n.name_key>=? COLLATE BINARY");
+            self.values.push(prefix.as_str().to_owned().into());
+            if let Some(upper) = search::prefix_successor(prefix.as_str()) {
+                self.sql.push_str(" AND n.name_key<? COLLATE BINARY");
+                self.values.push(upper.into());
+            }
+        }
+    }
+    pub fn finish(mut self, limit: PageSize, cursor: Option<&PageCursor>) -> Self {
+        if let Some(c) = cursor {
+            // name_key is declared COLLATE BINARY in the schema. Keep the left
+            // row-value operands as bare columns: wrapping them in COLLATE here
+            // prevents SQLite from using the name/id range as an index seek.
+            self.sql.push_str(" AND (n.name_key,n.node_id)>(?,?)");
+            self.values.push(c.key.clone().into());
+            self.values.push(Value::Blob(c.id.into_bytes().to_vec()));
+        }
+        self.sql
+            .push_str(" ORDER BY n.name_key COLLATE BINARY,n.node_id LIMIT ?");
+        self.values.push((i64::from(limit.get()) + 1).into());
+        self
+    }
+}
+pub(super) fn check_cursor(
+    cursor: Option<&PageCursor>,
+    scope: &Scope,
+    snapshot: &NavigationSnapshot,
+) -> Result<(), CatalogError> {
+    if let Some(c) = cursor {
+        if &c.scope != scope {
+            return Err(CatalogError::InvalidCursor);
+        }
+        if &c.snapshot != snapshot {
+            return Err(CatalogError::StaleCursor);
+        }
+    }
+    Ok(())
+}
+pub(super) fn execute(
+    conn: &Connection,
+    q: PageSql,
+    scope: Scope,
+    snapshot: NavigationSnapshot,
+    limit: PageSize,
+) -> Result<CatalogPage, CatalogError> {
+    let mut stmt = conn.prepare_cached(&q.sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(q.values))?;
+    let mut items = Vec::with_capacity(usize::from(limit.get()) + 1);
+    while let Some(row) = rows.next()? {
+        let node = super::decode(row)?;
+        let current_version_id = row
+            .get::<_, Option<Vec<u8>>>(8)?
+            .map(|b| VersionId::from_bytes(bytes16(b)?).map_err(CatalogError::from))
+            .transpose()?;
+        let blob_id = row
+            .get::<_, Option<Vec<u8>>>(9)?
+            .map(|b| BlobId::from_bytes(bytes16(b)?).map_err(CatalogError::from))
+            .transpose()?;
+        let sha256 = row
+            .get::<_, Option<Vec<u8>>>(10)?
+            .map(|b| {
+                Ok::<_, CatalogError>(Hash256::from_bytes(
+                    b.try_into().map_err(|_| CatalogError::Corrupt)?,
+                ))
+            })
+            .transpose()?;
+        let size = row
+            .get::<_, Option<i64>>(11)?
+            .map(|s| u64::try_from(s).map_err(|_| CatalogError::Corrupt))
+            .transpose()?;
+        let availability = if node.kind == NodeKind::File {
+            if current_version_id.is_none()
+                || blob_id.is_none()
+                || sha256.is_none()
+                || size.is_none()
+            {
+                return Err(CatalogError::Corrupt);
+            }
+            Some(match row.get::<_, i64>(12)? {
+                4 => RemoteAvailability::Available,
+                3 => RemoteAvailability::Unknown,
+                2 => RemoteAvailability::Inaccessible,
+                1 => RemoteAvailability::Missing,
+                _ => return Err(CatalogError::Corrupt),
+            })
+        } else {
+            None
+        };
+        items.push(NodeEntry {
+            node,
+            current_version_id,
+            blob_id,
+            sha256,
+            size,
+            availability,
+        });
+    }
+    let next = if items.len() > usize::from(limit.get()) {
+        items.pop();
+        let last = items.last().ok_or(CatalogError::Corrupt)?;
+        Some(PageCursor {
+            scope,
+            snapshot: snapshot.clone(),
+            key: last
+                .node
+                .name
+                .as_ref()
+                .ok_or(CatalogError::Corrupt)?
+                .key()
+                .as_str()
+                .into(),
+            id: last.node.id,
+        })
+    } else {
+        None
+    };
+    Ok(CatalogPage {
+        items,
+        next,
+        snapshot,
+    })
+}

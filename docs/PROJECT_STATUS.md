@@ -31,8 +31,10 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Requisiti ancora aperti
 
+- **#9 su dev, in revisione prima del merge:** query paginate, prefissi Unicode, cursori invalidabili, join metadati e breadcrumb; [contratto](NAVIGATION.md), [verifiche](validation/GV-08.md). Le prove sono locali; nessun elemento Telegram creato o cancellato. Main rimane al blocco #8 fino a nuova istruzione dell'utente.
+
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- **#9–10:** API di navigazione/ricerca e macchina a stati outbox da implementare; la #8 introduce schema e infrastruttura. Il protocollo mantiene tipi wire indipendenti con conversioni esplicite al dominio.
+- **#10:** macchina a stati outbox da implementare; la #8 introduce schema e infrastruttura. Il protocollo mantiene tipi wire indipendenti con conversioni esplicite al dominio.
 - **#12–29:** reducer, trasferimenti, recupero, interfaccia e release restano da implementare secondo le rispettive specifiche.
 - **#30:** backlog di estensioni, esterno alla prima release.
 
