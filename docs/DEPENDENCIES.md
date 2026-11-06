@@ -2,7 +2,7 @@
 
 Baseline GV-00, 5 novembre 2026; [issue #1](https://github.com/Mik1810/GramVault/issues/1).
 
-Stato: selezioni architetturali e requisiti di verifica. Nessun Cargo.toml/Cargo.lock o binario TDLib è ancora presente: nessuna versione della tabella seguente è dichiarata installata, fissata o compatibile per il solo fatto di essere candidata.
+Stato aggiornato: toolchain, build nativa e workspace adottati e verificati nelle issue #2–#4. Le tabelle della baseline descrivono le scelte iniziali; versioni ed evidenze effettive sono registrate negli aggiornamenti in fondo e nei report collegati.
 
 ## Regole di adozione
 
@@ -75,3 +75,22 @@ La compilazione native usa le licenze dei sorgenti/port effettivi e le copia nel
 - [egui](https://github.com/emilk/egui): progetto GUI, da validare con il prototipo desktop.
 
 Queste consultazioni non sono una prova di installazione, una verifica legale o un test end-to-end. Le altre capacità e prove operative sono descritte nella [guida](IMPLEMENTATION_GUIDE.md).
+
+## Adozione verificata GV-01–GV-03 — 6 novembre 2026
+
+- Rust/Cargo 1.99.1, target x86_64-pc-windows-msvc, Visual Studio Build Tools 2022 17.14.44, toolset 14.44.35207 e Windows SDK 10.0.26100.0. Revisioni TDLib/vcpkg nel [lock nativo](../native/tdlib.lock.json); checksum schema/DLL/runtime nel [manifest](../native/artifacts.windows-x64.json). La toolchain WSL è usata per sviluppo e test del core.
+- [CI Windows nativa passata](https://github.com/Mik1810/GramVault/actions/runs/42128143368): versione TDLib 1.8.69, quattro simboli della nuova famiglia JSON, chiusura confermata; anche smoke adattatore passato. La verifica ABI originale è passata successivamente nella Sandbox locale, con Smart App Control ancora attivo sull'host.
+- [Workspace Linux/Windows passato](https://github.com/Mik1810/GramVault/actions/runs/42128143327): lockfile root tracciato, fmt/clippy/test. Le dipendenze GUI e SQLite restano da adottare nelle rispettive issue, non sono funzionalità già implementate.
+
+### Notice native raccolte dal build script
+
+I testi dei sorgenti/port effettivi sono copiati in `.local/tdlib/licenses` e inclusi negli artefatti CI. Sono stati letti e confrontati con i seguenti identificativi; il controllo riguarda il bundle di sviluppo, non costituisce approvazione del futuro installer.
+
+| Componente adottato | Ruolo | Testo licenza osservato | SHA-256 del notice raccolto |
+| --- | --- | --- | --- |
+| TDLib, commit 4c6377aa7386c39217878a9a56d581922ad37ca4 | DLL runtime | Boost Software License 1.0 | c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566 |
+| OpenSSL 3.6.1#3 | DLL runtime | Apache License 2.0 | 7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a |
+| zlib 1.3.1 | DLL runtime | notice zlib, copyright Gailly/Adler | 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243 |
+| gperf 3.3 | strumento di generazione durante la build | testo GNU GPL v3 | 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903 |
+
+gperf è uno strumento della build, non una DLL runtime del pacchetto. Il bundle locale raccoglie inoltre DLL del runtime MSVC dalla toolchain installata: il manifest ne registra nomi, size e hash. La scelta fra runtime app-local e redistributable Microsoft, i relativi termini e l'inclusione delle notice nel pacchetto finale restano gate espliciti di #28/#29, prima della distribuzione. Non è stato pubblicato un installer né dichiarato completato un audit legale delle dipendenze transitive.
