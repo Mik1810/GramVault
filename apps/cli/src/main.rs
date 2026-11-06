@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use uuid::Uuid;
 mod auth;
+mod probe;
 
 #[derive(Parser)]
 #[command(
@@ -23,6 +24,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Probe(probe::Command),
     /// Authenticate interactively or through a local headless input directory.
     Auth {
         #[arg(long)]
@@ -35,6 +38,9 @@ enum Command {
         input_dir: Option<PathBuf>,
         #[arg(long)]
         logout: bool,
+        /// Enable diagnostic probe commands in the private input broker.
+        #[arg(long)]
+        probe_dir: Option<PathBuf>,
     },
     /// Validate local settings without network access or credential disclosure.
     Doctor {
@@ -84,13 +90,25 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             profile_id,
             input_dir,
             logout,
+            probe_dir,
         } => {
             let root = config
                 .data_directory
                 .clone()
                 .map(Ok)
                 .unwrap_or_else(gramvault_platform::paths::default_data_root)?;
-            auth::run(dll, root, env_file, profile_id, input_dir, logout).await?;
+            auth::run(
+                dll, root, env_file, profile_id, input_dir, logout, probe_dir,
+            )
+            .await?;
+        }
+        Command::Probe(command) => {
+            let root = config
+                .data_directory
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(gramvault_platform::paths::default_data_root)?;
+            command.run(root).await?;
         }
         Command::Doctor { env_file } => {
             if let Some(path) = &env_file

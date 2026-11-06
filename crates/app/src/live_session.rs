@@ -97,6 +97,19 @@ impl LiveSession {
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()
     }
+    pub(crate) fn drain_updates(&mut self) -> Result<(), LiveError> {
+        for _ in 0..self.updates.len() {
+            if let Ok(update) = self.updates.try_recv() {
+                consume(
+                    &mut self.session,
+                    &mut self.directory,
+                    &mut self.effects,
+                    update,
+                )?;
+            }
+        }
+        Ok(())
+    }
     pub fn saved_selection(&self) -> Option<Selection> {
         self.profile.saved_selection()
     }
@@ -113,7 +126,7 @@ impl LiveSession {
 
     /// Drains updates while a request is pending: waiting for a response must
     /// never block the consumer of the bounded update queue.
-    async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
+    pub(crate) async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
         let Self {
             client,
             updates,
@@ -269,6 +282,28 @@ impl LiveSession {
         chat_id: i64,
         vault_id: Uuid,
     ) -> Result<Selection, LiveError> {
+        self.select_channel_inner(chat_id, vault_id, true).await
+    }
+
+    pub(crate) async fn select_probe_channel(
+        &mut self,
+        chat_id: i64,
+        diagnostic_id: Uuid,
+    ) -> Result<Selection, LiveError> {
+        self.select_channel_inner(chat_id, diagnostic_id, false)
+            .await
+    }
+
+    pub(crate) fn files_directory(&self) -> PathBuf {
+        self.profile.files_directory()
+    }
+
+    async fn select_channel_inner(
+        &mut self,
+        chat_id: i64,
+        vault_id: Uuid,
+        persist: bool,
+    ) -> Result<Selection, LiveError> {
         if chat_id >= 0 || vault_id.is_nil() {
             return Err(SessionError::InvalidChannel.into());
         }
@@ -307,7 +342,9 @@ impl LiveSession {
         let selection = self
             .session
             .select_channel(chat.payload(), &group, vault_id)?;
-        self.profile.save_selection(selection)?;
+        if persist {
+            self.profile.save_selection(selection)?;
+        }
         // No bootstrap authority is restored or inferred by selecting a channel.
         Ok(selection)
     }

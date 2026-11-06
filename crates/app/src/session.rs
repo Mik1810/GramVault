@@ -145,6 +145,13 @@ pub struct Destination {
     generation: u64,
 }
 
+/// Diagnostic authority cannot be passed to the production vault send boundary.
+#[derive(Clone, Copy)]
+pub(crate) struct ProbeDestination {
+    selection: Selection,
+    generation: u64,
+}
+
 impl Destination {
     pub fn selection(&self) -> Selection {
         self.selection
@@ -431,6 +438,32 @@ impl Session {
         self.intent = Intent::Close;
         self.invalidate_destination();
         SessionEffect::StopJobs
+    }
+    pub(crate) fn probe_destination(&self) -> Result<ProbeDestination, SessionError> {
+        let (selection, _) = self.selected.ok_or(SessionError::NotAuthorized)?;
+        if self.connection != Connection::Ready
+            || self.auth_update_failed
+            || !self.auth.is_ready()
+            || self.invalidated
+            || self.intent != Intent::None
+            || self.account_id != Some(selection.account_id)
+        {
+            return Err(SessionError::NotAuthorized);
+        }
+        Ok(ProbeDestination {
+            selection,
+            generation: self.generation,
+        })
+    }
+    pub(crate) fn validate_probe_destination(
+        &self,
+        token: ProbeDestination,
+    ) -> Result<(), SessionError> {
+        let current = self.probe_destination()?;
+        if current.selection != token.selection || current.generation != token.generation {
+            return Err(SessionError::StaleDestination);
+        }
+        Ok(())
     }
     pub fn begin_logout(&mut self) -> SessionEffect {
         self.intent = Intent::Logout;

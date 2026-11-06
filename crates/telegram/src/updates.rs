@@ -61,6 +61,12 @@ pub trait ObservationSink: Send + 'static {
     fn commit(&mut self, observation: &Observation) -> Result<(), Error>;
 }
 
+impl<T: ObservationSink + ?Sized> ObservationSink for Box<T> {
+    fn commit(&mut self, observation: &Observation) -> Result<(), Error> {
+        (**self).commit(observation)
+    }
+}
+
 /// Correlation metadata is supplied by the protocol layer, not guessed from text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationKey {

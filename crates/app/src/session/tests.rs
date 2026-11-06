@@ -176,6 +176,28 @@ fn transient_disconnect_revocation_and_auth_invalidation_revoke_tokens() {
 }
 
 #[test]
+fn diagnostic_permission_cannot_authorize_vault_writes_or_survive_disconnect() {
+    let mut session = ready();
+    session
+        .select_channel(&chat(), &group(), Uuid::new_v4())
+        .unwrap();
+    let permit = session.probe_destination().unwrap();
+    assert!(session.validate_probe_destination(permit).is_ok());
+    assert!(matches!(
+        session.destination(),
+        Err(SessionError::BootstrapUnverified)
+    ));
+    session
+        .observe(&connection("connectionStateWaitingForNetwork"))
+        .unwrap();
+    session
+        .observe(&connection("connectionStateReady"))
+        .unwrap();
+    assert!(session.validate_probe_destination(permit).is_err());
+    assert!(session.probe_destination().is_err());
+}
+
+#[test]
 fn unrelated_group_update_does_not_stop_the_selected_vault() {
     let mut session = ready();
     let (_, token) = select(&mut session);

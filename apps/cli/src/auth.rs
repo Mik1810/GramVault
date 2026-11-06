@@ -1,4 +1,5 @@
 use gramvault_app::live_session::LiveSession;
+use gramvault_app::probe::{ProbeAction, ProbeStore};
 use gramvault_platform::credentials;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use gramvault_telegram::requests::Error;
@@ -82,6 +83,9 @@ enum LocalCommand {
         #[serde(default)]
         before_message_id: i64,
     },
+    Probe {
+        action: ProbeAction,
+    },
     Close,
     Logout,
 }
@@ -101,6 +105,11 @@ fn read_local_command(directory: &Path) -> Result<Option<LocalCommand>> {
     let command: LocalCommand =
         serde_json::from_slice(&bytes).map_err(|_| "Formato input locale non valido")?;
     match &command {
+        LocalCommand::Probe { action } => {
+            action
+                .validate()
+                .map_err(|_| "Parametri della probe non validi")?;
+        }
         LocalCommand::ListChannels { limit, .. } if *limit == 0 || *limit > 1000 => {
             return Err("La pagina deve contenere da 1 a 1000 elementi".into());
         }
@@ -170,7 +179,12 @@ async fn terminal_input(challenge: Challenge) -> Result<LocalCommand> {
     })
 }
 
-async fn drive(live: &mut LiveSession, input_dir: Option<&Path>, logout: bool) -> Result<bool> {
+async fn drive(
+    live: &mut LiveSession,
+    input_dir: Option<&Path>,
+    logout: bool,
+    probes: Option<&ProbeStore>,
+) -> Result<bool> {
     let mut last_error = None::<String>;
     let mut last_result = Value::Null;
     let mut last_challenge = None;
@@ -234,6 +248,16 @@ async fn drive(live: &mut LiveSession, input_dir: Option<&Path>, logout: bool) -
         last_error = None;
         last_result = Value::Null;
         let outcome: Result<()> = match command {
+            LocalCommand::Probe { action } => match probes {
+                Some(store) => match store.execute(live, action).await {
+                    Ok(report) => {
+                        last_result = json!({"probe":report});
+                        Ok(())
+                    }
+                    Err(error) => Err(error.into()),
+                },
+                None => Err("Modalità probe non abilitata per questa sessione".into()),
+            },
             LocalCommand::Close => return Ok(false),
             LocalCommand::Logout => return Ok(true),
             LocalCommand::ListChannels { offset, limit } => match live.load_more_channels().await {
@@ -282,11 +306,13 @@ pub async fn run(
     profile_id: Uuid,
     input_dir: Option<PathBuf>,
     logout: bool,
+    probe_dir: Option<PathBuf>,
 ) -> Result<()> {
     if !dll.is_absolute()
         || !data_root.is_absolute()
         || !env_file.is_absolute()
         || input_dir.as_ref().is_some_and(|path| !path.is_absolute())
+        || probe_dir.as_ref().is_some_and(|path| !path.is_absolute())
     {
         return Err("Usa percorsi assoluti per DLL, dati, credenziali e input".into());
     }
@@ -296,12 +322,19 @@ pub async fn run(
     let credentials = credentials::read_file(&env_file)?;
     // Keep redacted diagnostics bounded by a fresh per-invocation temporary file;
     // no payload, account, phone, caption, path, password or code is written.
-    let sink = AuthDiagnosticSink {
-        file: tempfile::tempfile()?,
-        bytes_written: 0,
+    let probes = probe_dir
+        .as_ref()
+        .map(|path| ProbeStore::open(path))
+        .transpose()?;
+    let sink: Box<dyn ObservationSink> = match &probes {
+        Some(store) => Box::new(store.clone()),
+        None => Box::new(AuthDiagnosticSink {
+            file: tempfile::tempfile()?,
+            bytes_written: 0,
+        }),
     };
     let mut live = LiveSession::open(dll, &data_root, profile_id, credentials, sink).await?;
-    let result = drive(&mut live, input_dir.as_deref(), logout).await;
+    let result = drive(&mut live, input_dir.as_deref(), logout, probes.as_ref()).await;
     match result {
         Ok(true) => live.logout().await?,
         Ok(false) => live.close().await?,

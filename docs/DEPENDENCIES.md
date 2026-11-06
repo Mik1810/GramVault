@@ -1,5 +1,9 @@
 # GramVault — registro delle dipendenze
 
+## Adozione GV-05 — SHA-256 diagnostico
+
+Lo spike CLI usa sha2 0.10.9, fissato esattamente nel workspace e nel lockfile, feature predefinita std, licenza dichiarata MIT OR Apache-2.0. Calcola SHA-256 in streaming sui byte sintetici e sui download; gli ID TDLib non sostituiscono l'hash. Dipendenze effettive aggiunte nel lockfile: digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, generic-array 0.14.7, typenum 1.20.1, cpufeatures 0.2.17 e version_check 0.9.5. Questo elenco registra l'adozione, non un audit legale completo delle dipendenze.
+
 Baseline GV-00, 5 novembre 2026; [issue #1](https://github.com/Mik1810/GramVault/issues/1).
 
 Stato aggiornato: toolchain, build nativa e workspace adottati e verificati nelle issue #2–#4. Le tabelle della baseline descrivono le scelte iniziali; versioni ed evidenze effettive sono registrate negli aggiornamenti in fondo e nei report collegati.
