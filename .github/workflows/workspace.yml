@@ -12,6 +12,8 @@ on:
       - 'apps/**'
       - 'tools/tdlib-smoke/**'
       - 'scripts/dev-wsl.sh'
+      - 'scripts/verify_ci_bundle.py'
+      - 'scripts/test_verify_ci_bundle.py'
   pull_request:
     paths:
       - '.github/workflows/workspace.yml'
@@ -22,6 +24,8 @@ on:
       - 'apps/**'
       - 'tools/tdlib-smoke/**'
       - 'scripts/dev-wsl.sh'
+      - 'scripts/verify_ci_bundle.py'
+      - 'scripts/test_verify_ci_bundle.py'
   workflow_dispatch:
 
 permissions:
@@ -52,3 +56,5 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
+      - name: Test downloaded bundle verifier with synthetic archives
+        run: python -B -m unittest discover -s scripts -p test_verify_ci_bundle.py -v

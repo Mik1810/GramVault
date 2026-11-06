@@ -62,3 +62,15 @@ Telefono, codice, password ed email vanno digitati esclusivamente nel campo loca
 I pulsanti consentono di elencare i canali, chiudere conservando la sessione oppure richiedere esplicitamente logout. I titoli dei canali sono resi come testo. Questa pagina è un ausilio diagnostico e non sostituisce l'explorer della milestone M6. La verifica sintattica JavaScript e i controlli statici non dimostrano ancora il funzionamento del selettore di cartella nel browser né un accesso Telegram personale: queste prove restano da eseguire.
 
 La CI Windows compila anche la CLI, ne verifica l'avvio con PATH minimo e la include nel bundle insieme a `tools.windows-x64.json`: hash, size, commit sorgente/head e run ID. Sul PC di sviluppo Smart App Control può bloccare anche i build script Cargo appena generati; non si modificano le protezioni per aggirarlo. Si usano gli artefatti CI verificati nella Sandbox autorizzata.
+
+### Verifica dell'artefatto scaricato
+
+Prima dell'estrazione, eseguire con Python 3 il comando seguente, sostituendo i tre valori attesi con quelli letti dai metadati GitHub del run e dell'artefatto selezionati. Il digest deve provenire da GitHub, non essere calcolato dallo stesso ZIP e poi usato come riferimento di fiducia. Per il campo GitHub `sha256:...`, passare soltanto le 64 cifre esadecimali.
+
+```text
+python -B scripts/verify_ci_bundle.py ABSOLUTE_ZIP_PATH --expected-digest SHA256 --expected-head COMMIT_HEAD_SHA --expected-run RUN_ID
+```
+
+Il controllo non estrae né esegue file. Verifica digest dell'archivio, identità del run/head, revisione sorgenti e configurazione native contro `native/tdlib.lock.json`, hash e dimensione di tutte le DLL e dei due tool, presenza delle quattro notice. Rifiuta file aggiuntivi (inclusi `.env`), collisioni di nomi Windows, symlink, percorsi ambigui e ZIP oltre i limiti di dimensione. `source_revision` identifica il commit effettivamente compilato, che nella CI di una PR può essere il merge di prova; `head_revision` identifica il branch della PR. Il risultato `ok` descrive l'integrità del pacchetto rispetto ai metadati del run, non la firma del publisher né il superamento delle prove applicative. Dopo la verifica estrarre solo in una nuova directory locale e usare il pacchetto nella Sandbox di prova.
+
+Cinque test con ZIP sintetici verificano percorso valido e rifiuto di digest/run/commit errati, binari mancanti o alterati, file privati inattesi, collisioni/percorso di uscita e revisioni native differenti. Non contengono eseguibili reali o dati di account. Comando: `python -B -m unittest discover -s scripts -p test_verify_ci_bundle.py -v`; la CI esegue questi test su Windows e Linux.
