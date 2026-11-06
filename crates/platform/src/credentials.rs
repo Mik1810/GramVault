@@ -2,6 +2,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_ENV_BYTES: u64 = 64 * 1024;
 
@@ -34,9 +35,26 @@ impl fmt::Display for CredentialError {
     }
 }
 
-struct Credentials {
+impl std::error::Error for CredentialError {}
+
+pub struct Credentials {
     api_id: i32,
     api_hash: String,
+}
+
+impl Credentials {
+    pub fn api_id(&self) -> i32 {
+        self.api_id
+    }
+    pub fn api_hash(&self) -> &str {
+        &self.api_hash
+    }
+}
+
+impl Drop for Credentials {
+    fn drop(&mut self) {
+        self.api_hash.zeroize();
+    }
 }
 
 impl fmt::Debug for Credentials {
@@ -69,12 +87,12 @@ fn parse(text: &str) -> Result<Credentials, CredentialError> {
     Ok(Credentials { api_id, api_hash })
 }
 
-pub fn validate_file(path: &Path) -> Result<(), CredentialError> {
+pub fn read_file(path: &Path) -> Result<Credentials, CredentialError> {
     if !path.is_absolute() {
         return Err(CredentialError::AbsolutePathRequired);
     }
     let file = File::open(path).map_err(|_| CredentialError::Unreadable)?;
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::new());
     file.take(MAX_ENV_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| CredentialError::Unreadable)?;
@@ -82,10 +100,11 @@ pub fn validate_file(path: &Path) -> Result<(), CredentialError> {
         return Err(CredentialError::TooLarge);
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| CredentialError::Syntax)?;
-    let credentials = parse(text)?;
-    // Consume validated fields without ever publishing their values.
-    let _ = (credentials.api_id, credentials.api_hash.len());
-    Ok(())
+    parse(text)
+}
+
+pub fn validate_file(path: &Path) -> Result<(), CredentialError> {
+    read_file(path).map(|_| ())
 }
 
 #[cfg(test)]

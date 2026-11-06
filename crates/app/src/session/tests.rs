@@ -1,0 +1,241 @@
+use super::*;
+use serde_json::json;
+
+fn authorization(kind: &str) -> Value {
+    json!({"@type":"updateAuthorizationState","authorization_state":{"@type":kind}})
+}
+fn connection(kind: &str) -> Value {
+    json!({"@type":"updateConnectionState","state":{"@type":kind}})
+}
+fn chat() -> Value {
+    json!({"@type":"chat","id":-100123,"type":{"@type":"chatTypeSupergroup","supergroup_id":123,"is_channel":true}})
+}
+fn group() -> Value {
+    json!({"@type":"supergroup","id":123,"is_channel":true,"usernames":null,"status":{"@type":"chatMemberStatusCreator","is_member":true}})
+}
+fn ready() -> Session {
+    let mut session = Session::new(Some(42)).unwrap();
+    assert_eq!(
+        session
+            .observe(&authorization("authorizationStateReady"))
+            .unwrap(),
+        SessionEffect::IdentifyAccount
+    );
+    session
+        .identify_account(&json!({"@type":"user","id":42}))
+        .unwrap();
+    session
+        .observe(&connection("connectionStateReady"))
+        .unwrap();
+    session
+}
+fn select(session: &mut Session) -> (Uuid, Destination) {
+    let vault = Uuid::new_v4();
+    session.select_channel(&chat(), &group(), vault).unwrap();
+    assert!(matches!(
+        session.destination(),
+        Err(SessionError::BootstrapUnverified)
+    ));
+    session
+        .verify_bootstrap(BootstrapEvidence::ExistingValidated { vault_id: vault })
+        .unwrap();
+    (vault, session.destination().unwrap())
+}
+
+#[test]
+fn private_channel_requires_membership_and_actual_posting_rights() {
+    let mut session = ready();
+    let (_, token) = select(&mut session);
+    assert_eq!(
+        session.validate_destination(token).unwrap().chat_id,
+        -100123
+    );
+    for status in [
+        json!({"@type":"chatMemberStatusCreator","is_member":false}),
+        json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":false}}),
+        json!({"@type":"chatMemberStatusMember"}),
+        json!({"@type":"chatMemberStatusLeft"}),
+        json!({"@type":"chatMemberStatusBanned","banned_until_date":0}),
+    ] {
+        let mut group = group();
+        group["status"] = status;
+        assert!(matches!(
+            session.select_channel(&chat(), &group, Uuid::new_v4()),
+            Err(SessionError::InvalidChannel)
+        ));
+        assert!(session.destination().is_err());
+    }
+    let mut admin = group();
+    admin["status"] =
+        json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":true}});
+    assert!(
+        session
+            .select_channel(&chat(), &admin, Uuid::new_v4())
+            .is_ok()
+    );
+}
+
+#[test]
+fn public_channel_group_wrong_account_or_malformed_data_cannot_be_selected() {
+    let mut session = ready();
+    let mut public = group();
+    public["usernames"] =
+        json!({"active_usernames":["public"],"editable_username":"public","secondary_username":""});
+    assert!(matches!(
+        session.select_channel(&chat(), &public, Uuid::new_v4()),
+        Err(SessionError::InvalidChannel)
+    ));
+    let mut supergroup = chat();
+    supergroup["type"]["is_channel"] = json!(false);
+    assert!(
+        session
+            .select_channel(&supergroup, &group(), Uuid::new_v4())
+            .is_err()
+    );
+    let mut malformed = group();
+    malformed.as_object_mut().unwrap().remove("usernames");
+    assert!(matches!(
+        session.select_channel(&chat(), &malformed, Uuid::new_v4()),
+        Err(SessionError::InvalidResponse)
+    ));
+    assert!(matches!(
+        session.identify_account(&json!({"@type":"user","id":99})),
+        Err(SessionError::AccountChanged)
+    ));
+    assert!(session.destination().is_err());
+}
+
+#[test]
+fn transient_disconnect_revocation_and_auth_invalidation_revoke_tokens() {
+    let mut session = ready();
+    let (_, token) = select(&mut session);
+    assert_eq!(
+        session
+            .observe(&connection("connectionStateWaitingForNetwork"))
+            .unwrap(),
+        SessionEffect::StopJobs
+    );
+    assert!(!session.invalidated()); // network loss is not a session revocation
+    assert!(session.validate_destination(token).is_err());
+    session
+        .observe(&connection("connectionStateReady"))
+        .unwrap();
+    assert!(session.destination().is_err()); // reconnect never reuses stale permission evidence
+    let (_, token) = select(&mut session);
+    let mut revoked = group();
+    revoked["status"] = json!({"@type":"chatMemberStatusLeft"});
+    assert_eq!(
+        session
+            .observe(&json!({"@type":"updateSupergroup","supergroup":revoked}))
+            .unwrap(),
+        SessionEffect::StopJobs
+    );
+    assert!(session.validate_destination(token).is_err());
+    select(&mut session);
+    session
+        .observe(&authorization("authorizationStateLoggingOut"))
+        .unwrap();
+    assert!(session.invalidated());
+    assert!(session.destination().is_err());
+}
+
+#[test]
+fn unrelated_group_update_does_not_stop_the_selected_vault() {
+    let mut session = ready();
+    let (_, token) = select(&mut session);
+    let mut other = group();
+    other["id"] = json!(456);
+    assert_eq!(
+        session
+            .observe(&json!({"@type":"updateSupergroup","supergroup":other}))
+            .unwrap(),
+        SessionEffect::None
+    );
+    assert!(session.validate_destination(token).is_ok());
+}
+
+#[test]
+fn missing_or_foreign_bootstrap_never_implicitly_initializes_a_vault() {
+    let mut session = ready();
+    let selected = session
+        .select_channel(&chat(), &group(), Uuid::new_v4())
+        .unwrap();
+    for evidence in [
+        BootstrapEvidence::Unverified,
+        BootstrapEvidence::AbsentAfterCompleteHistory,
+        BootstrapEvidence::ConflictingOrInvalid,
+        BootstrapEvidence::ExistingValidated {
+            vault_id: Uuid::new_v4(),
+        },
+    ] {
+        assert!(matches!(
+            session.verify_bootstrap(evidence),
+            Err(SessionError::BootstrapUnverified)
+        ));
+        assert!(session.destination().is_err());
+    }
+    session
+        .verify_bootstrap(BootstrapEvidence::ExistingValidated {
+            vault_id: selected.vault_id,
+        })
+        .unwrap();
+    let token = session.destination().unwrap();
+    let mut chat2 = chat();
+    chat2["id"] = json!(-100789);
+    chat2["type"]["supergroup_id"] = json!(789);
+    let mut group2 = group();
+    group2["id"] = json!(789);
+    session
+        .select_channel(&chat2, &group2, selected.vault_id)
+        .unwrap();
+    session
+        .verify_bootstrap(BootstrapEvidence::ExistingValidated {
+            vault_id: selected.vault_id,
+        })
+        .unwrap();
+    assert!(matches!(
+        session.validate_destination(token),
+        Err(SessionError::StaleDestination)
+    ));
+}
+
+#[test]
+fn only_explicit_logout_removes_session_secrets_after_confirmed_closed() {
+    let mut session = ready();
+    select(&mut session);
+    assert_eq!(session.begin_logout(), SessionEffect::StopJobs);
+    assert!(session.destination().is_err());
+    assert_eq!(
+        session
+            .observe(&authorization("authorizationStateLoggingOut"))
+            .unwrap(),
+        SessionEffect::StopJobs
+    );
+    assert_eq!(
+        session
+            .observe(&authorization("authorizationStateClosed"))
+            .unwrap(),
+        SessionEffect::RemoveSessionSecrets
+    );
+    let mut close = ready();
+    close.begin_close();
+    assert_ne!(
+        close
+            .observe(&authorization("authorizationStateClosed"))
+            .unwrap(),
+        SessionEffect::RemoveSessionSecrets
+    );
+}
+
+#[test]
+fn malformed_auth_or_future_state_fails_closed_and_debug_does_not_expose_payloads() {
+    let mut session = ready();
+    let (_, token) = select(&mut session);
+    assert!(session.observe(&json!({"@type":"updateAuthorizationState","authorization_state":{"@type":"authorizationStateWaitCode","secret":"private"}})).is_err());
+    assert!(session.validate_destination(token).is_err());
+    assert!(!format!("{}", SessionError::InvalidResponse).contains("private"));
+    session
+        .observe(&authorization("authorizationStateFuture"))
+        .unwrap();
+    assert!(session.destination().is_err());
+}

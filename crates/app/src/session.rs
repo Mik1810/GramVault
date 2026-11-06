@@ -1,0 +1,439 @@
+//! Session authority is separate from network availability and user selection.
+use gramvault_telegram::auth::{
+    AuthError, AuthInput, AuthKind, AuthMachine, Challenge, Parameters,
+};
+use gramvault_telegram::requests::{Error as TelegramError, Request};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    WaitingForNetwork,
+    Connecting,
+    Updating,
+    Ready,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEffect {
+    None,
+    IdentifyAccount,
+    StopJobs,
+    RemoveSessionSecrets,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    None,
+    Close,
+    Logout,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("authentication update is invalid")]
+    Auth(#[from] AuthError),
+    #[error("invalid account or channel response; payload redacted")]
+    InvalidResponse,
+    #[error("session is not authorized for this action")]
+    NotAuthorized,
+    #[error("the selected destination must be a private channel with posting permission")]
+    InvalidChannel,
+    #[error("account changed; a new explicit account selection is required")]
+    AccountChanged,
+    #[error("bootstrap is unverified, conflicting or incompatible")]
+    BootstrapUnverified,
+    #[error("destination authority expired; revalidate before sending")]
+    StaleDestination,
+}
+
+#[derive(Deserialize)]
+struct User {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct Chat {
+    id: i64,
+    #[serde(rename = "type")]
+    kind: ChatType,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "@type")]
+enum ChatType {
+    #[serde(rename = "chatTypeSupergroup")]
+    Supergroup {
+        supergroup_id: i64,
+        is_channel: bool,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Usernames {
+    active_usernames: Vec<String>,
+    editable_username: String,
+    secondary_username: String,
+}
+
+#[derive(Deserialize)]
+struct Supergroup {
+    id: i64,
+    is_channel: bool,
+    usernames: Option<Usernames>,
+    status: MemberStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "@type")]
+enum MemberStatus {
+    #[serde(rename = "chatMemberStatusCreator")]
+    Creator { is_member: bool },
+    #[serde(rename = "chatMemberStatusAdministrator")]
+    Administrator { rights: Rights },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Rights {
+    can_post_messages: bool,
+}
+
+impl Supergroup {
+    fn usable(&self) -> bool {
+        self.is_channel
+            && self.usernames.as_ref().is_none_or(|names| {
+                names.active_usernames.is_empty()
+                    && names.editable_username.is_empty()
+                    && names.secondary_username.is_empty()
+            })
+            && match &self.status {
+                MemberStatus::Creator { is_member } => *is_member,
+                MemberStatus::Administrator { rights } => rights.can_post_messages,
+                MemberStatus::Other => false,
+            }
+    }
+}
+
+/// Must come from validated protocol bytes/history, never merely from a caption
+/// or the absence of Telegram search results. Protocol integration follows #11.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapEvidence {
+    Unverified,
+    AbsentAfterCompleteHistory,
+    ExistingValidated { vault_id: Uuid },
+    ConflictingOrInvalid,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub account_id: i64,
+    pub chat_id: i64,
+    pub vault_id: Uuid,
+}
+
+/// Token is minted only after validation and checked again at the send boundary.
+#[derive(Debug, Clone, Copy)]
+pub struct Destination {
+    selection: Selection,
+    generation: u64,
+}
+
+impl Destination {
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+}
+
+pub struct Session {
+    auth: AuthMachine,
+    connection: Connection,
+    account_id: Option<i64>,
+    expected_account_id: Option<i64>,
+    selected: Option<(Selection, i64)>,
+    bootstrap: BootstrapEvidence,
+    generation: u64,
+    intent: Intent,
+    invalidated: bool,
+    auth_update_failed: bool,
+}
+
+impl Session {
+    pub fn new(expected_account_id: Option<i64>) -> Result<Self, SessionError> {
+        if expected_account_id.is_some_and(|id| id <= 0) {
+            return Err(SessionError::InvalidResponse);
+        }
+        Ok(Self {
+            auth: AuthMachine::default(),
+            connection: Connection::Unknown,
+            account_id: None,
+            expected_account_id,
+            selected: None,
+            bootstrap: BootstrapEvidence::Unverified,
+            generation: 0,
+            intent: Intent::None,
+            invalidated: false,
+            auth_update_failed: false,
+        })
+    }
+
+    pub fn auth(&self) -> &AuthMachine {
+        &self.auth
+    }
+    pub fn answer(
+        &mut self,
+        challenge: Challenge,
+        input: AuthInput,
+    ) -> Result<Request, SessionError> {
+        if self.auth_update_failed || self.intent != Intent::None {
+            return Err(SessionError::NotAuthorized);
+        }
+        Ok(self.auth.answer(challenge, input)?)
+    }
+    pub fn parameters(
+        &mut self,
+        challenge: Challenge,
+        parameters: Parameters,
+    ) -> Result<Request, SessionError> {
+        if self.auth_update_failed || self.intent != Intent::None {
+            return Err(SessionError::NotAuthorized);
+        }
+        Ok(self.auth.parameters(challenge, parameters)?)
+    }
+    pub fn auth_request_finished(&mut self, generation: u64, outcome: Result<(), TelegramError>) {
+        self.auth.request_finished(generation, outcome);
+    }
+    pub fn connection(&self) -> Connection {
+        self.connection
+    }
+    pub fn invalidated(&self) -> bool {
+        self.invalidated
+    }
+    pub fn account_id(&self) -> Option<i64> {
+        self.account_id.filter(|_| {
+            self.auth.is_ready()
+                && !self.auth_update_failed
+                && !self.invalidated
+                && self.intent == Intent::None
+        })
+    }
+    pub fn logout_confirmed(&self) -> bool {
+        self.intent == Intent::Logout
+            && self
+                .auth
+                .challenge()
+                .is_some_and(|challenge| challenge.kind == AuthKind::Closed)
+    }
+
+    fn invalidate_destination(&mut self) {
+        self.selected = None;
+        self.bootstrap = BootstrapEvidence::Unverified;
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    pub fn observe(&mut self, update: &Value) -> Result<SessionEffect, SessionError> {
+        if update["@type"] == "updateConnectionState" {
+            self.connection = match update["state"]["@type"].as_str() {
+                Some("connectionStateWaitingForNetwork") => Connection::WaitingForNetwork,
+                Some("connectionStateConnecting" | "connectionStateConnectingToProxy") => {
+                    Connection::Connecting
+                }
+                Some("connectionStateUpdating") => Connection::Updating,
+                Some("connectionStateReady") => Connection::Ready,
+                _ => Connection::Unknown,
+            };
+            if self.connection != Connection::Ready {
+                self.invalidate_destination();
+                return Ok(SessionEffect::StopJobs);
+            }
+            return Ok(SessionEffect::None);
+        }
+        if update["@type"] == "updateSupergroup" {
+            let group: Supergroup = match serde_json::from_value(update["supergroup"].clone()) {
+                Ok(group) => group,
+                Err(_) => {
+                    self.invalidate_destination();
+                    return Err(SessionError::InvalidResponse);
+                }
+            };
+            if self
+                .selected
+                .is_none_or(|(_, selected_id)| selected_id != group.id)
+            {
+                return Ok(SessionEffect::None);
+            }
+            // Relevant revocation/publication changes invalidate existing tokens.
+            self.invalidate_destination();
+            return Ok(SessionEffect::StopJobs);
+        }
+        let was_ready = self.auth.is_ready();
+        let changed = match self.auth.observe(update) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.auth_update_failed = true;
+                self.invalidate_destination();
+                return Err(error.into());
+            }
+        };
+        if !changed {
+            return Ok(SessionEffect::None);
+        }
+        self.auth_update_failed = false;
+        let kind = self.auth.challenge().map(|challenge| challenge.kind);
+        match kind {
+            Some(AuthKind::Ready) => {
+                self.account_id = None;
+                self.invalidate_destination();
+                Ok(SessionEffect::IdentifyAccount)
+            }
+            Some(AuthKind::Closed) if self.intent == Intent::Logout => {
+                self.account_id = None;
+                self.invalidate_destination();
+                Ok(SessionEffect::RemoveSessionSecrets)
+            }
+            _ => {
+                self.invalidate_destination();
+                if was_ready && self.intent == Intent::None {
+                    self.invalidated = true;
+                    self.account_id = None;
+                }
+                Ok(SessionEffect::StopJobs)
+            }
+        }
+    }
+
+    pub fn identify_account(&mut self, response: &Value) -> Result<i64, SessionError> {
+        if !self.auth.is_ready() || self.auth_update_failed || self.intent != Intent::None {
+            return Err(SessionError::NotAuthorized);
+        }
+        if response["@type"] != "user" {
+            return Err(SessionError::InvalidResponse);
+        }
+        let user: User =
+            serde_json::from_value(response.clone()).map_err(|_| SessionError::InvalidResponse)?;
+        if user.id <= 0 {
+            return Err(SessionError::InvalidResponse);
+        }
+        if self.expected_account_id.is_some_and(|id| id != user.id) {
+            self.account_id = None;
+            self.invalidate_destination();
+            return Err(SessionError::AccountChanged);
+        }
+        self.account_id = Some(user.id);
+        self.expected_account_id = Some(user.id);
+        self.invalidated = false;
+        self.invalidate_destination();
+        Ok(user.id)
+    }
+
+    /// Read-only selection, no bootstrap creation or message sends.
+    pub fn select_channel(
+        &mut self,
+        chat: &Value,
+        group: &Value,
+        vault_id: Uuid,
+    ) -> Result<Selection, SessionError> {
+        self.invalidate_destination();
+        let account_id = self
+            .account_id
+            .filter(|_| {
+                self.auth.is_ready()
+                    && !self.auth_update_failed
+                    && !self.invalidated
+                    && self.intent == Intent::None
+            })
+            .ok_or(SessionError::NotAuthorized)?;
+        if chat["@type"] != "chat"
+            || group["@type"] != "supergroup"
+            || group.get("usernames").is_none()
+            || vault_id.is_nil()
+        {
+            return Err(SessionError::InvalidResponse);
+        }
+        let chat: Chat =
+            serde_json::from_value(chat.clone()).map_err(|_| SessionError::InvalidResponse)?;
+        let group: Supergroup =
+            serde_json::from_value(group.clone()).map_err(|_| SessionError::InvalidResponse)?;
+        let ChatType::Supergroup {
+            supergroup_id,
+            is_channel: true,
+        } = chat.kind
+        else {
+            return Err(SessionError::InvalidChannel);
+        };
+        if chat.id >= 0 || group.id <= 0 || supergroup_id != group.id || !group.usable() {
+            return Err(SessionError::InvalidChannel);
+        }
+        let selection = Selection {
+            account_id,
+            chat_id: chat.id,
+            vault_id,
+        };
+        self.selected = Some((selection, group.id));
+        Ok(selection)
+    }
+
+    /// Selecting a foreign vault never implicitly initializes or replaces it.
+    pub fn verify_bootstrap(&mut self, evidence: BootstrapEvidence) -> Result<(), SessionError> {
+        self.bootstrap = BootstrapEvidence::Unverified;
+        let (selection, _) = self.selected.ok_or(SessionError::NotAuthorized)?;
+        if !matches!(evidence, BootstrapEvidence::ExistingValidated { vault_id } if vault_id == selection.vault_id)
+        {
+            return Err(SessionError::BootstrapUnverified);
+        }
+        self.bootstrap = evidence;
+        Ok(())
+    }
+
+    pub fn destination(&self) -> Result<Destination, SessionError> {
+        let (selection, _) = self.selected.ok_or(SessionError::NotAuthorized)?;
+        if self.connection != Connection::Ready
+            || self.auth_update_failed
+            || !self.auth.is_ready()
+            || self.invalidated
+            || self.intent != Intent::None
+            || self.account_id != Some(selection.account_id)
+        {
+            return Err(SessionError::NotAuthorized);
+        }
+        if self.bootstrap
+            != (BootstrapEvidence::ExistingValidated {
+                vault_id: selection.vault_id,
+            })
+        {
+            return Err(SessionError::BootstrapUnverified);
+        }
+        Ok(Destination {
+            selection,
+            generation: self.generation,
+        })
+    }
+
+    pub fn validate_destination(&self, token: Destination) -> Result<Selection, SessionError> {
+        let current = self.destination()?;
+        if current.generation != token.generation || current.selection != token.selection {
+            return Err(SessionError::StaleDestination);
+        }
+        Ok(current.selection)
+    }
+
+    pub fn begin_close(&mut self) -> SessionEffect {
+        self.intent = Intent::Close;
+        self.invalidate_destination();
+        SessionEffect::StopJobs
+    }
+    pub fn begin_logout(&mut self) -> SessionEffect {
+        self.intent = Intent::Logout;
+        self.invalidate_destination();
+        SessionEffect::StopJobs
+    }
+}
+
+#[cfg(test)]
+mod tests;

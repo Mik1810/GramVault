@@ -17,9 +17,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "registry"] }
 directories = "6"
 dotenvy = "0.15.7"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
+base64 = "0.22.1"
+getrandom = "0.4.3"
+zeroize = "1.8"
 gramvault-domain = { path = "crates/domain" }
 gramvault-protocol = { path = "crates/protocol" }
 gramvault-catalog = { path = "crates/catalog" }

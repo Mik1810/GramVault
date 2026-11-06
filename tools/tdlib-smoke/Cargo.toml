@@ -10,3 +10,6 @@ gramvault-platform = { path = "../../crates/platform" }
 gramvault-telegram = { path = "../../crates/telegram" }
 tokio.workspace = true
 serde.workspace = true
+gramvault-app.workspace = true
+tempfile.workspace = true
+uuid.workspace = true

@@ -1,0 +1,354 @@
+//! Real TDLib orchestration for authentication and read-only channel discovery.
+use crate::profile::{ProfileError, ProfileRuntime};
+use crate::session::{Connection, Selection, Session, SessionEffect, SessionError};
+use gramvault_platform::credentials::Credentials;
+use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge, Parameters};
+use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary};
+use gramvault_telegram::client::{Client, Options};
+use gramvault_telegram::requests::{Error, Request, Response};
+use gramvault_telegram::updates::{Observation, ObservationKind, ObservationSink};
+use serde_json::json;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LiveError {
+    #[error(transparent)]
+    Profile(#[from] ProfileError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    Telegram(#[from] Error),
+    #[error("authentication state did not progress before the deadline")]
+    AuthTimeout,
+}
+
+pub struct LiveSession {
+    client: Option<Client>,
+    updates: mpsc::Receiver<Observation>,
+    profile: ProfileRuntime,
+    session: Session,
+    directory: ChannelDirectory,
+    credentials: Credentials,
+    initialized_generation: Option<u64>,
+    effects: VecDeque<SessionEffect>,
+}
+
+fn consume(
+    session: &mut Session,
+    directory: &mut ChannelDirectory,
+    effects: &mut VecDeque<SessionEffect>,
+    update: Observation,
+) -> Result<(), LiveError> {
+    if matches!(
+        update.kind,
+        ObservationKind::MalformedEnvelope | ObservationKind::ForeignClient(_)
+    ) {
+        return Err(Error::InvalidEnvelope.into());
+    }
+    // One ordered consumer handles auth, permission changes, then directory state.
+    let effect = session.observe(update.payload())?;
+    directory.observe(update.payload())?;
+    if effect != SessionEffect::None && !effects.contains(&effect) {
+        effects.push_back(effect);
+    }
+    Ok(())
+}
+
+impl LiveSession {
+    pub async fn open(
+        dll: PathBuf,
+        data_root: &Path,
+        profile_id: Uuid,
+        credentials: Credentials,
+        sink: impl ObservationSink,
+    ) -> Result<Self, LiveError> {
+        let profile = ProfileRuntime::open(data_root, profile_id)?;
+        let session = Session::new(profile.expected_account_id())?;
+        let (client, updates) = Client::open(dll, Options::default(), sink).await?;
+        let mut live = Self {
+            client: Some(client),
+            updates,
+            profile,
+            session,
+            directory: ChannelDirectory::default(),
+            credentials,
+            initialized_generation: None,
+            effects: VecDeque::new(),
+        };
+        // First request starts TDLib's updates. The response is also a valid
+        // initial snapshot when no update has been consumed yet.
+        let response = live
+            .perform(Request::new(json!({"@type":"getAuthorizationState"}))?)
+            .await?;
+        if live.session.auth().challenge().is_none() {
+            live.session.observe(&json!({"@type":"updateAuthorizationState","authorization_state":response.payload()}))?;
+        }
+        Ok(live)
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+    pub fn take_effect(&mut self) -> Option<SessionEffect> {
+        self.effects.pop_front()
+    }
+    pub fn saved_selection(&self) -> Option<Selection> {
+        self.profile.saved_selection()
+    }
+    pub fn channels_complete(&self) -> bool {
+        self.directory.is_complete()
+    }
+    pub fn channel_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<ChannelSummary>, LiveError> {
+        Ok(self.directory.page(offset, limit)?)
+    }
+
+    /// Drains updates while a request is pending: waiting for a response must
+    /// never block the consumer of the bounded update queue.
+    async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
+        let Self {
+            client,
+            updates,
+            session,
+            directory,
+            effects,
+            ..
+        } = self;
+        let response = client
+            .as_ref()
+            .ok_or(Error::Closed)?
+            .request(request, Duration::from_secs(30));
+        tokio::pin!(response);
+        let result = loop {
+            tokio::select! {
+                result=&mut response=>break result,
+                update=updates.recv()=>consume(session,directory,effects,update.ok_or(Error::Closed)?)?,
+            }
+        };
+        // TDLib's earlier updates may be queued when oneshot wakes first.
+        // Drain a finite snapshot, not an unbounded loop during a busy session.
+        for _ in 0..updates.len() {
+            if let Ok(update) = updates.try_recv() {
+                consume(session, directory, effects, update)?;
+            }
+        }
+        Ok(result?)
+    }
+
+    pub async fn poll_update(&mut self, timeout: Duration) -> Result<(), LiveError> {
+        let update = tokio::time::timeout(timeout, self.updates.recv())
+            .await
+            .map_err(|_| LiveError::AuthTimeout)?
+            .ok_or(Error::Closed)?;
+        consume(
+            &mut self.session,
+            &mut self.directory,
+            &mut self.effects,
+            update,
+        )
+    }
+
+    /// Frontends can wait for local input without stopping update consumption.
+    /// The Challenge must still be rechecked when submitting the returned input.
+    pub async fn wait_for_input<F: Future>(&mut self, input: F) -> Result<F::Output, LiveError> {
+        tokio::pin!(input);
+        loop {
+            tokio::select! {
+                answer=&mut input=>return Ok(answer),
+                update=self.updates.recv()=>consume(&mut self.session,&mut self.directory,&mut self.effects,update.ok_or(Error::Closed)?)?,
+            }
+        }
+    }
+
+    /// Only parameters and getMe are automatic. Phone/code/password/email,
+    /// purchases, registration and device confirmations always remain explicit.
+    pub async fn advance(&mut self) -> Result<Challenge, LiveError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            let challenge = self.session.auth().challenge();
+            match challenge {
+                Some(challenge) if challenge.kind == AuthKind::Parameters => {
+                    if self.initialized_generation != Some(challenge.generation) {
+                        let parameters = Parameters {
+                            database_directory: self.profile.database_directory(),
+                            files_directory: self.profile.files_directory(),
+                            api_id: self.credentials.api_id(),
+                            api_hash: self.credentials.api_hash().into(),
+                            database_key: *self.profile.database_key()?,
+                            language_code: "it".into(),
+                            application_version: env!("CARGO_PKG_VERSION").into(),
+                        };
+                        let request = self.session.parameters(challenge, parameters)?;
+                        self.initialized_generation = Some(challenge.generation);
+                        let result = self.perform(request).await;
+                        self.finish_auth(challenge, &result);
+                        let response = result?;
+                        if response.payload()["@type"] != "ok" {
+                            return Err(Error::InvalidEnvelope.into());
+                        }
+                    }
+                }
+                Some(challenge) if challenge.kind == AuthKind::Ready => {
+                    if self.session.account_id().is_none() {
+                        let response = self
+                            .perform(Request::new(json!({"@type":"getMe"}))?)
+                            .await?;
+                        if self.session.auth().challenge() != Some(challenge) {
+                            continue;
+                        }
+                        let account_id = self.session.identify_account(response.payload())?;
+                        self.profile.bind_account(account_id)?;
+                    }
+                    return Ok(challenge);
+                }
+                Some(challenge) => return Ok(challenge),
+                None => {}
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(LiveError::AuthTimeout);
+            }
+            self.poll_update(remaining).await?;
+        }
+    }
+
+    fn finish_auth(&mut self, challenge: Challenge, result: &Result<Response, LiveError>) {
+        let outcome = match result {
+            Ok(_) => Ok(()),
+            Err(LiveError::Telegram(error)) => Err(error.clone()),
+            Err(_) => Err(Error::InvalidEnvelope),
+        };
+        self.session
+            .auth_request_finished(challenge.generation, outcome);
+    }
+
+    pub async fn answer(
+        &mut self,
+        challenge: Challenge,
+        input: AuthInput,
+    ) -> Result<(), LiveError> {
+        let request = self.session.answer(challenge, input)?;
+        let result = self.perform(request).await;
+        self.finish_auth(challenge, &result);
+        if result?.payload()["@type"] != "ok" {
+            return Err(Error::InvalidEnvelope.into());
+        }
+        Ok(())
+    }
+
+    pub async fn load_more_channels(&mut self) -> Result<(), LiveError> {
+        if self.session.account_id().is_none() {
+            return Err(SessionError::NotAuthorized.into());
+        }
+        if let Some(request) = self.directory.load_request()? {
+            let result = match self.perform(request).await {
+                Ok(response) if response.payload()["@type"] == "ok" => Ok(()),
+                Ok(_) => Err(Error::InvalidEnvelope),
+                Err(LiveError::Telegram(error)) => Err(error),
+                Err(error) => return Err(error),
+            };
+            self.directory.load_finished(result)?;
+        }
+        Ok(())
+    }
+
+    pub async fn select_channel(
+        &mut self,
+        chat_id: i64,
+        vault_id: Uuid,
+    ) -> Result<Selection, LiveError> {
+        let account_id = self
+            .session
+            .account_id()
+            .ok_or(SessionError::NotAuthorized)?;
+        if self.session.connection() != Connection::Ready {
+            return Err(SessionError::NotAuthorized.into());
+        }
+        let chat = self
+            .perform(Request::new(json!({"@type":"getChat","chat_id":chat_id}))?)
+            .await?;
+        if chat.payload()["id"].as_i64() != Some(chat_id) {
+            return Err(Error::InvalidEnvelope.into());
+        }
+        let group_id = chat.payload()["type"]["supergroup_id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or(SessionError::InvalidChannel)?;
+        let group = self
+            .perform(Request::new(
+                json!({"@type":"getSupergroup","supergroup_id":group_id}),
+            )?)
+            .await?;
+        let member=self.perform(Request::new(json!({"@type":"getChatMember","chat_id":chat_id,"member_id":{"@type":"messageSenderUser","user_id":account_id}}))?).await?;
+        if member.payload()["@type"] != "chatMember"
+            || member.payload()["member_id"]["@type"] != "messageSenderUser"
+            || member.payload()["member_id"]["user_id"].as_i64() != Some(account_id)
+            || self.session.account_id() != Some(account_id)
+        {
+            return Err(Error::InvalidEnvelope.into());
+        }
+        let mut group = group.payload().clone();
+        group["status"] = member.payload()["status"].clone();
+        let selection = self
+            .session
+            .select_channel(chat.payload(), &group, vault_id)?;
+        self.profile.save_selection(selection)?;
+        // No bootstrap authority is restored or inferred by selecting a channel.
+        Ok(selection)
+    }
+
+    async fn close_inner(mut self, logout: bool) -> Result<(), LiveError> {
+        if logout {
+            self.session.begin_logout();
+        } else {
+            self.session.begin_close();
+        }
+        let client = self.client.take().ok_or(Error::Closed)?;
+        let close = async move {
+            if logout {
+                client.logout().await
+            } else {
+                client.shutdown().await
+            }
+        };
+        tokio::pin!(close);
+        let result = loop {
+            tokio::select! {
+                result=&mut close=>break result,
+                update=self.updates.recv()=>{
+                    if let Some(update)=update{consume(&mut self.session,&mut self.directory,&mut self.effects,update)?;}
+                    else{break close.await}
+                }
+            }
+        };
+        for _ in 0..self.updates.len() {
+            if let Ok(update) = self.updates.try_recv() {
+                consume(
+                    &mut self.session,
+                    &mut self.directory,
+                    &mut self.effects,
+                    update,
+                )?;
+            }
+        }
+        result?;
+        if logout {
+            self.profile.confirmed_logout(&self.session)?;
+        }
+        Ok(())
+    }
+    pub async fn close(self) -> Result<(), LiveError> {
+        self.close_inner(false).await
+    }
+    pub async fn logout(self) -> Result<(), LiveError> {
+        self.close_inner(true).await
+    }
+}

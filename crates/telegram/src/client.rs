@@ -52,6 +52,7 @@ struct Waiter {
 pub struct Client {
     commands: mpsc::Sender<Command>,
     stopping: Arc<AtomicBool>,
+    logout_requested: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<Result<(), Error>>>,
 }
 
@@ -88,6 +89,8 @@ impl Client {
         let (commands, rx) = mpsc::channel(options.command_capacity);
         let (updates, observations) = mpsc::channel(options.update_capacity);
         let stopping = Arc::new(AtomicBool::new(false));
+        let logout_requested = Arc::new(AtomicBool::new(false));
+        let worker_logout = logout_requested.clone();
         let worker_stop = stopping.clone();
         let (ready, started) = oneshot::channel();
         let thread = thread::Builder::new()
@@ -101,13 +104,22 @@ impl Client {
                     }
                 };
                 let _ = ready.send(Ok(()));
-                run(transport, rx, updates, worker_stop, options, sink)
+                run(
+                    transport,
+                    rx,
+                    updates,
+                    worker_stop,
+                    worker_logout,
+                    options,
+                    sink,
+                )
             })
             .map_err(|_| Error::Native)?;
         // Construct before awaiting: cancellation of open also requests safe close.
         let client = Self {
             commands,
             stopping,
+            logout_requested,
             thread: Some(thread),
         };
         started.await.map_err(|_| Error::Native)??;
@@ -142,6 +154,14 @@ impl Client {
             .map_err(|_| Error::Closed)?
     }
 
+    /// Explicit logout is distinct from close; all callers must first stop jobs.
+    /// Keep draining observations until this returns, and clear secrets only
+    /// after a confirmed Closed update and successful return.
+    pub async fn logout(self) -> Result<(), Error> {
+        self.logout_requested.store(true, Ordering::Release);
+        self.shutdown().await
+    }
+
     /// Keep draining the observation receiver concurrently until this completes.
     pub async fn shutdown(mut self) -> Result<(), Error> {
         self.stopping.store(true, Ordering::Release);
@@ -163,6 +183,7 @@ fn run(
     mut commands: mpsc::Receiver<Command>,
     updates: mpsc::Sender<Observation>,
     stopping: Arc<AtomicBool>,
+    logout_requested: Arc<AtomicBool>,
     options: Options,
     mut sink: Box<dyn ObservationSink>,
 ) -> Result<(), Error> {
@@ -195,7 +216,11 @@ fn run(
                 while let Ok(command) = commands.try_recv() {
                     let _ = command.reply.send(Err(Error::Closed));
                 }
-                transport.send(r#"{"@type":"close"}"#)?;
+                transport.send(if logout_requested.load(Ordering::Acquire) {
+                    r#"{"@type":"logOut"}"#
+                } else {
+                    r#"{"@type":"close"}"#
+                })?;
                 close_deadline = Some(now + options.close_timeout);
             }
             if close_deadline.is_some_and(|deadline| now >= deadline) {

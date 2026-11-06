@@ -35,6 +35,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Native TDLib smoke test failed: $LASTEXITCODE" }
     & $taskBundledExecutable --adapter $taskDll
     if ($LASTEXITCODE -ne 0) { throw "TDLib adapter smoke test failed: $LASTEXITCODE" }
+    & $taskBundledExecutable --auth-probe $taskDll
+    if ($LASTEXITCODE -ne 0) { throw "Local TDLib authentication probe failed: $LASTEXITCODE" }
 } finally {
     $env:PATH = $taskOriginalPath
 }

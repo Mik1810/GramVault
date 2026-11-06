@@ -17,7 +17,7 @@ impl Transport for Fake {
     }
     fn send(&mut self, value: &str) -> Result<(), Error> {
         let value: Value = serde_json::from_str(value).unwrap();
-        self.closing |= value["@type"] == "close";
+        self.closing |= value["@type"] == "close" || value["@type"] == "logOut";
         self.sent.send(value).map_err(|_| Error::Native)
     }
     fn receive(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, Error> {
@@ -282,6 +282,22 @@ async fn losing_the_consumer_stops_new_network_work_and_closes() {
         Error::Closed
     );
     client.shutdown().await.unwrap();
+    assert!(h.closed.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn logout_is_explicit_and_waits_for_closed_instead_of_using_close() {
+    let (client, mut updates, mut h) = Harness::start(8, false).await;
+    let consume = tokio::spawn(async move {
+        let mut closed = false;
+        while let Some(update) = updates.recv().await {
+            closed |= update.is_closed();
+        }
+        closed
+    });
+    client.logout().await.unwrap();
+    assert_eq!(h.sent().await["@type"], "logOut");
+    assert!(consume.await.unwrap());
     assert!(h.closed.load(Ordering::SeqCst));
 }
 

@@ -1,9 +1,22 @@
 mod adapter;
+mod auth_probe;
 mod credentials;
 #[cfg(windows)]
 mod windows;
 
 fn main() -> std::process::ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--auth-probe")
+    {
+        return match auth_probe::run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Local authentication probe failed: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--adapter")
