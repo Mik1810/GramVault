@@ -265,6 +265,9 @@ impl LiveSession {
         chat_id: i64,
         vault_id: Uuid,
     ) -> Result<Selection, LiveError> {
+        if chat_id >= 0 || vault_id.is_nil() {
+            return Err(SessionError::InvalidChannel.into());
+        }
         let account_id = self
             .session
             .account_id()
@@ -303,6 +306,28 @@ impl LiveSession {
         self.profile.save_selection(selection)?;
         // No bootstrap authority is restored or inferred by selecting a channel.
         Ok(selection)
+    }
+
+    pub async fn inspect_bootstrap(
+        &mut self,
+        before_message_id: i64,
+    ) -> Result<crate::bootstrap_discovery::DiscoveryPage, LiveError> {
+        if before_message_id < 0 {
+            return Err(Error::InvalidRequest.into());
+        }
+        let selection = self
+            .session
+            .selected_channel()
+            .ok_or(SessionError::NotAuthorized)?;
+        let response=self.perform(Request::new(json!({"@type":"getChatHistory","chat_id":selection.chat_id,"from_message_id":before_message_id,"offset":0,"limit":100,"only_local":false}))?).await?;
+        if self.session.selected_channel() != Some(selection) {
+            return Err(SessionError::StaleDestination.into());
+        }
+        Ok(crate::bootstrap_discovery::page(
+            response.payload(),
+            selection.chat_id,
+            before_message_id,
+        )?)
     }
 
     async fn close_inner(mut self, logout: bool) -> Result<(), LiveError> {

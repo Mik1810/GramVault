@@ -23,7 +23,9 @@ Acquisti, registrazione e metodi futuri non producono comandi automatici. Una co
 
 `LiveSession::select_channel` legge il chat richiesto, il supergruppo e l'appartenenza dell'account corrente. Prima di salvare la selezione verifica ID coerenti, tipo canale, assenza di username pubblici e diritti di pubblicazione di creator/admin. Un'altra identità autenticata è rifiutata dal profilo già associato.
 
-La selezione non invia messaggi e non inizializza un vault. In assenza di bootstrap validato dal protocollo, la destinazione resta non autorizzata alla scrittura. `BootstrapEvidence` definisce il punto di integrazione con parser/history: un marker in caption o una ricerca senza risultati non bastano a produrre ExistingValidated. Il parser concreto e la discovery completa delle relative issue devono essere collegati prima di dichiarare completata questa parte di #5 o inizializzare un archivio.
+La selezione non invia messaggi e non inizializza un vault. `inspect_bootstrap` legge pagine di history solo del canale selezionato: verifica chat ID, ordine dei messaggi e cursore, segnala i candidati GV1 BOOTSTRAP anche se il marker è invalido o indica un altro vault. `no_earlier_messages_returned` descrive la pagina ricevuta, non è una prova di validità/assenza di un archivio. Non scarica né valida ancora i byte del documento di controllo.
+
+In assenza di bootstrap validato dal protocollo, la destinazione resta non autorizzata alla scrittura. `BootstrapEvidence` definisce il punto di integrazione con il parser: un marker in caption o una ricerca senza risultati non bastano a produrre ExistingValidated. Il parser concreto e la riconciliazione della history delle relative issue devono essere collegati prima di inizializzare un archivio.
 
 ## Close e logout
 
@@ -36,3 +38,19 @@ Il controller di autenticazione non esegue ancora job del vault. Espone gli effe
 Le firme auth usate nei test sono estratte dal td_api.tl con SHA-256 d8c530565eb7b908ee7f40580ccc468670ac87b0f6f4a8c141f84e25dcb6a2e9, revisione 4c6377aa7386c39217878a9a56d581922ad37ca4. Fixture: `tests/fixtures/tdlib/auth-signatures.tl`. I test confrontano campi e tipi delle richieste effettivamente serializzate, non una vecchia API TDLib con parametri annidati.
 
 `Test-TdLib.ps1` aggiunge `--auth-probe`: credenziali di fixture, due aperture dello stesso profilo temporaneo, parametri reali, attesa telefono, close reale e verifica che il blob DPAPI non cambi al riavvio. Non invia un telefono e non dimostra un login personale, né il funzionamento dei canali remoti. Il sink di questa prova è volutamente limitato al profilo senza account; non è un sostituto del catalogo per un vault in produzione.
+
+## Frontend CLI locale
+
+`gramvault-cli auth --dll ABSOLUTE_DLL_PATH --env-file ABSOLUTE_ENV_PATH --profile-id UUID` usa input terminale senza eco per telefono, codice, password ed email. La directory dati è quella applicativa, oppure l'override globale `--data-dir ABSOLUTE_PATH`. `--logout` richiede logout esplicito dopo l'identificazione dell'account. Nessun dato di login è passato negli argomenti di processo; per acquisti, registrazione o metodi non supportati la CLI termina con una spiegazione, senza procedere automaticamente.
+
+Per la Sandbox senza desktop, `--input-dir ABSOLUTE_DIRECTORY` attiva un canale locale a file. È una modalità diagnostica opt-in: non va puntata a una cartella pubblica, condivisa con altri utenti o sincronizzata online. Non vengono avviati login reali da CI.
+
+- Il controller pubblica `status.json` atomicamente con stato, generazione, tipo di consegna, eventuale errore oscurato e risultato dell'ultimo comando. Non contiene api_hash, telefono, password o codice. Gli esiti rimangono visibili fino al comando o stato successivo; il file non viene riscritto quando invariato.
+- Il produttore locale scrive una richiesta in un file temporaneo e lo rinomina atomicamente in `request.json`. Una richiesta valida viene consumata e rimossa. I valori non vengono copiati in status o diagnostica; il buffer originale viene azzerato. Un file incompleto/non valido resta disponibile per la correzione e non genera chiamate Telegram.
+- Comandi di autenticazione: `phone`, `code`, `password`, `email_address`, `email_code`; campi obbligatori `generation` e `value`. La generazione deve coincidere con quella di status. Nessuna telefonata, codice o password deve essere inserita in chat/GitHub.
+- Comandi di gestione: `list_channels` con `offset` e `limit`, `select_channel` con `chat_id` e `vault_id`, `inspect_bootstrap` con `before_message_id` inizialmente 0 e poi il cursore restituito, `close`, `logout`. Nessuna richiesta TDLib arbitraria può essere inviata da questo canale.
+- L'elenco esplicito restituisce ID e titoli dei canali candidati in quella cartella privata. Selezionare un canale salva la selezione ma restituisce `write_authorized=false` e `bootstrap=unverified`; non inizializza un vault.
+
+Il sink della diagnostica CLI registra solo sequenza/tipo dell'osservazione in un file temporaneo, con rotazione a 1 MiB e cancellazione alla chiusura. Questo registro oscurato non sostituisce il catalogo delle osservazioni dei trasferimenti, che non sono avviati da questo comando.
+
+La CI Windows compila anche la CLI, ne verifica l'avvio con PATH minimo e la include nel bundle insieme a `tools.windows-x64.json`: hash, size, commit sorgente/head e run ID. Sul PC di sviluppo Smart App Control può bloccare anche i build script Cargo appena generati; non si modificano le protezioni per aggirarlo. Si usano gli artefatti CI verificati nella Sandbox autorizzata.

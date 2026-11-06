@@ -1,0 +1,352 @@
+use gramvault_app::live_session::LiveSession;
+use gramvault_platform::credentials;
+use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
+use gramvault_telegram::requests::Error;
+use gramvault_telegram::updates::{Observation, ObservationKind, ObservationSink};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+// Authentication diagnostics never open a vault or handle file-transfer jobs.
+// Persist only redacted observation types for this explicit diagnostic mode.
+struct AuthDiagnosticSink {
+    file: std::fs::File,
+    bytes_written: u64,
+}
+impl ObservationSink for AuthDiagnosticSink {
+    fn commit(&mut self, observation: &Observation) -> std::result::Result<(), Error> {
+        let kind = match &observation.kind {
+            ObservationKind::Update(kind) => kind.as_str(),
+            ObservationKind::LateResponse(_) => "late_response",
+            ObservationKind::MalformedEnvelope => "malformed",
+            ObservationKind::ForeignClient(_) => "foreign_client",
+        };
+        let row = format!("{}\n", json!({"sequence":observation.sequence,"type":kind}));
+        if self.bytes_written + row.len() as u64 > 1024 * 1024 {
+            self.file
+                .set_len(0)
+                .map_err(|_| Error::ObservationNotCommitted)?;
+            self.file
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| Error::ObservationNotCommitted)?;
+            self.bytes_written = 0;
+        }
+        self.file
+            .write_all(row.as_bytes())
+            .map_err(|_| Error::ObservationNotCommitted)?;
+        self.bytes_written += row.len() as u64;
+        self.file
+            .sync_data()
+            .map_err(|_| Error::ObservationNotCommitted)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+enum LocalCommand {
+    Phone {
+        generation: u64,
+        value: String,
+    },
+    Code {
+        generation: u64,
+        value: String,
+    },
+    Password {
+        generation: u64,
+        value: String,
+    },
+    EmailAddress {
+        generation: u64,
+        value: String,
+    },
+    EmailCode {
+        generation: u64,
+        value: String,
+    },
+    ListChannels {
+        offset: usize,
+        limit: usize,
+    },
+    SelectChannel {
+        chat_id: i64,
+        vault_id: Uuid,
+    },
+    InspectBootstrap {
+        #[serde(default)]
+        before_message_id: i64,
+    },
+    Close,
+    Logout,
+}
+
+fn read_local_command(directory: &Path) -> Result<Option<LocalCommand>> {
+    let path = directory.join("request.json");
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Impossibile leggere l'input locale".into()),
+    };
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(65537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65536 {
+        return Err("Input locale troppo grande".into());
+    }
+    let command = serde_json::from_slice(&bytes).map_err(|_| "Formato input locale non valido")?;
+    std::fs::remove_file(path).map_err(|_| "Impossibile rimuovere l'input riservato già letto")?;
+    Ok(Some(command))
+}
+
+fn status(directory: &Path, value: &Value) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&serde_json::to_vec(value)?)?;
+    file.as_file().sync_all()?;
+    file.persist(directory.join("status.json"))?;
+    Ok(())
+}
+
+fn input(command: LocalCommand, current: Challenge) -> Result<AuthInput> {
+    let (generation, input) = match command {
+        LocalCommand::Phone { generation, value } => (generation, AuthInput::Phone(value)),
+        LocalCommand::Code { generation, value } => (generation, AuthInput::Code(value)),
+        LocalCommand::Password { generation, value } => (generation, AuthInput::Password(value)),
+        LocalCommand::EmailAddress { generation, value } => {
+            (generation, AuthInput::EmailAddress(value))
+        }
+        LocalCommand::EmailCode { generation, value } => (generation, AuthInput::EmailCode(value)),
+        _ => return Err("Comando non valido per l'autenticazione".into()),
+    };
+    if generation != current.generation {
+        return Err("Lo stato è cambiato: aggiorna il tipo di input richiesto".into());
+    }
+    Ok(input)
+}
+
+async fn terminal_input(challenge: Challenge) -> Result<LocalCommand> {
+    let prompt = match challenge.kind {
+        AuthKind::Phone => "Numero di telefono internazionale (+...): ",
+        AuthKind::Code => "Codice ricevuto con il metodo indicato da Telegram: ",
+        AuthKind::Password => "Password di verifica in due passaggi: ",
+        AuthKind::EmailAddress => "Indirizzo email richiesto da Telegram: ",
+        AuthKind::EmailCode => "Codice ricevuto per email: ",
+        _ => return Err(
+            "Questo metodo richiede un frontend aggiuntivo; nessuna operazione automatica eseguita"
+                .into(),
+        ),
+    };
+    let value = tokio::task::spawn_blocking(move || rpassword::prompt_password(prompt))
+        .await
+        .map_err(|_| "Lettura input interrotta")?
+        .map_err(|_| "Input riservato non disponibile")?;
+    let generation = challenge.generation;
+    Ok(match challenge.kind {
+        AuthKind::Phone => LocalCommand::Phone { generation, value },
+        AuthKind::Code => LocalCommand::Code { generation, value },
+        AuthKind::Password => LocalCommand::Password { generation, value },
+        AuthKind::EmailAddress => LocalCommand::EmailAddress { generation, value },
+        AuthKind::EmailCode => LocalCommand::EmailCode { generation, value },
+        _ => return Err("Stato input non valido".into()),
+    })
+}
+
+async fn drive(live: &mut LiveSession, input_dir: Option<&Path>, logout: bool) -> Result<bool> {
+    let mut last_error = None::<String>;
+    let mut last_result = Value::Null;
+    let mut last_challenge = None;
+    let mut last_status = None::<Value>;
+    loop {
+        let challenge = live.advance().await?;
+        if last_challenge.is_some_and(|previous| previous != challenge) {
+            last_error = None;
+            last_result = Value::Null;
+        }
+        last_challenge = Some(challenge);
+        let view = json!({"state":format!("{:?}",challenge.kind),"generation":challenge.generation,"code_delivery":live.session().auth().code_delivery().map(|delivery|format!("{delivery:?}")),"account_verified":live.session().account_id().is_some(),"error":last_error,"result":last_result});
+        if let Some(directory) = input_dir {
+            if last_status.as_ref() != Some(&view) {
+                status(directory, &view)?;
+                last_status = Some(view);
+            }
+        } else {
+            println!("Stato Telegram: {:?}", challenge.kind);
+        }
+        if input_dir.is_none() && challenge.kind == AuthKind::Ready {
+            if logout {
+                return Ok(true);
+            }
+            live.load_more_channels().await?;
+            for channel in live.channel_page(0, 200)? {
+                println!(
+                    "{}: {}",
+                    channel.chat_id,
+                    serde_json::to_string(&channel.title)?
+                );
+            }
+            println!("Accesso verificato. Nessun vault inizializzato e nessun file inviato.");
+            return Ok(false);
+        }
+        if matches!(
+            challenge.kind,
+            AuthKind::Closed | AuthKind::Closing | AuthKind::LoggingOut
+        ) {
+            return Ok(false);
+        }
+        let command = if let Some(directory) = input_dir {
+            let next = async {
+                let command = read_local_command(directory);
+                if matches!(command, Ok(None)) {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                command
+            };
+            match live.wait_for_input(next).await? {
+                Ok(Some(command)) => command,
+                Ok(None) => continue,
+                Err(error) => {
+                    last_error = Some(error.to_string());
+                    continue;
+                }
+            }
+        } else {
+            live.wait_for_input(terminal_input(challenge)).await??
+        };
+        last_error = None;
+        last_result = Value::Null;
+        let outcome: Result<()> = match command {
+            LocalCommand::Close => return Ok(false),
+            LocalCommand::Logout => return Ok(true),
+            LocalCommand::ListChannels { offset, limit } => match live.load_more_channels().await {
+                Ok(()) => {
+                    last_result = json!({"channels":live.channel_page(offset,limit)?.into_iter().map(|channel|json!({"chat_id":channel.chat_id,"title":channel.title})).collect::<Vec<_>>(),"complete":live.channels_complete()});
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            },
+            LocalCommand::SelectChannel { chat_id, vault_id } => {
+                match live.select_channel(chat_id, vault_id).await {
+                    Ok(selection) => {
+                        last_result = json!({"selection":selection,"write_authorized":false,"bootstrap":"unverified"});
+                        Ok(())
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
+            LocalCommand::InspectBootstrap { before_message_id } => {
+                match live.inspect_bootstrap(before_message_id).await {
+                    Ok(page) => {
+                        last_result = json!({"bootstrap_discovery":page,"write_authorized":false});
+                        Ok(())
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
+            command => match input(command, challenge) {
+                Ok(input) => live.answer(challenge, input).await.map_err(Into::into),
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = outcome {
+            if input_dir.is_none() {
+                eprintln!("Richiesta non accettata: {error}");
+            }
+            last_error = Some(error.to_string());
+        }
+    }
+}
+
+pub async fn run(
+    dll: PathBuf,
+    data_root: PathBuf,
+    env_file: PathBuf,
+    profile_id: Uuid,
+    input_dir: Option<PathBuf>,
+    logout: bool,
+) -> Result<()> {
+    if !dll.is_absolute()
+        || !data_root.is_absolute()
+        || !env_file.is_absolute()
+        || input_dir.as_ref().is_some_and(|path| !path.is_absolute())
+    {
+        return Err("Usa percorsi assoluti per DLL, dati, credenziali e input".into());
+    }
+    if let Some(directory) = &input_dir {
+        std::fs::create_dir_all(directory)?;
+    }
+    let credentials = credentials::read_file(&env_file)?;
+    // Keep redacted diagnostics bounded by a fresh per-invocation temporary file;
+    // no payload, account, phone, caption, path, password or code is written.
+    let sink = AuthDiagnosticSink {
+        file: tempfile::tempfile()?,
+        bytes_written: 0,
+    };
+    let mut live = LiveSession::open(dll, &data_root, profile_id, credentials, sink).await?;
+    let result = drive(&mut live, input_dir.as_deref(), logout).await;
+    match result {
+        Ok(true) => live.logout().await?,
+        Ok(false) => live.close().await?,
+        Err(error) => {
+            let _ = live.close().await;
+            return Err(error);
+        }
+    }
+    if let Some(directory) = input_dir {
+        status(&directory, &json!({"state":"Closed","closed":true}))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_secret_is_consumed_without_being_written_to_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.json");
+        std::fs::write(
+            &path,
+            br#"{"command":"password","generation":3,"value":"private-password"}"#,
+        )
+        .unwrap();
+        let command = read_local_command(directory.path()).unwrap().unwrap();
+        assert!(!path.exists());
+        assert!(
+            input(
+                command,
+                Challenge {
+                    generation: 4,
+                    kind: AuthKind::Password
+                }
+            )
+            .is_err()
+        );
+        status(
+            directory.path(),
+            &json!({"state":"Password","generation":4}),
+        )
+        .unwrap();
+        assert!(
+            !std::fs::read_to_string(directory.path().join("status.json"))
+                .unwrap()
+                .contains("private-password")
+        );
+    }
+    #[test]
+    fn malformed_commands_are_not_executed_or_echoed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.json");
+        std::fs::write(
+            &path,
+            br#"{"command":"code","generation":1,"value":"secret","unexpected":true}"#,
+        )
+        .unwrap();
+        let error = read_local_command(directory.path()).err().unwrap();
+        assert!(!error.to_string().contains("secret"));
+        assert!(path.exists());
+    }
+}

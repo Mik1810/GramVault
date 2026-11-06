@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'Use-DevEnvironment.ps1')
 $env:CARGO_TARGET_DIR = Join-Path $taskRoot '.local/target-windows'
-$taskManifest = Join-Path $taskRoot 'tools/tdlib-smoke/Cargo.toml'
-& cargo.exe build --locked --release --target x86_64-pc-windows-msvc --manifest-path $taskManifest
+$taskManifest = Join-Path $taskRoot 'Cargo.toml'
+& cargo.exe build --locked --release --target x86_64-pc-windows-msvc --manifest-path $taskManifest -p gramvault-tdlib-smoke -p gramvault-cli
 if ($LASTEXITCODE -ne 0) { throw "Smoke executable build failed: $LASTEXITCODE" }
 $taskExecutable = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/gramvault-tdlib-smoke.exe'
 $taskDll = Join-Path $taskRoot '.local/tdlib/bin/tdjson.dll'
@@ -27,10 +27,25 @@ foreach ($taskEntry in $taskNativeManifest.files) {
 }
 $taskBundledExecutable = Join-Path $taskRoot '.local/tdlib/bin/gramvault-tdlib-smoke.exe'
 Copy-Item -LiteralPath $taskExecutable -Destination $taskBundledExecutable -Force
+$taskCli = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/gramvault-cli.exe'
+$taskBundledCli = Join-Path $taskRoot '.local/tdlib/bin/gramvault-cli.exe'
+Copy-Item -LiteralPath $taskCli -Destination $taskBundledCli -Force
+$taskSourceRevision = (& git.exe -C $taskRoot rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify source revision for tool manifest.' }
+$taskHeadRevision = $taskSourceRevision
+if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+    $taskHeadRevision = (Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).pull_request.head.sha
+}
+$taskToolFiles = foreach ($taskTool in @($taskBundledExecutable, $taskBundledCli)) {
+    @{name=[IO.Path]::GetFileName($taskTool);bytes=(Get-Item -LiteralPath $taskTool).Length;sha256=(Get-FileHash -LiteralPath $taskTool -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
+@{format_version=1;source_revision=$taskSourceRevision;head_revision=$taskHeadRevision;workflow_run_id=$env:GITHUB_RUN_ID;files=@($taskToolFiles)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $taskRoot '.local/tdlib/tools.windows-x64.json') -Encoding utf8
 $taskOriginalPath = $env:PATH
 try {
     # No compiler, Cargo, vcpkg or developer-directory dependencies may be discovered via PATH.
     $env:PATH = (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+    & $taskBundledCli --help
+    if ($LASTEXITCODE -ne 0) { throw "CLI startup failed: $LASTEXITCODE" }
     & $taskBundledExecutable $taskDll
     if ($LASTEXITCODE -ne 0) { throw "Native TDLib smoke test failed: $LASTEXITCODE" }
     & $taskBundledExecutable --adapter $taskDll

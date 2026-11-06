@@ -230,6 +230,11 @@ impl Session {
                 .challenge()
                 .is_some_and(|challenge| challenge.kind == AuthKind::Closed)
     }
+    pub(crate) fn selected_channel(&self) -> Option<Selection> {
+        self.selected
+            .map(|(selection, _)| selection)
+            .filter(|selection| self.account_id() == Some(selection.account_id))
+    }
 
     fn invalidate_destination(&mut self) {
         self.selected = None;

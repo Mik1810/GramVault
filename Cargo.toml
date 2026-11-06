@@ -23,6 +23,7 @@ tempfile = "3"
 base64 = "0.22.1"
 getrandom = "0.4.3"
 zeroize = "1.8"
+rpassword = "7"
 gramvault-domain = { path = "crates/domain" }
 gramvault-protocol = { path = "crates/protocol" }
 gramvault-catalog = { path = "crates/catalog" }

@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use uuid::Uuid;
+mod auth;
 
 #[derive(Parser)]
 #[command(
@@ -22,6 +23,19 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Authenticate interactively or through a local headless input directory.
+    Auth {
+        #[arg(long)]
+        dll: PathBuf,
+        #[arg(long)]
+        env_file: PathBuf,
+        #[arg(long)]
+        profile_id: Uuid,
+        #[arg(long)]
+        input_dir: Option<PathBuf>,
+        #[arg(long)]
+        logout: bool,
+    },
     /// Validate local settings without network access or credential disclosure.
     Doctor {
         #[arg(long)]
@@ -64,6 +78,20 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     let config = load_config(&arguments)?;
     logging::install(config.log_level)?;
     match arguments.command {
+        Command::Auth {
+            dll,
+            env_file,
+            profile_id,
+            input_dir,
+            logout,
+        } => {
+            let root = config
+                .data_directory
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(gramvault_platform::paths::default_data_root)?;
+            auth::run(dll, root, env_file, profile_id, input_dir, logout).await?;
+        }
         Command::Doctor { env_file } => {
             if let Some(path) = &env_file
                 && let Err(error) = gramvault_platform::credentials::validate_file(path)
