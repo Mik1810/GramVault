@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 6 novembre 2026, dopo il merge delle PR #36 e #38 su main. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare; PLAN.md rimane il piano del prodotto completo.
+Aggiornato il 6 novembre 2026 per il blocco GV-07. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare; PLAN.md rimane il piano del prodotto completo. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -12,6 +12,7 @@ Aggiornato il 6 novembre 2026, dopo il merge delle PR #36 e #38 su main. Questa 
 | #4 | Adattatore JSON TDLib ordinato | docs/validation/GV-03.md, PR #35 |
 | #6 | Spike reale invio/download e lifecycle | docs/validation/GV-05.md, PR #38 |
 | #7 | Identità di dominio, nomi Unicode v1 e precondizioni dell'albero | docs/validation/GV-06.md |
+| #8 | Catalog actor SQLite, 15 tabelle, backup e migrazioni verificate | docs/validation/GV-07.md |
 | #11 | Formato remoto v1, parser e fixture | docs/validation/GV-10.md, PR #39 inclusa in #38 |
 
 La PR #37 contiene autenticazione, profili DPAPI e selezione canale. È stata unita alla catena di lavoro e poi inclusa su main dalla PR #38. La PR #40 con il README del prodotto è preservata. La PR #36 integra palette e sincronizzazione delle label.
@@ -31,7 +32,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 ## Requisiti ancora aperti
 
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- **#8–10:** SQLite, query e outbox da implementare. Il protocollo mantiene tipi wire indipendenti con conversioni esplicite al dominio.
+- **#9–10:** API di navigazione/ricerca e macchina a stati outbox da implementare; la #8 introduce schema e infrastruttura. Il protocollo mantiene tipi wire indipendenti con conversioni esplicite al dominio.
 - **#12–29:** reducer, trasferimenti, recupero, interfaccia e release restano da implementare secondo le rispettive specifiche.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

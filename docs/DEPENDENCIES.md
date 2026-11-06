@@ -1,5 +1,12 @@
 # GramVault — registro delle dipendenze
 
+## Adozione GV-07 — catalogo SQLite
+
+- rusqlite =0.41.1, feature `bundled`, `backup`, `functions` e default; MIT, MSRV dichiarata 1.89.0.
+- libsqlite3-sys 0.39.1 nel lockfile, MIT, MSRV 1.88.0; amalgamation SQLite **3.54.1**, verificata nel sorgente scaricato `sqlite3.h`. La SQLite incorporata viene compilata in C, senza dipendere dalla SQLite di sistema. SQLite upstream è public domain; preservare i testi di licenza del wrapper nella futura distribuzione.
+- fs2 =0.4.3, MIT/Apache-2.0, usata per lo spazio disco disponibile prima del backup. Non sostituisce il WriterLock OS esistente.
+- Versioni/features risolte in Cargo.lock; verifica con Rust 1.99.1 in WSL e CI Windows. Non è un audit legale completo delle transitive. Vedere [GV-07](validation/GV-07.md).
+
 ## Adozione GV-05 — SHA-256 diagnostico
 
 Lo spike CLI usa sha2 0.10.9, fissato esattamente nel workspace e nel lockfile, feature predefinita std, licenza dichiarata MIT OR Apache-2.0. Calcola SHA-256 in streaming sui byte sintetici e sui download; gli ID TDLib non sostituiscono l'hash. Dipendenze effettive aggiunte nel lockfile: digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, generic-array 0.14.7, typenum 1.20.1, cpufeatures 0.2.17 e version_check 0.9.5. Questo elenco registra l'adozione, non un audit legale completo delle dipendenze.
