@@ -9,3 +9,6 @@
 # Application lockfile is tracked. Never commit sessions or native build output.
 **/tdlib-db/
 **/tdlib-files/
+
+# Local editor settings.
+/.vscode/

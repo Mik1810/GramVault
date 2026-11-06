@@ -1,0 +1,413 @@
+[
+  {
+    "key": "GV-00",
+    "step": 0,
+    "milestone": "M0",
+    "title": "[M0][GV-00] registrare le decisioni e i limiti",
+    "body_file": "docs/issues/GV-00.md",
+    "depends_on": [],
+    "number": 1,
+    "url": "https://github.com/Mik1810/GramVault/issues/1",
+    "status": "published"
+  },
+  {
+    "key": "GV-01",
+    "step": 1,
+    "milestone": "M0",
+    "title": "[M0][GV-01] preparare toolchain e TDLib su Windows",
+    "body_file": "docs/issues/GV-01.md",
+    "depends_on": [
+      "GV-00"
+    ],
+    "number": 2,
+    "url": "https://github.com/Mik1810/GramVault/issues/2",
+    "status": "published"
+  },
+  {
+    "key": "GV-02",
+    "step": 2,
+    "milestone": "M0",
+    "title": "[M0][GV-02] creare workspace, percorsi e logging",
+    "body_file": "docs/issues/GV-02.md",
+    "depends_on": [
+      "GV-00",
+      "GV-01"
+    ],
+    "number": 3,
+    "url": "https://github.com/Mik1810/GramVault/issues/3",
+    "status": "published"
+  },
+  {
+    "key": "GV-03",
+    "step": 3,
+    "milestone": "M1",
+    "title": "[M1][GV-03] implementare l'adattatore JSON TDLib",
+    "body_file": "docs/issues/GV-03.md",
+    "depends_on": [
+      "GV-02"
+    ],
+    "number": 4,
+    "url": "https://github.com/Mik1810/GramVault/issues/4",
+    "status": "published"
+  },
+  {
+    "key": "GV-04",
+    "step": 4,
+    "milestone": "M1",
+    "title": "[M1][GV-04] autenticazione e selezione del canale",
+    "body_file": "docs/issues/GV-04.md",
+    "depends_on": [
+      "GV-03"
+    ],
+    "number": 5,
+    "url": "https://github.com/Mik1810/GramVault/issues/5",
+    "status": "published"
+  },
+  {
+    "key": "GV-05",
+    "step": 5,
+    "milestone": "M1",
+    "title": "[M1][GV-05] completare lo spike CLI reale",
+    "body_file": "docs/issues/GV-05.md",
+    "depends_on": [
+      "GV-04"
+    ],
+    "number": 6,
+    "url": "https://github.com/Mik1810/GramVault/issues/6",
+    "status": "published"
+  },
+  {
+    "key": "GV-06",
+    "step": 6,
+    "milestone": "M2",
+    "title": "[M2][GV-06] implementare tipi e regole del dominio",
+    "body_file": "docs/issues/GV-06.md",
+    "depends_on": [
+      "GV-00",
+      "GV-02"
+    ],
+    "number": 7,
+    "url": "https://github.com/Mik1810/GramVault/issues/7",
+    "status": "published"
+  },
+  {
+    "key": "GV-07",
+    "step": 7,
+    "milestone": "M2",
+    "title": "[M2][GV-07] implementare SQLite e migrazioni",
+    "body_file": "docs/issues/GV-07.md",
+    "depends_on": [
+      "GV-06"
+    ],
+    "number": 8,
+    "url": "https://github.com/Mik1810/GramVault/issues/8",
+    "status": "published"
+  },
+  {
+    "key": "GV-08",
+    "step": 8,
+    "milestone": "M2",
+    "title": "[M2][GV-08] query, paginazione e ricerca",
+    "body_file": "docs/issues/GV-08.md",
+    "depends_on": [
+      "GV-07"
+    ],
+    "number": 9,
+    "url": "https://github.com/Mik1810/GramVault/issues/9",
+    "status": "published"
+  },
+  {
+    "key": "GV-09",
+    "step": 9,
+    "milestone": "M2",
+    "title": "[M2][GV-09] intenzioni, outbox e stati persistenti",
+    "body_file": "docs/issues/GV-09.md",
+    "depends_on": [
+      "GV-07"
+    ],
+    "number": 10,
+    "url": "https://github.com/Mik1810/GramVault/issues/10",
+    "status": "published"
+  },
+  {
+    "key": "GV-10",
+    "step": 10,
+    "milestone": "M3",
+    "title": "[M3][GV-10] definire il formato remoto v1",
+    "body_file": "docs/issues/GV-10.md",
+    "depends_on": [
+      "GV-00",
+      "GV-06"
+    ],
+    "number": 11,
+    "url": "https://github.com/Mik1810/GramVault/issues/11",
+    "status": "published"
+  },
+  {
+    "key": "GV-11",
+    "step": 11,
+    "milestone": "M3",
+    "title": "[M3][GV-11] implementare reducer e commit seriale",
+    "body_file": "docs/issues/GV-11.md",
+    "depends_on": [
+      "GV-09",
+      "GV-10"
+    ],
+    "number": 12,
+    "url": "https://github.com/Mik1810/GramVault/issues/12",
+    "status": "published"
+  },
+  {
+    "key": "GV-12",
+    "step": 12,
+    "milestone": "M3",
+    "title": "[M3][GV-12] fake backend e fault injection",
+    "body_file": "docs/issues/GV-12.md",
+    "depends_on": [
+      "GV-11"
+    ],
+    "number": 13,
+    "url": "https://github.com/Mik1810/GramVault/issues/13",
+    "status": "published"
+  },
+  {
+    "key": "GV-13",
+    "step": 13,
+    "milestone": "M4",
+    "title": "[M4][GV-13] staging, hashing e deduplicazione",
+    "body_file": "docs/issues/GV-13.md",
+    "depends_on": [
+      "GV-05",
+      "GV-09",
+      "GV-12"
+    ],
+    "number": 14,
+    "url": "https://github.com/Mik1810/GramVault/issues/14",
+    "status": "published"
+  },
+  {
+    "key": "GV-14",
+    "step": 14,
+    "milestone": "M4",
+    "title": "[M4][GV-14] upload dati e commit del file",
+    "body_file": "docs/issues/GV-14.md",
+    "depends_on": [
+      "GV-11",
+      "GV-13"
+    ],
+    "number": 15,
+    "url": "https://github.com/Mik1810/GramVault/issues/15",
+    "status": "published"
+  },
+  {
+    "key": "GV-15",
+    "step": 15,
+    "milestone": "M4",
+    "title": "[M4][GV-15] scheduler, retry e cancellazione",
+    "body_file": "docs/issues/GV-15.md",
+    "depends_on": [
+      "GV-09",
+      "GV-14"
+    ],
+    "number": 16,
+    "url": "https://github.com/Mik1810/GramVault/issues/16",
+    "status": "published"
+  },
+  {
+    "key": "GV-16",
+    "step": 16,
+    "milestone": "M4",
+    "title": "[M4][GV-16] download, cache e apertura esterna",
+    "body_file": "docs/issues/GV-16.md",
+    "depends_on": [
+      "GV-05",
+      "GV-13",
+      "GV-15"
+    ],
+    "number": 17,
+    "url": "https://github.com/Mik1810/GramVault/issues/17",
+    "status": "published"
+  },
+  {
+    "key": "GV-17",
+    "step": 17,
+    "milestone": "M4",
+    "title": "[M4][GV-17] rinomina, spostamento, cestino e ripristino",
+    "body_file": "docs/issues/GV-17.md",
+    "depends_on": [
+      "GV-11"
+    ],
+    "number": 18,
+    "url": "https://github.com/Mik1810/GramVault/issues/18",
+    "status": "published"
+  },
+  {
+    "key": "GV-18",
+    "step": 18,
+    "milestone": "M4",
+    "title": "[M4][GV-18] importazione/esportazione di directory",
+    "body_file": "docs/issues/GV-18.md",
+    "depends_on": [
+      "GV-14",
+      "GV-16",
+      "GV-17"
+    ],
+    "number": 19,
+    "url": "https://github.com/Mik1810/GramVault/issues/19",
+    "status": "published"
+  },
+  {
+    "key": "GV-19",
+    "step": 19,
+    "milestone": "M5",
+    "title": "[M5][GV-19] scansione history e osservazioni remote",
+    "body_file": "docs/issues/GV-19.md",
+    "depends_on": [
+      "GV-05",
+      "GV-10",
+      "GV-11"
+    ],
+    "number": 20,
+    "url": "https://github.com/Mik1810/GramVault/issues/20",
+    "status": "published"
+  },
+  {
+    "key": "GV-20",
+    "step": 20,
+    "milestone": "M5",
+    "title": "[M5][GV-20] checkpoint streaming e restore pulito",
+    "body_file": "docs/issues/GV-20.md",
+    "depends_on": [
+      "GV-19"
+    ],
+    "number": 21,
+    "url": "https://github.com/Mik1810/GramVault/issues/21",
+    "status": "published"
+  },
+  {
+    "key": "GV-21",
+    "step": 21,
+    "milestone": "M5",
+    "title": "[M5][GV-21] riconciliazione e modifiche esterne",
+    "body_file": "docs/issues/GV-21.md",
+    "depends_on": [
+      "GV-14",
+      "GV-19",
+      "GV-20"
+    ],
+    "number": 22,
+    "url": "https://github.com/Mik1810/GramVault/issues/22",
+    "status": "published"
+  },
+  {
+    "key": "GV-22",
+    "step": 22,
+    "milestone": "M6",
+    "title": "[M6][GV-22] costruire il ponte tra core e GUI",
+    "body_file": "docs/issues/GV-22.md",
+    "depends_on": [
+      "GV-08",
+      "GV-15",
+      "GV-21"
+    ],
+    "number": 23,
+    "url": "https://github.com/Mik1810/GramVault/issues/23",
+    "status": "published"
+  },
+  {
+    "key": "GV-23",
+    "step": 23,
+    "milestone": "M6",
+    "title": "[M6][GV-23] implementare le viste dell'explorer",
+    "body_file": "docs/issues/GV-23.md",
+    "depends_on": [
+      "GV-22"
+    ],
+    "number": 24,
+    "url": "https://github.com/Mik1810/GramVault/issues/24",
+    "status": "published"
+  },
+  {
+    "key": "GV-24",
+    "step": 24,
+    "milestone": "M6",
+    "title": "[M6][GV-24] collegare le azioni utente",
+    "body_file": "docs/issues/GV-24.md",
+    "depends_on": [
+      "GV-18",
+      "GV-23"
+    ],
+    "number": 25,
+    "url": "https://github.com/Mik1810/GramVault/issues/25",
+    "status": "published"
+  },
+  {
+    "key": "GV-25",
+    "step": 25,
+    "milestone": "M7",
+    "title": "[M7][GV-25] matrice di verifica obbligatoria",
+    "body_file": "docs/issues/GV-25.md",
+    "depends_on": [
+      "GV-12",
+      "GV-20",
+      "GV-21",
+      "GV-24"
+    ],
+    "number": 26,
+    "url": "https://github.com/Mik1810/GramVault/issues/26",
+    "status": "published"
+  },
+  {
+    "key": "GV-26",
+    "step": 26,
+    "milestone": "M7",
+    "title": "[M7][GV-26] misurare e ottimizzare",
+    "body_file": "docs/issues/GV-26.md",
+    "depends_on": [
+      "GV-25"
+    ],
+    "number": 27,
+    "url": "https://github.com/Mik1810/GramVault/issues/27",
+    "status": "published"
+  },
+  {
+    "key": "GV-27",
+    "step": 27,
+    "milestone": "M7",
+    "title": "[M7][GV-27] CI, packaging e aggiornamenti",
+    "body_file": "docs/issues/GV-27.md",
+    "depends_on": [
+      "GV-25",
+      "GV-26"
+    ],
+    "number": 28,
+    "url": "https://github.com/Mik1810/GramVault/issues/28",
+    "status": "published"
+  },
+  {
+    "key": "GV-28",
+    "step": 28,
+    "milestone": "M7",
+    "title": "[M7][GV-28] documentazione utente e checklist di release",
+    "body_file": "docs/issues/GV-28.md",
+    "depends_on": [
+      "GV-27"
+    ],
+    "number": 29,
+    "url": "https://github.com/Mik1810/GramVault/issues/29",
+    "status": "published"
+  },
+  {
+    "key": "GV-29",
+    "step": 29,
+    "milestone": "Backlog",
+    "title": "[Backlog][GV-29] come affrontare le estensioni",
+    "body_file": "docs/issues/GV-29.md",
+    "depends_on": [
+      "GV-28"
+    ],
+    "number": 30,
+    "url": "https://github.com/Mik1810/GramVault/issues/30",
+    "status": "published"
+  }
+]

@@ -2,7 +2,7 @@
 
 Versione 2 — 5 novembre 2026. Documento di progetto: le funzionalità e le prestazioni indicate non sono ancora implementate o misurate.
 
-Repository: [Mik1810/GramVault](https://github.com/Mik1810/GramVault). La baseline [ADR 0001](docs/decisions/0001-v1-scope.md) concretizza le decisioni M0; il [registro dipendenze](docs/DEPENDENCIES.md) distingue scelte, versioni da fissare e verifiche ancora richieste. Non è ancora presente un'applicazione Rust eseguibile.
+Repository: [Mik1810/GramVault](https://github.com/Mik1810/GramVault). La baseline [ADR 0001](docs/decisions/0001-v1-scope.md) concretizza le decisioni M0; il [registro dipendenze](docs/DEPENDENCIES.md) distingue scelte, versioni da fissare e verifiche ancora richieste. Workspace e CLI diagnostica sono implementati; l'explorer desktop non è ancora disponibile. Avanzamento e verifiche effettive: [stato del progetto](docs/PROJECT_STATUS.md).
 
 Leggere poi la [guida di implementazione passo per passo](docs/IMPLEMENTATION_GUIDE.md), che definisce moduli, schema, protocollo, algoritmi, test e criteri di completamento.
 

@@ -2,7 +2,7 @@ name: Sync label colors
 
 on:
   push:
-    branches: [main, codex/label-colors]
+    branches: [main]
     paths:
       - '.github/labels.json'
       - '.github/workflows/sync-labels.yml'
