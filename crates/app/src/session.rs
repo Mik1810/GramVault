@@ -354,15 +354,14 @@ impl Session {
                     && self.intent == Intent::None
             })
             .ok_or(SessionError::NotAuthorized)?;
-        if chat["@type"] != "chat"
-            || group["@type"] != "supergroup"
-            || group.get("usernames").is_none()
-            || vault_id.is_nil()
-        {
+        if chat["@type"] != "chat" || group["@type"] != "supergroup" || vault_id.is_nil() {
             return Err(SessionError::InvalidResponse);
         }
         let chat: Chat =
             serde_json::from_value(chat.clone()).map_err(|_| SessionError::InvalidResponse)?;
+        // The pinned TDLib JSON generator omits null custom objects. A private
+        // supergroup can therefore omit usernames; Option handles that as None.
+        // Present malformed objects and missing required fields still fail.
         let group: Supergroup =
             serde_json::from_value(group.clone()).map_err(|_| SessionError::InvalidResponse)?;
         let ChatType::Supergroup {

@@ -11,7 +11,7 @@ fn chat() -> Value {
     json!({"@type":"chat","id":-100123,"type":{"@type":"chatTypeSupergroup","supergroup_id":123,"is_channel":true}})
 }
 fn group() -> Value {
-    json!({"@type":"supergroup","id":123,"is_channel":true,"usernames":null,"status":{"@type":"chatMemberStatusCreator","is_member":true}})
+    json!({"@type":"supergroup","id":123,"is_channel":true,"status":{"@type":"chatMemberStatusCreator","is_member":true}})
 }
 fn ready() -> Session {
     let mut session = Session::new(Some(42)).unwrap();
@@ -93,7 +93,7 @@ fn public_channel_group_wrong_account_or_malformed_data_cannot_be_selected() {
             .is_err()
     );
     let mut malformed = group();
-    malformed.as_object_mut().unwrap().remove("usernames");
+    malformed.as_object_mut().unwrap().remove("status");
     assert!(matches!(
         session.select_channel(&chat(), &malformed, Uuid::new_v4()),
         Err(SessionError::InvalidResponse)
@@ -103,6 +103,42 @@ fn public_channel_group_wrong_account_or_malformed_data_cannot_be_selected() {
         Err(SessionError::AccountChanged)
     ));
     assert!(session.destination().is_err());
+}
+
+#[test]
+fn omitted_optional_usernames_match_tdlib_without_accepting_malformed_objects() {
+    let mut session = ready();
+    // Pinned td_api_json_2.cpp only emits usernames when object.usernames_ exists.
+    assert!(
+        session
+            .select_channel(&chat(), &group(), Uuid::new_v4())
+            .is_ok()
+    );
+    assert!(matches!(
+        session.destination(),
+        Err(SessionError::BootstrapUnverified)
+    ));
+    for usernames in [
+        Value::Null,
+        json!({"active_usernames":[],"editable_username":"","secondary_username":""}),
+    ] {
+        let mut response = group();
+        response["usernames"] = usernames;
+        assert!(
+            session
+                .select_channel(&chat(), &response, Uuid::new_v4())
+                .is_ok()
+        );
+    }
+    for usernames in [json!({}), json!(false), json!({"active_usernames":[]})] {
+        let mut response = group();
+        response["usernames"] = usernames;
+        assert!(matches!(
+            session.select_channel(&chat(), &response, Uuid::new_v4()),
+            Err(SessionError::InvalidResponse)
+        ));
+        assert!(session.destination().is_err());
+    }
 }
 
 #[test]

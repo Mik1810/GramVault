@@ -1,6 +1,6 @@
 # Autenticazione e selezione del canale
 
-Implementazione in corso di [GV-04 / #5](https://github.com/Mik1810/GramVault/issues/5). Target applicativo Windows; sviluppo e test del core in WSL. Il 6 novembre 2026 un test personale autorizzato nella Sandbox ha verificato login con 2FA, identificazione dell'account, elenco completo dei canali e riapertura autenticata senza nuovi input. La scelta e verifica del canale dedicato e il logout finale restano da completare; non sono stati inviati messaggi o file nel canale.
+Implementazione in corso di [GV-04 / #5](https://github.com/Mik1810/GramVault/issues/5). Target applicativo Windows; sviluppo e test del core in WSL. Il 6 novembre 2026 un test personale autorizzato nella Sandbox ha verificato login con 2FA, identificazione dell'account, elenco completo dei canali, riapertura autenticata senza nuovi input, selezione del canale privato con permessi di pubblicazione e discovery della cronologia. Logout confermato, chiave protetta rimossa, Sandbox fermata e copia temporanea del `.env` eliminata. Non sono stati inviati messaggi o file nel canale.
 
 ## Componenti
 
@@ -22,6 +22,8 @@ Acquisti, registrazione e metodi futuri non producono comandi automatici. Una co
 ## Destinazione
 
 `LiveSession::select_channel` legge il chat richiesto, il supergruppo e l'appartenenza dell'account corrente. Prima di salvare la selezione verifica ID coerenti, tipo canale, assenza di username pubblici e diritti di pubblicazione di creator/admin. Un'altra identità autenticata è rifiutata dal profilo già associato.
+
+Il [serializzatore JSON della revisione TDLib fissata](https://github.com/tdlib/td/blob/4c6377aa7386c39217878a9a56d581922ad37ca4/td/generate/tl_json_converter.cpp) omette i campi di tipo oggetto quando il puntatore è nullo. Per un canale privato `usernames` può quindi mancare: il parser accetta l'omissione e il null esplicito come `None`, senza accettare oggetti usernames malformati o ignorare campi obbligatori come status e membership. Un test di regressione copre questa forma reale, che il primo controllo rifiutava.
 
 La selezione non invia messaggi e non inizializza un vault. `inspect_bootstrap` legge pagine di history solo del canale selezionato: verifica chat ID, ordine dei messaggi e cursore, segnala i candidati GV1 BOOTSTRAP anche se il marker è invalido o indica un altro vault. `no_earlier_messages_returned` descrive la pagina ricevuta, non è una prova di validità/assenza di un archivio. Non scarica né valida ancora i byte del documento di controllo.
 
