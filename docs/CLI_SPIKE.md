@@ -4,9 +4,11 @@ Strumenti diagnostici opt-in per verificare TDLib prima del protocollo del vault
 
 ## Stato e precondizioni
 
-Implementati comandi, ricevute e registro delle conferme. I test locali usano fixture: non dimostrano un upload Telegram. La precedente prova personale copriva solo login e lettura; nuovi invii e cancellazioni richiedono una scelta esplicita dell'utente.
+Implementati comandi, ricevute e registro delle conferme. La sequenza personale autorizzata con due probe è stata completata il 6 novembre 2026; risultati in [GV-05](validation/GV-05.md). Nuove esecuzioni richiedono di scegliere esplicitamente target ed effetti da eseguire.
 
 Tutti i comandi richiedono percorsi assoluti per DLL, file credenziali, directory dati e directory probe privata. Usare lo stesso profile-id del login. Il profilo deve essere già autenticato e non aperto da un altro processo. I comandi standalone lo chiudono conservando la sessione. Telefono, codici e password non sono argomenti di processo.
+
+Su un profilo nuovo caricare prima i canali tramite list_channels del broker auth, fino a trovare il target. getChat richiede che la chat sia nota a TDLib: un errore 400 prima di questo caricamento non dimostra che il canale sia assente.
 
 ## Comandi
 
@@ -83,4 +85,4 @@ Nullo significa sconosciuto, non infinito. Una dimensione accettata non misura i
 6. Cronologia paginata e cancellazione permanente delle sole due probe, tramite ricevute e verifica di update/ricerca.
 7. Logout confermato, rimozione della chiave protetta e della copia temporanea delle credenziali, arresto della sola Sandbox di prova.
 
-M1 rimane non dimostrata finché questa sequenza reale non viene eseguita e registrata.
+Questa sequenza reale è stata eseguita e registrata per lo spike #6. Le integrazioni ancora aperte in #5 e le successive issue del protocollo restano distinte da questa verifica diagnostica.
