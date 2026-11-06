@@ -1,5 +1,5 @@
 /.local/
-/target/
+target/
 /.env
 /.env.*
 !/.env.example
