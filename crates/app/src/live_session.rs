@@ -194,6 +194,10 @@ impl LiveSession {
                         if response.payload()["@type"] != "ok" {
                             return Err(Error::InvalidEnvelope.into());
                         }
+                        // perform() consumes auth updates while waiting for the
+                        // response. Recheck the challenge now: Phone may already
+                        // be current and no further update is required to arrive.
+                        continue;
                     }
                 }
                 Some(challenge) if challenge.kind == AuthKind::Ready => {

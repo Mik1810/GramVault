@@ -35,6 +35,10 @@ Il controller di autenticazione non esegue ancora job del vault. Espone gli effe
 
 ## Verifica
 
+La prova nativa locale ha riprodotto un timeout pur avendo TDLib già prodotto lo stato successivo durante `setTdlibParameters`. Il controller ora ricontrolla la challenge subito dopo la risposta, anziché aspettare obbligatoriamente un altro update. La probe emette soltanto nomi noti degli stati di autenticazione, numero di apertura e sequenza: nessun payload o valore inserito.
+
+La correzione è stata verificata nella Sandbox senza rete con cinque processi consecutivi, due aperture dello stesso profilo sintetico per processo: dieci richieste telefono e dieci Closed osservati, chiave protetta riutilizzata a ogni riapertura. Provata anche la CLI headless: pubblicazione `Phone`, rifiuto di limite pagina invalido e input obsoleto senza esporne il valore, consumo dell'input valido e `close` con stato finale `Closed` ed exit 0. Questi risultati usano strumenti compilati in WSL e DLL del bundle CI verificato; non sono un login personale né la prova dei canali remoti.
+
 Le firme auth usate nei test sono estratte dal td_api.tl con SHA-256 d8c530565eb7b908ee7f40580ccc468670ac87b0f6f4a8c141f84e25dcb6a2e9, revisione 4c6377aa7386c39217878a9a56d581922ad37ca4. Fixture: `tests/fixtures/tdlib/auth-signatures.tl`. I test confrontano campi e tipi delle richieste effettivamente serializzate, non una vecchia API TDLib con parametri annidati.
 
 `Test-TdLib.ps1` aggiunge `--auth-probe`: credenziali di fixture, due aperture dello stesso profilo temporaneo, parametri reali, attesa telefono, close reale e verifica che il blob DPAPI non cambi al riavvio. Non invia un telefono e non dimostra un login personale, né il funzionamento dei canali remoti. Il sink di questa prova è volutamente limitato al profilo senza account; non è un sostituto del catalogo per un vault in produzione.
@@ -62,6 +66,18 @@ Telefono, codice, password ed email vanno digitati esclusivamente nel campo loca
 I pulsanti consentono di elencare i canali, chiudere conservando la sessione oppure richiedere esplicitamente logout. I titoli dei canali sono resi come testo. Questa pagina è un ausilio diagnostico e non sostituisce l'explorer della milestone M6. La verifica sintattica JavaScript e i controlli statici non dimostrano ancora il funzionamento del selettore di cartella nel browser né un accesso Telegram personale: queste prove restano da eseguire.
 
 La CI Windows compila anche la CLI, ne verifica l'avvio con PATH minimo e la include nel bundle insieme a `tools.windows-x64.json`: hash, size, commit sorgente/head e run ID. Sul PC di sviluppo Smart App Control può bloccare anche i build script Cargo appena generati; non si modificano le protezioni per aggirarlo. Si usano gli artefatti CI verificati nella Sandbox autorizzata.
+
+### Compilazione Windows da WSL per lo sviluppo
+
+`scripts/build-windows-from-wsl.sh` può produrre i due tool Rust usando il compilatore Linux e `rust-lld` della toolchain fissata, con le librerie MSVC e SDK già installate sul PC. Non scarica Microsoft SDK, non accetta nuove licenze, non modifica policy Windows e non avvia gli eseguibili prodotti. Impostare `GRAMVAULT_MSVC_LIB` al percorso WSL assoluto di `VC/Tools/MSVC/<version>/lib/x64` e `GRAMVAULT_WINDOWS_SDK_LIB` a quello di `Windows Kits/10/Lib/<version>`, quindi eseguire da WSL:
+
+```bash
+bash scripts/build-windows-from-wsl.sh
+```
+
+La directory predefinita è `.local/target-windows-from-wsl/x86_64-pc-windows-msvc/release`; `CARGO_TARGET_DIR` può scegliere un'altra directory di build. I percorsi con spazi sono passati come argomenti distinti tramite `CARGO_ENCODED_RUSTFLAGS`. Sono ammessi solo `build`, `check` e `clippy`; i risultati si eseguono nella Sandbox di prova. La verifica locale ha usato Rust 1.99.1, librerie MSVC 14.44.35207 e Windows SDK 10.0.26100.0. Questo percorso è limitato agli attuali tool Rust: non compila TDLib e non configura automaticamente future dipendenze C/C++.
+
+La documentazione Rust considera la [cross-compilazione MSVC da host non Windows non supportata](https://github.com/rust-lang/rust/blob/main/src/doc/rustc/src/platform-support/windows-msvc.md). Il successo locale è una prova per questa combinazione, non una nuova baseline di rilascio: la build nativa Windows CI e i relativi test rimangono necessari.
 
 ### Verifica dell'artefatto scaricato
 
