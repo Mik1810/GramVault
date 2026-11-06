@@ -1,0 +1,197 @@
+[
+  {
+    "name": "area: architecture",
+    "color": "8b5cf6",
+    "description": "Decisioni architetturali e confini del sistema"
+  },
+  {
+    "name": "area: authentication",
+    "color": "db2777",
+    "description": "Autenticazione Telegram e ciclo di vita della sessione"
+  },
+  {
+    "name": "area: build",
+    "color": "64748b",
+    "description": "Toolchain, build nativa e automazione CI"
+  },
+  {
+    "name": "area: catalog",
+    "color": "d97706",
+    "description": "Catalogo SQLite, migrazioni e accesso ai dati"
+  },
+  {
+    "name": "area: cli",
+    "color": "0f766e",
+    "description": "Interfaccia a riga di comando e diagnostica"
+  },
+  {
+    "name": "area: core",
+    "color": "7c3aed",
+    "description": "Fondamenta e orchestrazione del core Rust"
+  },
+  {
+    "name": "area: desktop",
+    "color": "2563eb",
+    "description": "Interfaccia desktop e integrazione GUI"
+  },
+  {
+    "name": "area: domain",
+    "color": "059669",
+    "description": "Tipi, invarianti e regole del dominio"
+  },
+  {
+    "name": "area: file-management",
+    "color": "65a30d",
+    "description": "Operazioni su file, directory e cestino"
+  },
+  {
+    "name": "area: performance",
+    "color": "ca8a04",
+    "description": "Prestazioni, benchmark e ottimizzazioni"
+  },
+  {
+    "name": "area: protocol",
+    "color": "9333ea",
+    "description": "Formato remoto, eventi e reducer"
+  },
+  {
+    "name": "area: quality",
+    "color": "be185d",
+    "description": "Qualità, test e matrice di verifica"
+  },
+  {
+    "name": "area: recovery",
+    "color": "dc2626",
+    "description": "Checkpoint, restore e recupero dei dati"
+  },
+  {
+    "name": "area: release",
+    "color": "16a34a",
+    "description": "Packaging, distribuzione e rilascio"
+  },
+  {
+    "name": "area: reliability",
+    "color": "e11d48",
+    "description": "Retry, crash recovery e consistenza"
+  },
+  {
+    "name": "area: roadmap",
+    "color": "6b7280",
+    "description": "Estensioni future e decisioni fuori dalla v1"
+  },
+  {
+    "name": "area: search",
+    "color": "0891b2",
+    "description": "Ricerca e paginazione"
+  },
+  {
+    "name": "area: sync",
+    "color": "0d9488",
+    "description": "Sincronizzazione e riconciliazione"
+  },
+  {
+    "name": "area: telegram",
+    "color": "0088cc",
+    "description": "TDLib e integrazione con Telegram"
+  },
+  {
+    "name": "area: transfers",
+    "color": "0284c7",
+    "description": "Upload, download, staging e cache"
+  },
+  {
+    "name": "type: architecture",
+    "color": "d4c5f9",
+    "description": "Decisione o integrazione architetturale"
+  },
+  {
+    "name": "type: documentation",
+    "color": "0075ca",
+    "description": "Documentazione tecnica o utente"
+  },
+  {
+    "name": "type: feature",
+    "color": "a2eeef",
+    "description": "Implementazione di funzionalità"
+  },
+  {
+    "name": "type: tooling",
+    "color": "bfd4f2",
+    "description": "Strumenti e automazione dello sviluppo"
+  },
+  {
+    "name": "type: testing",
+    "color": "f9d0c4",
+    "description": "Test, simulazioni e verifiche"
+  },
+  {
+    "name": "type: performance",
+    "color": "fef2c0",
+    "description": "Misure e ottimizzazioni delle prestazioni"
+  },
+  {
+    "name": "milestone: M0",
+    "color": "dbeafe",
+    "description": "Fondamenta e ambiente di sviluppo"
+  },
+  {
+    "name": "milestone: M1",
+    "color": "bfdbfe",
+    "description": "TDLib, autenticazione e spike CLI"
+  },
+  {
+    "name": "milestone: M2",
+    "color": "93c5fd",
+    "description": "Dominio e catalogo locale"
+  },
+  {
+    "name": "milestone: M3",
+    "color": "60a5fa",
+    "description": "Protocollo remoto e reducer"
+  },
+  {
+    "name": "milestone: M4",
+    "color": "3b82f6",
+    "description": "Trasferimenti e gestione file"
+  },
+  {
+    "name": "milestone: M5",
+    "color": "2563eb",
+    "description": "Sincronizzazione e recupero"
+  },
+  {
+    "name": "milestone: M6",
+    "color": "1d4ed8",
+    "description": "Interfaccia desktop"
+  },
+  {
+    "name": "milestone: M7",
+    "color": "1e3a8a",
+    "description": "Verifica, prestazioni e rilascio"
+  },
+  {
+    "name": "milestone: Backlog",
+    "color": "e5e7eb",
+    "description": "Estensioni successive alla v1"
+  },
+  {
+    "name": "status: done",
+    "color": "2da44e",
+    "description": "Implementazione completata e verificata"
+  },
+  {
+    "name": "status: in progress",
+    "color": "fb8500",
+    "description": "Implementazione attualmente in corso"
+  },
+  {
+    "name": "status: planned",
+    "color": "c5def5",
+    "description": "Lavoro pianificato, non ancora avviato"
+  },
+  {
+    "name": "status: future",
+    "color": "b1bac4",
+    "description": "Lavoro futuro fuori dal percorso v1"
+  }
+]
