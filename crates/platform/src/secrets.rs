@@ -285,6 +285,6 @@ mod tests {
         ciphertext[index] ^= 0x80;
         std::fs::write(&path, &ciphertext).unwrap();
         assert!(SystemSecrets::load_or_create(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), ciphertext);
+        assert!(std::fs::read(&path).unwrap() == ciphertext);
     }
 }

@@ -98,14 +98,29 @@ fn read_local_command(directory: &Path) -> Result<Option<LocalCommand>> {
     if bytes.len() > 65536 {
         return Err("Input locale troppo grande".into());
     }
-    let command = serde_json::from_slice(&bytes).map_err(|_| "Formato input locale non valido")?;
+    let command: LocalCommand =
+        serde_json::from_slice(&bytes).map_err(|_| "Formato input locale non valido")?;
+    match &command {
+        LocalCommand::ListChannels { limit, .. } if *limit == 0 || *limit > 1000 => {
+            return Err("La pagina deve contenere da 1 a 1000 elementi".into());
+        }
+        LocalCommand::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
+            return Err("Selezione del canale non valida".into());
+        }
+        LocalCommand::InspectBootstrap { before_message_id } if *before_message_id < 0 => {
+            return Err("Cursore history non valido".into());
+        }
+        _ => {}
+    }
     std::fs::remove_file(path).map_err(|_| "Impossibile rimuovere l'input riservato già letto")?;
     Ok(Some(command))
 }
 
 fn status(directory: &Path, value: &Value) -> Result<()> {
+    let mut value = value.clone();
+    value["protocol"] = json!("gramvault-local-auth-v1");
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(&serde_json::to_vec(value)?)?;
+    file.write_all(&serde_json::to_vec(&value)?)?;
     file.as_file().sync_all()?;
     file.persist(directory.join("status.json"))?;
     Ok(())
@@ -200,7 +215,7 @@ async fn drive(live: &mut LiveSession, input_dir: Option<&Path>, logout: bool) -
         let command = if let Some(directory) = input_dir {
             let next = async {
                 let command = read_local_command(directory);
-                if matches!(command, Ok(None)) {
+                if !matches!(command, Ok(Some(_))) {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }
                 command
@@ -330,6 +345,10 @@ mod tests {
             &json!({"state":"Password","generation":4}),
         )
         .unwrap();
+        let published: Value =
+            serde_json::from_slice(&std::fs::read(directory.path().join("status.json")).unwrap())
+                .unwrap();
+        assert_eq!(published["protocol"], "gramvault-local-auth-v1");
         assert!(
             !std::fs::read_to_string(directory.path().join("status.json"))
                 .unwrap()
@@ -348,5 +367,20 @@ mod tests {
         let error = read_local_command(directory.path()).err().unwrap();
         assert!(!error.to_string().contains("secret"));
         assert!(path.exists());
+    }
+    #[test]
+    fn invalid_page_or_destination_is_rejected_before_becoming_a_remote_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.json");
+        for command in [
+            json!({"command":"list_channels","offset":0,"limit":0}),
+            json!({"command":"list_channels","offset":0,"limit":1001}),
+            json!({"command":"select_channel","chat_id":42,"vault_id":Uuid::new_v4()}),
+            json!({"command":"inspect_bootstrap","before_message_id":-1}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&command).unwrap()).unwrap();
+            assert!(read_local_command(directory.path()).is_err());
+            assert!(path.exists());
+        }
     }
 }

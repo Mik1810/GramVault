@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>GramVault · prova di accesso locale</title>
+<style>
+  :root {color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5;background:#101820;color:#e9f0f5}
+  main {max-width:680px;margin:7vh auto;padding:32px;background:#182532;border:1px solid #334655;border-radius:18px}
+  h1 {font-size:1.7rem;line-height:1.2;margin-top:0} p {color:#b9c9d6}
+  button,input {font:inherit;border-radius:8px;padding:12px 16px}
+  button {background:#62c5ee;color:#092230;border:0;font-weight:650;cursor:pointer} button:disabled {opacity:.45;cursor:default}
+  .secondary {background:#34495b;color:#edf3f8} .row {display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}
+  input {box-sizing:border-box;width:100%;border:1px solid #526878;background:#101b25;color:#fff;margin:8px 0 12px}
+  label {display:block;font-weight:600} #state {font-size:1.15rem;font-weight:650;color:#84dbbb}
+  #error {color:#ffb5a8;white-space:pre-wrap} #notice {min-height:1.5em;color:#a7d6eb}
+  li {margin:6px 0} [hidden] {display:none!important} small {color:#9fb2c1}
+</style>
+<main>
+  <h1>Prova di accesso GramVault</h1>
+  <p>Questa pagina locale accompagna la CLI di test. Telefono, codici e password vengono consegnati al client nella cartella privata scelta; la pagina non usa Internet.</p>
+  <button id="choose" type="button">Collega la cartella di input</button>
+  <p><small>Seleziona soltanto la cartella dedicata alla prova, già predisposta dal client. Non scegliere il repository o altre cartelle personali.</small></p>
+  <div aria-live="polite"><p id="state">Client non collegato</p><p id="detail"></p><p id="error" role="alert"></p></div>
+  <form id="form" autocomplete="off" hidden>
+    <label id="value-label" for="value">Dato richiesto</label>
+    <input id="value" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" data-1p-ignore data-lpignore="true" maxlength="1024">
+    <button id="send" type="submit">Invia al client locale</button>
+  </form>
+  <p id="notice" aria-live="polite"></p>
+  <div class="row">
+    <button id="channels" class="secondary" type="button" disabled>Mostra canali candidati</button>
+    <button id="close" class="secondary" type="button" disabled>Chiudi e conserva la sessione</button>
+    <button id="logout" class="secondary" type="button" disabled>Disconnetti da Telegram</button>
+  </div>
+  <ul id="channel-list"></ul>
+  <p><small>Questa prova non inizializza archivi e non invia file al canale.</small></p>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+let directory = null, current = null, polling = false, sending = false, timer = null;
+const labels = {
+  Phone: ["phone", "Numero di telefono internazionale (+...)", "Inserisci il numero del tuo account Telegram."],
+  Code: ["code", "Codice di accesso", "Controlla il metodo di consegna indicato sotto: non è necessariamente un SMS."],
+  Password: ["password", "Password della verifica in due passaggi", "La password rimane nel percorso locale di prova e viene trasmessa dal client a Telegram."],
+  EmailAddress: ["email_address", "Indirizzo email richiesto da Telegram", "Inserisci l'indirizzo richiesto per questa verifica."],
+  EmailCode: ["email_code", "Codice ricevuto per email", "Inserisci il codice ricevuto all'indirizzo associato."],
+};
+const states = new Set([...Object.keys(labels), "Parameters", "OtherDeviceConfirmation", "PremiumPurchase", "Registration", "Ready", "LoggingOut", "Closing", "Closed", "Unsupported"]);
+function validStatus(value) {
+  return value && value.protocol === "gramvault-local-auth-v1" && states.has(value.state)
+    && (value.state === "Closed" || (Number.isSafeInteger(value.generation) && value.generation > 0));
+}
+async function readStatus(handle) {
+  const file = await (await handle.getFileHandle("status.json")).getFile();
+  if (file.size > 20 * 1024 * 1024) throw new Error("File di stato troppo grande: verifica la cartella scelta.");
+  const value = JSON.parse(await file.text());
+  if (!validStatus(value)) throw new Error("La cartella non contiene lo stato previsto della prova GramVault.");
+  return value;
+}
+function render(value) {
+  const changed = !current || value.generation !== current.generation || value.state !== current.state;
+  current = value;
+  if (changed) { el("value").value = ""; el("notice").textContent = ""; }
+  el("error").textContent = typeof value.error === "string" ? value.error : "";
+  const prompt = labels[value.state];
+  el("form").hidden = !prompt;
+  el("send").disabled = sending;
+  el("channels").disabled = value.state !== "Ready" || sending;
+  el("close").disabled = value.state === "Closed" || sending;
+  el("logout").disabled = value.state !== "Ready" || sending;
+  if (prompt) {
+    el("state").textContent = "In attesa: " + prompt[1].toLowerCase();
+    el("value-label").textContent = prompt[1];
+    el("detail").textContent = prompt[2] + (value.code_delivery ? " Consegna: " + value.code_delivery + "." : "");
+  } else {
+    el("state").textContent = value.state === "Ready" && value.account_verified ? "Accesso verificato" : value.state === "Closed" ? "Sessione chiusa" : "Stato Telegram: " + value.state;
+    el("detail").textContent = value.state === "Ready" ? "Puoi verificare l'elenco dei canali. Nessun archivio viene inizializzato." : "I metodi che richiedono registrazione, acquisti o conferma su un altro dispositivo non vengono eseguiti automaticamente.";
+  }
+  if (Array.isArray(value.result?.channels)) {
+    el("channel-list").replaceChildren();
+    for (const channel of value.result.channels.slice(0, 1000)) {
+      const item = document.createElement("li");
+      item.textContent = String(channel.title) + " · " + String(channel.chat_id);
+      el("channel-list").append(item);
+    }
+  }
+}
+async function poll() {
+  if (!directory || polling || sending) return;
+  polling = true;
+  try { render(await readStatus(directory)); }
+  catch { el("error").textContent = "Impossibile leggere lo stato locale. Controlla che il client sia ancora attivo."; }
+  finally { polling = false; }
+}
+async function submit(command) {
+  if (!directory || sending) return false;
+  const targetDirectory = directory;
+  const expectedState = current?.state;
+  sending = true;
+  el("choose").disabled = true;
+  el("error").textContent = "";
+  let writable = null;
+  try {
+    // Re-read immediately: an obsolete prompt cannot submit a secret to a new state.
+    const fresh = await readStatus(targetDirectory);
+    if ("generation" in command && (fresh.state !== expectedState || fresh.generation !== command.generation)) {
+      render(fresh);
+      throw new Error("Lo stato è cambiato. Inserisci soltanto il nuovo dato richiesto.");
+    }
+    try { await targetDirectory.getFileHandle("request.json"); throw new Error("Il client sta ancora leggendo il comando precedente."); }
+    catch (error) { if (error.name !== "NotFoundError") throw error; }
+    const handle = await targetDirectory.getFileHandle("request.json", { create: true });
+    writable = await handle.createWritable();
+    await writable.write(JSON.stringify(command));
+    await writable.close();
+    writable = null;
+    el("notice").textContent = "Comando consegnato al client locale.";
+    return true;
+  } catch (error) {
+    // Fixed browser/IO messages only; never show the command or input value.
+    el("error").textContent = error instanceof Error && (error.message.startsWith("Lo stato") || error.message.startsWith("Il client sta")) ? error.message : "Invio locale non riuscito. Verifica il collegamento alla cartella.";
+    return false;
+  } finally {
+    if (writable) { try { await writable.abort(); } catch {} }
+    sending = false;
+    el("choose").disabled = false;
+    await poll();
+  }
+}
+el("choose").addEventListener("click", async () => {
+  if (!window.showDirectoryPicker) { el("error").textContent = "Apri questa pagina locale con Chrome o Edge aggiornato."; return; }
+  try {
+    const handle = await window.showDirectoryPicker({ mode: "readwrite", id: "gramvault-local-auth" });
+    const value = await readStatus(handle);
+    directory = handle;
+    render(value);
+    el("choose").textContent = "Cambia cartella di input";
+    if (timer) clearInterval(timer);
+    timer = setInterval(poll, 500);
+  } catch { el("error").textContent = "Collegamento non completato. Scegli la cartella dedicata con status.json del client."; }
+});
+el("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const prompt = current && labels[current.state];
+  if (!prompt || !el("value").value || sending) return;
+  const command = { command: prompt[0], generation: current.generation, value: el("value").value };
+  el("value").value = "";
+  try { await submit(command); } finally { command.value = ""; }
+});
+el("channels").addEventListener("click", () => submit({ command: "list_channels", offset: 0, limit: 200 }));
+el("close").addEventListener("click", () => submit({ command: "close" }));
+el("logout").addEventListener("click", () => submit({ command: "logout" }));
+window.addEventListener("pagehide", () => { if (timer) clearInterval(timer); el("value").value = ""; });
+</script>
+</html>
