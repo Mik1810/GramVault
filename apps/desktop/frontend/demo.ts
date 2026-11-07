@@ -2,7 +2,7 @@ export type Folder = {
   id: string;
   parentId: string | null;
   name: string;
-  modified: string;
+  modified?: string;
   kind: 'folder';
 };
 
@@ -17,7 +17,20 @@ export type DemoFile = {
   status: 'verified' | 'pending';
 };
 
-export type Entry = Folder | DemoFile;
+export type CatalogFile = {
+  id: string;
+  parentId: string;
+  name: string;
+  kind: 'file';
+  modified?: never;
+  bytes: string | null;
+  revision: string;
+  versionId: string | null;
+  status: 'available' | 'unknown' | 'inaccessible' | 'missing';
+};
+
+export type FileEntry = DemoFile | CatalogFile;
+export type Entry = Folder | FileEntry;
 
 const entries: Entry[] = [
   { id: 'root', parentId: null, name: 'Archivio', modified: '2025-03-20T11:38:00Z', kind: 'folder' },
@@ -56,5 +69,3 @@ export function folderPath(id: string): Folder[] {
 export function folderEntries(id: string): readonly Entry[] {
   return children.get(id) ?? [];
 }
-
-export const rootFolder = folders.get('root')!;

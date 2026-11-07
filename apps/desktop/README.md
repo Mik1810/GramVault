@@ -1,6 +1,8 @@
 # Prototipo desktop GramVault
 
-La demo Esplora file usa React e TypeScript con Vite. Si apre su `Archivio → Documenti → Università` con sei elementi di esempio. Sono disponibili navigazione dall'albero e dal percorso, ricerca per prefisso, ordinamento e dettagli del file. Le azioni sui file e le altre sezioni sono visualizzate come disabilitate.
+Esplora file usa React e TypeScript con Vite. Su Windows legge i cataloghi SQLite già presenti e mostra cartelle, percorso, ricerca per prefisso nell'intero archivio e dettagli della versione corrente. La lista usa l'ordinamento del catalogo e pagine da 200 elementi. L'albero segue il percorso e le cartelle della pagina corrente.
+
+La demo si apre su `Archivio → Documenti → Università` con sei elementi di esempio. Il browser usa direttamente la demo. In Tauri puoi sceglierla dalla schermata degli archivi. Le azioni di trasferimento sono disabilitate in entrambe le modalità.
 
 ## Anteprima in WSL
 
@@ -25,4 +27,4 @@ npm run desktop:dev
 
 `npm run desktop:build` produce `target/release/gramvault-desktop.exe` dalla radice del workspace. Il workflow **Desktop prototype** pubblica lo stesso eseguibile come artefatto di CI. La build usa la feature Cargo `desktop-ui`, separata dai controlli ordinari del workspace.
 
-I dati sono fixture TypeScript. Il prototipo non apre il catalogo SQLite e non usa credenziali o connessioni Telegram. Il collegamento in sola lettura alle query del catalogo è il passo successivo.
+Il programma cerca `accounts/<account>/vaults/<vault>/catalog/catalog.sqlite3` sotto la cartella dati locale di GramVault. Per una prova isolata o un percorso personalizzato, imposta `GRAMVAULT_DATA_ROOT` a una cartella assoluta prima dell'avvio. Se trova un solo catalogo, lo apre direttamente. Con più cataloghi mostra il selettore. La lettura non acquisisce il lock del writer e non esegue migrazioni. La UI funziona offline e mostra lo stato remoto registrato nel catalogo, senza contattare Telegram.

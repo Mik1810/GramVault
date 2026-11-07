@@ -40,7 +40,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 
-La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri mostra Esplora file con un archivio dimostrativo, ricerca e dettagli. Il collegamento al catalogo Rust in sola lettura è il prossimo passo della GUI. [Avvio della demo](../apps/desktop/README.md).
+La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri legge cataloghi locali SQLite in sola lettura e mostra cartelle paginabili, breadcrumb, ricerca e dettagli. L'archivio dimostrativo è disponibile separatamente. Le operazioni Telegram dalla GUI e la sincronizzazione dal canale restano da implementare. [Avvio di Esplora file](../apps/desktop/README.md).
 
 ## Documenti e dati locali
 
