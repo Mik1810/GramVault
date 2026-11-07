@@ -14,6 +14,15 @@ pub struct WriterLock {
     _file: File,
 }
 
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // A concurrent Unix spawn may briefly inherit the descriptor before
+        // exec closes CLOEXEC handles. Explicit unlock releases the parent's
+        // flock even in that interval, after its SQLite owner has shut down.
+        let _ = self._file.unlock();
+    }
+}
+
 impl WriterLock {
     pub fn acquire(vault_root: &Path) -> Result<Self, LockError> {
         std::fs::create_dir_all(vault_root)?;

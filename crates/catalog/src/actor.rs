@@ -1,3 +1,6 @@
+use crate::outbox::{
+    self, Intention, OperationSnapshot, OperationUpdate, PendingPage, ProgressUpdate,
+};
 use crate::{
     CatalogError, connection, migrations,
     queries::{
@@ -11,6 +14,7 @@ use gramvault_domain::{
     *,
 };
 use gramvault_platform::lock::WriterLock;
+use gramvault_protocol::scalars::Timestamp;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -70,6 +74,11 @@ enum Request {
     Children(ChildrenQuery, Option<PageCursor>, Reply<CatalogPage>),
     Search(SearchQuery, Option<PageCursor>, Reply<CatalogPage>),
     Breadcrumb(VaultId, NodeId, Reply<Breadcrumb>),
+    Enqueue(Intention, Timestamp, Reply<OperationSnapshot>),
+    Operation(VaultId, OperationId, Reply<OperationSnapshot>),
+    OperationChange(OperationUpdate, Reply<OperationSnapshot>),
+    Progress(ProgressUpdate, Reply<()>),
+    Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -83,6 +92,39 @@ pub struct CatalogHandle {
     stop: Arc<AtomicBool>,
 }
 impl CatalogHandle {
+    pub async fn enqueue(
+        &self,
+        intention: Intention,
+        created_at: Timestamp,
+    ) -> Result<OperationSnapshot, CatalogError> {
+        self.call(|r| Request::Enqueue(intention, created_at, r))
+            .await
+    }
+    pub async fn operation(
+        &self,
+        vault: VaultId,
+        id: OperationId,
+    ) -> Result<OperationSnapshot, CatalogError> {
+        self.call(|r| Request::Operation(vault, id, r)).await
+    }
+    pub async fn update_operation(
+        &self,
+        update: OperationUpdate,
+    ) -> Result<OperationSnapshot, CatalogError> {
+        self.call(|r| Request::OperationChange(update, r)).await
+    }
+    pub async fn update_progress(&self, update: ProgressUpdate) -> Result<(), CatalogError> {
+        self.call(|r| Request::Progress(update, r)).await
+    }
+    pub async fn pending_operations(
+        &self,
+        vault: VaultId,
+        after: Option<OperationId>,
+        limit: u16,
+    ) -> Result<PendingPage, CatalogError> {
+        self.call(|r| Request::Pending(vault, after, limit, r))
+            .await
+    }
     async fn call<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, CatalogError> {
         if self.stop.load(Ordering::Acquire) {
             return Err(CatalogError::Closed);
@@ -254,6 +296,21 @@ impl Catalog {
                             ));
                         }
                         Request::Wake => {}
+                        Request::Enqueue(i, t, r) => {
+                            let _ = r.send(outbox::enqueue(&mut conn, i, t));
+                        }
+                        Request::Operation(v, id, r) => {
+                            let _ = r.send(outbox::get(&mut conn, v, id));
+                        }
+                        Request::OperationChange(u, r) => {
+                            let _ = r.send(outbox::change(&mut conn, u));
+                        }
+                        Request::Progress(u, r) => {
+                            let _ = r.send(outbox::progress(&mut conn, u));
+                        }
+                        Request::Pending(v, a, l, r) => {
+                            let _ = r.send(outbox::pending(&conn, v, a, l));
+                        }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {
                             let _ = entered.send(());
