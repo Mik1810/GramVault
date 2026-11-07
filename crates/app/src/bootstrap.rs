@@ -107,12 +107,15 @@ struct DraftFile {
 
 struct Scan {
     messages: usize,
+    creation_events: usize,
+    head: Option<MessageId>,
     has_journal: bool,
     bootstrap: Option<(MessageId, ValidatedBootstrap)>,
 }
 
 struct HistoryMessage {
     id: MessageId,
+    is_channel_creation: bool,
     caption: Caption,
     file: Option<FileRef>,
 }
@@ -138,9 +141,10 @@ async fn scan(
     budget: usize,
 ) -> Result<Scan, BootstrapError> {
     let mut before = None;
-    let mut latest = None;
     let mut result = Scan {
         messages: 0,
+        creation_events: 0,
+        head: None,
         has_journal: false,
         bootstrap: None,
     };
@@ -150,10 +154,10 @@ async fn scan(
             return Err(BootstrapError::InvalidDocument);
         }
         if index == 0 {
-            latest = page.first().map(|item| item.id);
+            result.head = page.first().map(|item| item.id);
         }
         if page.is_empty() {
-            if history.head().await? != latest {
+            if history.head().await? != result.head {
                 return Err(BootstrapError::HistoryChanged);
             }
             return Ok(result);
@@ -173,6 +177,7 @@ async fn scan(
             }
             oldest = Some(id);
             result.messages += 1;
+            result.creation_events += usize::from(item.is_channel_creation);
             match item.caption {
                 Caption::External => {}
                 Caption::InvalidMarker | Caption::UnknownVersion => {
@@ -212,6 +217,10 @@ async fn scan(
 }
 
 impl Scan {
+    fn is_empty_for_bootstrap(&self) -> bool {
+        self.messages == self.creation_events && self.creation_events <= 1
+    }
+
     fn report(&self) -> BootstrapReport {
         let state = if self.has_journal && self.bootstrap.is_none() {
             BootstrapState::MissingBootstrap
@@ -219,7 +228,7 @@ impl Scan {
             BootstrapState::ReplayRequired
         } else if self.bootstrap.is_some() {
             BootstrapState::PristineVault
-        } else if self.messages == 0 {
+        } else if self.is_empty_for_bootstrap() {
             BootstrapState::EmptyChannel
         } else {
             BootstrapState::OccupiedChannel
@@ -363,7 +372,12 @@ fn decode_message(message: &Value, chat: ChatId) -> Result<HistoryMessage, Boots
     } else {
         None
     };
-    Ok(HistoryMessage { id, caption, file })
+    Ok(HistoryMessage {
+        id,
+        is_channel_creation: content["@type"] == "messageSupergroupChatCreate",
+        caption,
+        file,
+    })
 }
 
 impl LiveSession {

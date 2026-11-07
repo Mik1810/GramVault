@@ -28,6 +28,7 @@ impl Fixture {
             requests: 0,
             store_then_timeout,
             occupied: false,
+            creation: false,
         }
     }
 }
@@ -56,6 +57,7 @@ struct Fake {
     requests: usize,
     store_then_timeout: bool,
     occupied: bool,
+    creation: bool,
 }
 
 impl History for Fake {
@@ -63,23 +65,34 @@ impl History for Fake {
         &mut self,
         before: Option<MessageId>,
     ) -> Result<Vec<HistoryMessage>, BootstrapError> {
-        if before.is_some() {
-            return Ok(vec![]);
+        let creation = HistoryMessage {
+            id: MessageId::new(1).unwrap(),
+            is_channel_creation: true,
+            caption: Caption::External,
+            file: None,
+        };
+        if let Some(before) = before {
+            return Ok((self.creation && before.get() > 1)
+                .then_some(creation)
+                .into_iter()
+                .collect());
         }
         let id = MessageId::new(99).unwrap();
         if self.occupied {
             return Ok(vec![HistoryMessage {
                 id,
+                is_channel_creation: false,
                 caption: Caption::External,
                 file: None,
             }]);
         }
         if !self.file.exists() {
-            return Ok(vec![]);
+            return Ok(self.creation.then_some(creation).into_iter().collect());
         }
         let draft = ValidatedBootstrap::parse(&fs::read(&self.file).unwrap()).unwrap();
         Ok(vec![HistoryMessage {
             id,
+            is_channel_creation: false,
             caption: Caption::Marker(Marker::Bootstrap {
                 vault_id: draft.bootstrap.vault_id,
             }),
@@ -91,7 +104,10 @@ impl History for Fake {
     }
 
     async fn head(&mut self) -> Result<Option<MessageId>, BootstrapError> {
-        Ok((self.file.exists() || self.occupied).then(|| MessageId::new(99).unwrap()))
+        if self.file.exists() || self.occupied {
+            return Ok(MessageId::new(99));
+        }
+        Ok(self.creation.then(|| MessageId::new(1).unwrap()))
     }
 
     async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError> {
@@ -130,6 +146,7 @@ impl Publisher for Fake {
 async fn published_bootstrap_with_lost_response_is_reread_and_seeded_once_across_restart() {
     let fixture = Fixture::new();
     let mut remote = fixture.remote(true);
+    remote.creation = true;
     let publication = fixture.open();
     let path = fixture.paths.catalog.join("catalog.sqlite3");
     let message = publish_or_reconcile(&mut remote, &publication)

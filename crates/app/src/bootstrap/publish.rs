@@ -224,7 +224,7 @@ fn verified_receipt(
         }
         return Ok(Some(id));
     }
-    if scan.messages != 0 {
+    if !scan.is_empty_for_bootstrap() {
         return Err(BootstrapError::ChannelNotEmpty);
     }
     Ok(None)
@@ -237,7 +237,9 @@ async fn publish_or_reconcile(
     let draft = &publication.draft;
     let vault = draft.bootstrap.vault_id;
     let attempted = publication.attempted()?;
-    if let Some(message) = verified_receipt(bounded_scan(history, vault).await?, draft)? {
+    let scan = bounded_scan(history, vault).await?;
+    let head = scan.head;
+    if let Some(message) = verified_receipt(scan, draft)? {
         return Ok(message);
     }
     if attempted || exists(&publication.paths.config.join("bootstrap-receipt.json"))? {
@@ -247,7 +249,7 @@ async fn publish_or_reconcile(
         return Err(BootstrapError::CatalogMismatch);
     }
     let path = publication.stage()?;
-    if history.head().await?.is_some() {
+    if history.head().await? != head {
         return Err(BootstrapError::HistoryChanged);
     }
     let caption = Marker::Bootstrap { vault_id: vault }.to_string();

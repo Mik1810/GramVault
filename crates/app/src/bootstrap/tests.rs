@@ -56,6 +56,7 @@ fn id(value: i64) -> MessageId {
 fn message(message_id: i64, caption: Caption) -> HistoryMessage {
     HistoryMessage {
         id: id(message_id),
+        is_channel_creation: false,
         caption,
         file: None,
     }
@@ -75,6 +76,7 @@ fn body(vault_id: WireId) -> ValidatedBootstrap {
 fn candidate(message_id: i64, file: i32, bootstrap: &ValidatedBootstrap) -> HistoryMessage {
     HistoryMessage {
         id: id(message_id),
+        is_channel_creation: false,
         caption: Caption::Marker(Marker::Bootstrap {
             vault_id: bootstrap.bootstrap.vault_id,
         }),
@@ -109,6 +111,28 @@ async fn empty_requires_two_consistent_views_and_nonempty_external_history_is_oc
     assert_eq!(report.state, BootstrapState::OccupiedChannel);
     assert!(!report.write_authorized);
     assert_eq!(occupied.downloads, 0);
+}
+
+#[tokio::test]
+async fn only_the_telegram_channel_creation_event_allows_initialization() {
+    let vault = VaultId::new_random().into();
+    let chat = ChatId::new(-100123).unwrap();
+    for (content_type, expected) in [
+        ("messageSupergroupChatCreate", BootstrapState::EmptyChannel),
+        ("messageChatChangeTitle", BootstrapState::OccupiedChannel),
+        ("messageText", BootstrapState::OccupiedChannel),
+    ] {
+        let item = decode_message(
+            &json!({"@type":"message","id":7,"chat_id":chat.get(),"content":{"@type":content_type}}),
+            chat,
+        )
+        .unwrap();
+        let mut history = FakeHistory::new([(None, vec![item]), (Some(7), vec![])], Some(7));
+        let scan = scan(&mut history, vault, 4).await.unwrap();
+        assert_eq!(scan.head, Some(id(7)));
+        assert_eq!(scan.report().scanned_messages, 1);
+        assert_eq!(scan.report().state, expected);
+    }
 }
 
 #[tokio::test]
