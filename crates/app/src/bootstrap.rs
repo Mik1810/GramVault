@@ -254,6 +254,7 @@ struct TdHistory<'a> {
     live: &'a mut LiveSession,
     authority: ChannelAuthority,
     chat: ChatId,
+    upload_copy: Option<&'a Path>,
 }
 
 impl TdHistory<'_> {
@@ -314,6 +315,16 @@ impl History for TdHistory<'_> {
 
     async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError> {
         self.ensure_current()?;
+        if let Some(path) = self.upload_copy.take() {
+            // History already supplied a final bootstrap message for this vault.
+            // Drop our staging copy so TDLib fetches the remote document instead
+            // of reporting the original upload path as already downloaded.
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(BootstrapError::Draft),
+            }
+        }
         let path = download_cached(self.live, file.id, file.bytes, file.bytes).await?;
         let work = tokio::task::spawn_blocking(move || read_stable(&path, file.bytes));
         let bytes = self
@@ -452,6 +463,7 @@ impl LiveSession {
             live: self,
             authority,
             chat,
+            upload_copy: None,
         };
         let result = bounded_scan(&mut history, vault.into()).await?;
         Ok((result, authority))

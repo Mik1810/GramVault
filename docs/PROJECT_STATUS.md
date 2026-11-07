@@ -35,7 +35,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Requisiti ancora aperti
 
-- **#5 autenticazione/selezione e #20 history:** controllo, bozza, pubblicazione e rilettura del bootstrap implementati su `dev`. La scansione consente l'inizializzazione se la cronologia contiene al massimo il solo evento di creazione del canale. Restano la prova sul canale, la scansione persistente con replay e il collegamento di StopJobs al gestore dei job (#16). [Verifiche bootstrap](validation/BOOTSTRAP_DISCOVERY.md).
+- **#5 autenticazione/selezione e #20 history:** pubblicazione di un solo bootstrap su un canale privato, rilettura dei byte e creazione del catalogo al seq 0 verificate con la CLI Windows. La prova ha richiesto di isolare la copia locale di upload prima della rilettura. Il codice su `dev` esegue questo passaggio quando trova il messaggio definitivo. Restano la scansione persistente con replay e il collegamento di StopJobs al gestore dei job (#16). [Verifiche bootstrap](validation/BOOTSTRAP_DISCOVERY.md).
 - **#14:** staging e deduplicazione completati e verificati su `dev`. [Verifiche GV-13](validation/GV-13.md).
 - **#15:** percorso dati/evento verificato offline. Restano la verifica sul canale e i punti aperti del [resoconto GV-14](validation/GV-14.md).
 - **#16–29:** gestione dei job, recupero da Telegram, interfaccia e release seguono le rispettive specifiche.

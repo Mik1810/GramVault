@@ -77,8 +77,12 @@ impl Publication {
         Ok(true)
     }
 
+    fn upload_copy(&self) -> PathBuf {
+        self.paths.config.join("bootstrap-upload.json")
+    }
+
     fn stage(&self) -> Result<PathBuf, BootstrapError> {
-        let path = self.paths.config.join("bootstrap-upload.json");
+        let path = self.upload_copy();
         if exists(&path)? {
             if read_stable(&path, MAX_CONTROL_DOCUMENT_BYTES).map_err(|_| BootstrapError::Draft)?
                 != self.draft.bytes
@@ -300,10 +304,12 @@ impl LiveSession {
             .await?
             .map_err(|_| CatalogError::Worker)??;
         let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
+        let upload_copy = publication.upload_copy();
         let mut history = TdHistory {
             live: self,
             authority,
             chat,
+            upload_copy: Some(&upload_copy),
         };
         let message = publish_or_reconcile(&mut history, &publication).await?;
         let authority = history.authority;
