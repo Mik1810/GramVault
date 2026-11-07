@@ -40,7 +40,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 
-La CLI diagnostica è utilizzabile dagli sviluppatori; non è ancora il gestore dei file dell'utente. apps/desktop non è una GUI funzionante. Non sono stati anticipati o applicati i cambiamenti operativi proposti nel report sulle prestazioni.
+La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri mostra Esplora file con un archivio dimostrativo, ricerca e dettagli. Il collegamento al catalogo Rust in sola lettura è il prossimo passo della GUI. [Avvio della demo](../apps/desktop/README.md).
 
 ## Documenti e dati locali
 
