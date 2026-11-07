@@ -1,4 +1,4 @@
-# Scansione e bozza locale del bootstrap
+# Scansione, bozza e pubblicazione del bootstrap
 
 Dopo la selezione esplicita del canale, il flusso di diagnostica locale accetta i comandi JSON `{"command":"check_bootstrap"}` e `{"command":"prepare_bootstrap"}`. Il primo verifica la cronologia e i documenti di controllo. Il secondo prepara una bozza solo dopo una scansione che indica un canale vuoto. Nessuno dei due pubblica un messaggio o crea un catalogo SQLite.
 
@@ -8,9 +8,13 @@ Il controllo scarica solo i documenti bootstrap entro 1 MiB e legge i byte dalla
 
 Una sessione può ottenere autorità di scrittura da questo controllo solo se il bootstrap è l'unico controllo del vault e il catalogo locale esistente coincide per account, canale, vault, root, writer, policy e hash iniziale. Il catalogo deve essere al seq 0. Le modifiche rilevanti alla cronologia invalidano il token. Il controllo non abilita il ripristino di un vault che ha già eventi.
 
-La bozza è salvata in `config/bootstrap-draft.json` nella cartella del vault sotto il lock del writer. Conserva i byte esatti insieme ad account, canale e vault. Il retry riusa la stessa identità e lo stesso hash. Una futura pubblicazione deve verificare di nuovo il canale e rileggere il documento remoto prima di creare il catalogo. La bozza in sé lascia `write_authorized` a `false`.
+La bozza è salvata in `config/bootstrap-draft.json` nella cartella del vault sotto il lock del writer. Conserva i byte esatti insieme ad account, canale e vault. Il retry riusa la stessa identità e lo stesso hash. La bozza lascia `write_authorized` a `false`.
 
-I test offline coprono pagine corte e sovrapposte, cronologia cambiata, marker invalido, conflitto, duplicati identici, limite di download, corrispondenza con la testa locale e riapertura della bozza. Restano pubblicazione e verifica sul canale per questo percorso. La scansione persistente, il recupero del journal e la gestione dei job appartengono alle relative issue aperte.
+Per pubblicarla, il comando locale `publish_bootstrap` richiede `confirm_chat_id` con l'ID esatto del canale e `genesis_hash` con il valore restituito da `prepare_bootstrap`. Riesamina la cronologia e prende un lock locale per canale e per vault. Registra l'eventuale tentativo per quel canale prima di chiamare TDLib. Se l'esito è incerto, ripetere lo stesso comando tenta la riconciliazione senza reinviare. Questo vale anche dopo un'interruzione tra la registrazione del tentativo e la chiamata a TDLib.
+
+Il risultato di `sendMessage` lascia l'inizializzazione da verificare. La CLI rilegge la cronologia, scarica il documento e confronta i byte con quelli della bozza. Solo da quella conferma salva il locator in `config/bootstrap-receipt.json`, crea il catalogo al seq 0 e abilita la scrittura nella sessione. Dopo un riavvio, un catalogo già creato viene riconosciuto verificando identità e hash. Il lock coordina processi che condividono la cartella dati. Il progetto presuppone un solo writer sul canale anche tra installazioni diverse.
+
+I test offline coprono pagine corte e sovrapposte, cronologia cambiata, marker invalido, conflitto, duplicati identici, limite di download, corrispondenza con la testa locale e riapertura della bozza. Il fake persistente verifica una risposta persa dopo pubblicazione, la ripresa prima del commit SQLite e l'assenza di reinvii dopo un esito ambiguo. Il job Windows pubblica la stessa CLI usata nei test come artefatto `gramvault-cli-windows-x64`. Resta la prova sul canale reale. La scansione persistente, il recupero del journal e la gestione dei job appartengono alle relative issue aperte.
 
 ```bash
 bash scripts/dev-wsl.sh test --locked -p gramvault-app bootstrap

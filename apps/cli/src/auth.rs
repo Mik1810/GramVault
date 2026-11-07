@@ -85,6 +85,10 @@ enum LocalCommand {
     },
     CheckBootstrap,
     PrepareBootstrap,
+    PublishBootstrap {
+        confirm_chat_id: i64,
+        genesis_hash: String,
+    },
     Probe {
         action: ProbeAction,
     },
@@ -302,6 +306,21 @@ async fn drive(
                 }
                 Err(error) => Err(error.into()),
             },
+            LocalCommand::PublishBootstrap {
+                confirm_chat_id,
+                genesis_hash,
+            } => {
+                match live
+                    .publish_bootstrap(data_root, confirm_chat_id, &genesis_hash)
+                    .await
+                {
+                    Ok(report) => {
+                        last_result = json!({"bootstrap_publication":report});
+                        Ok(())
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
             command => match input(command, challenge) {
                 Ok(input) => live.answer(challenge, input).await.map_err(Into::into),
                 Err(error) => Err(error),

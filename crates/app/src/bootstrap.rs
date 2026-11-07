@@ -31,6 +31,9 @@ use uuid::Uuid;
 const MAX_PAGES: usize = 200;
 const PAGE_SIZE: usize = 100;
 
+mod publish;
+pub use publish::BootstrapPublicationReport;
+
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
     #[error(transparent)]
@@ -59,6 +62,12 @@ pub enum BootstrapError {
     ChannelNotEmpty,
     #[error("local bootstrap draft is invalid, unreadable or belongs to another selection")]
     Draft,
+    #[error("publication confirmation does not match the selected channel and draft hash")]
+    ConfirmationMismatch,
+    #[error(
+        "bootstrap publication is unconfirmed; run the same command to reconcile without resending"
+    )]
+    PublicationPending,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -314,11 +323,11 @@ fn decode_message(message: &Value, chat: ChatId) -> Result<HistoryMessage, Boots
         .as_i64()
         .and_then(MessageId::new)
         .ok_or(BootstrapError::InvalidDocument)?;
-    if message["@type"] != "message"
-        || message["chat_id"].as_i64() != Some(chat.get())
-        || !message["sending_state"].is_null()
-    {
+    if message["@type"] != "message" || message["chat_id"].as_i64() != Some(chat.get()) {
         return Err(BootstrapError::InvalidDocument);
+    }
+    if !message["sending_state"].is_null() {
+        return Err(BootstrapError::IncompleteHistory);
     }
     let content = &message["content"];
     if content["@type"].as_str().is_none() {
@@ -421,13 +430,8 @@ impl LiveSession {
     async fn scan_selected_bootstrap(
         &mut self,
     ) -> Result<(Scan, ChannelAuthority), BootstrapError> {
-        self.drain_updates()?;
-        self.reset_bootstrap_authority();
-        let authority = self.session().channel_authority()?;
+        let authority = self.selected_bootstrap_authority()?;
         let selection = authority.selection;
-        if self.saved_selection() != Some(selection) {
-            return Err(SessionError::NotAuthorized.into());
-        }
         let vault = VaultId::from_uuid(selection.vault_id).map_err(CatalogError::from)?;
         let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
         let mut history = TdHistory {
@@ -435,14 +439,25 @@ impl LiveSession {
             authority,
             chat,
         };
-        let result = tokio::time::timeout(
-            Duration::from_secs(120),
-            scan(&mut history, vault.into(), MAX_PAGES),
-        )
-        .await
-        .map_err(|_| BootstrapError::IncompleteHistory)??;
+        let result = bounded_scan(&mut history, vault.into()).await?;
         Ok((result, authority))
     }
+
+    fn selected_bootstrap_authority(&mut self) -> Result<ChannelAuthority, BootstrapError> {
+        self.drain_updates()?;
+        self.reset_bootstrap_authority();
+        let authority = self.session().channel_authority()?;
+        if self.saved_selection() != Some(authority.selection) {
+            return Err(SessionError::NotAuthorized.into());
+        }
+        Ok(authority)
+    }
+}
+
+async fn bounded_scan(history: &mut impl History, vault: WireId) -> Result<Scan, BootstrapError> {
+    tokio::time::timeout(Duration::from_secs(120), scan(history, vault, MAX_PAGES))
+        .await
+        .map_err(|_| BootstrapError::IncompleteHistory)?
 }
 
 fn prepare_draft(
@@ -461,26 +476,12 @@ fn prepare_draft(
     }
     fs::create_dir_all(&paths.config).map_err(|_| BootstrapError::Draft)?;
     let path = paths.config.join("bootstrap-draft.json");
-    let vault = VaultId::from_uuid(selection.vault_id).map_err(CatalogError::from)?;
     match fs::symlink_metadata(&path) {
-        Ok(_) => {
-            let bytes = read_stable(&path, 2 * MAX_CONTROL_DOCUMENT_BYTES)
-                .map_err(|_| BootstrapError::Draft)?;
-            let saved: DraftFile =
-                serde_json::from_slice(&bytes).map_err(|_| BootstrapError::Draft)?;
-            if saved.format_version != 1 || saved.selection != selection {
-                return Err(BootstrapError::Draft);
-            }
-            let verified = ValidatedBootstrap::parse(saved.wire_json.as_bytes())
-                .map_err(|_| BootstrapError::Draft)?;
-            if verified.bootstrap.vault_id != vault.into() {
-                return Err(BootstrapError::Draft);
-            }
-            return Ok(verified);
-        }
+        Ok(_) => return load_draft(&path, selection),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(BootstrapError::Draft),
     }
+    let vault = VaultId::from_uuid(selection.vault_id).map_err(CatalogError::from)?;
     let verified = Bootstrap::new(
         vault.into(),
         NodeId::new_random().into(),
@@ -490,17 +491,35 @@ fn prepare_draft(
     .encode()
     .map_err(|_| BootstrapError::Draft)?;
     let wire_json = String::from_utf8(verified.bytes.clone()).map_err(|_| BootstrapError::Draft)?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(&paths.config).map_err(|_| BootstrapError::Draft)?;
-    serde_json::to_writer(
-        &mut file,
-        &DraftFile {
-            format_version: 1,
-            selection,
-            wire_json,
-        },
-    )
-    .map_err(|_| BootstrapError::Draft)?;
+    let saved = DraftFile {
+        format_version: 1,
+        selection,
+        wire_json,
+    };
+    let bytes = serde_json::to_vec(&saved).map_err(|_| BootstrapError::Draft)?;
+    persist_once(&path, &bytes)?;
+    Ok(verified)
+}
+
+fn load_draft(path: &Path, selection: Selection) -> Result<ValidatedBootstrap, BootstrapError> {
+    let bytes =
+        read_stable(path, 2 * MAX_CONTROL_DOCUMENT_BYTES).map_err(|_| BootstrapError::Draft)?;
+    let saved: DraftFile = serde_json::from_slice(&bytes).map_err(|_| BootstrapError::Draft)?;
+    if saved.format_version != 1 || saved.selection != selection {
+        return Err(BootstrapError::Draft);
+    }
+    let verified =
+        ValidatedBootstrap::parse(saved.wire_json.as_bytes()).map_err(|_| BootstrapError::Draft)?;
+    if *verified.bootstrap.vault_id.as_uuid() != selection.vault_id {
+        return Err(BootstrapError::Draft);
+    }
+    Ok(verified)
+}
+
+fn persist_once(path: &Path, bytes: &[u8]) -> Result<(), BootstrapError> {
+    let parent = path.parent().ok_or(BootstrapError::Draft)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| BootstrapError::Draft)?;
+    file.write_all(bytes).map_err(|_| BootstrapError::Draft)?;
     file.flush().map_err(|_| BootstrapError::Draft)?;
     file.as_file()
         .sync_all()
@@ -508,10 +527,10 @@ fn prepare_draft(
     file.persist_noclobber(path)
         .map_err(|_| BootstrapError::Draft)?;
     #[cfg(unix)]
-    fs::File::open(&paths.config)
+    fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|_| BootstrapError::Draft)?;
-    Ok(verified)
+    Ok(())
 }
 
 fn local_catalog(

@@ -1,5 +1,8 @@
 //! Real TDLib orchestration for authentication and read-only channel discovery.
-pub use crate::bootstrap::{BootstrapDraftReport, BootstrapError, BootstrapReport, BootstrapState};
+pub use crate::bootstrap::{
+    BootstrapDraftReport, BootstrapError, BootstrapPublicationReport, BootstrapReport,
+    BootstrapState,
+};
 use crate::profile::{ProfileError, ProfileRuntime};
 use crate::session::{
     BootstrapEvidence, ChannelAuthority, Connection, Selection, Session, SessionEffect,

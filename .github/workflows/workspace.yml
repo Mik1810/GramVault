@@ -61,3 +61,11 @@ jobs:
         run: cargo test --locked --workspace
       - name: Test downloaded bundle verifier with synthetic archives
         run: python -B -m unittest discover -s scripts -p test_verify_ci_bundle.py -v
+      - name: Preserve tested Windows CLI
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gramvault-cli-windows-x64
+          path: target/debug/gramvault-cli.exe
+          if-no-files-found: error
+          retention-days: 7
