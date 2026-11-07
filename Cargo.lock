@@ -302,6 +302,7 @@ dependencies = [
  "gramvault-platform",
  "gramvault-protocol",
  "gramvault-telegram",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

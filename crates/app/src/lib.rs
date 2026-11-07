@@ -7,6 +7,7 @@ pub mod logging;
 pub mod operations;
 pub mod probe;
 pub mod profile;
+pub mod remote;
 pub mod runtime;
 pub mod search;
 pub mod session;

@@ -3,7 +3,9 @@
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
-    outbox::{FailureCode, NextStep, OperationChange, OperationSnapshot, OperationUpdate},
+    outbox::{
+        FailureCode, NextStep, OperationChange, OperationSnapshot, OperationState, OperationUpdate,
+    },
 };
 use gramvault_domain::{OperationId, VaultId};
 use gramvault_protocol::{
@@ -144,8 +146,26 @@ impl Committer {
                 },
             ),
         };
-        self.update(&sending, change).await?;
-        Ok(step)
+        match self.update(&sending, change).await {
+            Ok(_) => Ok(step),
+            Err(CatalogError::OperationChanged) => {
+                // An update can be applied while the send RPC response is in
+                // flight. Keep the already committed result in that case.
+                let current = self.catalog.operation(self.vault, id).await?;
+                if current.state == OperationState::Complete
+                    && current.event.is_some_and(|frozen| {
+                        frozen.hash == event.hash && frozen.bytes == event.bytes
+                    })
+                {
+                    Ok(CommitStep::Received(ApplyOutcome::AlreadyApplied {
+                        seq: event.seq,
+                    }))
+                } else {
+                    Err(CatalogError::OperationChanged)
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn confirm(&self, document: ConfirmedEvent) -> Result<ApplyOutcome, CatalogError> {
