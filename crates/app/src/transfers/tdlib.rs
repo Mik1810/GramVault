@@ -384,14 +384,30 @@ async fn verify_remote(
     file: i32,
     expected: &ExpectedDocument,
 ) -> Result<(), RemoteError> {
-    query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":0,"synchronous":false})).await?;
+    let path = download_cached(live, file, expected.bytes, 0).await?;
+    let (bytes, hash) = (expected.bytes, expected.sha256);
+    let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
+    live.wait_for_input(verify)
+        .await
+        .map_err(|_| RemoteError::Unavailable)?
+        .map_err(|_| RemoteError::Unavailable)?
+        .map_err(|_| RemoteError::Unavailable)
+}
+
+pub(crate) async fn download_cached(
+    live: &mut LiveSession,
+    file: i32,
+    bytes: u64,
+    limit: u64,
+) -> Result<PathBuf, RemoteError> {
+    query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":limit,"synchronous":false})).await?;
     let deadline = Instant::now() + Duration::from_secs(120);
-    let path = loop {
+    loop {
         let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
         let data = response.payload();
         if data["@type"] != "file"
             || data["id"].as_i64() != Some(i64::from(file))
-            || data["size"].as_u64() != Some(expected.bytes)
+            || data["size"].as_u64() != Some(bytes)
         {
             return Err(RemoteError::Unavailable);
         }
@@ -407,7 +423,7 @@ async fn verify_remote(
             if !path.starts_with(root) {
                 return Err(RemoteError::Unavailable);
             }
-            break path;
+            return Ok(path);
         }
         if Instant::now() >= deadline {
             return Err(RemoteError::Unavailable);
@@ -415,14 +431,7 @@ async fn verify_remote(
         live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
             .await
             .map_err(|_| RemoteError::Unavailable)?;
-    };
-    let (bytes, hash) = (expected.bytes, expected.sha256);
-    let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
-    live.wait_for_input(verify)
-        .await
-        .map_err(|_| RemoteError::Unavailable)?
-        .map_err(|_| RemoteError::Unavailable)?
-        .map_err(|_| RemoteError::Unavailable)
+    }
 }
 
 #[cfg(test)]

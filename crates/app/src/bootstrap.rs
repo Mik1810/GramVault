@@ -1,0 +1,564 @@
+//! One bounded, read-only bootstrap inspection of the selected channel.
+use crate::{
+    live_session::{LiveError, LiveSession},
+    remote::RemoteError,
+    session::{BootstrapEvidence, ChannelAuthority, Selection, SessionError},
+    transfers::{download_cached, read_stable},
+};
+use gramvault_catalog::{CatalogError, CatalogReader, VaultRecord};
+use gramvault_domain::{Hash256, NodeId, VaultId, WriterId};
+use gramvault_platform::{
+    lock::{LockError, WriterLock},
+    paths::{AppPaths, PathError},
+};
+use gramvault_protocol::{
+    caption::{Caption, Marker},
+    limits::MAX_CONTROL_DOCUMENT_BYTES,
+    scalars::{ChatId, MessageId, Timestamp, WireId},
+    wire::{Bootstrap, ValidatedBootstrap},
+};
+use gramvault_telegram::requests::Request;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+use uuid::Uuid;
+
+const MAX_PAGES: usize = 200;
+const PAGE_SIZE: usize = 100;
+
+#[derive(Debug, thiserror::Error)]
+pub enum BootstrapError {
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    Live(#[from] LiveError),
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error(transparent)]
+    Paths(#[from] PathError),
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error("invalid channel history or bootstrap document")]
+    InvalidDocument,
+    #[error("channel contains a different vault or conflicting bootstrap bytes")]
+    Conflict,
+    #[error("channel history did not reach a verifiable end")]
+    IncompleteHistory,
+    #[error("channel history changed during inspection")]
+    HistoryChanged,
+    #[error("local catalog identity differs from the verified bootstrap")]
+    CatalogMismatch,
+    #[error("only a channel verified as empty can have an initialization draft")]
+    ChannelNotEmpty,
+    #[error("local bootstrap draft is invalid, unreadable or belongs to another selection")]
+    Draft,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BootstrapState {
+    EmptyChannel,
+    OccupiedChannel,
+    PristineVault,
+    ReplayRequired,
+    MissingBootstrap,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BootstrapReport {
+    pub state: BootstrapState,
+    pub scanned_messages: usize,
+    pub vault_id: Option<Uuid>,
+    pub message_id: Option<i64>,
+    pub genesis_hash: Option<Hash256>,
+    pub write_authorized: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BootstrapDraftReport {
+    pub vault_id: Uuid,
+    pub genesis_hash: Hash256,
+    pub write_authorized: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftFile {
+    format_version: u8,
+    selection: Selection,
+    wire_json: String,
+}
+
+struct Scan {
+    messages: usize,
+    has_journal: bool,
+    bootstrap: Option<(MessageId, ValidatedBootstrap)>,
+}
+
+struct HistoryMessage {
+    id: MessageId,
+    caption: Caption,
+    file: Option<FileRef>,
+}
+
+#[derive(Clone, Copy)]
+struct FileRef {
+    id: i32,
+    bytes: u64,
+}
+
+trait History {
+    async fn page(
+        &mut self,
+        before: Option<MessageId>,
+    ) -> Result<Vec<HistoryMessage>, BootstrapError>;
+    async fn head(&mut self) -> Result<Option<MessageId>, BootstrapError>;
+    async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError>;
+}
+
+async fn scan(
+    history: &mut impl History,
+    vault: WireId,
+    budget: usize,
+) -> Result<Scan, BootstrapError> {
+    let mut before = None;
+    let mut latest = None;
+    let mut result = Scan {
+        messages: 0,
+        has_journal: false,
+        bootstrap: None,
+    };
+    for index in 0..budget {
+        let page = history.page(before).await?;
+        if page.len() > PAGE_SIZE {
+            return Err(BootstrapError::InvalidDocument);
+        }
+        if index == 0 {
+            latest = page.first().map(|item| item.id);
+        }
+        if page.is_empty() {
+            if history.head().await? != latest {
+                return Err(BootstrapError::HistoryChanged);
+            }
+            return Ok(result);
+        }
+        let mut previous: Option<MessageId> = None;
+        let mut oldest = None;
+        for item in page {
+            let id = item.id;
+            if previous.is_some_and(|previous| id.get() >= previous.get())
+                || before.is_some_and(|before| id.get() > before.get())
+            {
+                return Err(BootstrapError::InvalidDocument);
+            }
+            previous = Some(id);
+            if Some(id) == before {
+                continue;
+            }
+            oldest = Some(id);
+            result.messages += 1;
+            match item.caption {
+                Caption::External => {}
+                Caption::InvalidMarker | Caption::UnknownVersion => {
+                    return Err(BootstrapError::InvalidDocument);
+                }
+                Caption::Marker(marker) if marker.vault_id() != vault => {
+                    return Err(BootstrapError::Conflict);
+                }
+                Caption::Marker(Marker::Bootstrap { .. }) => {
+                    let file = item
+                        .file
+                        .filter(|file| (1..=MAX_CONTROL_DOCUMENT_BYTES).contains(&file.bytes))
+                        .ok_or(BootstrapError::InvalidDocument)?;
+                    let bytes = history.document(file).await?;
+                    if bytes.len() as u64 != file.bytes {
+                        return Err(BootstrapError::InvalidDocument);
+                    }
+                    let verified = ValidatedBootstrap::parse(&bytes)
+                        .map_err(|_| BootstrapError::InvalidDocument)?;
+                    if verified.bootstrap.vault_id != vault
+                        || result
+                            .bootstrap
+                            .as_ref()
+                            .is_some_and(|(_, previous)| previous.bytes != verified.bytes)
+                    {
+                        return Err(BootstrapError::Conflict);
+                    }
+                    // Keep the oldest confirmed locator for identical copies.
+                    result.bootstrap = Some((id, verified));
+                }
+                Caption::Marker(_) => result.has_journal = true,
+            }
+        }
+        before = Some(oldest.ok_or(BootstrapError::IncompleteHistory)?);
+    }
+    Err(BootstrapError::IncompleteHistory)
+}
+
+impl Scan {
+    fn report(&self) -> BootstrapReport {
+        let state = if self.has_journal && self.bootstrap.is_none() {
+            BootstrapState::MissingBootstrap
+        } else if self.has_journal {
+            BootstrapState::ReplayRequired
+        } else if self.bootstrap.is_some() {
+            BootstrapState::PristineVault
+        } else if self.messages == 0 {
+            BootstrapState::EmptyChannel
+        } else {
+            BootstrapState::OccupiedChannel
+        };
+        BootstrapReport {
+            state,
+            scanned_messages: self.messages,
+            vault_id: self
+                .bootstrap
+                .as_ref()
+                .map(|(_, value)| *value.bootstrap.vault_id.as_uuid()),
+            message_id: self.bootstrap.as_ref().map(|(message, _)| message.get()),
+            genesis_hash: self
+                .bootstrap
+                .as_ref()
+                .map(|(_, value)| value.genesis_hash.into()),
+            write_authorized: false,
+        }
+    }
+}
+
+struct TdHistory<'a> {
+    live: &'a mut LiveSession,
+    authority: ChannelAuthority,
+    chat: ChatId,
+}
+
+impl TdHistory<'_> {
+    fn ensure_current(&mut self) -> Result<(), BootstrapError> {
+        self.live.drain_updates()?;
+        self.live
+            .session()
+            .validate_channel_authority(self.authority)?;
+        Ok(())
+    }
+
+    async fn query(
+        &mut self,
+        request: Value,
+    ) -> Result<gramvault_telegram::requests::Response, BootstrapError> {
+        self.ensure_current()?;
+        let request = Request::new(request).map_err(LiveError::from)?;
+        let response = self.live.perform(request).await?;
+        self.ensure_current()?;
+        Ok(response)
+    }
+}
+
+impl History for TdHistory<'_> {
+    async fn page(
+        &mut self,
+        before: Option<MessageId>,
+    ) -> Result<Vec<HistoryMessage>, BootstrapError> {
+        let response = self.query(json!({"@type":"getChatHistory", "chat_id":self.chat.get(),
+            "from_message_id":before.map_or(0, MessageId::get),"offset":0,"limit":PAGE_SIZE,"only_local":false})).await?;
+        let response = response.payload();
+        if response["@type"] != "messages" {
+            return Err(BootstrapError::InvalidDocument);
+        }
+        let messages = response["messages"]
+            .as_array()
+            .filter(|items| items.len() <= PAGE_SIZE)
+            .ok_or(BootstrapError::InvalidDocument)?;
+        messages
+            .iter()
+            .map(|message| decode_message(message, self.chat))
+            .collect()
+    }
+
+    async fn head(&mut self) -> Result<Option<MessageId>, BootstrapError> {
+        let response = self
+            .query(json!({"@type":"getChat","chat_id":self.chat.get()}))
+            .await?;
+        let chat = response.payload();
+        if chat["@type"] != "chat" || chat["id"].as_i64() != Some(self.chat.get()) {
+            return Err(BootstrapError::InvalidDocument);
+        }
+        match chat.get("last_message") {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => Ok(Some(decode_message(value, self.chat)?.id)),
+        }
+    }
+
+    async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError> {
+        self.ensure_current()?;
+        let path = download_cached(self.live, file.id, file.bytes, file.bytes).await?;
+        let work = tokio::task::spawn_blocking(move || read_stable(&path, file.bytes));
+        let bytes = self
+            .live
+            .wait_for_input(work)
+            .await?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?;
+        self.ensure_current()?;
+        Ok(bytes)
+    }
+}
+
+fn decode_message(message: &Value, chat: ChatId) -> Result<HistoryMessage, BootstrapError> {
+    let id = message["id"]
+        .as_i64()
+        .and_then(MessageId::new)
+        .ok_or(BootstrapError::InvalidDocument)?;
+    if message["@type"] != "message"
+        || message["chat_id"].as_i64() != Some(chat.get())
+        || !message["sending_state"].is_null()
+    {
+        return Err(BootstrapError::InvalidDocument);
+    }
+    let content = &message["content"];
+    if content["@type"].as_str().is_none() {
+        return Err(BootstrapError::InvalidDocument);
+    }
+    let caption = if content["@type"] == "messageDocument" {
+        match content.get("caption") {
+            None | Some(Value::Null) => Caption::External,
+            Some(Value::Object(caption)) => match caption.get("text") {
+                None => Caption::External,
+                Some(Value::String(text)) => Caption::classify(text),
+                _ => return Err(BootstrapError::InvalidDocument),
+            },
+            _ => return Err(BootstrapError::InvalidDocument),
+        }
+    } else {
+        Caption::External
+    };
+    let file = if matches!(caption, Caption::Marker(Marker::Bootstrap { .. })) {
+        let file = &content["document"]["document"];
+        let id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(BootstrapError::InvalidDocument)?;
+        let bytes = file["size"]
+            .as_u64()
+            .ok_or(BootstrapError::InvalidDocument)?;
+        if file["@type"] != "file" {
+            return Err(BootstrapError::InvalidDocument);
+        }
+        Some(FileRef { id, bytes })
+    } else {
+        None
+    };
+    Ok(HistoryMessage { id, caption, file })
+}
+
+impl LiveSession {
+    /// Inspect a production channel selected explicitly by this profile.
+    /// This command neither publishes a bootstrap nor creates a local catalog.
+    pub async fn check_bootstrap(
+        &mut self,
+        data_root: &Path,
+    ) -> Result<BootstrapReport, BootstrapError> {
+        let (result, authority) = self.scan_selected_bootstrap().await?;
+        let selection = authority.selection;
+        let mut report = result.report();
+        if report.state == BootstrapState::PristineVault {
+            let (_, bootstrap) = result.bootstrap.ok_or(BootstrapError::InvalidDocument)?;
+            let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
+            let path = paths.catalog.join("catalog.sqlite3");
+            let matching_catalog =
+                tokio::task::spawn_blocking(move || local_catalog(&path, selection, &bootstrap));
+            if self
+                .wait_for_input(matching_catalog)
+                .await?
+                .map_err(|_| CatalogError::Worker)??
+            {
+                self.drain_updates()?;
+                self.apply_bootstrap_authority(
+                    authority,
+                    BootstrapEvidence::ExistingValidated {
+                        vault_id: selection.vault_id,
+                    },
+                )?;
+                report.write_authorized = true;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Freeze the exact control bytes locally. This is not permission to
+    /// publish. Any future publisher must check the channel again.
+    pub async fn prepare_bootstrap(
+        &mut self,
+        data_root: &Path,
+    ) -> Result<BootstrapDraftReport, BootstrapError> {
+        let (scan, authority) = self.scan_selected_bootstrap().await?;
+        if scan.report().state != BootstrapState::EmptyChannel {
+            return Err(BootstrapError::ChannelNotEmpty);
+        }
+        let selection = authority.selection;
+        let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
+        let now = Timestamp::from_system_time(SystemTime::now()).ok_or(BootstrapError::Draft)?;
+        let draft = tokio::task::spawn_blocking(move || prepare_draft(&paths, selection, now));
+        let result = self
+            .wait_for_input(draft)
+            .await?
+            .map_err(|_| CatalogError::Worker)??;
+        self.drain_updates()?;
+        self.session().validate_channel_authority(authority)?;
+        Ok(BootstrapDraftReport {
+            vault_id: selection.vault_id,
+            genesis_hash: result.genesis_hash.into(),
+            write_authorized: false,
+        })
+    }
+
+    async fn scan_selected_bootstrap(
+        &mut self,
+    ) -> Result<(Scan, ChannelAuthority), BootstrapError> {
+        self.drain_updates()?;
+        self.reset_bootstrap_authority();
+        let authority = self.session().channel_authority()?;
+        let selection = authority.selection;
+        if self.saved_selection() != Some(selection) {
+            return Err(SessionError::NotAuthorized.into());
+        }
+        let vault = VaultId::from_uuid(selection.vault_id).map_err(CatalogError::from)?;
+        let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
+        let mut history = TdHistory {
+            live: self,
+            authority,
+            chat,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(120),
+            scan(&mut history, vault.into(), MAX_PAGES),
+        )
+        .await
+        .map_err(|_| BootstrapError::IncompleteHistory)??;
+        Ok((result, authority))
+    }
+}
+
+fn prepare_draft(
+    paths: &AppPaths,
+    selection: Selection,
+    now: Timestamp,
+) -> Result<ValidatedBootstrap, BootstrapError> {
+    let _guard = WriterLock::acquire(&paths.vault_root)?;
+    if paths
+        .catalog
+        .join("catalog.sqlite3")
+        .try_exists()
+        .map_err(|_| BootstrapError::Draft)?
+    {
+        return Err(BootstrapError::CatalogMismatch);
+    }
+    fs::create_dir_all(&paths.config).map_err(|_| BootstrapError::Draft)?;
+    let path = paths.config.join("bootstrap-draft.json");
+    let vault = VaultId::from_uuid(selection.vault_id).map_err(CatalogError::from)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let bytes = read_stable(&path, 2 * MAX_CONTROL_DOCUMENT_BYTES)
+                .map_err(|_| BootstrapError::Draft)?;
+            let saved: DraftFile =
+                serde_json::from_slice(&bytes).map_err(|_| BootstrapError::Draft)?;
+            if saved.format_version != 1 || saved.selection != selection {
+                return Err(BootstrapError::Draft);
+            }
+            let verified = ValidatedBootstrap::parse(saved.wire_json.as_bytes())
+                .map_err(|_| BootstrapError::Draft)?;
+            if verified.bootstrap.vault_id != vault.into() {
+                return Err(BootstrapError::Draft);
+            }
+            return Ok(verified);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(BootstrapError::Draft),
+    }
+    let verified = Bootstrap::new(
+        vault.into(),
+        NodeId::new_random().into(),
+        WriterId::new_random().into(),
+        now,
+    )
+    .encode()
+    .map_err(|_| BootstrapError::Draft)?;
+    let wire_json = String::from_utf8(verified.bytes.clone()).map_err(|_| BootstrapError::Draft)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(&paths.config).map_err(|_| BootstrapError::Draft)?;
+    serde_json::to_writer(
+        &mut file,
+        &DraftFile {
+            format_version: 1,
+            selection,
+            wire_json,
+        },
+    )
+    .map_err(|_| BootstrapError::Draft)?;
+    file.flush().map_err(|_| BootstrapError::Draft)?;
+    file.as_file()
+        .sync_all()
+        .map_err(|_| BootstrapError::Draft)?;
+    file.persist_noclobber(path)
+        .map_err(|_| BootstrapError::Draft)?;
+    #[cfg(unix)]
+    fs::File::open(&paths.config)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| BootstrapError::Draft)?;
+    Ok(verified)
+}
+
+fn local_catalog(
+    path: &Path,
+    selection: Selection,
+    bootstrap: &ValidatedBootstrap,
+) -> Result<bool, BootstrapError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(CatalogError::Io.into()),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(BootstrapError::CatalogMismatch);
+    }
+    let reader = CatalogReader::open(path)?;
+    let vault = VaultId::from(bootstrap.bootstrap.vault_id);
+    let record = match reader.vault(vault) {
+        Ok(record) => record,
+        Err(CatalogError::NotFound) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    validate_local(&record, selection, bootstrap)?;
+    Ok(true)
+}
+
+fn validate_local(
+    record: &VaultRecord,
+    selection: Selection,
+    verified: &ValidatedBootstrap,
+) -> Result<(), BootstrapError> {
+    let bootstrap = &verified.bootstrap;
+    if record.account_id != selection.account_id
+        || record.chat_id != selection.chat_id
+        || record.vault_id != VaultId::from(bootstrap.vault_id)
+        || record.root_id != NodeId::from(bootstrap.root_node_id)
+        || record.writer_id != WriterId::from(bootstrap.writer_id)
+        || u64::from(record.policy.max_depth()) != bootstrap.policy.max_depth.get()
+        || record.policy.max_name_utf8_bytes() as u64 != bootstrap.policy.max_name_utf8_bytes.get()
+        || record.head_seq != 0
+        || record.head_hash != Hash256::from(verified.genesis_hash)
+        || record.read_only.is_some()
+    {
+        return Err(BootstrapError::CatalogMismatch);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

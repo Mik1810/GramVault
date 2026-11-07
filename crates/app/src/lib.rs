@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod bootstrap;
 pub mod bootstrap_discovery;
 pub mod committer;
 pub mod config;

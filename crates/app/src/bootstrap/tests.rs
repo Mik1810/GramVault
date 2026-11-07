@@ -1,0 +1,334 @@
+use super::*;
+use gramvault_domain::VaultPolicy;
+use gramvault_protocol::{scalars::Timestamp, wire::Bootstrap};
+use std::collections::{BTreeMap, VecDeque};
+
+struct FakeHistory {
+    pages: VecDeque<(Option<i64>, Vec<HistoryMessage>)>,
+    head: Option<MessageId>,
+    files: BTreeMap<i32, Vec<u8>>,
+    downloads: usize,
+}
+
+impl FakeHistory {
+    fn new(
+        pages: impl IntoIterator<Item = (Option<i64>, Vec<HistoryMessage>)>,
+        head: Option<i64>,
+    ) -> Self {
+        Self {
+            pages: pages.into_iter().collect(),
+            head: head.map(id),
+            files: BTreeMap::new(),
+            downloads: 0,
+        }
+    }
+
+    fn add(&mut self, file: i32, bootstrap: &ValidatedBootstrap) {
+        self.files.insert(file, bootstrap.bytes.clone());
+    }
+}
+
+impl History for FakeHistory {
+    async fn page(
+        &mut self,
+        before: Option<MessageId>,
+    ) -> Result<Vec<HistoryMessage>, BootstrapError> {
+        let (expected, items) = self.pages.pop_front().expect("unexpected history request");
+        assert_eq!(before.map(MessageId::get), expected);
+        Ok(items)
+    }
+    async fn head(&mut self) -> Result<Option<MessageId>, BootstrapError> {
+        Ok(self.head)
+    }
+    async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError> {
+        self.downloads += 1;
+        self.files
+            .get(&file.id)
+            .cloned()
+            .ok_or(BootstrapError::InvalidDocument)
+    }
+}
+
+fn id(value: i64) -> MessageId {
+    MessageId::new(value).unwrap()
+}
+
+fn message(message_id: i64, caption: Caption) -> HistoryMessage {
+    HistoryMessage {
+        id: id(message_id),
+        caption,
+        file: None,
+    }
+}
+
+fn body(vault_id: WireId) -> ValidatedBootstrap {
+    Bootstrap::new(
+        vault_id,
+        NodeId::new_random().into(),
+        WriterId::new_random().into(),
+        Timestamp::parse("2026-11-07T12:00:00Z").unwrap(),
+    )
+    .encode()
+    .unwrap()
+}
+
+fn candidate(message_id: i64, file: i32, bootstrap: &ValidatedBootstrap) -> HistoryMessage {
+    HistoryMessage {
+        id: id(message_id),
+        caption: Caption::Marker(Marker::Bootstrap {
+            vault_id: bootstrap.bootstrap.vault_id,
+        }),
+        file: Some(FileRef {
+            id: file,
+            bytes: bootstrap.bytes.len() as u64,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn empty_requires_two_consistent_views_and_nonempty_external_history_is_occupied() {
+    let vault = VaultId::new_random().into();
+    let mut empty = FakeHistory::new([(None, vec![])], None);
+    assert_eq!(
+        scan(&mut empty, vault, 4).await.unwrap().report().state,
+        BootstrapState::EmptyChannel
+    );
+    let mut changed = FakeHistory::new([(None, vec![])], Some(10));
+    assert!(matches!(
+        scan(&mut changed, vault, 4).await,
+        Err(BootstrapError::HistoryChanged)
+    ));
+    let mut occupied = FakeHistory::new(
+        [
+            (None, vec![message(7, Caption::External)]),
+            (Some(7), vec![]),
+        ],
+        Some(7),
+    );
+    let report = scan(&mut occupied, vault, 4).await.unwrap().report();
+    assert_eq!(report.state, BootstrapState::OccupiedChannel);
+    assert!(!report.write_authorized);
+    assert_eq!(occupied.downloads, 0);
+}
+
+#[tokio::test]
+async fn short_overlapping_pages_validate_identical_copies_and_keep_the_oldest_id() {
+    let vault = VaultId::new_random().into();
+    let bootstrap = body(vault);
+    let mut history = FakeHistory::new(
+        [
+            (None, vec![candidate(20, 1, &bootstrap)]),
+            (
+                Some(20),
+                vec![candidate(20, 1, &bootstrap), candidate(17, 2, &bootstrap)],
+            ),
+            (Some(17), vec![message(10, Caption::External)]),
+            (Some(10), vec![]),
+        ],
+        Some(20),
+    );
+    history.add(1, &bootstrap);
+    history.add(2, &bootstrap);
+    let report = scan(&mut history, vault, 4).await.unwrap().report();
+    assert_eq!(report.state, BootstrapState::PristineVault);
+    assert_eq!(report.scanned_messages, 3);
+    assert_eq!(report.message_id, Some(17));
+    assert_eq!(report.genesis_hash, Some(bootstrap.genesis_hash.into()));
+    assert_eq!(history.downloads, 2);
+}
+
+#[tokio::test]
+async fn overlap_without_progress_and_exhausted_budget_do_not_prove_absence() {
+    let vault = VaultId::new_random().into();
+    let mut overlap = FakeHistory::new(
+        [
+            (None, vec![message(7, Caption::External)]),
+            (Some(7), vec![message(7, Caption::External)]),
+        ],
+        Some(7),
+    );
+    assert!(matches!(
+        scan(&mut overlap, vault, 2).await,
+        Err(BootstrapError::IncompleteHistory)
+    ));
+    let mut budget = FakeHistory::new([(None, vec![message(7, Caption::External)])], Some(7));
+    assert!(matches!(
+        scan(&mut budget, vault, 1).await,
+        Err(BootstrapError::IncompleteHistory)
+    ));
+}
+
+#[tokio::test]
+async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
+    let vault = VaultId::new_random().into();
+    let first = body(vault);
+    let second = body(vault);
+    let foreign = body(VaultId::new_random().into());
+    let mut history = FakeHistory::new(
+        [(
+            None,
+            vec![candidate(20, 1, &first), candidate(19, 2, &second)],
+        )],
+        Some(20),
+    );
+    history.add(1, &first);
+    history.add(2, &second);
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::Conflict)
+    ));
+    let mut history = FakeHistory::new([(None, vec![candidate(20, 1, &foreign)])], Some(20));
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::Conflict)
+    ));
+    assert_eq!(history.downloads, 0);
+    let mut history = FakeHistory::new(
+        [(None, vec![message(20, Caption::UnknownVersion)])],
+        Some(20),
+    );
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::InvalidDocument)
+    ));
+    let mut oversized = candidate(20, 1, &first);
+    oversized.file.as_mut().unwrap().bytes = MAX_CONTROL_DOCUMENT_BYTES + 1;
+    let mut history = FakeHistory::new([(None, vec![oversized])], Some(20));
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::InvalidDocument)
+    ));
+    assert_eq!(history.downloads, 0);
+    let mut invalid = candidate(20, 1, &first);
+    invalid.file.as_mut().unwrap().bytes = 3;
+    let mut history = FakeHistory::new([(None, vec![invalid])], Some(20));
+    history.files.insert(1, b"bad".to_vec());
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::InvalidDocument)
+    ));
+}
+
+#[tokio::test]
+async fn data_and_events_cannot_make_a_vault_writable_before_replay() {
+    let vault = VaultId::new_random().into();
+    let bootstrap = body(vault);
+    let marker = Caption::Marker(Marker::Event {
+        vault_id: vault,
+        operation_id: gramvault_domain::OperationId::new_random().into(),
+        seq: gramvault_protocol::scalars::WireInt::new(1).unwrap(),
+    });
+    let mut missing = FakeHistory::new(
+        [(None, vec![message(20, marker)]), (Some(20), vec![])],
+        Some(20),
+    );
+    assert_eq!(
+        scan(&mut missing, vault, 4).await.unwrap().report().state,
+        BootstrapState::MissingBootstrap
+    );
+    let mut existing = FakeHistory::new(
+        [
+            (
+                None,
+                vec![message(20, marker), candidate(19, 1, &bootstrap)],
+            ),
+            (Some(19), vec![]),
+        ],
+        Some(20),
+    );
+    existing.add(1, &bootstrap);
+    let report = scan(&mut existing, vault, 4).await.unwrap().report();
+    assert_eq!(report.state, BootstrapState::ReplayRequired);
+    assert!(!report.write_authorized);
+}
+
+#[test]
+fn authorization_requires_exact_local_genesis_and_identity() {
+    let vault = VaultId::new_random();
+    let verified = body(vault.into());
+    let selection = Selection {
+        account_id: 7,
+        chat_id: -10042,
+        vault_id: vault.as_uuid(),
+    };
+    let mut record = VaultRecord {
+        vault_id: vault,
+        account_id: selection.account_id,
+        chat_id: selection.chat_id,
+        root_id: verified.bootstrap.root_node_id.into(),
+        writer_id: verified.bootstrap.writer_id.into(),
+        policy: VaultPolicy::default(),
+        head_seq: 0,
+        head_hash: verified.genesis_hash.into(),
+        read_only: None,
+    };
+    assert!(validate_local(&record, selection, &verified).is_ok());
+    record.head_seq = 1;
+    assert!(matches!(
+        validate_local(&record, selection, &verified),
+        Err(BootstrapError::CatalogMismatch)
+    ));
+    record.head_seq = 0;
+    record.head_hash = Hash256::from_bytes([0; 32]);
+    assert!(matches!(
+        validate_local(&record, selection, &verified),
+        Err(BootstrapError::CatalogMismatch)
+    ));
+    record.head_hash = verified.genesis_hash.into();
+    record.chat_id -= 1;
+    assert!(matches!(
+        validate_local(&record, selection, &verified),
+        Err(BootstrapError::CatalogMismatch)
+    ));
+}
+
+#[test]
+fn local_draft_survives_restart_and_cannot_be_reused_in_another_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let selection = Selection {
+        account_id: 7,
+        chat_id: -10042,
+        vault_id: Uuid::new_v4(),
+    };
+    let paths = AppPaths::for_vault(dir.path(), selection.account_id, selection.vault_id).unwrap();
+    let first = prepare_draft(
+        &paths,
+        selection,
+        Timestamp::parse("2026-11-07T12:00:00Z").unwrap(),
+    )
+    .unwrap();
+    let later = Timestamp::parse("2026-11-08T12:00:00Z").unwrap();
+    assert_eq!(
+        prepare_draft(&paths, selection, later.clone()).unwrap(),
+        first
+    );
+    let other = Selection {
+        chat_id: -10043,
+        ..selection
+    };
+    assert!(matches!(
+        prepare_draft(&paths, other, later.clone()),
+        Err(BootstrapError::Draft)
+    ));
+    assert_eq!(prepare_draft(&paths, selection, later).unwrap(), first);
+    assert!(!paths.catalog.join("catalog.sqlite3").exists());
+}
+
+#[test]
+fn history_payload_requires_selected_channel_and_confirmed_document() {
+    let chat = ChatId::new(-10042).unwrap();
+    let bootstrap = body(VaultId::new_random().into());
+    let caption = Marker::Bootstrap {
+        vault_id: bootstrap.bootstrap.vault_id,
+    }
+    .to_string();
+    let mut raw = json!({"@type":"message","id":17,"chat_id":chat.get(),"content":{"@type":"messageDocument",
+        "caption":{"text":caption},"document":{"document":{"@type":"file","id":3,"size":bootstrap.bytes.len()}}}});
+    assert!(decode_message(&raw, chat).is_ok());
+    assert!(decode_message(&raw, ChatId::new(-10043).unwrap()).is_err());
+    raw["sending_state"] = json!({"@type":"messageSendingStatePending"});
+    assert!(decode_message(&raw, chat).is_err());
+    raw["sending_state"] = Value::Null;
+    raw["content"]["caption"]["text"] = json!(true);
+    assert!(decode_message(&raw, chat).is_err());
+}

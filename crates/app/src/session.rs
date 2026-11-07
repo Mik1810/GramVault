@@ -152,6 +152,12 @@ pub(crate) struct ProbeDestination {
     generation: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelAuthority {
+    pub(crate) selection: Selection,
+    generation: u64,
+}
+
 impl Destination {
     pub fn selection(&self) -> Selection {
         self.selection
@@ -245,6 +251,10 @@ impl Session {
 
     fn invalidate_destination(&mut self) {
         self.selected = None;
+        self.invalidate_bootstrap();
+    }
+
+    pub(crate) fn invalidate_bootstrap(&mut self) {
         self.bootstrap = BootstrapEvidence::Unverified;
         self.generation = self.generation.saturating_add(1);
     }
@@ -282,6 +292,35 @@ impl Session {
             }
             // Relevant revocation/publication changes invalidate existing tokens.
             self.invalidate_destination();
+            return Ok(SessionEffect::StopJobs);
+        }
+        if self.selected_channel().is_some_and(|selection| {
+            let chat = Some(selection.chat_id);
+            match update["@type"].as_str() {
+                Some("updateMessageContent") => update["chat_id"].as_i64() == chat,
+                Some("updateDeleteMessages") => {
+                    update["chat_id"].as_i64() == chat && update["is_permanent"] == true
+                }
+                Some("updateNewMessage") => {
+                    let message = &update["message"];
+                    message["chat_id"].as_i64() == chat
+                        && message["content"]["@type"] == "messageDocument"
+                        && message["content"]["caption"]["text"]
+                            .as_str()
+                            .is_some_and(|text| {
+                                matches!(
+                                    gramvault_protocol::caption::Caption::classify(text),
+                                    gramvault_protocol::caption::Caption::Marker(
+                                        gramvault_protocol::caption::Marker::Bootstrap { .. }
+                                    ) | gramvault_protocol::caption::Caption::InvalidMarker
+                                        | gramvault_protocol::caption::Caption::UnknownVersion
+                                )
+                            })
+                }
+                _ => false,
+            }
+        }) {
+            self.invalidate_bootstrap();
             return Ok(SessionEffect::StopJobs);
         }
         let was_ready = self.auth.is_ready();
@@ -403,16 +442,10 @@ impl Session {
     }
 
     pub fn destination(&self) -> Result<Destination, SessionError> {
-        let (selection, _) = self.selected.ok_or(SessionError::NotAuthorized)?;
-        if self.connection != Connection::Ready
-            || self.auth_update_failed
-            || !self.auth.is_ready()
-            || self.invalidated
-            || self.intent != Intent::None
-            || self.account_id != Some(selection.account_id)
-        {
-            return Err(SessionError::NotAuthorized);
-        }
+        let ChannelAuthority {
+            selection,
+            generation,
+        } = self.channel_authority()?;
         if self.bootstrap
             != (BootstrapEvidence::ExistingValidated {
                 vault_id: selection.vault_id,
@@ -422,7 +455,7 @@ impl Session {
         }
         Ok(Destination {
             selection,
-            generation: self.generation,
+            generation,
         })
     }
 
@@ -440,6 +473,17 @@ impl Session {
         SessionEffect::StopJobs
     }
     pub(crate) fn probe_destination(&self) -> Result<ProbeDestination, SessionError> {
+        let ChannelAuthority {
+            selection,
+            generation,
+        } = self.channel_authority()?;
+        Ok(ProbeDestination {
+            selection,
+            generation,
+        })
+    }
+
+    pub(crate) fn channel_authority(&self) -> Result<ChannelAuthority, SessionError> {
         let (selection, _) = self.selected.ok_or(SessionError::NotAuthorized)?;
         if self.connection != Connection::Ready
             || self.auth_update_failed
@@ -450,10 +494,20 @@ impl Session {
         {
             return Err(SessionError::NotAuthorized);
         }
-        Ok(ProbeDestination {
+        Ok(ChannelAuthority {
             selection,
             generation: self.generation,
         })
+    }
+
+    pub(crate) fn validate_channel_authority(
+        &self,
+        authority: ChannelAuthority,
+    ) -> Result<(), SessionError> {
+        if self.channel_authority()? != authority {
+            return Err(SessionError::StaleDestination);
+        }
+        Ok(())
     }
     pub(crate) fn validate_probe_destination(
         &self,

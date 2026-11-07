@@ -337,5 +337,21 @@ pub(super) fn verify_download(
     check_snapshot(path, &file, &metadata)
 }
 
+pub(crate) fn read_stable(path: &Path, limit: u64) -> Result<Vec<u8>, StagingError> {
+    let (mut file, before) = open_regular(path)?;
+    if before.len() > limit {
+        return Err(StagingError::Budget);
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != before.len() {
+        return Err(StagingError::SourceChanged);
+    }
+    check_snapshot(path, &file, &before)?;
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests;

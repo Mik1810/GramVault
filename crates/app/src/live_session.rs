@@ -1,6 +1,10 @@
 //! Real TDLib orchestration for authentication and read-only channel discovery.
+pub use crate::bootstrap::{BootstrapDraftReport, BootstrapError, BootstrapReport, BootstrapState};
 use crate::profile::{ProfileError, ProfileRuntime};
-use crate::session::{Connection, Selection, Session, SessionEffect, SessionError};
+use crate::session::{
+    BootstrapEvidence, ChannelAuthority, Connection, Selection, Session, SessionEffect,
+    SessionError,
+};
 use gramvault_platform::credentials::Credentials;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge, Parameters};
 use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary};
@@ -93,6 +97,17 @@ impl LiveSession {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+    pub(crate) fn reset_bootstrap_authority(&mut self) {
+        self.session.invalidate_bootstrap();
+    }
+    pub(crate) fn apply_bootstrap_authority(
+        &mut self,
+        token: ChannelAuthority,
+        evidence: BootstrapEvidence,
+    ) -> Result<(), SessionError> {
+        self.session.validate_channel_authority(token)?;
+        self.session.verify_bootstrap(evidence)
     }
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()

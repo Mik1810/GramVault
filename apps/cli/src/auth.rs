@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-// Authentication diagnostics never open a vault or handle file-transfer jobs.
+// Authentication diagnostics do not run file-transfer jobs.
 // Persist only redacted observation types for this explicit diagnostic mode.
 struct AuthDiagnosticSink {
     file: std::fs::File,
@@ -83,6 +83,8 @@ enum LocalCommand {
         #[serde(default)]
         before_message_id: i64,
     },
+    CheckBootstrap,
+    PrepareBootstrap,
     Probe {
         action: ProbeAction,
     },
@@ -181,6 +183,7 @@ async fn terminal_input(challenge: Challenge) -> Result<LocalCommand> {
 
 async fn drive(
     live: &mut LiveSession,
+    data_root: &Path,
     input_dir: Option<&Path>,
     logout: bool,
     probes: Option<&ProbeStore>,
@@ -285,6 +288,20 @@ async fn drive(
                     Err(error) => Err(error.into()),
                 }
             }
+            LocalCommand::CheckBootstrap => match live.check_bootstrap(data_root).await {
+                Ok(report) => {
+                    last_result = json!({"bootstrap_check":report});
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            },
+            LocalCommand::PrepareBootstrap => match live.prepare_bootstrap(data_root).await {
+                Ok(report) => {
+                    last_result = json!({"bootstrap_draft":report});
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            },
             command => match input(command, challenge) {
                 Ok(input) => live.answer(challenge, input).await.map_err(Into::into),
                 Err(error) => Err(error),
@@ -334,7 +351,14 @@ pub async fn run(
         }),
     };
     let mut live = LiveSession::open(dll, &data_root, profile_id, credentials, sink).await?;
-    let result = drive(&mut live, input_dir.as_deref(), logout, probes.as_ref()).await;
+    let result = drive(
+        &mut live,
+        &data_root,
+        input_dir.as_deref(),
+        logout,
+        probes.as_ref(),
+    )
+    .await;
     match result {
         Ok(true) => live.logout().await?,
         Ok(false) => live.close().await?,
