@@ -30,6 +30,8 @@ pub enum CatalogError {
     Superseded,
     #[error("invalid or unsupported local intention")]
     InvalidIntention,
+    #[error("invalid event document or remote reference")]
+    InvalidEvent,
     #[error("operation revision changed")]
     OperationChanged,
     #[error("operation transition is not allowed")]

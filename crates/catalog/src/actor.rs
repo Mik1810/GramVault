@@ -1,3 +1,4 @@
+use crate::apply::{self, ApplyOutcome, ConfirmedEvent};
 use crate::outbox::{
     self, Intention, OperationSnapshot, OperationUpdate, PendingPage, ProgressUpdate,
 };
@@ -79,6 +80,9 @@ enum Request {
     OperationChange(OperationUpdate, Reply<OperationSnapshot>),
     Progress(ProgressUpdate, Reply<()>),
     Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
+    Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
+    ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
+    Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -92,6 +96,26 @@ pub struct CatalogHandle {
     stop: Arc<AtomicBool>,
 }
 impl CatalogHandle {
+    pub async fn apply_confirmed(
+        &self,
+        vault: VaultId,
+        document: ConfirmedEvent,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.call(|r| Request::Apply(vault, document, r)).await
+    }
+    pub async fn resume_replay(
+        &self,
+        vault: VaultId,
+    ) -> Result<Option<ApplyOutcome>, CatalogError> {
+        self.call(|r| Request::ResumeReplay(vault, r)).await
+    }
+    pub async fn reserve_event(
+        &self,
+        vault: VaultId,
+        now: Timestamp,
+    ) -> Result<Option<OperationSnapshot>, CatalogError> {
+        self.call(|r| Request::Reserve(vault, now, r)).await
+    }
     pub async fn enqueue(
         &self,
         intention: Intention,
@@ -310,6 +334,15 @@ impl Catalog {
                         }
                         Request::Pending(v, a, l, r) => {
                             let _ = r.send(outbox::pending(&conn, v, a, l));
+                        }
+                        Request::Apply(v, doc, r) => {
+                            let _ = r.send(apply::apply(&mut conn, v, doc));
+                        }
+                        Request::ResumeReplay(v, r) => {
+                            let _ = r.send(apply::resume(&mut conn, v));
+                        }
+                        Request::Reserve(v, t, r) => {
+                            let _ = r.send(outbox::reserve(&mut conn, v, t));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

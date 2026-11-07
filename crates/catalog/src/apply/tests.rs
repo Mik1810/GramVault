@@ -1,0 +1,584 @@
+use super::*;
+use crate::{
+    connection, migrations,
+    outbox::{
+        self, DataPlan, Intention, OperationChange, OperationState, OperationUpdate, OutboxState,
+    },
+    transactions::{self, VaultSeed},
+};
+use gramvault_domain::commands::Action;
+use gramvault_protocol::{
+    scalars::{Timestamp, WireInt},
+    wire::{BlobRef, DirCreate, Event, Mutation, NewBlob},
+};
+use std::{path::PathBuf, time::Duration};
+
+struct Fixture {
+    conn: Connection,
+    path: PathBuf,
+    seed: VaultSeed,
+    _dir: tempfile::TempDir,
+}
+impl Fixture {
+    fn new() -> Self {
+        Self::at(migrations::SCHEMA_VERSION)
+    }
+    fn at(version: u32) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite3");
+        let mut conn = connection::open(&path, Duration::from_secs(1)).unwrap();
+        migrations::migrate_to(
+            &mut conn,
+            dir.path(),
+            Duration::from_secs(5),
+            0,
+            version,
+            None,
+        )
+        .unwrap();
+        let seed = crate::tests::seed();
+        transactions::create_vault(&mut conn, &seed).unwrap();
+        Self {
+            conn,
+            path,
+            seed,
+            _dir: dir,
+        }
+    }
+    fn reopen(&mut self) {
+        // Drop the old connection before exercising a new SQLite reader/writer.
+        let old = std::mem::replace(&mut self.conn, Connection::open_in_memory().unwrap());
+        drop(old);
+        self.conn = connection::open(&self.path, Duration::from_secs(1)).unwrap();
+    }
+    fn envelope(
+        &self,
+        seq: u64,
+        previous: gramvault_protocol::Hash256,
+        mutation: Mutation,
+    ) -> Event {
+        Event {
+            vault_id: self.seed.vault_id.into(),
+            writer_id: self.seed.writer_id.into(),
+            seq: WireInt::new(seq).unwrap(),
+            event_id: EventId::new_random().into(),
+            operation_id: OperationId::new_random().into(),
+            prev_event_hash: previous,
+            created_at: time(),
+            mutation,
+        }
+    }
+    fn directory(&self, seq: u64, previous: gramvault_protocol::Hash256) -> Event {
+        self.envelope(
+            seq,
+            previous,
+            Mutation::DirCreate(DirCreate {
+                node_id: NodeId::new_random().into(),
+                parent_id: self.seed.root_id.into(),
+                name: LogicalName::new(format!("dir-{seq}")).unwrap().into(),
+            }),
+        )
+    }
+    fn apply(&mut self, event: &Event, message: i64) -> ApplyOutcome {
+        let receipt = self.receipt(event.encode().unwrap().bytes, message);
+        apply(&mut self.conn, self.seed.vault_id, receipt).unwrap()
+    }
+    fn receipt(&self, bytes: Vec<u8>, message: i64) -> ConfirmedEvent {
+        ConfirmedEvent {
+            remote: RemoteLocator {
+                chat_id: ChatId::new(self.seed.chat_id).unwrap(),
+                message_id: MessageId::new(message).unwrap(),
+            },
+            bytes,
+        }
+    }
+    fn record(&self) -> VaultRecord {
+        queries::vault(&self.conn, self.seed.vault_id).unwrap()
+    }
+    fn node(&self, id: NodeId) -> Option<Node> {
+        queries::get_node(&self.conn, self.seed.vault_id, id).unwrap()
+    }
+    fn count(&self, sql: &str) -> i64 {
+        self.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+fn time() -> Timestamp {
+    Timestamp::parse("2026-11-07T10:00:00Z").unwrap()
+}
+
+#[test]
+fn every_v1_mutation_replays_with_the_same_semantic_result() {
+    let mut f = Fixture::new();
+    let root = f.seed.root_id;
+    let dir = NodeId::new_random();
+    let file = NodeId::new_random();
+    let v1 = VersionId::new_random();
+    let v2 = VersionId::new_random();
+    let blob = BlobId::new_random();
+    let name = |s| LogicalName::new(s).unwrap();
+    let rev = |n| Revision::new(n).unwrap();
+    let new_blob = BlobRef::New(NewBlob {
+        blob_id: blob.into(),
+        size: WireInt::new(42).unwrap(),
+        sha256: gramvault_protocol::sha256(b"fixture"),
+        remote: RemoteLocator {
+            chat_id: ChatId::new(f.seed.chat_id).unwrap(),
+            message_id: MessageId::new(10).unwrap(),
+        },
+    });
+    let actions = [
+        (
+            Action::CreateDirectory {
+                node_id: dir,
+                parent_id: root,
+                name: name("dir"),
+            },
+            None,
+        ),
+        (
+            Action::CreateFile {
+                node_id: file,
+                parent_id: root,
+                name: name("a"),
+                version_id: v1,
+                blob_id: blob,
+            },
+            Some(new_blob),
+        ),
+        (
+            Action::AddFileVersion {
+                node_id: file,
+                expected_revision: rev(1),
+                version_id: v2,
+                blob_id: blob,
+            },
+            Some(BlobRef::Existing {
+                blob_id: blob.into(),
+            }),
+        ),
+        (
+            Action::Rename {
+                node_id: file,
+                expected_revision: rev(2),
+                name: name("b"),
+            },
+            None,
+        ),
+        (
+            Action::Move {
+                node_id: file,
+                expected_revision: rev(3),
+                parent_id: dir,
+            },
+            None,
+        ),
+        (
+            Action::Trash {
+                node_id: file,
+                expected_revision: rev(4),
+            },
+            None,
+        ),
+        (
+            Action::Restore {
+                node_id: file,
+                expected_revision: rev(5),
+                parent_id: root,
+                name: name("restored"),
+            },
+            None,
+        ),
+    ];
+    let mut events = Vec::new();
+    let mut previous = f.seed.genesis_hash.into();
+    for (n, (action, data)) in actions.into_iter().enumerate() {
+        let seq = n as u64 + 1;
+        let event = f.envelope(
+            seq,
+            previous,
+            reducer::mutation_from_action(&action, data, &time()).unwrap(),
+        );
+        assert_eq!(
+            f.apply(&event, 100 + seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        if seq == 6 {
+            assert!(f.node(file).unwrap().trashed);
+        }
+        previous = event.encode().unwrap().event_hash;
+        events.push(event);
+    }
+    let node = f.node(file).unwrap();
+    assert_eq!(node.revision, rev(6));
+    assert_eq!(node.parent_id, Some(root));
+    assert_eq!(node.name.as_ref().unwrap().as_str(), "restored");
+    let current: Vec<u8> = f
+        .conn
+        .query_row(
+            "SELECT current_version_id FROM nodes WHERE node_id=?1",
+            [file.as_bytes()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(current, v2.as_bytes());
+    assert_eq!(f.count("SELECT count(*) FROM blobs"), 1);
+    assert_eq!(f.count("SELECT count(*) FROM versions"), 2);
+    assert_eq!(
+        f.count("SELECT count(*) FROM remote_objects WHERE availability='unknown'"),
+        1
+    );
+    let generation = f.count("SELECT generation FROM catalog_generation");
+    f.reopen();
+    for event in &events {
+        let seq = event.seq.get();
+        assert_eq!(
+            f.apply(event, 200 + seq as i64),
+            ApplyOutcome::AlreadyApplied { seq }
+        );
+    }
+    assert_eq!(f.count("SELECT count(*) FROM applied_events"), 7);
+    assert_eq!(
+        f.count("SELECT generation FROM catalog_generation"),
+        generation
+    );
+    assert_eq!(f.node(file).unwrap(), node);
+    assert_eq!(f.record().head_hash, previous.into());
+    queries::integrity(&f.conn).unwrap();
+}
+
+#[test]
+fn gap_candidates_are_durable_and_only_apply_when_the_prefix_arrives() {
+    let mut f = Fixture::new();
+    let one = f.directory(1, f.seed.genesis_hash.into());
+    let two = f.directory(2, one.encode().unwrap().event_hash);
+    assert_eq!(
+        f.apply(&two, 102),
+        ApplyOutcome::WaitingForGap {
+            expected: 1,
+            received: 2,
+            buffered: true
+        }
+    );
+    assert_eq!(
+        f.apply(&two, 120),
+        ApplyOutcome::WaitingForGap {
+            expected: 1,
+            received: 2,
+            buffered: true
+        }
+    );
+    assert_eq!(f.count("SELECT count(*) FROM replay_candidates"), 1);
+    f.reopen();
+    assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventGap));
+    assert_eq!(f.record().head_seq, 0);
+    let vault = f.seed.vault_id;
+    assert_eq!(resume(&mut f.conn, vault).unwrap(), None);
+    assert_eq!(f.apply(&one, 101), ApplyOutcome::Applied { seq: 1 });
+    assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventGap));
+    assert_eq!(
+        resume(&mut f.conn, vault).unwrap(),
+        Some(ApplyOutcome::Applied { seq: 2 })
+    );
+    assert_eq!(f.record().read_only, None);
+    assert_eq!(f.count("SELECT count(*) FROM replay_candidates"), 0);
+}
+
+#[test]
+fn candidate_budget_keeps_gap_blocked_until_an_unbuffered_high_event_arrives() {
+    let mut f = Fixture::new();
+    let mut previous = f.seed.genesis_hash.into();
+    let mut events = Vec::new();
+    for seq in 1..=MAX_CANDIDATES as u64 + 2 {
+        let e = f.directory(seq, previous);
+        previous = e.encode().unwrap().event_hash;
+        events.push(e);
+    }
+    for e in events.iter().skip(1).take(MAX_CANDIDATES as usize) {
+        let seq = e.seq.get();
+        assert_eq!(
+            f.apply(e, seq as i64 + 100),
+            ApplyOutcome::WaitingForGap {
+                expected: 1,
+                received: seq,
+                buffered: true
+            }
+        );
+    }
+    let high = events.last().unwrap();
+    let seq = high.seq.get();
+    assert_eq!(
+        f.apply(high, seq as i64 + 100),
+        ApplyOutcome::WaitingForGap {
+            expected: 1,
+            received: seq,
+            buffered: false
+        }
+    );
+    f.apply(&events[0], 101);
+    let vault = f.seed.vault_id;
+    for _ in 0..MAX_CANDIDATES {
+        assert!(matches!(
+            resume(&mut f.conn, vault).unwrap(),
+            Some(ApplyOutcome::Applied { .. })
+        ));
+    }
+    assert_eq!(f.record().head_seq, seq - 1);
+    assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventGap));
+    assert_eq!(
+        f.apply(high, seq as i64 + 100),
+        ApplyOutcome::Applied { seq }
+    );
+    assert_eq!(f.record().read_only, None);
+}
+
+#[test]
+fn fork_is_sticky_for_operation_id_locator_and_previous_hash_conflicts() {
+    for kind in 0..4 {
+        let mut f = Fixture::new();
+        let one = f.directory(1, f.seed.genesis_hash.into());
+        f.apply(&one, 100);
+        let mut other = f.directory(2, one.encode().unwrap().event_hash);
+        match kind {
+            0 => other.operation_id = one.operation_id,
+            1 => other.event_id = one.event_id,
+            2 => other.prev_event_hash = f.seed.genesis_hash.into(),
+            _ => {}
+        }
+        let message = if kind == 3 { 100 } else { 101 };
+        assert_eq!(
+            f.apply(&other, message),
+            ApplyOutcome::Blocked {
+                reason: ReadOnlyReason::EventFork
+            }
+        );
+        f.reopen();
+        assert_eq!(f.record().head_seq, 1);
+        assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventFork));
+        let valid = f.directory(2, one.encode().unwrap().event_hash);
+        assert_eq!(
+            f.apply(&valid, 102),
+            ApplyOutcome::Blocked {
+                reason: ReadOnlyReason::EventFork
+            }
+        );
+        assert_eq!(f.apply(&one, 103), ApplyOutcome::AlreadyApplied { seq: 1 });
+    }
+}
+
+#[test]
+fn unsupported_protocol_and_wrong_writer_stop_only_the_bound_vault() {
+    let mut f = Fixture::new();
+    let event = f.directory(1, f.seed.genesis_hash.into());
+    let bytes = event.encode().unwrap().bytes;
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    json["protocol_version"] = 2.into();
+    let vault = f.seed.vault_id;
+    let mut receipt = f.receipt(serde_json::to_vec(&json).unwrap(), 101);
+    receipt.remote.chat_id = ChatId::new(-777).unwrap();
+    assert!(matches!(
+        apply(&mut f.conn, vault, receipt),
+        Err(CatalogError::InvalidEvent)
+    ));
+    assert_eq!(f.record().read_only, None);
+    let receipt = f.receipt(serde_json::to_vec(&json).unwrap(), 101);
+    assert_eq!(
+        apply(&mut f.conn, vault, receipt).unwrap(),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::UnknownProtocol
+        }
+    );
+    assert_eq!(f.record().head_seq, 0);
+    let mut f = Fixture::new();
+    let mut event = f.directory(1, f.seed.genesis_hash.into());
+    event.writer_id = WriterId::new_random().into();
+    assert_eq!(
+        f.apply(&event, 101),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::WriterMismatch
+        }
+    );
+}
+
+#[test]
+fn commit_failure_rolls_back_projection_ledger_head_and_local_completion() {
+    let mut f = Fixture::new();
+    let vault = f.seed.vault_id;
+    let node = NodeId::new_random();
+    let id = OperationId::new_random();
+    let intent = Intention::new(
+        Command {
+            vault_id: vault,
+            operation_id: id,
+            action: Action::CreateDirectory {
+                node_id: node,
+                parent_id: f.seed.root_id,
+                name: LogicalName::new("atomic").unwrap(),
+            },
+        },
+        DataPlan::None,
+    );
+    outbox::enqueue(&mut f.conn, intent, time()).unwrap();
+    let update = |revision, change| OperationUpdate {
+        vault_id: vault,
+        operation_id: id,
+        expected_revision: revision,
+        change,
+    };
+    outbox::change(&mut f.conn, update(1, OperationChange::MetadataReady)).unwrap();
+    let frozen = outbox::reserve(&mut f.conn, vault, time())
+        .unwrap()
+        .unwrap();
+    let sending = outbox::change(
+        &mut f.conn,
+        update(frozen.revision, OperationChange::BeginEventSend),
+    )
+    .unwrap();
+    let receipt = f.receipt(sending.event.as_ref().unwrap().bytes.clone(), 100);
+    assert!(matches!(
+        apply_inner(&mut f.conn, vault, receipt.clone(), true),
+        Err(CatalogError::Worker)
+    ));
+    f.reopen();
+    assert_eq!(f.record().head_seq, 0);
+    assert!(f.node(node).is_none());
+    assert_eq!(f.count("SELECT count(*) FROM applied_events"), 0);
+    assert_eq!(outbox::get(&mut f.conn, vault, id).unwrap(), sending);
+    assert_eq!(
+        apply(&mut f.conn, vault, receipt.clone()).unwrap(),
+        ApplyOutcome::Applied { seq: 1 }
+    );
+    let done = outbox::get(&mut f.conn, vault, id).unwrap();
+    assert_eq!(done.state, OperationState::Complete);
+    assert_eq!(done.event.unwrap().state, OutboxState::Applied);
+    assert_eq!(
+        apply(&mut f.conn, vault, receipt).unwrap(),
+        ApplyOutcome::AlreadyApplied { seq: 1 }
+    );
+    assert_eq!(f.node(node).unwrap().revision, Revision::ONE);
+}
+
+#[test]
+fn invalid_preconditions_and_missing_blobs_do_not_materialize_any_rows() {
+    let mut f = Fixture::new();
+    let root = f.seed.root_id;
+    let blob = BlobId::new_random();
+    let node = NodeId::new_random();
+    let action = Action::CreateFile {
+        node_id: node,
+        parent_id: root,
+        name: LogicalName::new("missing").unwrap(),
+        version_id: VersionId::new_random(),
+        blob_id: blob,
+    };
+    let event = f.envelope(
+        1,
+        f.seed.genesis_hash.into(),
+        reducer::mutation_from_action(
+            &action,
+            Some(BlobRef::Existing {
+                blob_id: blob.into(),
+            }),
+            &time(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        f.apply(&event, 100),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::EventFork
+        }
+    );
+    assert!(f.node(node).is_none());
+    assert_eq!(f.count("SELECT count(*) FROM versions"), 0);
+    assert_eq!(f.record().head_seq, 0);
+    let mut f = Fixture::new();
+    let mut dir = f.directory(1, f.seed.genesis_hash.into());
+    if let Mutation::DirCreate(payload) = &mut dir.mutation {
+        payload.parent_id = NodeId::new_random().into();
+    }
+    assert_eq!(
+        f.apply(&dir, 100),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::EventFork
+        }
+    );
+    assert_eq!(f.record().head_seq, 0);
+}
+
+#[test]
+fn upgrade_from_v4_preserves_existing_vault_and_produces_backup() {
+    let mut f = Fixture::at(4);
+    let root = f.seed.root_id;
+    let backup = migrations::migrate(&mut f.conn, f._dir.path(), Duration::from_secs(5), 0)
+        .unwrap()
+        .unwrap();
+    let old = connection::open(&backup, Duration::from_secs(1)).unwrap();
+    assert_eq!(migrations::validate_history(&old).unwrap(), 4);
+    assert!(f.node(root).is_some());
+    assert_eq!(f.count("SELECT count(*) FROM replay_candidates"), 0);
+    queries::integrity(&f.conn).unwrap();
+}
+
+#[test]
+fn recorded_receipt_cannot_reuse_another_events_message_id() {
+    let mut f = Fixture::new();
+    let first = f.directory(1, f.seed.genesis_hash.into());
+    f.apply(&first, 100);
+    let vault = f.seed.vault_id;
+    let id = OperationId::new_random();
+    let node = NodeId::new_random();
+    let intent = Intention::new(
+        Command {
+            vault_id: vault,
+            operation_id: id,
+            action: Action::CreateDirectory {
+                node_id: node,
+                parent_id: f.seed.root_id,
+                name: LogicalName::new("second").unwrap(),
+            },
+        },
+        DataPlan::None,
+    );
+    let op = outbox::enqueue(&mut f.conn, intent, time()).unwrap();
+    let update = |revision, change| OperationUpdate {
+        vault_id: vault,
+        operation_id: id,
+        expected_revision: revision,
+        change,
+    };
+    outbox::change(
+        &mut f.conn,
+        update(op.revision, OperationChange::MetadataReady),
+    )
+    .unwrap();
+    let op = outbox::reserve(&mut f.conn, vault, time())
+        .unwrap()
+        .unwrap();
+    let op = outbox::change(
+        &mut f.conn,
+        update(op.revision, OperationChange::BeginEventSend),
+    )
+    .unwrap();
+    let event = op.event.unwrap();
+    outbox::change(
+        &mut f.conn,
+        update(
+            op.revision,
+            OperationChange::EventConfirmed {
+                chat_id: f.seed.chat_id,
+                message_id: 100,
+                event_hash: event.hash,
+            },
+        ),
+    )
+    .unwrap();
+    let receipt = f.receipt(event.bytes, 101);
+    assert_eq!(
+        apply(&mut f.conn, vault, receipt).unwrap(),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::EventFork
+        }
+    );
+    assert_eq!(f.record().head_seq, 1);
+    assert!(f.node(node).is_none());
+}

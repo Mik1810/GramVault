@@ -58,7 +58,7 @@ Una ricezione tardiva di conferma dati/evento può risolvere un retry salvato. C
 
 L'indice unico parziale consente un solo evento non applicato per vault. Anche un errore su un evento già assegnato non libera la sequenza. Trigger proteggono seq, event_id, hash e byte dalle modifiche; i retry conosciuti conservano esattamente gli stessi valori. Non vengono creati nuovi byte a partire dal payload dopo un invio ambiguo.
 
-`MarkApplied` richiede outbox confirmed e una riga applied_events coerente con ricevuta, hash, previous hash e head del vault. Non applica il comando: il reducer #12 dovrà produrre quelle modifiche e completare l'operazione nella sua transazione atomica. Il test usa una fixture esplicita di quella futura transazione, non dichiara implementato il reducer. Se il processo termina dopo l'applicazione ma prima della chiusura del record locale, la ripartenza continua con la stessa identità, non con un nuovo invio.
+`MarkApplied` richiede outbox confirmed e una riga applied_events coerente con ricevuta, hash, previous hash e head del vault. Nel percorso della #12, `apply_confirmed` applica la proiezione e completa l'operazione direttamente nella stessa transazione SQLite. La fixture della #10 resta una prova isolata della transizione `MarkApplied`. [Reducer e commit seriale](validation/GV-11.md)
 
 ## Retry e cancellazione
 
@@ -80,4 +80,4 @@ Solo nodes/versions/blobs applicati e head autorevole appartengono alla struttur
 
 Migrazione 0004: revisione CAS, resume_state, retry_due_ms, SHA-256 del trasferimento, operation_dependencies, indici e trigger. Le migrazioni pubblicate 0001–0003 restano invariate. Backup API e rollback dell'upgrade sono verificati. Nessuna libreria nuova: serde è riutilizzata dal workspace anche nel catalogo.
 
-Il futuro lavoro #12 integra il committer/reducer e il completamento atomico; #14/#15 gestiscono dati reali; #16 il scheduler; #22 la riconciliazione con TDLib e history. Questa consegna rende persistente il loro punto di ripartenza, non effettua quegli effetti remoti.
+Il committer della #12 usa questi stati e il reducer per completare l'evento in modo atomico. I passi #14 e #15 introducono il percorso dei dati reali, #16 il scheduler e #22 la riconciliazione con TDLib e history.

@@ -1,0 +1,176 @@
+//! Serial event dispatch over the durable catalog. The transport must associate
+//! final receipts with the actual send and classify uncertainty conservatively.
+use gramvault_catalog::{
+    CatalogError, CatalogHandle,
+    apply::{ApplyOutcome, ConfirmedEvent},
+    outbox::{FailureCode, NextStep, OperationChange, OperationSnapshot, OperationUpdate},
+};
+use gramvault_domain::{OperationId, VaultId};
+use gramvault_protocol::{
+    caption::Marker,
+    scalars::{ChatId, MessageId, RemoteLocator, Timestamp, WireInt},
+};
+use std::future::Future;
+
+pub struct EventDocument {
+    pub chat: ChatId,
+    pub caption: String,
+    pub bytes: Vec<u8>,
+}
+
+pub enum SendOutcome {
+    Confirmed(RemoteLocator),
+    Pending { temporary_message_id: i64 },
+    KnownFailure { retry_at_ms: i64, code: FailureCode },
+    Ambiguous,
+}
+
+pub trait EventTransport {
+    fn send_event(&self, document: EventDocument) -> impl Future<Output = SendOutcome> + Send;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStep {
+    Idle,
+    Reconcile(OperationId),
+    Deferred {
+        operation: OperationId,
+        until_ms: i64,
+    },
+    Rejected(OperationId),
+    Received(ApplyOutcome),
+}
+
+pub struct Committer {
+    catalog: CatalogHandle,
+    vault: VaultId,
+}
+
+impl Committer {
+    pub fn new(catalog: CatalogHandle, vault: VaultId) -> Self {
+        Self { catalog, vault }
+    }
+
+    /// Does one bounded unit of work. Only the caller that persists BeginEventSend
+    /// can dispatch. Dropping its future leaves durable work for reconciliation.
+    pub async fn advance(
+        &self,
+        now: Timestamp,
+        now_ms: i64,
+        transport: &impl EventTransport,
+    ) -> Result<CommitStep, CatalogError> {
+        let Some(mut op) = self.catalog.reserve_event(self.vault, now).await? else {
+            return Ok(CommitStep::Idle);
+        };
+        let id = op.intention.command.operation_id;
+        if let NextStep::WaitForRetry { not_before_ms } = op.next_step() {
+            if now_ms < not_before_ms {
+                return Ok(CommitStep::Deferred {
+                    operation: id,
+                    until_ms: not_before_ms,
+                });
+            }
+            op = self
+                .update(&op, OperationChange::ResumeRetry { now_ms })
+                .await?;
+        }
+        match op.next_step() {
+            NextStep::DispatchFrozenEvent => {}
+            NextStep::ReconcileEvent => return Ok(CommitStep::Reconcile(id)),
+            NextStep::Intervention => return Ok(CommitStep::Rejected(id)),
+            NextStep::ApplyConfirmedEvent => {
+                let chat = self.chat().await?;
+                let event = op.event.ok_or(CatalogError::Corrupt)?;
+                let message_id = event
+                    .final_message_id
+                    .and_then(MessageId::new)
+                    .ok_or(CatalogError::Corrupt)?;
+                return self
+                    .confirm(ConfirmedEvent {
+                        remote: RemoteLocator {
+                            chat_id: chat,
+                            message_id,
+                        },
+                        bytes: event.bytes,
+                    })
+                    .await
+                    .map(CommitStep::Received);
+            }
+            _ => return Err(CatalogError::InvalidTransition),
+        }
+        let chat = self.chat().await?;
+        let mut sending = self.update(&op, OperationChange::BeginEventSend).await?;
+        let event = sending.event.take().ok_or(CatalogError::Corrupt)?;
+        let seq = WireInt::new(event.seq).ok_or(CatalogError::Corrupt)?;
+        let caption = Marker::Event {
+            vault_id: self.vault.into(),
+            operation_id: id.into(),
+            seq,
+        }
+        .to_string();
+        let document = EventDocument {
+            chat,
+            caption,
+            bytes: event.bytes.clone(),
+        };
+        let result = transport.send_event(document).await;
+        let (change, step) = match result {
+            SendOutcome::Confirmed(remote) => {
+                return self
+                    .confirm(ConfirmedEvent {
+                        remote,
+                        bytes: event.bytes,
+                    })
+                    .await
+                    .map(CommitStep::Received);
+            }
+            SendOutcome::Pending {
+                temporary_message_id,
+            } => (
+                OperationChange::EventPending {
+                    temporary_message_id,
+                },
+                CommitStep::Reconcile(id),
+            ),
+            SendOutcome::Ambiguous => (OperationChange::EventAmbiguous, CommitStep::Reconcile(id)),
+            SendOutcome::KnownFailure { retry_at_ms, code } => (
+                OperationChange::RetryKnownFailure {
+                    not_before_ms: retry_at_ms,
+                    code,
+                },
+                CommitStep::Deferred {
+                    operation: id,
+                    until_ms: retry_at_ms,
+                },
+            ),
+        };
+        self.update(&sending, change).await?;
+        Ok(step)
+    }
+
+    pub async fn confirm(&self, document: ConfirmedEvent) -> Result<ApplyOutcome, CatalogError> {
+        self.catalog.apply_confirmed(self.vault, document).await
+    }
+
+    async fn chat(&self) -> Result<ChatId, CatalogError> {
+        ChatId::new(self.catalog.vault(self.vault).await?.chat_id).ok_or(CatalogError::Corrupt)
+    }
+
+    async fn update(
+        &self,
+        op: &OperationSnapshot,
+        change: OperationChange,
+    ) -> Result<OperationSnapshot, CatalogError> {
+        self.catalog
+            .update_operation(OperationUpdate {
+                vault_id: self.vault,
+                operation_id: op.intention.command.operation_id,
+                expected_revision: op.revision,
+                change,
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests;

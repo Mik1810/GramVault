@@ -17,7 +17,10 @@ async fn actor_owns_real_lock_and_cloned_handles_cannot_keep_writer_after_close(
         WriterLock::acquire(dir.path()),
         Err(LockError::AlreadyRunning)
     ));
-    assert_eq!(handle.info().await.unwrap().schema_version, 4);
+    assert_eq!(
+        handle.info().await.unwrap().schema_version,
+        crate::migrations::SCHEMA_VERSION
+    );
     let seed = crate::tests::seed();
     handle.create_local_vault(seed.clone()).await.unwrap();
     let id = NodeId::new_random();
