@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 7 novembre 2026 per il blocco GV-11. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 7 novembre 2026 per il blocco GV-12. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -16,6 +16,8 @@ Aggiornato il 7 novembre 2026 per il blocco GV-11. Questa pagina distingue imple
 | #9 | Navigazione paginata, prefissi Unicode, cursori e breadcrumb | docs/validation/GV-08.md, PR #44 |
 | #10 | Intenzioni, trasferimenti e outbox persistenti | docs/validation/GV-09.md, PR #45 |
 | #11 | Formato remoto v1, parser e fixture | docs/validation/GV-10.md, PR #39 inclusa in #38 |
+| #12 | Reducer v1, replay persistente e committer seriale | docs/validation/GV-11.md, PR #47 |
+| #13 | Porta remota e recupero offline con fake persistente | docs/validation/GV-12.md |
 
 La PR #37 contiene autenticazione, profili DPAPI e selezione canale. È stata unita alla catena di lavoro e poi inclusa su main dalla PR #38. La PR #40 con il README del prodotto è preservata. La PR #36 integra palette e sincronizzazione delle label.
 
@@ -29,14 +31,12 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 - Head consolidata 4a4b305: [Workspace checks](https://github.com/Mik1810/GramVault/actions/runs/42279957040) Linux e Windows passati; [smoke nativo Windows](https://github.com/Mik1810/GramVault/actions/runs/42279957453) passato, riutilizzando TDLib in cache.
 - Prova personale autorizzata: due documenti sintetici, 65.536 e 4.194.304 byte; conferme finali, ricerca server, download SHA-256, riavvio, cache e perdita rete osservata. Entrambe le probe eliminate; logout, rimozione chiave protetta, copia temporanea delle credenziali rimossa e Sandbox fermata. Nessun vault inizializzato. Resoconto GV-05.
-- Protocollo: schema wire, caption, hashing dei byte originali, limiti e checkpoint streaming con fixture; non è ancora un reducer o un restore dal canale. Resoconto GV-10.
+- Protocollo: schema wire, caption, hashing dei byte originali, limiti e checkpoint streaming con fixture. Il reducer v1 e il replay del catalogo sono verificati in GV-11 e GV-12.
 
 ## Requisiti ancora aperti
 
-- **Blocco corrente #12:** reducer v1, candidati persistenti per gap, commit atomico di proiezione e outbox, committer seriale con porta di trasporto. [Verifiche](validation/GV-11.md). Le evidenze di promozione sono nella issue.
-
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- **#13–29:** backend simulato, trasferimenti reali, recupero da Telegram, interfaccia e release restano da implementare secondo le rispettive specifiche.
+- **#14–29:** trasferimenti reali, recupero da Telegram, interfaccia e release restano da implementare secondo le rispettive specifiche.
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

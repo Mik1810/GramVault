@@ -1,0 +1,333 @@
+use gramvault_app::{
+    committer::SendOutcome,
+    remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
+};
+use gramvault_catalog::outbox::FailureCode;
+use gramvault_protocol::scalars::{ChatId, MessageId, RemoteLocator};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
+};
+
+const MAX_BYTES: u64 = 1024 * 1024;
+
+#[derive(Clone, Default)]
+pub struct Clock(Arc<AtomicI64>);
+
+impl Clock {
+    pub fn now(&self) -> i64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn advance_to(&self, now: i64) {
+        assert!(now >= self.0.fetch_max(now, Ordering::Relaxed));
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Mode {
+    Confirm,
+    Pending,
+    Lost,
+    Early,
+    Timeout,
+    Duplicate,
+    WaitUntil(i64),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Stored {
+    message: RemoteMessage,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Pending {
+    id: i64,
+    chat: ChatId,
+    caption: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct State {
+    script: VecDeque<Mode>,
+    denied: bool,
+    requests: i64,
+    last_message: i64,
+    pending: Vec<Pending>,
+    stored: Vec<Stored>,
+    updates: Vec<RemoteUpdate>,
+}
+
+impl State {
+    fn publish(&mut self, pending: Pending) -> RemoteLocator {
+        self.last_message += 1;
+        let locator = RemoteLocator {
+            chat_id: pending.chat,
+            message_id: MessageId::new(self.last_message).unwrap(),
+        };
+        let message = RemoteMessage {
+            locator,
+            caption: pending.caption,
+            size: pending.bytes.len() as u64,
+        };
+        self.stored.push(Stored {
+            message: message.clone(),
+            bytes: pending.bytes,
+        });
+        self.updates.push(RemoteUpdate::Confirmed {
+            temporary_message_id: pending.id,
+            message,
+        });
+        locator
+    }
+
+    fn message(&self, locator: RemoteLocator) -> Result<&Stored, RemoteError> {
+        self.check_access()?;
+        self.stored
+            .iter()
+            .find(|entry| entry.message.locator == locator)
+            .ok_or(RemoteError::Missing)
+    }
+
+    fn check_access(&self) -> Result<(), RemoteError> {
+        if self.denied {
+            Err(RemoteError::Denied)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// One open writer per fixture. A successful mutation survives closing and reopening.
+pub struct Fake {
+    path: PathBuf,
+    clock: Clock,
+    state: Mutex<State>,
+}
+
+impl Fake {
+    pub fn open(path: PathBuf, clock: Clock) -> Self {
+        let state = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(error) => panic!("opening fake: {error}"),
+        };
+        Self {
+            path,
+            clock,
+            state: Mutex::new(state),
+        }
+    }
+
+    fn write<T>(&self, mutation: impl FnOnce(&mut State) -> T) -> T {
+        let mut current = self.state.lock().unwrap();
+        let mut next = current.clone();
+        let result = mutation(&mut next);
+        let file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap()).unwrap();
+        serde_json::to_writer(file.as_file(), &next).unwrap();
+        file.as_file().sync_all().unwrap();
+        file.persist(&self.path).unwrap();
+        *current = next;
+        result
+    }
+
+    pub fn script(&self, modes: impl IntoIterator<Item = Mode>) {
+        self.write(|state| state.script.extend(modes));
+    }
+
+    pub fn requests(&self) -> i64 {
+        self.state.lock().unwrap().requests
+    }
+
+    pub fn deny(&self, denied: bool) {
+        self.write(|state| state.denied = denied);
+    }
+
+    pub fn finish(&self, temporary_id: i64) -> Option<RemoteLocator> {
+        self.write(|state| {
+            let index = state
+                .pending
+                .iter()
+                .position(|request| request.id == temporary_id)?;
+            let request = state.pending.remove(index);
+            Some(state.publish(request))
+        })
+    }
+
+    pub fn delete(&self, locator: RemoteLocator) {
+        self.write(|state| {
+            let index = state
+                .stored
+                .iter()
+                .position(|entry| entry.message.locator == locator)
+                .unwrap();
+            state.stored.remove(index);
+            state.updates.push(RemoteUpdate::Deleted(locator));
+        });
+    }
+}
+
+impl RemoteBackend for Fake {
+    async fn send_document(&self, document: Document) -> SendOutcome {
+        let bytes = match document.source {
+            DocumentSource::Control(bytes) => bytes,
+            DocumentSource::StagedFile(path) => {
+                let mut bytes = Vec::new();
+                fs::File::open(path)
+                    .unwrap()
+                    .take(MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .unwrap();
+                bytes
+            }
+        };
+        assert!(
+            bytes.len() as u64 <= MAX_BYTES,
+            "fixture document exceeds fake budget"
+        );
+        self.write(|state| {
+            state.requests += 1;
+            if state.denied {
+                return SendOutcome::KnownFailure {
+                    retry_at_ms: self.clock.now() + 1,
+                    code: FailureCode::Permissions,
+                };
+            }
+            if let Some(Mode::WaitUntil(deadline)) = state.script.front().copied() {
+                if self.clock.now() < deadline {
+                    return SendOutcome::KnownFailure {
+                        retry_at_ms: deadline,
+                        code: FailureCode::RateLimited,
+                    };
+                }
+                state.script.pop_front();
+            }
+            let request = Pending {
+                id: -state.requests,
+                chat: document.chat,
+                caption: document.caption,
+                bytes,
+            };
+            let temporary_message_id = request.id;
+            match state.script.pop_front().unwrap_or(Mode::Confirm) {
+                Mode::Confirm => SendOutcome::Confirmed(state.publish(request)),
+                Mode::Pending => {
+                    state.pending.push(request);
+                    SendOutcome::Pending {
+                        temporary_message_id,
+                    }
+                }
+                Mode::Early => {
+                    state.publish(request);
+                    SendOutcome::Pending {
+                        temporary_message_id,
+                    }
+                }
+                Mode::Lost => {
+                    state.publish(request);
+                    SendOutcome::Ambiguous
+                }
+                Mode::Timeout => {
+                    state.pending.push(request);
+                    SendOutcome::Ambiguous
+                }
+                Mode::Duplicate => {
+                    let first = state.publish(request.clone());
+                    state.publish(request);
+                    SendOutcome::Confirmed(first)
+                }
+                Mode::WaitUntil(_) => panic!("schedule one wait per dispatch"),
+            }
+        })
+    }
+
+    async fn fetch_message(&self, locator: RemoteLocator) -> Result<RemoteMessage, RemoteError> {
+        Ok(self.state.lock().unwrap().message(locator)?.message.clone())
+    }
+
+    async fn history_page(
+        &self,
+        chat: ChatId,
+        before: Option<MessageId>,
+        limit: u16,
+    ) -> Result<Vec<RemoteMessage>, RemoteError> {
+        let state = self.state.lock().unwrap();
+        state.check_access()?;
+        Ok(state
+            .stored
+            .iter()
+            .rev()
+            .map(|entry| &entry.message)
+            .filter(|message| {
+                message.locator.chat_id == chat
+                    && before.is_none_or(|id| message.locator.message_id.get() < id.get())
+            })
+            .take(usize::from(limit))
+            .cloned()
+            .collect())
+    }
+
+    async fn download_document(
+        &self,
+        locator: RemoteLocator,
+        staging: PathBuf,
+        max_bytes: u64,
+    ) -> Result<(), RemoteError> {
+        let state = self.state.lock().unwrap();
+        let stored = state.message(locator)?;
+        if stored.message.size > max_bytes {
+            return Err(RemoteError::Budget);
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+            .map_err(|_| RemoteError::Unavailable)?;
+        if file.write_all(&stored.bytes).is_err() {
+            drop(file);
+            fs::remove_file(staging).ok();
+            return Err(RemoteError::Unavailable);
+        }
+        Ok(())
+    }
+
+    async fn observe_updates(
+        &self,
+        offset: usize,
+        limit: u16,
+    ) -> Result<Vec<RemoteUpdate>, RemoteError> {
+        let state = self.state.lock().unwrap();
+        state.check_access()?;
+        Ok(state
+            .updates
+            .iter()
+            .skip(offset)
+            .take(usize::from(limit))
+            .cloned()
+            .collect())
+    }
+
+    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
+        self.write(|state| {
+            state.check_access()?;
+            let Some(index) = state
+                .pending
+                .iter()
+                .position(|request| request.chat == chat && request.id == temporary_message_id)
+            else {
+                return Ok(false);
+            };
+            state.pending.remove(index);
+            Ok(true)
+        })
+    }
+}
