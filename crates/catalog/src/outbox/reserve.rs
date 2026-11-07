@@ -1,0 +1,117 @@
+use super::*;
+use gramvault_protocol::{
+    reducer,
+    scalars::{ChatId, MessageId, RemoteLocator, WireInt},
+    wire::{BlobRef, Event, NewBlob},
+};
+
+/// Load the outstanding event or reserve the oldest eligible operation in
+/// one writer transaction. No network is involved in this decision.
+pub(crate) fn reserve(
+    conn: &mut Connection,
+    vault: VaultId,
+    now: Timestamp,
+) -> Result<Option<OperationSnapshot>, CatalogError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT operation_id FROM outbox WHERE vault_id=?1 AND state<>'applied'",
+            [vault.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        let op = codec::load(&tx, vault, OperationId::from_bytes(queries::bytes16(id)?)?)?;
+        tx.commit()?;
+        return Ok(Some(op));
+    }
+    let record = queries::vault(&tx, vault)?;
+    if let Some(reason) = record.read_only {
+        return Err(DomainError::ReadOnly { reason }.into());
+    }
+    let ready:Option<Vec<u8>>=tx.query_row("SELECT o.operation_id FROM operations o WHERE o.vault_id=?1 AND o.state='ready_to_commit' AND o.cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM operation_dependencies d JOIN operations p ON p.operation_id=d.depends_on AND p.vault_id=d.vault_id WHERE d.operation_id=o.operation_id AND d.vault_id=o.vault_id AND p.state<>'complete') ORDER BY o.created_at,o.operation_id LIMIT 1",[vault.as_bytes()],|r|r.get(0)).optional()?;
+    let Some(id) = ready else {
+        return Ok(None);
+    };
+    let id = OperationId::from_bytes(queries::bytes16(id)?)?;
+    let op = codec::load(&tx, vault, id)?;
+    let update = |change| OperationUpdate {
+        vault_id: vault,
+        operation_id: id,
+        expected_revision: op.revision,
+        change,
+    };
+    let frozen = build_event(&record, &op, now).and_then(|event| {
+        change_in(
+            &tx,
+            update(OperationChange::FreezeEvent { bytes: event.bytes }),
+        )
+    });
+    let next = match frozen {
+        Err(CatalogError::Domain(DomainError::CatalogUnavailable)) => {
+            return Err(DomainError::CatalogUnavailable.into());
+        }
+        Err(CatalogError::Domain(_) | CatalogError::InvalidIntention) => change_in(
+            &tx,
+            update(OperationChange::FailKnown {
+                code: FailureCode::Precondition,
+            }),
+        )?,
+        result => result?,
+    };
+    tx.commit()?;
+    Ok(Some(next))
+}
+
+fn build_event(
+    record: &queries::VaultRecord,
+    op: &OperationSnapshot,
+    now: Timestamp,
+) -> Result<ValidatedEvent, CatalogError> {
+    let command = &op.intention.command;
+    let blob = codec::blob_id(&command.action)
+        .map(|id| -> Result<BlobRef, CatalogError> {
+            if !op.intention.data.requires_upload() {
+                return Ok(BlobRef::Existing { blob_id: id.into() });
+            }
+            let transfer = op
+                .transfer
+                .as_ref()
+                .filter(|t| t.phase == TransferState::Complete)
+                .ok_or(CatalogError::Corrupt)?;
+            let message_id = transfer
+                .final_message_id
+                .and_then(MessageId::new)
+                .ok_or(CatalogError::Corrupt)?;
+            let size = transfer
+                .size
+                .and_then(WireInt::new)
+                .ok_or(CatalogError::Corrupt)?;
+            let sha256 = transfer.sha256.ok_or(CatalogError::Corrupt)?.into();
+            let chat_id = ChatId::new(record.chat_id).ok_or(CatalogError::Corrupt)?;
+            Ok(BlobRef::New(NewBlob {
+                blob_id: id.into(),
+                size,
+                sha256,
+                remote: RemoteLocator {
+                    chat_id,
+                    message_id,
+                },
+            }))
+        })
+        .transpose()?;
+    let mutation = reducer::mutation_from_action(&command.action, blob, &now)
+        .map_err(|_| CatalogError::InvalidIntention)?;
+    Event {
+        vault_id: record.vault_id.into(),
+        writer_id: record.writer_id.into(),
+        seq: WireInt::new(record.head_seq + 1).ok_or(CatalogError::InvalidTransition)?,
+        event_id: EventId::new_random().into(),
+        operation_id: command.operation_id.into(),
+        prev_event_hash: record.head_hash.into(),
+        created_at: now,
+        mutation,
+    }
+    .encode()
+    .map_err(|_| CatalogError::InvalidIntention)
+}

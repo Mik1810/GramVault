@@ -1,0 +1,106 @@
+use super::*;
+use gramvault_domain::commands::{Action, ValidatedCommand};
+use gramvault_protocol::wire::{BlobRef, Mutation};
+
+fn file_ref(event: &ValidatedEvent) -> Option<(&BlobRef, VersionId)> {
+    match &event.event.mutation {
+        Mutation::FileCreate(v) => Some((&v.blob, v.version_id.into())),
+        Mutation::FileVersionAdd(v) => Some((&v.blob, v.version_id.into())),
+        _ => None,
+    }
+}
+
+/// Classify expected semantic conflicts before writing any projection row.
+/// Unexpected SQLite errors still abort the transaction as storage failures.
+pub(crate) fn check_file_references(
+    conn: &Connection,
+    record: &VaultRecord,
+    event: &ValidatedEvent,
+    message: i64,
+) -> Result<bool, CatalogError> {
+    let vault = record.vault_id.as_bytes();
+    let control_is_data: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND message_id=?3)",params![vault,record.chat_id,message],|r|r.get(0))?;
+    if control_is_data {
+        return Ok(false);
+    }
+    let Some((blob, version)) = file_ref(event) else {
+        return Ok(true);
+    };
+    let used: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM versions WHERE vault_id=?1 AND version_id=?2)",
+        params![vault, version.as_bytes()],
+        |r| r.get(0),
+    )?;
+    if used {
+        return Ok(false);
+    }
+    match blob {
+        BlobRef::Existing { blob_id } => Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2)",
+            params![vault, blob_id.as_uuid().as_bytes()],
+            |r| r.get(0),
+        )?),
+        BlobRef::New(blob) => {
+            let chat = blob.remote.chat_id.get();
+            let data = blob.remote.message_id.get();
+            if chat != record.chat_id || data == message {
+                return Ok(false);
+            }
+            let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2) OR EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND sha256=?3 AND size=?4) OR EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?5 AND message_id=?6) OR EXISTS(SELECT 1 FROM applied_events WHERE vault_id=?1 AND message_id=?6) OR EXISTS(SELECT 1 FROM replay_candidates WHERE vault_id=?1 AND message_id=?6)",params![vault,blob.blob_id.as_uuid().as_bytes(),blob.sha256.as_bytes(),blob.size.get() as i64,chat,data],|r|r.get(0))?;
+            Ok(!exists)
+        }
+    }
+}
+
+pub(super) fn write(
+    conn: &Connection,
+    event: &ValidatedEvent,
+    validated: &ValidatedCommand,
+) -> Result<(), CatalogError> {
+    let command = validated.command();
+    let vault = command.vault_id.as_bytes();
+    let revision = validated.resulting_revision().get() as i64;
+    if let Some((BlobRef::New(blob), _)) = file_ref(event) {
+        let id = blob.blob_id.as_uuid().as_bytes();
+        conn.execute(
+            "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
+            params![vault, id, blob.sha256.as_bytes(), blob.size.get() as i64],
+        )?;
+        conn.execute("INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,'unknown')",params![vault,id,blob.remote.chat_id.get(),blob.remote.message_id.get()])?;
+    }
+    let changed=match &command.action {
+        Action::CreateDirectory{node_id,parent_id,name}=>conn.execute("INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision) VALUES(?1,?2,?3,'dir',?4,?5,?6)",params![vault,node_id.as_bytes(),parent_id.as_bytes(),name.as_str(),name.key().as_str(),revision])?,
+        Action::CreateFile{node_id,parent_id,name,version_id,blob_id}=>{
+            let changed=conn.execute("INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision,current_version_id) VALUES(?1,?2,?3,'file',?4,?5,?6,?7)",params![vault,node_id.as_bytes(),parent_id.as_bytes(),name.as_str(),name.key().as_str(),revision,version_id.as_bytes()])?;
+            insert_version(conn,event,vault,*node_id,*version_id,*blob_id)?;
+            changed
+        },
+        Action::AddFileVersion{node_id,version_id,blob_id,..}=>{
+            insert_version(conn,event,vault,*node_id,*version_id,*blob_id)?;
+            conn.execute("UPDATE nodes SET current_version_id=?3,revision=?4 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),version_id.as_bytes(),revision])?
+        },
+        Action::Rename{node_id,name,..}=>conn.execute("UPDATE nodes SET name=?3,name_key=?4,revision=?5 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),name.as_str(),name.key().as_str(),revision])?,
+        Action::Move{node_id,parent_id,..}=>conn.execute("UPDATE nodes SET parent_id=?3,revision=?4 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),parent_id.as_bytes(),revision])?,
+        Action::Trash{node_id,..}=>{
+            let Mutation::NodeTrash(trash)=&event.event.mutation else {return Err(CatalogError::Corrupt);};
+            conn.execute("UPDATE nodes SET deleted_at=?3,revision=?4 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),trash.deleted_at.as_str(),revision])?
+        },
+        Action::Restore{node_id,parent_id,name,..}=>conn.execute("UPDATE nodes SET deleted_at=NULL,parent_id=?3,name=?4,name_key=?5,revision=?6 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),parent_id.as_bytes(),name.as_str(),name.key().as_str(),revision])?,
+    };
+    if changed != 1 {
+        return Err(CatalogError::Corrupt);
+    }
+    Ok(())
+}
+
+fn insert_version(
+    conn: &Connection,
+    event: &ValidatedEvent,
+    vault: &[u8; 16],
+    node: NodeId,
+    version: VersionId,
+    blob: BlobId,
+) -> Result<(), CatalogError> {
+    conn.execute("INSERT INTO versions(vault_id,version_id,node_id,blob_id,created_at) VALUES(?1,?2,?3,?4,?5)",params![vault,version.as_bytes(),node.as_bytes(),blob.as_bytes(),event.event.created_at.as_str()])?;
+    Ok(())
+}

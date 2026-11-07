@@ -1,5 +1,7 @@
 //! Durable local intentions and outbox state. No transport, scheduler or reducer.
 mod codec;
+mod reserve;
+pub(crate) use reserve::reserve;
 mod types;
 use crate::{
     CatalogError,
@@ -161,10 +163,18 @@ fn change_inner(
     update: OperationUpdate,
     fault: bool,
 ) -> Result<OperationSnapshot, CatalogError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = change_in(&tx, update)?;
+    if fault {
+        return Err(CatalogError::Worker);
+    }
+    tx.commit()?;
+    Ok(result)
+}
+fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapshot, CatalogError> {
     use OperationChange as C;
     use OperationState as S;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let op = codec::load(&tx, update.vault_id, update.operation_id)?;
+    let op = codec::load(tx, update.vault_id, update.operation_id)?;
     if op.revision != update.expected_revision {
         return Err(CatalogError::OperationChanged);
     }
@@ -179,7 +189,7 @@ fn change_inner(
     match update.change {
         C::BeginPreparation => {
             require(op.state == S::Queued)?;
-            validate(&tx, &op)?;
+            validate(tx, &op)?;
             state = S::Preparing;
             if op.intention.data.requires_upload() {
                 tx.execute("INSERT INTO transfers(transfer_id,operation_id,direction,phase) VALUES(?1,?2,'upload','preparing')",params![OperationId::new_random().as_bytes(),id.as_bytes()])?;
@@ -257,7 +267,7 @@ fn change_inner(
                 matches!(op.state, S::DataSending | S::DataUnknown)
                     || (op.state == S::RetryWait && op.resume_state == Some(S::DataSending)),
             )?;
-            require(message_id > 0 && queries::vault(&tx, vault)?.chat_id == chat_id)?;
+            require(message_id > 0 && queries::vault(tx, vault)?.chat_id == chat_id)?;
             tx.execute("UPDATE transfers SET phase='complete',final_message_id=?1,bytes_done=bytes_total WHERE operation_id=?2 AND direction='upload'",params![message_id,id.as_bytes()])?;
             state = S::ReadyToCommit;
         }
@@ -266,7 +276,7 @@ fn change_inner(
                 matches!(op.state, S::Queued | S::Preparing)
                     && !op.intention.data.requires_upload(),
             )?;
-            validate(&tx, &op)?;
+            validate(tx, &op)?;
             if let Some(blob) = codec::blob_id(&op.intention.command.action) {
                 let found: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2)",
@@ -279,7 +289,7 @@ fn change_inner(
         }
         C::FreezeEvent { bytes } => {
             require(op.state == S::ReadyToCommit && op.event.is_none())?;
-            validate(&tx, &op)?;
+            validate(tx, &op)?;
             let occupied: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM outbox WHERE vault_id=?1 AND state<>'applied')",
                 [vault.as_bytes()],
@@ -290,7 +300,7 @@ fn change_inner(
             }
             let event =
                 ValidatedEvent::parse(&bytes).map_err(|_| CatalogError::InvalidIntention)?;
-            let record = queries::vault(&tx, vault)?;
+            let record = queries::vault(tx, vault)?;
             if OperationId::from(event.event.operation_id) != id
                 || VaultId::from(event.event.vault_id) != vault
                 || WriterId::from(event.event.writer_id) != record.writer_id
@@ -300,15 +310,22 @@ fn change_inner(
                         .checked_add(1)
                         .ok_or(CatalogError::InvalidTransition)?
                 || Hash256::from(event.event.prev_event_hash) != record.head_hash
-                || codec::action_from_event(&event)? != op.intention.command.action
+                || gramvault_protocol::reducer::action_from_event(&event)?
+                    != op.intention.command.action
             {
                 return Err(CatalogError::InvalidIntention);
             }
             codec::check_event_data(&op, &event, record.chat_id)?;
+            if !crate::apply::check_file_references(tx, &record, &event, 0)? {
+                return Err(CatalogError::InvalidIntention);
+            }
             tx.execute("INSERT INTO outbox(operation_id,vault_id,seq,event_id,prev_hash,event_hash,event_bytes,state) VALUES(?1,?2,?3,?4,?5,?6,?7,'prepared')",params![id.as_bytes(),vault.as_bytes(),i64::try_from(event.event.seq.get()).map_err(|_|CatalogError::InvalidIntention)?,EventId::from(event.event.event_id).as_bytes(),record.head_hash.as_bytes(),event.event_hash.as_bytes(),event.bytes])?;
             state = S::EventSending;
         }
         C::BeginEventSend => {
+            if let Some(reason) = queries::vault(tx, vault)?.read_only {
+                return Err(DomainError::ReadOnly { reason }.into());
+            }
             require(
                 op.state == S::EventSending
                     && op
@@ -366,7 +383,7 @@ fn change_inner(
             let e = op.event.as_ref().ok_or(CatalogError::InvalidTransition)?;
             require(
                 message_id > 0
-                    && queries::vault(&tx, vault)?.chat_id == chat_id
+                    && queries::vault(tx, vault)?.chat_id == chat_id
                     && event_hash == e.hash
                     && e.state != OutboxState::Applied,
             )?;
@@ -467,12 +484,7 @@ fn change_inner(
         })
         .transpose()?;
     tx.execute("UPDATE operations SET state=?1,transition_revision=?2,resume_state=?3,retry_due_ms=?4,not_before=?5,last_error=?6,attempts=?7,cancel_requested=?8 WHERE vault_id=?9 AND operation_id=?10",params![state.as_str(),revision,resume.map(OperationState::as_str),due,not_before,failure.map(FailureCode::as_str),i64::try_from(attempts).map_err(|_|CatalogError::InvalidTransition)?,cancelled,vault.as_bytes(),id.as_bytes()])?;
-    if fault {
-        return Err(CatalogError::Worker);
-    }
-    let result = codec::load(&tx, vault, id)?;
-    tx.commit()?;
-    Ok(result)
+    codec::load(tx, vault, id)
 }
 pub(crate) fn progress(conn: &mut Connection, update: ProgressUpdate) -> Result<(), CatalogError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

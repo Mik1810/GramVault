@@ -873,7 +873,7 @@ fn migration_v3_to_v4_is_atomic_and_preserves_preceding_catalog_with_backup() {
         .unwrap(),
         0
     );
-    let saved = migrations::migrate(&mut conn, &backups, Duration::from_secs(10), 0)
+    let saved = migrations::migrate_to(&mut conn, &backups, Duration::from_secs(10), 0, 4, None)
         .unwrap()
         .unwrap();
     let backup = connection::open(&saved, Duration::from_secs(1)).unwrap();

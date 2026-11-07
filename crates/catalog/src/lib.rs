@@ -1,6 +1,7 @@
 //! SQLite metadata catalog. User payload files stay on Telegram/on disk.
 #![forbid(unsafe_code)]
 pub mod actor;
+pub mod apply;
 mod connection;
 mod error;
 pub mod migrations;

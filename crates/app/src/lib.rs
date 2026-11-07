@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod bootstrap_discovery;
+pub mod committer;
 pub mod config;
 pub mod live_session;
 pub mod logging;

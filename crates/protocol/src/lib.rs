@@ -12,6 +12,7 @@ pub mod domain;
 mod error;
 pub mod hashing;
 pub mod limits;
+pub mod reducer;
 pub mod scalars;
 mod strict;
 pub mod wire;

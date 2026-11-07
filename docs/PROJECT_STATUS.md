@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 6 novembre 2026 per il blocco GV-09. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare; PLAN.md rimane il piano del prodotto completo. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 7 novembre 2026 per il blocco GV-11. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -14,6 +14,7 @@ Aggiornato il 6 novembre 2026 per il blocco GV-09. Questa pagina distingue imple
 | #7 | Identità di dominio, nomi Unicode v1 e precondizioni dell'albero | docs/validation/GV-06.md |
 | #8 | Catalog actor SQLite, 15 tabelle, backup e migrazioni verificate | docs/validation/GV-07.md |
 | #9 | Navigazione paginata, prefissi Unicode, cursori e breadcrumb | docs/validation/GV-08.md, PR #44 |
+| #10 | Intenzioni, trasferimenti e outbox persistenti | docs/validation/GV-09.md, PR #45 |
 | #11 | Formato remoto v1, parser e fixture | docs/validation/GV-10.md, PR #39 inclusa in #38 |
 
 La PR #37 contiene autenticazione, profili DPAPI e selezione canale. È stata unita alla catena di lavoro e poi inclusa su main dalla PR #38. La PR #40 con il README del prodotto è preservata. La PR #36 integra palette e sincronizzazione delle label.
@@ -32,11 +33,11 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Requisiti ancora aperti
 
-- **Blocco corrente #10:** intenzioni durabili, transizioni separate di operazione/trasferimento/outbox, byte evento immutabili, dipendenze/revisioni e recovery dopo terminazione del processo. [Contratto](OPERATIONS.md), [verifiche](validation/GV-09.md); evidenze di CI/promozione nella issue. Nessun effetto Telegram eseguito.
+- **Blocco corrente #12:** reducer v1, candidati persistenti per gap, commit atomico di proiezione e outbox, committer seriale con porta di trasporto. [Verifiche](validation/GV-11.md). Le evidenze di promozione sono nella issue.
 
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- Il protocollo mantiene tipi wire indipendenti dalle intenzioni locali, con conversioni esplicite al dominio. I servizi della #10 non costituiscono ancora un runner di invii o un reducer.
-- **#12–29:** reducer, trasferimenti, recupero, interfaccia e release restano da implementare secondo le rispettive specifiche.
+- **#13–29:** backend simulato, trasferimenti reali, recupero da Telegram, interfaccia e release restano da implementare secondo le rispettive specifiche.
+- **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 
 La CLI diagnostica è utilizzabile dagli sviluppatori; non è ancora il gestore dei file dell'utente. apps/desktop non è una GUI funzionante. Non sono stati anticipati o applicati i cambiamenti operativi proposti nel report sulle prestazioni.

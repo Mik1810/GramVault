@@ -145,48 +145,6 @@ pub(super) fn load(
     })
 }
 
-pub(super) fn action_from_event(event: &ValidatedEvent) -> Result<Action, CatalogError> {
-    Ok(match &event.event.mutation {
-        Mutation::DirCreate(v) => Action::CreateDirectory {
-            node_id: v.node_id.into(),
-            parent_id: v.parent_id.into(),
-            name: v.name.clone().try_into()?,
-        },
-        Mutation::FileCreate(v) => Action::CreateFile {
-            node_id: v.node_id.into(),
-            parent_id: v.parent_id.into(),
-            name: v.name.clone().try_into()?,
-            version_id: v.version_id.into(),
-            blob_id: v.blob.blob_id().into(),
-        },
-        Mutation::NodeRename(v) => Action::Rename {
-            node_id: v.node_id.into(),
-            expected_revision: v.expected_revision.try_into()?,
-            name: v.name.clone().try_into()?,
-        },
-        Mutation::NodeMove(v) => Action::Move {
-            node_id: v.node_id.into(),
-            expected_revision: v.expected_revision.try_into()?,
-            parent_id: v.parent_id.into(),
-        },
-        Mutation::FileVersionAdd(v) => Action::AddFileVersion {
-            node_id: v.node_id.into(),
-            expected_revision: v.expected_revision.try_into()?,
-            version_id: v.version_id.into(),
-            blob_id: v.blob.blob_id().into(),
-        },
-        Mutation::NodeTrash(v) => Action::Trash {
-            node_id: v.node_id.into(),
-            expected_revision: v.expected_revision.try_into()?,
-        },
-        Mutation::NodeRestore(v) => Action::Restore {
-            node_id: v.node_id.into(),
-            expected_revision: v.expected_revision.try_into()?,
-            parent_id: v.parent_id.into(),
-            name: v.name.clone().try_into()?,
-        },
-    })
-}
 pub(super) fn check_event_data(
     op: &OperationSnapshot,
     event: &ValidatedEvent,
