@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GramVault",
+  "mainBinaryName": "gramvault-desktop",
+  "version": "0.1.0",
+  "identifier": "io.gramvault.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "dist",
+    "features": ["desktop-ui"]
+  },
+  "app": {
+    "windows": [{ "title": "GramVault", "theme": "Dark", "width": 1340, "height": 850, "minWidth": 850, "minHeight": 540 }],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:1420; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}
