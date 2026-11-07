@@ -1229,12 +1229,14 @@ dependencies = [
 name = "gramvault-app"
 version = "0.1.0"
 dependencies = [
+ "fs2",
  "getrandom 0.4.3",
  "gramvault-catalog",
  "gramvault-domain",
  "gramvault-platform",
  "gramvault-protocol",
  "gramvault-telegram",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

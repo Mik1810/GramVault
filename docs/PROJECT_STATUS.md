@@ -36,7 +36,8 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 ## Requisiti ancora aperti
 
 - **#5 autenticazione/selezione:** flusso personale e selezione verificati; mancano validazione dei byte bootstrap durante la scansione (#20) e collegamento StopJobs a job reali (#16). La issue resta aperta.
-- **#14–29:** trasferimenti reali, recupero da Telegram, interfaccia e release restano da implementare secondo le rispettive specifiche.
+- **#14 e #15:** staging, deduplicazione e percorso dati/evento verificati offline. Il trasporto TDLib richiede un vault con bootstrap validato. Restano la verifica sul canale e i punti aperti del [resoconto GV-14](validation/GV-14.md).
+- **#16–29:** gestione dei job, recupero da Telegram, interfaccia e release seguono le rispettive specifiche.
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

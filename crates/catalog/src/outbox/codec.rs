@@ -53,6 +53,19 @@ pub(super) fn blob_id(action: &Action) -> Option<BlobId> {
         _ => None,
     }
 }
+
+pub(super) fn effective_action(op: &OperationSnapshot) -> Action {
+    let mut action = op.intention.command.action.clone();
+    if let Some(reused) = op.transfer.as_ref().and_then(|t| t.reused_blob_id) {
+        match &mut action {
+            Action::CreateFile { blob_id, .. } | Action::AddFileVersion { blob_id, .. } => {
+                *blob_id = reused
+            }
+            _ => {}
+        }
+    }
+    action
+}
 pub(super) fn number(value: i64) -> Result<u64, CatalogError> {
     u64::try_from(value).map_err(|_| CatalogError::Corrupt)
 }
@@ -92,8 +105,8 @@ pub(super) fn load(
         .get::<_, Option<String>>(6)?
         .map(|s| FailureCode::parse(&s))
         .transpose()?;
-    let transfer=conn.query_row("SELECT phase,staging_path,bytes_total,sha256,bytes_done,temp_message_id,final_message_id FROM transfers WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<Vec<u8>>>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,Option<i64>>(6)?))).optional()?
-        .map(|(phase,path,size,sha,done,temp,final_id)|Ok::<_,CatalogError>(TransferSnapshot {phase:TransferState::parse(&phase)?,staging_path:path.map(Into::into),size:size.map(number).transpose()?,sha256:sha.map(hash).transpose()?,bytes_done:number(done)?,temporary_message_id:temp,final_message_id:final_id})).transpose()?;
+    let transfer=conn.query_row("SELECT phase,staging_path,bytes_total,sha256,bytes_done,temp_message_id,final_message_id,reused_blob_id FROM transfers WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<Vec<u8>>>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,Option<i64>>(6)?,r.get::<_,Option<Vec<u8>>>(7)?))).optional()?
+        .map(|(phase,path,size,sha,done,temp,final_id,reused)|Ok::<_,CatalogError>(TransferSnapshot {phase:TransferState::parse(&phase)?,staging_path:path.map(Into::into),size:size.map(number).transpose()?,sha256:sha.map(hash).transpose()?,bytes_done:number(done)?,temporary_message_id:temp,final_message_id:final_id,reused_blob_id:reused.map(|bytes| BlobId::from_bytes(queries::bytes16(bytes)?).map_err(CatalogError::from)).transpose()?})).transpose()?;
     let event=conn.query_row("SELECT seq,event_id,event_hash,prev_hash,event_bytes,state,final_message_id,temp_message_id FROM outbox WHERE vault_id=?1 AND operation_id=?2",params![vault.as_bytes(),id.as_bytes()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<i64>>(6)?,r.get::<_,Option<i64>>(7)?))).optional()?
         .map(|(seq,event_id,event_hash,previous,bytes,state,final_id,temp_id)|Ok::<_,CatalogError>(FrozenEvent {temporary_message_id:temp_id,seq:number(seq)?,event_id:EventId::from_bytes(crate::queries::bytes16(event_id)?)?,hash:hash(event_hash)?,previous_hash:hash(previous)?,bytes,state:OutboxState::parse(&state)?,final_message_id:final_id})).transpose()?;
     if let Some(e) = &event {
@@ -171,6 +184,12 @@ pub(super) fn check_event_data(
             }
         }
         (Some(BlobRef::Existing { .. }), false) | (None, false) => {}
+        (Some(BlobRef::Existing { blob_id }), true)
+            if op.transfer.as_ref().is_some_and(|transfer| {
+                transfer.phase == TransferState::Complete
+                    && transfer.reused_blob_id == Some((*blob_id).into())
+                    && transfer.final_message_id.is_none()
+            }) => {}
         _ => return Err(CatalogError::InvalidIntention),
     }
     Ok(())

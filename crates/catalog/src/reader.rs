@@ -26,7 +26,9 @@ impl CatalogReader {
         connection.pragma_update(None, "trusted_schema", false)?;
         connection.pragma_update(None, "query_only", true)?;
         connection::register_functions(&connection)?;
-        if migrations::validate_history(&connection)? != migrations::SCHEMA_VERSION {
+        // Navigation uses the v5 schema. A viewer can still open that version
+        // before a writer migrates it to add the upload-only columns.
+        if migrations::validate_history(&connection)? < 5 {
             return Err(CatalogError::MigrationHistory);
         }
         Ok(Self {

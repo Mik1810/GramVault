@@ -69,9 +69,15 @@ fn build_event(
     now: Timestamp,
 ) -> Result<ValidatedEvent, CatalogError> {
     let command = &op.intention.command;
-    let blob = codec::blob_id(&command.action)
+    let action = codec::effective_action(op);
+    let blob = codec::blob_id(&action)
         .map(|id| -> Result<BlobRef, CatalogError> {
-            if !op.intention.data.requires_upload() {
+            if !op.intention.data.requires_upload()
+                || op
+                    .transfer
+                    .as_ref()
+                    .is_some_and(|t| t.reused_blob_id.is_some())
+            {
                 return Ok(BlobRef::Existing { blob_id: id.into() });
             }
             let transfer = op
@@ -100,7 +106,7 @@ fn build_event(
             }))
         })
         .transpose()?;
-    let mutation = reducer::mutation_from_action(&command.action, blob, &now)
+    let mutation = reducer::mutation_from_action(&action, blob, &now)
         .map_err(|_| CatalogError::InvalidIntention)?;
     Event {
         vault_id: record.vault_id.into(),

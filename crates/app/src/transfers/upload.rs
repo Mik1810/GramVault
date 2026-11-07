@@ -1,0 +1,403 @@
+use super::{StagedFile, Stager, StagingError};
+use crate::{
+    committer::{Committer, EventTransport, SendOutcome},
+    operations::{OperationService, ProgressGate},
+    remote::{Document, DocumentSource, RemoteError},
+};
+use gramvault_catalog::{
+    CatalogError, CatalogHandle,
+    apply::{ApplyOutcome, ConfirmedEvent},
+    outbox::{
+        DataPlan, FailureCode, Intention, NextStep, OperationChange, OperationSnapshot,
+        OperationState, OperationUpdate, ProgressUpdate,
+    },
+};
+use gramvault_domain::{Hash256, OperationId, VaultId, commands::Action};
+use gramvault_protocol::{
+    caption::Marker,
+    scalars::{ChatId, RemoteLocator, WireInt},
+};
+use std::{future::Future, time::Instant};
+
+#[derive(Debug, thiserror::Error)]
+pub enum UploadError {
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    #[error(transparent)]
+    Staging(#[from] StagingError),
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error("local upload worker stopped")]
+    Worker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedDocument {
+    pub chat: ChatId,
+    pub caption: String,
+    pub bytes: u64,
+    pub sha256: Hash256,
+}
+
+/// A found receipt must be a confirmed server document with verified bytes.
+/// A missing match is inconclusive and never authorizes another send.
+pub trait UploadTransport: EventTransport {
+    fn send_data(&self, document: Document) -> impl Future<Output = SendOutcome> + Send;
+    fn find_confirmed(
+        &self,
+        expected: ExpectedDocument,
+    ) -> impl Future<Output = Result<Option<RemoteLocator>, RemoteError>> + Send;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadStep {
+    Prepared,
+    WaitingForPeer,
+    WaitingForDependencies,
+    Deferred(i64),
+    Reconcile,
+    ReadyToCommit,
+    Done,
+    Rejected,
+}
+
+pub struct UploadService {
+    catalog: CatalogHandle,
+    vault: VaultId,
+    stager: Stager,
+}
+
+impl UploadService {
+    pub fn new(catalog: CatalogHandle, vault: VaultId, stager: Stager) -> Self {
+        Self {
+            catalog,
+            vault,
+            stager,
+        }
+    }
+
+    pub async fn submit(&self, draft: Intention) -> Result<OperationSnapshot, UploadError> {
+        if draft.command.vault_id != self.vault {
+            return Err(CatalogError::InvalidIntention.into());
+        }
+        let DataPlan::Upload { source } = &draft.data else {
+            return Err(CatalogError::InvalidIntention.into());
+        };
+        match self
+            .catalog
+            .operation(self.vault, draft.command.operation_id)
+            .await
+        {
+            Err(CatalogError::NotFound) => {
+                let stager = self.stager.clone();
+                let source = source.clone();
+                tokio::task::spawn_blocking(move || stager.preflight(&source))
+                    .await
+                    .map_err(|_| UploadError::Worker)??;
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => {} // Idempotent enqueue still checks the immutable payload.
+        }
+        Ok(OperationService::new(self.catalog.clone())
+            .submit(draft)
+            .await?)
+    }
+
+    /// One bounded unit of data work. Once data is ready, use the serial
+    /// Committer for this vault to dispatch the immutable metadata event.
+    pub async fn advance(
+        &self,
+        id: OperationId,
+        now_ms: i64,
+        transport: &impl UploadTransport,
+    ) -> Result<UploadStep, UploadError> {
+        let mut op = self.catalog.operation(self.vault, id).await?;
+        let DataPlan::Upload { source } = &op.intention.data else {
+            return Err(CatalogError::InvalidIntention.into());
+        };
+        let source = source.clone();
+        if op.state == OperationState::Cancelled
+            && op
+                .transfer
+                .as_ref()
+                .is_some_and(|t| t.phase == gramvault_catalog::outbox::TransferState::Unknown)
+        {
+            return self.reconcile_data(op, transport).await;
+        }
+        if let NextStep::WaitForRetry { not_before_ms } = op.next_step() {
+            if op.resume_state == Some(OperationState::EventSending) {
+                return Ok(UploadStep::ReadyToCommit);
+            }
+            if now_ms < not_before_ms {
+                return Ok(UploadStep::Deferred(not_before_ms));
+            }
+            op = self
+                .change(&op, OperationChange::ResumeRetry { now_ms })
+                .await?;
+        }
+        match op.next_step() {
+            NextStep::ValidateAndPrepare | NextStep::PrepareData => {
+                if op.state == OperationState::Queued {
+                    op = self.change(&op, OperationChange::BeginPreparation).await?;
+                }
+                let stager = self.stager.clone();
+                let result = tokio::task::spawn_blocking(move || stager.prepare(id, &source))
+                    .await
+                    .map_err(|_| UploadError::Worker)?;
+                let staged = match result {
+                    Ok(staged) => staged,
+                    Err(error) => return self.fail_staging(&op, error).await,
+                };
+                self.change(
+                    &op,
+                    OperationChange::DataPrepared {
+                        staging_path: staged.path,
+                        size: staged.size,
+                        sha256: staged.sha256,
+                    },
+                )
+                .await?;
+                Ok(UploadStep::Prepared)
+            }
+            NextStep::DispatchPreparedData => self.dispatch(op, transport).await,
+            NextStep::ReconcileData => self.reconcile_data(op, transport).await,
+            NextStep::WaitForDependencies => Ok(UploadStep::WaitingForDependencies),
+            NextStep::Done => Ok(UploadStep::Done),
+            NextStep::Intervention | NextStep::Cancelled => Ok(UploadStep::Rejected),
+            _ => Ok(UploadStep::ReadyToCommit),
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        op: OperationSnapshot,
+        transport: &impl UploadTransport,
+    ) -> Result<UploadStep, UploadError> {
+        let id = op.intention.command.operation_id;
+        let staged = staged(&op)?;
+        let expected = self.data_document(&op).await?;
+        let stager = self.stager.clone();
+        let check = staged.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || stager.verify(id, &check))
+            .await
+            .map_err(|_| UploadError::Worker)?
+        {
+            return self.fail_staging(&op, error).await;
+        }
+        let sending = match self.change(&op, OperationChange::BeginDataSend).await {
+            Err(CatalogError::TransferOccupied) => return Ok(UploadStep::WaitingForPeer),
+            result => result?,
+        };
+        match sending.state {
+            OperationState::ReadyToCommit => return Ok(UploadStep::ReadyToCommit),
+            OperationState::Failed => return Ok(UploadStep::Rejected),
+            OperationState::DataSending => {}
+            _ => return Err(CatalogError::InvalidTransition.into()),
+        }
+        let outcome = transport
+            .send_data(Document {
+                chat: expected.chat,
+                caption: expected.caption,
+                source: DocumentSource::StagedFile(staged.path),
+            })
+            .await;
+        let (change, step) = match outcome {
+            SendOutcome::Confirmed(remote) if remote.chat_id == expected.chat => {
+                return self.finish_data(&sending, remote).await;
+            }
+            SendOutcome::Pending {
+                temporary_message_id,
+            } if temporary_message_id != 0 => (
+                OperationChange::DataPending {
+                    temporary_message_id,
+                },
+                UploadStep::Reconcile,
+            ),
+            SendOutcome::KnownFailure {
+                code:
+                    code @ (FailureCode::Permissions
+                    | FailureCode::InvalidData
+                    | FailureCode::Precondition),
+                ..
+            } => (OperationChange::FailKnown { code }, UploadStep::Rejected),
+            SendOutcome::KnownFailure { retry_at_ms, code } => (
+                OperationChange::RetryKnownFailure {
+                    not_before_ms: retry_at_ms,
+                    code,
+                },
+                UploadStep::Deferred(retry_at_ms),
+            ),
+            _ => (OperationChange::DataAmbiguous, UploadStep::Reconcile),
+        };
+        self.change(&sending, change).await?;
+        Ok(step)
+    }
+
+    async fn reconcile_data(
+        &self,
+        op: OperationSnapshot,
+        transport: &impl UploadTransport,
+    ) -> Result<UploadStep, UploadError> {
+        let expected = self.data_document(&op).await?;
+        if let Some(receipt) = transport.find_confirmed(expected).await? {
+            return self.finish_data(&op, receipt).await;
+        }
+        if op.state == OperationState::DataSending {
+            self.change(&op, OperationChange::DataAmbiguous).await?;
+        }
+        Ok(UploadStep::Reconcile)
+    }
+
+    async fn finish_data(
+        &self,
+        op: &OperationSnapshot,
+        remote: RemoteLocator,
+    ) -> Result<UploadStep, UploadError> {
+        let next = self
+            .change(
+                op,
+                OperationChange::DataConfirmed {
+                    chat_id: remote.chat_id.get(),
+                    message_id: remote.message_id.get(),
+                },
+            )
+            .await?;
+        Ok(if next.state == OperationState::Cancelled {
+            UploadStep::Rejected
+        } else {
+            UploadStep::ReadyToCommit
+        })
+    }
+
+    pub async fn reconcile_event(
+        &self,
+        id: OperationId,
+        transport: &impl UploadTransport,
+    ) -> Result<Option<ApplyOutcome>, UploadError> {
+        let op = self.catalog.operation(self.vault, id).await?;
+        if op.next_step() != NextStep::ReconcileEvent {
+            return Err(CatalogError::InvalidTransition.into());
+        }
+        let event = op.event.ok_or(CatalogError::Corrupt)?;
+        let expected = ExpectedDocument {
+            chat: self.chat().await?,
+            caption: Marker::Event {
+                vault_id: self.vault.into(),
+                operation_id: id.into(),
+                seq: WireInt::new(event.seq).ok_or(CatalogError::Corrupt)?,
+            }
+            .to_string(),
+            bytes: event.bytes.len() as u64,
+            sha256: event.hash,
+        };
+        let Some(remote) = transport.find_confirmed(expected).await? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            Committer::new(self.catalog.clone(), self.vault)
+                .confirm(ConfirmedEvent {
+                    remote,
+                    bytes: event.bytes,
+                })
+                .await?,
+        ))
+    }
+
+    pub async fn progress(
+        &self,
+        id: OperationId,
+        gate: &mut ProgressGate,
+        bytes_done: u64,
+        now: Instant,
+    ) -> Result<bool, UploadError> {
+        let op = self.catalog.operation(self.vault, id).await?;
+        let update = ProgressUpdate {
+            vault_id: self.vault,
+            operation_id: id,
+            expected_revision: op.revision,
+            bytes_done,
+        };
+        Ok(OperationService::new(self.catalog.clone())
+            .flush_progress(gate, update, now, false)
+            .await?)
+    }
+
+    /// Only confirmed completion permits automatic removal. In particular a
+    /// cancelled or failed send may still have an untracked remote effect.
+    pub async fn clean_completed(&self, id: OperationId) -> Result<(), UploadError> {
+        let op = self.catalog.operation(self.vault, id).await?;
+        if op.state != OperationState::Complete {
+            return Err(CatalogError::InvalidTransition.into());
+        }
+        let staged = staged(&op)?;
+        let stager = self.stager.clone();
+        Ok(
+            tokio::task::spawn_blocking(move || stager.remove_completed(id, &staged.path))
+                .await
+                .map_err(|_| UploadError::Worker)??,
+        )
+    }
+
+    async fn data_document(&self, op: &OperationSnapshot) -> Result<ExpectedDocument, UploadError> {
+        let staged = staged(op)?;
+        let command = &op.intention.command;
+        let (Action::CreateFile { blob_id, .. } | Action::AddFileVersion { blob_id, .. }) =
+            command.action
+        else {
+            return Err(CatalogError::InvalidIntention.into());
+        };
+        Ok(ExpectedDocument {
+            chat: self.chat().await?,
+            caption: Marker::Data {
+                vault_id: self.vault.into(),
+                operation_id: command.operation_id.into(),
+                blob_id: blob_id.into(),
+            }
+            .to_string(),
+            bytes: staged.size,
+            sha256: staged.sha256,
+        })
+    }
+
+    async fn chat(&self) -> Result<ChatId, CatalogError> {
+        ChatId::new(self.catalog.vault(self.vault).await?.chat_id).ok_or(CatalogError::Corrupt)
+    }
+
+    async fn change(
+        &self,
+        op: &OperationSnapshot,
+        change: OperationChange,
+    ) -> Result<OperationSnapshot, CatalogError> {
+        self.catalog
+            .update_operation(OperationUpdate {
+                vault_id: self.vault,
+                operation_id: op.intention.command.operation_id,
+                expected_revision: op.revision,
+                change,
+            })
+            .await
+    }
+
+    async fn fail_staging(
+        &self,
+        op: &OperationSnapshot,
+        error: StagingError,
+    ) -> Result<UploadStep, UploadError> {
+        let code = match error {
+            StagingError::Budget => FailureCode::DiskBudget,
+            StagingError::InvalidSource | StagingError::SourceChanged => FailureCode::SourceChanged,
+            StagingError::Io => FailureCode::InvalidData,
+        };
+        self.change(op, OperationChange::FailKnown { code }).await?;
+        Err(error.into())
+    }
+}
+
+fn staged(op: &OperationSnapshot) -> Result<StagedFile, CatalogError> {
+    let transfer = op.transfer.as_ref().ok_or(CatalogError::Corrupt)?;
+    Ok(StagedFile {
+        path: transfer.staging_path.clone().ok_or(CatalogError::Corrupt)?,
+        size: transfer.size.ok_or(CatalogError::Corrupt)?,
+        sha256: transfer.sha256.ok_or(CatalogError::Corrupt)?,
+    })
+}

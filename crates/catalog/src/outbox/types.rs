@@ -64,6 +64,7 @@ pub struct TransferSnapshot {
     pub bytes_done: u64,
     pub temporary_message_id: Option<i64>,
     pub final_message_id: Option<i64>,
+    pub reused_blob_id: Option<BlobId>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenEvent {

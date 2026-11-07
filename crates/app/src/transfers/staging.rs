@@ -1,0 +1,341 @@
+use gramvault_domain::{Hash256, OperationId};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+const BUFFER_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StagingError {
+    #[error("source or staging entry is not a regular file")]
+    InvalidSource,
+    #[error("source changed while preparing the upload")]
+    SourceChanged,
+    #[error("the file exceeds the available staging or upload budget")]
+    Budget,
+    #[error("staging I/O failed; close applications using the source file and try again")]
+    Io,
+}
+
+impl From<io::Error> for StagingError {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::StorageFull {
+            Self::Budget
+        } else {
+            Self::Io
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub sha256: Hash256,
+}
+
+/// One shared stager per writer-owned vault. The lock covers quota checks and
+/// file publication, including two simultaneous preparations of the same job.
+#[derive(Clone)]
+pub struct Stager {
+    root: PathBuf,
+    budget: u64,
+    reserve: u64,
+    upload_limit: u64,
+    gate: Arc<Mutex<()>>,
+}
+
+impl Stager {
+    pub(crate) fn limited_to(&self, upload_limit: u64) -> Result<Self, StagingError> {
+        if upload_limit == 0 {
+            return Err(StagingError::Budget);
+        }
+        Ok(Self {
+            upload_limit: self.upload_limit.min(upload_limit),
+            ..self.clone()
+        })
+    }
+
+    pub fn new(
+        root: PathBuf,
+        budget: u64,
+        reserve: u64,
+        upload_limit: u64,
+    ) -> Result<Self, StagingError> {
+        if !root.is_absolute() || budget == 0 || upload_limit == 0 {
+            return Err(StagingError::InvalidSource);
+        }
+        let root = root.canonicalize()?;
+        if !fs::metadata(&root)?.is_dir() {
+            return Err(StagingError::InvalidSource);
+        }
+        Ok(Self {
+            root,
+            budget,
+            reserve,
+            upload_limit: upload_limit.min(i64::MAX as u64),
+            gate: Arc::default(),
+        })
+    }
+
+    pub fn preflight(&self, source: &Path) -> Result<(), StagingError> {
+        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let (_, metadata) = open_regular(source)?;
+        self.check_budget(metadata.len())
+    }
+
+    fn check_budget(&self, bytes: u64) -> Result<(), StagingError> {
+        let mut used = 0_u64;
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.is_file() && !is_link(&metadata) {
+                used = used
+                    .checked_add(metadata.len())
+                    .ok_or(StagingError::Budget)?;
+            }
+        }
+        if bytes > self.upload_limit
+            || used
+                .checked_add(bytes)
+                .is_none_or(|total| total > self.budget)
+            || bytes
+                .checked_add(self.reserve)
+                .ok_or(StagingError::Budget)?
+                > fs2::available_space(&self.root)?
+        {
+            return Err(StagingError::Budget);
+        }
+        Ok(())
+    }
+
+    /// Call only for a durable Preparing job. A published file wins over the
+    /// original source on recovery. A leftover partial copy has no receipt.
+    pub fn prepare(
+        &self,
+        operation: OperationId,
+        source: &Path,
+    ) -> Result<StagedFile, StagingError> {
+        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let ready = self.ready_path(operation);
+        match fs::symlink_metadata(&ready) {
+            Ok(_) => return self.inspect(&ready),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let part = self.root.join(format!("{operation}.part"));
+        match fs::symlink_metadata(&part) {
+            Ok(metadata) if metadata.is_file() && !is_link(&metadata) => fs::remove_file(&part)?,
+            Ok(_) => return Err(StagingError::InvalidSource),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let (mut input, snapshot) = open_regular(source)?;
+        self.check_budget(snapshot.len())?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)?;
+        let result = stream(&mut input, &mut output, snapshot.len()).and_then(|sha256| {
+            check_snapshot(source, &input, &snapshot)?;
+            output.sync_all()?;
+            Ok(sha256)
+        });
+        drop(output);
+        let sha256 = match result {
+            Ok(hash) => hash,
+            Err(error) => {
+                let _ = fs::remove_file(&part);
+                return Err(error);
+            }
+        };
+        fs::rename(&part, &ready)?;
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
+        Ok(StagedFile {
+            path: ready,
+            size: snapshot.len(),
+            sha256,
+        })
+    }
+
+    fn ready_path(&self, operation: OperationId) -> PathBuf {
+        self.root.join(format!("{operation}.ready"))
+    }
+
+    fn inspect(&self, path: &Path) -> Result<StagedFile, StagingError> {
+        let (mut file, snapshot) = open_regular(path)?;
+        if snapshot.len() > self.upload_limit || snapshot.len() > self.budget {
+            return Err(StagingError::Budget);
+        }
+        let sha256 = stream(&mut file, &mut io::sink(), snapshot.len())?;
+        check_snapshot(path, &file, &snapshot)?;
+        Ok(StagedFile {
+            path: path.to_owned(),
+            size: snapshot.len(),
+            sha256,
+        })
+    }
+
+    pub fn verify(&self, operation: OperationId, staged: &StagedFile) -> Result<(), StagingError> {
+        let expected_path = self.ready_path(operation);
+        if staged.path != expected_path || self.inspect(&expected_path)? != *staged {
+            return Err(StagingError::SourceChanged);
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_completed(
+        &self,
+        operation: OperationId,
+        path: &Path,
+    ) -> Result<(), StagingError> {
+        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        if self.ready_path(operation) != path {
+            return Err(StagingError::InvalidSource);
+        }
+        remove_regular(path)?;
+        remove_regular(&self.root.join(format!("event-{operation}.json")))
+    }
+}
+
+fn remove_regular(path: &Path) -> Result<(), StagingError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => Ok(fs::remove_file(path)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err(StagingError::InvalidSource),
+    }
+}
+
+pub(super) fn is_link(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(StagingError::InvalidSource);
+    }
+    for ancestor in path.ancestors().skip(1).filter(|p| p.has_root()) {
+        let metadata = fs::symlink_metadata(ancestor)?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return Err(StagingError::InvalidSource);
+        }
+    }
+    let before = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            StagingError::InvalidSource
+        } else {
+            error.into()
+        }
+    })?;
+    if !before.is_file() || is_link(&before) {
+        return Err(StagingError::InvalidSource);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ only, FILE_FLAG_OPEN_REPARSE_POINT.
+        options.share_mode(1).custom_flags(0x0020_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    check_snapshot(path, &file, &before)?;
+    Ok((file, before))
+}
+
+fn same_snapshot(before: &Metadata, after: &Metadata) -> bool {
+    if !after.is_file()
+        || is_link(after)
+        || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (
+            before.dev(),
+            before.ino(),
+            before.ctime(),
+            before.ctime_nsec(),
+        ) == (after.dev(), after.ino(), after.ctime(), after.ctime_nsec())
+    }
+    #[cfg(not(unix))]
+    {
+        before.created().ok() == after.created().ok()
+    }
+}
+
+fn check_snapshot(path: &Path, file: &File, before: &Metadata) -> Result<(), StagingError> {
+    let after = fs::symlink_metadata(path).map_err(|_| StagingError::SourceChanged)?;
+    if !same_snapshot(before, &after) || !same_snapshot(before, &file.metadata()?) {
+        return Err(StagingError::SourceChanged);
+    }
+    Ok(())
+}
+
+fn stream(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    expected: u64,
+) -> Result<Hash256, StagingError> {
+    let mut buffer = vec![0; BUFFER_BYTES];
+    let mut digest = Sha256::new();
+    let mut size = 0_u64;
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        size = size
+            .checked_add(count as u64)
+            .ok_or(StagingError::SourceChanged)?;
+        if size > expected {
+            return Err(StagingError::SourceChanged);
+        }
+        digest.update(&buffer[..count]);
+        output.write_all(&buffer[..count])?;
+    }
+    if size != expected {
+        return Err(StagingError::SourceChanged);
+    }
+    output.flush()?;
+    Ok(Hash256::from_bytes(digest.finalize().into()))
+}
+
+pub(super) fn verify_download(
+    path: &Path,
+    expected: u64,
+    hash: Hash256,
+) -> Result<(), StagingError> {
+    let (mut file, metadata) = open_regular(path)?;
+    if metadata.len() != expected || stream(&mut file, &mut io::sink(), expected)? != hash {
+        return Err(StagingError::SourceChanged);
+    }
+    check_snapshot(path, &file, &metadata)
+}
+
+#[cfg(test)]
+mod tests;

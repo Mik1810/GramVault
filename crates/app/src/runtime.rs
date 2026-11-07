@@ -1,7 +1,10 @@
 use crate::config::{AppConfig, ConfigError};
+use crate::transfers::{Stager, StagingError, UploadError, UploadService};
 use gramvault_catalog::{Catalog, CatalogError, CatalogHandle, CatalogOptions};
+use gramvault_domain::VaultId;
 use gramvault_platform::lock::{LockError, WriterLock};
 use gramvault_platform::paths::{AppPaths, PathError, default_data_root};
+use std::sync::Mutex;
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +23,8 @@ pub struct AppRuntime {
     pub paths: AppPaths,
     config: AppConfig,
     catalog: Catalog,
+    vault_id: Uuid,
+    stager: Mutex<Option<Stager>>,
 }
 
 impl AppRuntime {
@@ -29,6 +34,25 @@ impl AppRuntime {
 
     pub fn catalog(&self) -> CatalogHandle {
         self.catalog.handle()
+    }
+
+    /// All services from this writer share the staging quota and file gate.
+    pub fn uploads(&self, upload_limit: u64) -> Result<UploadService, UploadError> {
+        let vault = VaultId::from_uuid(self.vault_id).map_err(CatalogError::from)?;
+        let mut staging = self.stager.lock().map_err(|_| StagingError::Io)?;
+        if staging.is_none() {
+            *staging = Some(Stager::new(
+                self.paths.staging.clone(),
+                self.config.staging_budget_bytes,
+                self.config.min_free_disk_bytes,
+                i64::MAX as u64,
+            )?);
+        }
+        let stager = staging
+            .as_ref()
+            .ok_or(StagingError::Io)?
+            .limited_to(upload_limit)?;
+        Ok(UploadService::new(self.catalog(), vault, stager))
     }
 
     pub fn open(config: AppConfig, account_id: i64, vault_id: Uuid) -> Result<Self, StartupError> {
@@ -51,6 +75,8 @@ impl AppRuntime {
             paths,
             config,
             catalog,
+            vault_id,
+            stager: Mutex::new(None),
         })
     }
 }

@@ -1,6 +1,9 @@
 #[path = "support/fake.rs"]
 mod fake;
 
+#[path = "support/upload_flow.rs"]
+mod upload_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},
