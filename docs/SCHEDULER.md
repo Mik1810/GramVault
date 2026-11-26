@@ -10,6 +10,7 @@ Il modulo `crates/app/src/transfers/{scheduler,retry,cancel}.rs` esegue le opera
 - Contro la starvation, ogni `fairness`-esima estrazione (default 4) prende il job più vecchio, qualunque sia la sua priorità.
 - Le voci sostituite o dimenticate vengono scartate pigramente tramite un numero di generazione. Lo stesso job non parte mai due volte.
 - La concorrenza è limitata da semafori distinti per corsia: Prepare 2, Upload 3, Download 3. Un job tiene il permesso solo mentre è in esecuzione, quindi migliaia di operazioni in coda non aprono migliaia di file.
+- I job sono future del task dello scheduler, non task `'static` separati. Così il trasporto può prendere in prestito la sessione TDLib viva (`TdDocuments<'a>`), che comunque serializza le richieste. L'hashing gira su thread bloccanti dedicati. Un panic in un job interrompe lo scheduler invece di essere isolato.
 
 ## Attese senza polling
 

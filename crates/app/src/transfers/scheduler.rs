@@ -25,13 +25,13 @@ use gramvault_protocol::scalars::Timestamp;
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BinaryHeap, HashMap},
+    future::Future,
+    pin::Pin,
     sync::Arc,
+    task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    task::JoinSet,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 /// Independent concurrency budgets. Commit is always serial per vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -355,12 +355,51 @@ enum Control {
     Shutdown,
 }
 
-type Joined = Result<(tokio::task::Id, (Job, Outcome)), tokio::task::JoinError>;
-
 enum Event {
     Control(Option<Control>),
-    Joined(Option<Joined>),
+    Done(Option<(Job, Outcome)>),
     Timer,
+}
+
+type JobFuture<'a> = Pin<Box<dyn Future<Output = (Job, Outcome)> + Send + 'a>>;
+
+/// Jobs run as futures of the scheduler's own task, not spawned tasks, so a
+/// transport may borrow the live TDLib session (`TdDocuments<'a>`). Lane
+/// budgets keep the set small; hashing still runs on blocking threads.
+#[derive(Default)]
+struct Running<'a> {
+    jobs: Vec<JobFuture<'a>>,
+}
+
+impl<'a> Running<'a> {
+    fn push(&mut self, job: JobFuture<'a>) {
+        self.jobs.push(job);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
+    /// Drops every in-flight future.
+    fn clear(&mut self) {
+        self.jobs.clear();
+    }
+
+    async fn next(&mut self) -> Option<(Job, Outcome)> {
+        if self.jobs.is_empty() {
+            return None;
+        }
+        std::future::poll_fn(|cx| {
+            for index in 0..self.jobs.len() {
+                if let Poll::Ready(done) = self.jobs[index].as_mut().poll(cx) {
+                    drop(self.jobs.swap_remove(index));
+                    return Poll::Ready(Some(done));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
 }
 
 /// Cheap handle for the UI and services: new or changed operations are
@@ -398,20 +437,19 @@ pub struct SchedulerStats {
     pub completed: u64,
 }
 
-pub struct Scheduler<T> {
+pub struct Scheduler<'a, T> {
     catalog: CatalogHandle,
     vault: VaultId,
     upload: UploadService,
     committer: Committer,
-    transport: Arc<T>,
+    transport: &'a T,
     clock: Arc<dyn Clock>,
     limits: Limits,
     retry: RetryPolicy,
     cancel: CancelRegistry,
     queue: ReadyQueue,
     semaphores: HashMap<Lane, Arc<Semaphore>>,
-    running: JoinSet<(Job, Outcome)>,
-    tasks: HashMap<tokio::task::Id, Job>,
+    running: Running<'a>,
     in_flight: HashMap<OperationId, Lane>,
     errors: HashMap<OperationId, u64>,
     commit_due: Option<i64>,
@@ -422,11 +460,11 @@ pub struct Scheduler<T> {
     stats: SchedulerStats,
 }
 
-impl<T: UploadTransport + Send + Sync + 'static> Scheduler<T> {
+impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
     pub fn new(
         upload: UploadService,
         catalog: CatalogHandle,
-        transport: Arc<T>,
+        transport: &'a T,
         clock: Arc<dyn Clock>,
         limits: Limits,
         retry: RetryPolicy,
@@ -451,8 +489,7 @@ impl<T: UploadTransport + Send + Sync + 'static> Scheduler<T> {
             retry,
             queue: ReadyQueue::new(limits.fairness),
             semaphores,
-            running: JoinSet::new(),
-            tasks: HashMap::new(),
+            running: Running::default(),
             in_flight: HashMap::new(),
             errors: HashMap::new(),
             commit_due: None,
@@ -581,54 +618,41 @@ impl<T: UploadTransport + Send + Sync + 'static> Scheduler<T> {
         let token = self.cancel.register(id);
         let upload = self.upload.clone();
         let catalog = self.catalog.clone();
-        let transport = self.transport.clone();
+        let transport = self.transport;
         let job = Job::Operation { id, lane };
-        let handle = self.running.spawn(async move {
+        self.running.push(Box::pin(async move {
             let outcome =
-                run_operation(&upload, &catalog, &*transport, id, lane, now_ms, token).await;
+                run_operation(&upload, &catalog, transport, id, lane, now_ms, token).await;
             drop(permit);
             (job, outcome)
-        });
-        self.tasks.insert(handle.id(), job);
+        }));
         self.in_flight.insert(id, lane);
     }
 
     fn spawn_commit(&mut self, now_ms: i64) {
         let committer = self.committer.clone();
         let upload = self.upload.clone();
-        let transport = self.transport.clone();
+        let transport = self.transport;
         let retry = self.retry;
-        let handle = self.running.spawn(async move {
-            let outcome = run_commit(&committer, &upload, &*transport, retry, now_ms).await;
+        self.running.push(Box::pin(async move {
+            let outcome = run_commit(&committer, &upload, transport, retry, now_ms).await;
             (Job::Commit, outcome)
-        });
-        self.tasks.insert(handle.id(), Job::Commit);
+        }));
         self.commit_running = true;
     }
 
     /// Waits for one running job and places its operation again.
     /// Returns false when nothing is running.
     pub async fn complete_one(&mut self) -> Result<bool, CatalogError> {
-        let Some(joined) = self.running.join_next_with_id().await else {
+        let Some((job, outcome)) = self.running.next().await else {
             return Ok(false);
         };
-        self.joined(joined).await?;
+        self.finish(job, outcome).await?;
         Ok(true)
     }
 
-    async fn joined(&mut self, joined: Joined) -> Result<(), CatalogError> {
-        let (task, result) = match joined {
-            Ok((task, (job, outcome))) => (task, Some((job, outcome))),
-            Err(error) => (error.id(), None),
-        };
-        let job = self.tasks.remove(&task);
+    async fn finish(&mut self, job: Job, outcome: Outcome) -> Result<(), CatalogError> {
         let now = self.clock.now_ms();
-        let (job, outcome) = match (job, result) {
-            (_, Some(done)) => done,
-            // A panicked job: retry its unit later from persisted state.
-            (Some(job), None) => (job, Outcome::Error),
-            (None, None) => return Ok(()),
-        };
         self.stats.completed += 1;
         match job {
             Job::Operation { id, lane } => {
@@ -722,20 +746,19 @@ impl<T: UploadTransport + Send + Sync + 'static> Scheduler<T> {
             let event = tokio::select! {
                 biased;
                 message = self.control.recv() => Event::Control(message),
-                joined = self.running.join_next_with_id(), if busy => Event::Joined(joined),
+                done = self.running.next(), if busy => Event::Done(done),
                 () = tokio::time::sleep(sleep) => Event::Timer,
             };
             match event {
                 Event::Control(Some(Control::Refresh(id))) => self.refresh(id).await?,
                 Event::Control(Some(Control::Shutdown) | None) => self.stopped = true,
-                Event::Joined(Some(joined)) => self.joined(joined).await?,
-                Event::Joined(None) | Event::Timer => {}
+                Event::Done(Some((job, outcome))) => self.finish(job, outcome).await?,
+                Event::Done(None) | Event::Timer => {}
             }
         }
         // Durable state makes dropping in-flight work safe: a send whose
         // result was not recorded is reconciled, never resent blindly.
-        self.running.shutdown().await;
-        self.tasks.clear();
+        self.running.clear();
         self.in_flight.clear();
         Ok(self.stats)
     }

@@ -104,6 +104,14 @@ fn urgent_streams_do_not_starve_normal_jobs() {
 }
 
 #[test]
+fn the_live_tdlib_adapter_fits_the_scheduler() {
+    // TdDocuments borrows the LiveSession; jobs therefore run as local
+    // futures instead of spawned 'static tasks.
+    fn transport<T: UploadTransport + Sync>() {}
+    transport::<crate::transfers::TdDocuments<'static>>();
+}
+
+#[test]
 fn ui_progress_is_coalesced_per_operation() {
     let mut ui = ProgressCoalescer::default();
     let a = key(1, 1, 1).id;

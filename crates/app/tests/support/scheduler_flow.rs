@@ -137,7 +137,7 @@ impl Bed {
         )
     }
 
-    fn scheduler(&self, transport: Arc<Probe>, limits: Limits) -> Scheduler<Probe> {
+    fn scheduler<'p>(&self, transport: &'p Probe, limits: Limits) -> Scheduler<'p, Probe> {
         Scheduler::new(
             self.upload(),
             self.catalog.handle(),
@@ -239,7 +239,7 @@ async fn scheduler_completes_mixed_work_within_lane_limits() {
         upload: 2,
         ..Limits::default()
     };
-    let mut scheduler = bed.scheduler(probe.clone(), limits);
+    let mut scheduler = bed.scheduler(&probe, limits);
     assert_eq!(scheduler.rebuild().await.unwrap(), 6);
     scheduler.run_until_idle(0).await.unwrap();
     for id in &ids {
@@ -261,7 +261,7 @@ async fn service_wait_is_never_retried_early_and_survives_a_restart() {
     let id = bed.submit_file("limited.txt", FILE).await;
     fake.script([Mode::WaitUntil(5_000)]);
     let probe = Probe::new(fake, Duration::ZERO, false);
-    let mut scheduler = bed.scheduler(probe.clone(), Limits::default());
+    let mut scheduler = bed.scheduler(&probe, Limits::default());
     scheduler.rebuild().await.unwrap();
     bed.clock.advance_to(1_000);
     scheduler.run_until_idle(1_000).await.unwrap();
@@ -277,7 +277,7 @@ async fn service_wait_is_never_retried_early_and_survives_a_restart() {
 
     let (bed, fake) = bed.reopen();
     let probe = Probe::new(fake, Duration::ZERO, false);
-    let mut scheduler = bed.scheduler(probe.clone(), Limits::default());
+    let mut scheduler = bed.scheduler(&probe, Limits::default());
     assert_eq!(scheduler.rebuild().await.unwrap(), 1);
     scheduler.run_until_idle(4_999).await.unwrap();
     assert_eq!(scheduler.next_wake(), Some(5_000));
@@ -311,7 +311,7 @@ async fn repeated_cancel_is_idempotent_and_never_rewrites_history() {
     let ambiguous = bed.submit_directory("ambiguous").await;
     fake.script([Mode::Timeout]);
     let probe = Probe::new(fake, Duration::ZERO, false);
-    let mut scheduler = bed.scheduler(probe.clone(), Limits::default());
+    let mut scheduler = bed.scheduler(&probe, Limits::default());
     scheduler.rebuild().await.unwrap();
     scheduler.run_until_idle(0).await.unwrap();
     let pending = bed.state(ambiguous).await;
@@ -343,7 +343,7 @@ async fn cancel_during_an_unconfirmed_data_send_keeps_the_orphan_tracked() {
     let id = bed.submit_file("inflight.txt", FILE).await;
     fake.script([Mode::Pending]);
     let probe = Probe::new(fake, Duration::ZERO, false);
-    let mut scheduler = bed.scheduler(probe.clone(), Limits::default());
+    let mut scheduler = bed.scheduler(&probe, Limits::default());
     scheduler.rebuild().await.unwrap();
     scheduler.run_until_idle(0).await.unwrap();
     assert_eq!(bed.state(id).await.state, OperationState::DataSending);
@@ -381,21 +381,20 @@ async fn shutdown_with_a_full_queue_keeps_every_intention() {
         upload: 1,
         ..Limits::default()
     };
-    let scheduler = bed.scheduler(probe.clone(), limits);
+    let scheduler = bed.scheduler(&probe, limits);
     let handle = scheduler.handle();
-    let task = tokio::spawn(scheduler.run());
-    tokio::time::timeout(Duration::from_secs(10), probe.started.notified())
-        .await
-        .unwrap();
-    assert!(!handle.apply_session_effect(SessionEffect::IdentifyAccount));
-    // Logout or account change: the session asks every job to stop.
-    assert!(handle.apply_session_effect(SessionEffect::StopJobs));
-    let stats = tokio::time::timeout(Duration::from_secs(10), task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(stats.dispatched >= 1);
+    let stop = async {
+        probe.started.notified().await;
+        assert!(!handle.apply_session_effect(SessionEffect::IdentifyAccount));
+        // Logout or account change: the session asks every job to stop.
+        assert!(handle.apply_session_effect(SessionEffect::StopJobs));
+    };
+    let (stats, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(scheduler.run(), stop)
+    })
+    .await
+    .unwrap();
+    assert!(stats.unwrap().dispatched >= 1);
     assert!(!handle.refresh(ids[0]), "the stopped loop accepts no work");
     assert_eq!(probe.sends.load(Ordering::SeqCst), 1);
     drop(probe);
