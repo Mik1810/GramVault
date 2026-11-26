@@ -11,6 +11,7 @@ pub mod history;
 pub mod jobs;
 pub mod migrations;
 pub mod outbox;
+pub mod publish;
 pub mod queries;
 mod reader;
 pub mod transactions;

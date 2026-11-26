@@ -338,6 +338,46 @@ async fn a_portable_reference_starts_a_restore_by_direct_lookup() {
 const REFERENCE: &str = "gramvault-restore-reference";
 
 #[tokio::test]
+async fn the_restored_catalog_replaces_the_old_one_only_when_closed() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let checkpoint = create_checkpoint(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    let expected = snapshot_of(&rig.path("catalog.sqlite3"));
+    let restored = target();
+    restored.restore_from(&rig, &[checkpoint.root]).await;
+    let restored_file = restored.dir.path().join("catalog.sqlite3");
+    // A catalog still open is never replaced.
+    let live = tempfile::tempdir().unwrap();
+    let old = Rig::open_catalog(live.path());
+    let live_file = live.path().join("catalog.sqlite3");
+    let Target { dir, catalog } = restored;
+    catalog.close().unwrap();
+    let blocker = Connection::open(&live_file).unwrap();
+    blocker
+        .execute_batch("BEGIN; SELECT count(*) FROM vaults;")
+        .unwrap();
+    assert!(gramvault_catalog::publish::replace_catalog(&restored_file, &live_file).is_err());
+    drop(blocker);
+    old.close().unwrap();
+    let backup = gramvault_catalog::publish::replace_catalog(&restored_file, &live_file)
+        .unwrap()
+        .unwrap();
+    assert!(backup.exists() && !restored_file.exists());
+    let reopened = Rig::open_catalog(live.path());
+    reopened.close().unwrap();
+    assert_eq!(snapshot_of(&live_file), expected);
+    drop(dir);
+}
+
+#[tokio::test]
 async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     let rig = Rig::new().await;
     let folder = archive(&rig).await;
