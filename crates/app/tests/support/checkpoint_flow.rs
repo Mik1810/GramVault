@@ -294,6 +294,50 @@ async fn broken_candidates_fall_back_and_never_mix_into_the_restore() {
 }
 
 #[tokio::test]
+async fn a_portable_reference_starts_a_restore_by_direct_lookup() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let checkpoint = create_checkpoint(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    let file = rig.path("restore-reference.json");
+    let exported = gramvault_app::recovery::export_reference(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        rig.seed.genesis_hash,
+        &file,
+    )
+    .await
+    .unwrap();
+    assert_eq!(exported.root().unwrap(), checkpoint.root);
+    let text = fs::read_to_string(&file).unwrap();
+    for secret in ["api_hash", "session", "staging", "phone"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    let loaded = gramvault_app::recovery::load_reference(&file).unwrap();
+    assert_eq!(loaded, exported);
+    let restored = target();
+    let report = restored.restore_from(&rig, &[loaded.root().unwrap()]).await;
+    assert!(
+        matches!(report.source, RestoreSource::Checkpoint { seq, .. } if seq == loaded.checkpoint_seq)
+    );
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+    fs::write(&file, text.replace(REFERENCE, "something-else")).unwrap();
+    assert!(gramvault_app::recovery::load_reference(&file).is_err());
+}
+
+const REFERENCE: &str = "gramvault-restore-reference";
+
+#[tokio::test]
 async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     let rig = Rig::new().await;
     let folder = archive(&rig).await;

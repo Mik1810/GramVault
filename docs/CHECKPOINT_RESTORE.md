@@ -18,10 +18,13 @@ Codice: `crates/app/src/recovery/checkpoint.rs`, `crates/catalog/src/checkpoint.
 5. **Eventi successivi**: dopo il checkpoint si fa una scansione della history (GV-19). Gli eventi già nel registro risultano duplicati; uno con lo stesso seq ma hash diverso è un fork e blocca il vault. Se manca un evento, la ricostruzione si ferma all'ultima head coerente e il report indica gli eventi non risolti.
 6. **Sola lettura**: il report separa la ricostruzione dei metadati dalla raggiungibilità dei documenti, che viene verificata in modo lazy al primo download (GV-16). Il vault ripristinato resta in sola lettura (`writable: false`) finché l'operatore non conferma che l'altro PC è spento: il protocollo v1 non ha un lock distribuito.
 
+## Riferimento portabile
+
+`export_reference` scrive un piccolo file JSON (`gramvault-restore-reference`, versione 1) con l'identità del vault, il genesis, la chat e la root dell'ultimo checkpoint completo, con la sua head. Non contiene credenziali, sessione, staging né percorsi locali. `load_reference` lo rilegge e la sua root diventa il primo candidato di `restore`, letto direttamente anche quando la scansione della history è incompleta. Il file non è un'autorità: root e parti vengono comunque validate per intero, e una head più recente può esistere sul canale. Test: `a_portable_reference_starts_a_restore_by_direct_lookup`.
+
 ## Da fare
 
 - Pubblicare il catalogo ripristinato al posto di quello vecchio: chiusura delle connessioni, WAL, backup del precedente.
-- Esportare un riferimento locale portabile (vault, bootstrap, root, hash, head) per avviare il restore tramite lookup diretto.
 - Collegare gli adattatori TDLib per parti e root. Oggi `TdDocuments` accetta solo marker dati ed evento.
 - Fare le misure di dimensione e tempo e scegliere la cadenza automatica (#27).
 - Collegare la UI di restore (#24).
