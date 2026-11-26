@@ -10,6 +10,7 @@ pub mod logging;
 pub mod operations;
 pub mod probe;
 pub mod profile;
+pub mod recovery;
 pub mod remote;
 pub mod runtime;
 pub mod search;

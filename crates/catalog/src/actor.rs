@@ -6,6 +6,7 @@ use crate::{
     CatalogError, connection,
     content::{self, CacheEntry, ContentRef},
     export::{self, SnapshotInfo},
+    history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
     jobs::{self, DiscoveredItem, Job, JobItem, JobItemUpdate, JobState, NewJob},
     migrations,
     queries::{
@@ -20,7 +21,7 @@ use gramvault_domain::{
     *,
 };
 use gramvault_platform::lock::WriterLock;
-use gramvault_protocol::scalars::{RemoteLocator, Timestamp};
+use gramvault_protocol::scalars::{MessageId, RemoteLocator, Timestamp};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -112,6 +113,18 @@ enum Request {
     ActiveSubtree(VaultId, NodeId, Reply<Vec<NodeId>>),
     Snapshot(VaultId, Option<NodeId>, PathBuf, Reply<SnapshotInfo>),
     AppendJobItems(VaultId, JobId, Vec<DiscoveredItem>, Reply<usize>),
+    ScanStateGet(VaultId, Reply<Option<ScanState>>),
+    ScanBegin(VaultId, Option<MessageId>, Reply<ScanState>),
+    ScanPage(ScanPage, Reply<ScanState>),
+    Observations(
+        VaultId,
+        MarkerType,
+        Option<Validation>,
+        i64,
+        u16,
+        Reply<Vec<Observation>>,
+    ),
+    SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -275,6 +288,40 @@ impl CatalogHandle {
         batch: Vec<DiscoveredItem>,
     ) -> Result<usize, CatalogError> {
         self.call(|r| Request::AppendJobItems(vault, job, batch, r))
+            .await
+    }
+    pub async fn scan_state(&self, vault: VaultId) -> Result<Option<ScanState>, CatalogError> {
+        self.call(|r| Request::ScanStateGet(vault, r)).await
+    }
+    pub async fn begin_scan(
+        &self,
+        vault: VaultId,
+        upper: Option<MessageId>,
+    ) -> Result<ScanState, CatalogError> {
+        self.call(|r| Request::ScanBegin(vault, upper, r)).await
+    }
+    /// Observations and cursor in one transaction.
+    pub async fn record_scan_page(&self, page: ScanPage) -> Result<ScanState, CatalogError> {
+        self.call(|r| Request::ScanPage(page, r)).await
+    }
+    pub async fn observations(
+        &self,
+        vault: VaultId,
+        marker: MarkerType,
+        validation: Option<Validation>,
+        after_message: i64,
+        limit: u16,
+    ) -> Result<Vec<Observation>, CatalogError> {
+        self.call(|r| Request::Observations(vault, marker, validation, after_message, limit, r))
+            .await
+    }
+    pub async fn set_observation(
+        &self,
+        vault: VaultId,
+        locator: RemoteLocator,
+        validation: Validation,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::SetValidation(vault, locator, validation, r))
             .await
     }
     /// Writes a consistent snapshot of the active subtree to a new JSONL file.
@@ -543,6 +590,28 @@ impl Catalog {
                         }
                         Request::AppendJobItems(v, job, batch, r) => {
                             let _ = r.send(jobs::append_items(&mut conn, v, job, &batch));
+                        }
+                        Request::ScanStateGet(v, r) => {
+                            let _ = r.send(history::state(&conn, v));
+                        }
+                        Request::ScanBegin(v, upper, r) => {
+                            let _ = r.send(history::begin(&mut conn, v, upper));
+                        }
+                        Request::ScanPage(p, r) => {
+                            let _ = r.send(history::record_page(
+                                &mut conn,
+                                p.vault_id,
+                                p.generation,
+                                &p.observations,
+                                p.cursor,
+                                p.complete,
+                            ));
+                        }
+                        Request::Observations(v, m, val, after, limit, r) => {
+                            let _ = r.send(history::list(&conn, v, m, val, after, limit));
+                        }
+                        Request::SetValidation(v, l, val, r) => {
+                            let _ = r.send(history::set_validation(&conn, v, l, val));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

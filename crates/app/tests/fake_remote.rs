@@ -19,6 +19,9 @@ mod export_flow;
 #[path = "support/import_flow.rs"]
 mod import_flow;
 
+#[path = "support/history_flow.rs"]
+mod history_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},

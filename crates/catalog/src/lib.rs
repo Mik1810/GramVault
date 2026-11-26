@@ -6,6 +6,7 @@ mod connection;
 pub mod content;
 mod error;
 pub mod export;
+pub mod history;
 pub mod jobs;
 pub mod migrations;
 pub mod outbox;
