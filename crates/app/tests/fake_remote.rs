@@ -22,6 +22,9 @@ mod import_flow;
 #[path = "support/history_flow.rs"]
 mod history_flow;
 
+#[path = "support/checkpoint_flow.rs"]
+mod checkpoint_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},

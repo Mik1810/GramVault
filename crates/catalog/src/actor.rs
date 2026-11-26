@@ -3,7 +3,9 @@ use crate::outbox::{
     self, Intention, OperationSnapshot, OperationUpdate, PendingPage, ProgressUpdate,
 };
 use crate::{
-    CatalogError, connection,
+    CatalogError,
+    checkpoint::{self, CheckpointRecord, CheckpointSnapshot},
+    connection,
     content::{self, CacheEntry, ContentRef},
     export::{self, SnapshotInfo},
     history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
@@ -125,6 +127,10 @@ enum Request {
         Reply<Vec<Observation>>,
     ),
     SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
+    CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
+    RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
+    RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
+    Checkpoints(VaultId, Reply<Vec<CheckpointRecord>>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -323,6 +329,37 @@ impl CatalogHandle {
     ) -> Result<(), CatalogError> {
         self.call(|r| Request::SetValidation(vault, locator, validation, r))
             .await
+    }
+    /// Writes every confirmed record, in checkpoint order, to a new file.
+    pub async fn checkpoint_records(
+        &self,
+        vault: VaultId,
+        out: PathBuf,
+    ) -> Result<CheckpointSnapshot, CatalogError> {
+        self.call(|r| Request::CheckpointRecords(vault, out, r))
+            .await
+    }
+    /// Populates this empty catalog from validated checkpoint records.
+    pub async fn restore_checkpoint(
+        &self,
+        seed: VaultSeed,
+        seq: u64,
+        head_hash: Hash256,
+        records: PathBuf,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RestoreCheckpoint(Box::new(seed), seq, head_hash, records, r))
+            .await
+    }
+    pub async fn record_checkpoint(
+        &self,
+        vault: VaultId,
+        record: CheckpointRecord,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RecordCheckpoint(vault, record, r))
+            .await
+    }
+    pub async fn checkpoints(&self, vault: VaultId) -> Result<Vec<CheckpointRecord>, CatalogError> {
+        self.call(|r| Request::Checkpoints(vault, r)).await
     }
     /// Writes a consistent snapshot of the active subtree to a new JSONL file.
     pub async fn export_snapshot(
@@ -612,6 +649,20 @@ impl Catalog {
                         }
                         Request::SetValidation(v, l, val, r) => {
                             let _ = r.send(history::set_validation(&conn, v, l, val));
+                        }
+                        Request::CheckpointRecords(v, out, r) => {
+                            let _ = r.send(checkpoint::snapshot_records(&mut conn, v, &out));
+                        }
+                        Request::RestoreCheckpoint(seed, seq, head, path, r) => {
+                            let _ = r.send(checkpoint::restore_records(
+                                &mut conn, &seed, seq, head, &path,
+                            ));
+                        }
+                        Request::RecordCheckpoint(v, record, r) => {
+                            let _ = r.send(checkpoint::record_checkpoint(&conn, v, &record));
+                        }
+                        Request::Checkpoints(v, r) => {
+                            let _ = r.send(checkpoint::checkpoints(&conn, v));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

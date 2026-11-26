@@ -1,0 +1,27 @@
+# Checkpoint e restore — GV-20 / #21
+
+Codice: `crates/app/src/recovery/checkpoint.rs`, `crates/catalog/src/checkpoint.rs`. Formato v1 e validazione delle parti in `crates/protocol/src/checkpoint.rs` (GV-10).
+
+## Creazione (su comando)
+
+1. **Snapshot**: un'unica transazione di lettura scrive su file tutti i record dello stato confermato, nell'ordine obbligatorio del formato: nodi (cestinati compresi), blob, versioni, oggetti remoti e registro completo `applied_events`. Non contiene outbox, staging, cache, sessioni né intenzioni. La transazione si chiude prima di qualsiasi invio.
+2. **Parti**: i record vengono divisi in parti con un header, entro 16 MiB ciascuna; il limite è configurabile solo per i test. Dimensione e SHA-256 si calcolano sui byte esatti, in streaming.
+3. **Pubblicazione**: le parti vengono caricate come `GV1 CHECKPOINT_PART` e ognuna deve essere confermata. Solo alla fine viene pubblicata la root `GV1 CHECKPOINT`, con head, genesis, conteggi e riferimenti ordinati con dimensione e hash.
+4. **Registrazione**: la tabella `checkpoints` traccia gli stati `preparing`, `sending`, `complete` e `failed`, con il messaggio della root. Una parte non confermata lascia un documento orfano: il checkpoint non viene pubblicato e si può rifare. Gli eventi e i checkpoint precedenti restano.
+
+## Restore
+
+1. **Destinazione**: si ripristina in un catalogo nuovo e vuoto, in una directory separata. L'identità arriva dal bootstrap verificato (`VaultSeed`). Il canale non viene modificato.
+2. **Verifica completa prima di scrivere**: i candidati vengono provati dal più recente. Per ognuno si controllano la root (formato, identità di vault, radice, writer e genesis, chat), poi ogni parte: header, dimensione, hash, ordine, unicità, conteggi e catena del registro dal genesis alla head. Nulla viene scritto finché tutte le parti non sono valide.
+3. **Popolamento**: avviene in un'unica transazione con i trigger attivi. I nodi passano da una tabella di staging e vengono inseriti dal genitore ai figli; un nodo irraggiungibile (ciclo o orfano) annulla tutto. Seguono il controllo delle chiavi esterne, la verifica che il registro corrisponda alla head e un `integrity_check`. La disponibilità delle copie remote riparte da `unknown`.
+4. **Fallback**: un candidato rifiutato viene riportato con un motivo stabile (`missing_document`, `part_hash_mismatch`, `invalid_part`, `invalid_records`, `identity_mismatch`, `invalid_tree`, …) e non si mescola mai con un altro. Se nessun checkpoint è valido, si riparte dal bootstrap e si riproducono tutti gli eventi.
+5. **Eventi successivi**: dopo il checkpoint si fa una scansione della history (GV-19). Gli eventi già nel registro risultano duplicati; uno con lo stesso seq ma hash diverso è un fork e blocca il vault. Se manca un evento, la ricostruzione si ferma all'ultima head coerente e il report indica gli eventi non risolti.
+6. **Sola lettura**: il report separa la ricostruzione dei metadati dalla raggiungibilità dei documenti, che viene verificata in modo lazy al primo download (GV-16). Il vault ripristinato resta in sola lettura (`writable: false`) finché l'operatore non conferma che l'altro PC è spento: il protocollo v1 non ha un lock distribuito.
+
+## Da fare
+
+- Pubblicare il catalogo ripristinato al posto di quello vecchio: chiusura delle connessioni, WAL, backup del precedente.
+- Esportare un riferimento locale portabile (vault, bootstrap, root, hash, head) per avviare il restore tramite lookup diretto.
+- Collegare gli adattatori TDLib per parti e root. Oggi `TdDocuments` accetta solo marker dati ed evento.
+- Fare le misure di dimensione e tempo e scegliere la cadenza automatica (#27).
+- Collegare la UI di restore (#24).

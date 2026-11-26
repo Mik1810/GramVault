@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 26 novembre 2026 per i blocchi GV-15–GV-18 (milestone M4) e GV-19 su `dev`. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 26 novembre 2026 per i blocchi GV-15–GV-18 (milestone M4) e GV-19–GV-20 su `dev`. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -43,7 +43,8 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **#18:** rinomina e spostamento con validazione immediata, cestino e ripristino di cartelle come job persistenti in post-order e pre-order con lease sul sottoalbero, ripresa senza doppie operazioni e pausa su modifiche esterne, verificati offline su `dev` (migrazione 0007). Resta l'aggancio al runtime e alla UI. [Operazioni su file](FILE_OPERATIONS.md), [verifiche GV-17](validation/GV-17.md).
 - **#19:** import incrementale con ripresa senza duplicati ed export indipendente con snapshot alla head, nomi mappati per Windows, manifest e verifica offline. Uscita M4 verificata offline: una cartella mista importata, scaricata e confrontata byte per byte. Restano versioni conservate, ripresa dell'export e prova su Windows reale. [Cartelle](FOLDERS.md), [verifiche GV-18](validation/GV-18.md).
 - **#20:** scansione persistente della history (osservazioni e cursore nella stessa transazione, limite superiore per generazione, rilevamento delle pagine senza avanzamento), replay degli eventi in ordine di seq, documenti esterni da organizzare e lookup diretto per riferimenti noti, verificati offline su `dev`. Restano l'adattatore TDLib per `RemoteBackend` e la prova sul canale. [Scansione](HISTORY_SCAN.md), [verifiche GV-19](validation/GV-19.md).
-- **#21–29:** checkpoint e restore, riconciliazione, interfaccia e release seguono le rispettive specifiche.
+- **#21:** checkpoint su comando in parti verificate, con la root pubblicata per ultima, e restore in un catalogo vuoto dopo la validazione completa, con fallback al checkpoint precedente o al bootstrap, rilevamento di duplicati e fork, arresto alla head coerente in caso di buco e apertura in sola lettura, verificati offline su `dev`. Restano la pubblicazione del catalogo ripristinato, il riferimento portabile e gli adattatori TDLib. [Checkpoint e restore](CHECKPOINT_RESTORE.md), [verifiche GV-20](validation/GV-20.md).
+- **#22–29:** riconciliazione, interfaccia e release seguono le rispettive specifiche.
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

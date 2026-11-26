@@ -7,6 +7,9 @@ pub mod names;
 pub mod nodes;
 
 pub use errors::DomainError;
-pub use ids::{BlobId, EventId, Hash256, JobId, NodeId, OperationId, VaultId, VersionId, WriterId};
+pub use ids::{
+    BlobId, CheckpointId, EventId, Hash256, JobId, NodeId, OperationId, VaultId, VersionId,
+    WriterId,
+};
 pub use names::{ExportPath, LogicalName, NameKey};
 pub use nodes::{Node, NodeKind, Revision, TreeView, VaultPolicy};

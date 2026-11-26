@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod actor;
 pub mod apply;
+pub mod checkpoint;
 mod connection;
 pub mod content;
 mod error;
