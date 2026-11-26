@@ -361,7 +361,11 @@ impl BlobCache {
                 cache.quarantine(&partial, blob)?;
                 return Err(CacheError::Corrupt);
             }
-            File::open(&partial)?.sync_all()?;
+            // Windows flushes only through a handle opened for writing.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&partial)?
+                .sync_all()?;
             fs::rename(&partial, &target)?;
             sync_dir(&root)?;
             Ok(())
