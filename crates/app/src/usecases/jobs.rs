@@ -29,6 +29,8 @@ pub enum JobProgress {
     Done,
     /// Complete, failed or cancelled.
     Finished(JobState),
+    /// Driven by its own service (folder import), not by this runner.
+    Delegated,
 }
 
 pub(crate) fn planned_operation(job: JobId, node: NodeId) -> OperationId {
@@ -113,6 +115,13 @@ impl JobRunner {
     /// returned operation; a paused job stays paused until `resume`.
     pub async fn advance(&self, id: JobId) -> Result<JobProgress, OpsError> {
         let mut job = self.catalog.job(self.vault, id).await?;
+        if job.kind == JobKind::Import {
+            return Ok(if job.state.is_active() {
+                JobProgress::Delegated
+            } else {
+                JobProgress::Finished(job.state)
+            });
+        }
         match job.state {
             JobState::Complete | JobState::Failed | JobState::Cancelled => {
                 return Ok(JobProgress::Finished(job.state));
@@ -189,6 +198,8 @@ impl JobRunner {
                             parent_id: node.parent_id.ok_or(CatalogError::Corrupt)?,
                             name: node.name.clone().ok_or(CatalogError::Corrupt)?,
                         }),
+                        // Returned above: imports are driven by ImportService.
+                        JobKind::Import => return Ok(JobProgress::Delegated),
                     };
                     let Some(action) = action else {
                         // Already in the requested state: never act twice.

@@ -1,0 +1,29 @@
+# Import ed export di cartelle — GV-18 / #19
+
+Codice: `crates/app/src/folders/{import,export,paths}.rs`, `crates/catalog/src/export.rs`, `crates/catalog/src/jobs.rs`.
+
+## Import
+
+- **Scansione**: `ImportService::import_folder` legge una cartella alla volta, ordinata per nome, senza accumulare l'intero albero. Gli elementi scoperti vengono registrati come `job_items` del job `import`, in lotti di 256.
+- **Elementi saltati**: link simbolici e reparse point non vengono seguiti e diventano elementi `skipped` con motivo (`link`). Lo stesso vale per nomi non validi (`invalid_name`), permesso negato (`denied`), file sparito (`vanished`), file troppo grande (`too_large`) e tipi non regolari (`not_regular`). Le modifiche durante la lettura vengono rilevate dallo staging (GV-13) e fanno fallire solo quell'elemento.
+- **Ordine**: ogni cartella e ogni file dipende dall'operazione della cartella genitore. Lo scheduler mette in attesa gli elementi finché il genitore non viene committato, senza serializzare tutti i byte in un unico task.
+- **Ripresa senza duplicati**: gli ID di nodo, versione, blob e operazione derivano dal job e dal percorso relativo. `resume` riscansiona la stessa sorgente: le intenzioni sono identiche e il catalogo le accetta una volta sola, e gli elementi già registrati restano invariati. Reimportare una cartella cambiata è un nuovo job.
+- **Riepilogo**: `summary` conta completati, in attesa, saltati, falliti e annullati, e chiude il job quando non resta nulla in attesa. `cancel` annulla gli elementi non ancora confermati. Quelli già committati restano nell'archivio.
+
+## Export indipendente
+
+- **Snapshot**: viene catturato in un'unica transazione di lettura, che scrive su un file JSONL temporaneo la head e il sottoalbero attivo, genitori prima dei figli, con versione, blob, dimensione e SHA-256. La transazione si chiude prima di qualsiasi download o scrittura, quindi il catalogo vivo non trattiene il WAL durante la parte lunga.
+- **Cartella di destinazione**: `export_folder` crea una cartella nuova dentro la destinazione. Una cartella esistente con lo stesso nome non viene mai riusata: viene scelto `nome (n)`. Ogni cartella viene creata in modo esclusivo sotto un genitore verificato come cartella vera, non come link.
+- **File**: ogni file viene scritto tramite la cache verificata (GV-16), con un temporaneo esclusivo e un rename che non sovrascrive.
+- **Nomi**: la mappatura per Windows è deterministica (`paths.rs`). I caratteri vietati e il punto o lo spazio finale diventano `_`, i nomi di dispositivo ricevono il prefisso `_`, e le collisioni case-insensitive, comprese quelle create dalla mappatura stessa, ricevono `nome (n).ext` nell'ordine dello snapshot. I nomi non vengono mai troncati. Il nome del manifest è riservato.
+- **Percorsi**: i percorsi relativi nascono solo da componenti validati, quindi non esistono `..`, separatori o prefissi di unità. Un nome che diventa troppo lungo o un errore di scrittura viene riportato sul singolo elemento e il resto del job continua.
+- **Manifest**: `gramvault-export.json`, versione 1, contiene vault, radice, head, e per ogni elemento il percorso effettivo, il nome logico se diverso, gli ID, la dimensione, lo SHA-256 e l'esito (`ok`, `missing`, `denied`, `offline`, `hash_failed`, `write_failed`, `cancelled`), più un riepilogo e il flag `complete`. Viene scritto in streaming e pubblicato per ultimo. Non contiene credenziali, sessione, staging né intenzioni pendenti.
+- **Verifica offline**: `verify_export` controlla cartelle, file, dimensioni e hash usando solo il manifest e il disco, senza SQLite né Telegram, ed elenca gli elementi da riprendere.
+
+## Da fare
+
+- Includere le versioni conservate oltre a quelle correnti, con percorsi distinti.
+- Riprendere un export parziale nella stessa cartella. Oggi si rilancia un nuovo export.
+- Fare una prova su Windows reale con nomi riservati, percorsi lunghi e file bloccati, nella CI Windows o in Sandbox (#26).
+- Usare un backup SQLite verso un database temporaneo per cataloghi molto grandi, se le misure di #27 lo richiedono.
+- Collegare l'import alla GUI e al runtime (#24).

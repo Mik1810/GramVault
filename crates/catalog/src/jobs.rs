@@ -19,7 +19,7 @@ macro_rules! text_enum {
     };
 }
 
-text_enum!(JobKind {Trash => "trash", Restore => "restore"});
+text_enum!(JobKind {Trash => "trash", Restore => "restore", Import => "import"});
 text_enum!(JobState {Queued => "queued", Running => "running", Paused => "paused", Complete => "complete", Failed => "failed", Cancelled => "cancelled"});
 text_enum!(ItemState {Queued => "queued", Running => "running", Complete => "complete", Failed => "failed", Cancelled => "cancelled", Skipped => "skipped"});
 
@@ -116,7 +116,8 @@ pub(crate) fn create(
     vault: VaultId,
     job: &NewJob,
 ) -> Result<Job, CatalogError> {
-    if job.items.is_empty() || job.items.len() > 10_000_000 {
+    // An import discovers its items while scanning; other jobs plan upfront.
+    if (job.items.is_empty() && job.kind != JobKind::Import) || job.items.len() > 10_000_000 {
         return Err(CatalogError::InvalidOptions);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -272,6 +273,61 @@ pub(crate) fn set_state(
         params![vault.as_bytes(), job.as_bytes(), state.as_str(), summary],
     )?;
     get_in(conn, vault, job)
+}
+
+/// One discovered import entry. `node_id` is derived from the job and the
+/// relative source path, so a rescan after a crash finds the same item.
+#[derive(Debug, Clone)]
+pub struct DiscoveredItem {
+    pub node_id: NodeId,
+    pub parent: Option<NodeId>,
+    pub source: String,
+    pub operation_id: Option<OperationId>,
+    pub state: ItemState,
+    pub error: Option<String>,
+}
+
+/// Appends a bounded batch in one transaction. Items already recorded are
+/// left as they are; new ones continue the position sequence.
+pub(crate) fn append_items(
+    conn: &mut Connection,
+    vault: VaultId,
+    job: JobId,
+    batch: &[DiscoveredItem],
+) -> Result<usize, CatalogError> {
+    if batch.len() > 4096
+        || batch.iter().any(|item| {
+            item.source.is_empty()
+                || item.source.len() > 32_768
+                || item.error.as_deref().is_some_and(|e| !reason_ok(e))
+        })
+    {
+        return Err(CatalogError::InvalidOptions);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !get_in(&tx, vault, job)?.state.is_active() {
+        return Err(CatalogError::InvalidTransition);
+    }
+    let mut added = 0;
+    {
+        let mut insert = tx.prepare_cached(
+            "INSERT OR IGNORE INTO job_items(job_id,item_id,parent_item_id,source,operation_id,state,error,position)
+             SELECT ?1,?2,?3,?4,?5,?6,?7,COALESCE(MAX(position),-1)+1 FROM job_items WHERE job_id=?1",
+        )?;
+        for item in batch {
+            added += insert.execute(params![
+                job.as_bytes(),
+                item.node_id.as_bytes(),
+                item.parent.map(NodeId::into_bytes),
+                item.source,
+                item.operation_id.map(OperationId::into_bytes),
+                item.state.as_str(),
+                item.error
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(added)
 }
 
 /// Active subtree, every child before its parent (deepest level first). The

@@ -5,7 +5,8 @@ use crate::outbox::{
 use crate::{
     CatalogError, connection,
     content::{self, CacheEntry, ContentRef},
-    jobs::{self, Job, JobItem, JobItemUpdate, JobState, NewJob},
+    export::{self, SnapshotInfo},
+    jobs::{self, DiscoveredItem, Job, JobItem, JobItemUpdate, JobState, NewJob},
     migrations,
     queries::{
         self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor,
@@ -109,6 +110,8 @@ enum Request {
     UpdateJobItem(JobItemUpdate, Reply<()>),
     SetJobState(VaultId, JobId, JobState, Option<String>, Reply<Job>),
     ActiveSubtree(VaultId, NodeId, Reply<Vec<NodeId>>),
+    Snapshot(VaultId, Option<NodeId>, PathBuf, Reply<SnapshotInfo>),
+    AppendJobItems(VaultId, JobId, Vec<DiscoveredItem>, Reply<usize>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -264,6 +267,24 @@ impl CatalogHandle {
         root: NodeId,
     ) -> Result<Vec<NodeId>, CatalogError> {
         self.call(|r| Request::ActiveSubtree(vault, root, r)).await
+    }
+    pub async fn append_job_items(
+        &self,
+        vault: VaultId,
+        job: JobId,
+        batch: Vec<DiscoveredItem>,
+    ) -> Result<usize, CatalogError> {
+        self.call(|r| Request::AppendJobItems(vault, job, batch, r))
+            .await
+    }
+    /// Writes a consistent snapshot of the active subtree to a new JSONL file.
+    pub async fn export_snapshot(
+        &self,
+        vault: VaultId,
+        root: Option<NodeId>,
+        out: PathBuf,
+    ) -> Result<SnapshotInfo, CatalogError> {
+        self.call(|r| Request::Snapshot(vault, root, out, r)).await
     }
     async fn call<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, CatalogError> {
         if self.stop.load(Ordering::Acquire) {
@@ -516,6 +537,12 @@ impl Catalog {
                         }
                         Request::ActiveSubtree(v, root, r) => {
                             let _ = r.send(jobs::active_subtree(&conn, v, root));
+                        }
+                        Request::Snapshot(v, root, out, r) => {
+                            let _ = r.send(export::snapshot(&mut conn, v, root, &out));
+                        }
+                        Request::AppendJobItems(v, job, batch, r) => {
+                            let _ = r.send(jobs::append_items(&mut conn, v, job, &batch));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

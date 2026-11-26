@@ -13,6 +13,12 @@ mod download_flow;
 #[path = "support/usecases_flow.rs"]
 mod usecases_flow;
 
+#[path = "support/export_flow.rs"]
+mod export_flow;
+
+#[path = "support/import_flow.rs"]
+mod import_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},

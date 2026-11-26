@@ -100,7 +100,11 @@ impl FileOps {
             if id == ancestor {
                 return Ok(true);
             }
-            cursor = self.node(id).await?.parent_id;
+            // A job root that is not committed yet (an import) has no chain.
+            cursor = match self.catalog.node(self.vault, id).await? {
+                Some(node) => node.parent_id,
+                None => return Ok(false),
+            };
         }
         Err(CatalogError::Corrupt.into())
     }
