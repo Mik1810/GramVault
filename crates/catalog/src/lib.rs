@@ -3,6 +3,7 @@
 pub mod actor;
 pub mod apply;
 mod connection;
+pub mod content;
 mod error;
 pub mod migrations;
 pub mod outbox;

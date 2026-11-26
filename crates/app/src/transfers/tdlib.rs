@@ -1,5 +1,5 @@
 use super::{
-    ExpectedDocument, UploadTransport,
+    DownloadTransport, ExpectedDocument, UploadTransport,
     staging::{is_link, verify_download},
 };
 use crate::{
@@ -294,6 +294,75 @@ impl UploadTransport for TdDocuments<'_> {
         }
         Ok(None)
     }
+}
+
+impl DownloadTransport for TdDocuments<'_> {
+    /// Re-reads the message for a fresh file reference, lets TDLib download
+    /// into its own directory and copies those bytes to an exclusive staging
+    /// file. The caller verifies size and SHA-256 before any use.
+    async fn download(
+        &self,
+        locator: RemoteLocator,
+        expected_bytes: u64,
+        staging: PathBuf,
+    ) -> Result<(), RemoteError> {
+        if locator.chat_id.get() != self.destination.selection().chat_id {
+            return Err(RemoteError::Denied);
+        }
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let message = query(
+            state.live,
+            json!({"@type":"getMessage","chat_id":locator.chat_id.get(),"message_id":locator.message_id.get()}),
+        )
+        .await?;
+        let data = message.payload();
+        let file = &data["content"]["document"]["document"];
+        if data["@type"] != "message"
+            || data["id"].as_i64() != Some(locator.message_id.get())
+            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
+            || data["content"]["@type"] != "messageDocument"
+            || file["@type"] != "file"
+            || file["size"].as_u64() != Some(expected_bytes)
+        {
+            return Err(RemoteError::Missing);
+        }
+        let file_id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(RemoteError::Unavailable)?;
+        let source = download_cached(state.live, file_id, expected_bytes, 0).await?;
+        self.authority(state.live)?;
+        let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
+        state
+            .live
+            .wait_for_input(copy)
+            .await
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)
+    }
+}
+
+/// TDLib's file is only a temporary source: copy it without following links
+/// into a file that must not exist yet.
+fn copy_new(source: &Path, target: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all()) {
+        drop(output);
+        let _ = fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
 }
 
 enum Message {

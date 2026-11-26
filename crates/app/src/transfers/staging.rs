@@ -212,7 +212,7 @@ fn remove_regular(path: &Path) -> Result<(), StagingError> {
     }
 }
 
-pub(super) fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -222,7 +222,7 @@ pub(super) fn is_link(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
-fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError> {
+pub(crate) fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError> {
     if !path.is_absolute()
         || path
             .components()
@@ -296,7 +296,7 @@ fn check_snapshot(path: &Path, file: &File, before: &Metadata) -> Result<(), Sta
     Ok(())
 }
 
-fn stream(
+pub(crate) fn stream(
     input: &mut impl Read,
     output: &mut impl Write,
     expected: u64,
@@ -325,7 +325,7 @@ fn stream(
     Ok(Hash256::from_bytes(digest.finalize().into()))
 }
 
-pub(super) fn verify_download(
+pub(crate) fn verify_download(
     path: &Path,
     expected: u64,
     hash: Hash256,

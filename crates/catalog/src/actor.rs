@@ -3,10 +3,13 @@ use crate::outbox::{
     self, Intention, OperationSnapshot, OperationUpdate, PendingPage, ProgressUpdate,
 };
 use crate::{
-    CatalogError, connection, migrations,
+    CatalogError, connection,
+    content::{self, CacheEntry, ContentRef},
+    migrations,
     queries::{
-        self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor, VaultRecord,
-        ancestors::Breadcrumb, children::ChildrenQuery, search::SearchQuery,
+        self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor,
+        RemoteAvailability, VaultRecord, ancestors::Breadcrumb, children::ChildrenQuery,
+        search::SearchQuery,
     },
     transactions::{self, FileMetadata, VaultSeed},
 };
@@ -15,7 +18,7 @@ use gramvault_domain::{
     *,
 };
 use gramvault_platform::lock::WriterLock;
-use gramvault_protocol::scalars::Timestamp;
+use gramvault_protocol::scalars::{RemoteLocator, Timestamp};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -83,6 +86,20 @@ enum Request {
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
+    NodeContent(VaultId, NodeId, Reply<ContentRef>),
+    BlobContent(VaultId, BlobId, Reply<ContentRef>),
+    MarkRemote(
+        VaultId,
+        RemoteLocator,
+        RemoteAvailability,
+        Timestamp,
+        Reply<()>,
+    ),
+    CachePut(VaultId, CacheEntry, Reply<()>),
+    CacheGet(VaultId, BlobId, Reply<Option<CacheEntry>>),
+    CacheList(VaultId, Reply<Vec<CacheEntry>>),
+    CacheTouch(VaultId, Vec<(BlobId, Timestamp)>, Reply<()>),
+    CacheRemove(VaultId, BlobId, Reply<()>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -148,6 +165,53 @@ impl CatalogHandle {
     ) -> Result<PendingPage, CatalogError> {
         self.call(|r| Request::Pending(vault, after, limit, r))
             .await
+    }
+    pub async fn node_content(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<ContentRef, CatalogError> {
+        self.call(|r| Request::NodeContent(vault, node, r)).await
+    }
+    pub async fn blob_content(
+        &self,
+        vault: VaultId,
+        blob: BlobId,
+    ) -> Result<ContentRef, CatalogError> {
+        self.call(|r| Request::BlobContent(vault, blob, r)).await
+    }
+    pub async fn mark_remote(
+        &self,
+        vault: VaultId,
+        locator: RemoteLocator,
+        state: RemoteAvailability,
+        checked_at: Timestamp,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::MarkRemote(vault, locator, state, checked_at, r))
+            .await
+    }
+    pub async fn cache_put(&self, vault: VaultId, entry: CacheEntry) -> Result<(), CatalogError> {
+        self.call(|r| Request::CachePut(vault, entry, r)).await
+    }
+    pub async fn cache_get(
+        &self,
+        vault: VaultId,
+        blob: BlobId,
+    ) -> Result<Option<CacheEntry>, CatalogError> {
+        self.call(|r| Request::CacheGet(vault, blob, r)).await
+    }
+    pub async fn cache_list(&self, vault: VaultId) -> Result<Vec<CacheEntry>, CatalogError> {
+        self.call(|r| Request::CacheList(vault, r)).await
+    }
+    pub async fn cache_touch(
+        &self,
+        vault: VaultId,
+        accesses: Vec<(BlobId, Timestamp)>,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::CacheTouch(vault, accesses, r)).await
+    }
+    pub async fn cache_remove(&self, vault: VaultId, blob: BlobId) -> Result<(), CatalogError> {
+        self.call(|r| Request::CacheRemove(vault, blob, r)).await
     }
     async fn call<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, CatalogError> {
         if self.stop.load(Ordering::Acquire) {
@@ -343,6 +407,30 @@ impl Catalog {
                         }
                         Request::Reserve(v, t, r) => {
                             let _ = r.send(outbox::reserve(&mut conn, v, t));
+                        }
+                        Request::NodeContent(v, n, r) => {
+                            let _ = r.send(content::node_content(&conn, v, n));
+                        }
+                        Request::BlobContent(v, b, r) => {
+                            let _ = r.send(content::blob_content(&conn, v, b));
+                        }
+                        Request::MarkRemote(v, l, s, t, r) => {
+                            let _ = r.send(content::mark_remote(&conn, v, l, s, &t));
+                        }
+                        Request::CachePut(v, e, r) => {
+                            let _ = r.send(content::cache_put(&conn, v, &e));
+                        }
+                        Request::CacheGet(v, b, r) => {
+                            let _ = r.send(content::cache_get(&conn, v, b));
+                        }
+                        Request::CacheList(v, r) => {
+                            let _ = r.send(content::cache_list(&conn, v));
+                        }
+                        Request::CacheTouch(v, a, r) => {
+                            let _ = r.send(content::cache_touch(&mut conn, v, &a));
+                        }
+                        Request::CacheRemove(v, b, r) => {
+                            let _ = r.send(content::cache_remove(&conn, v, b));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {
