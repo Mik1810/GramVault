@@ -80,7 +80,7 @@ pub(super) fn load(
     vault: VaultId,
     id: OperationId,
 ) -> Result<OperationSnapshot, CatalogError> {
-    let mut stmt=conn.prepare_cached("SELECT payload_json,state,transition_revision,attempts,resume_state,retry_due_ms,last_error,cancel_requested,kind FROM operations WHERE vault_id=?1 AND operation_id=?2")?;
+    let mut stmt=conn.prepare_cached("SELECT payload_json,state,transition_revision,attempts,resume_state,retry_due_ms,last_error,cancel_requested,kind,created_at FROM operations WHERE vault_id=?1 AND operation_id=?2")?;
     let mut rows = stmt.query(params![vault.as_bytes(), id.as_bytes()])?;
     let row = rows.next()?.ok_or(CatalogError::NotFound)?;
     let payload: String = row.get(0)?;
@@ -95,6 +95,7 @@ pub(super) fn load(
     {
         return Err(CatalogError::Corrupt);
     }
+    let created_at = Timestamp::parse(&row.get::<_, String>(9)?).ok_or(CatalogError::Corrupt)?;
     let state = OperationState::parse(&row.get::<_, String>(1)?)?;
     let resume_state = row
         .get::<_, Option<String>>(4)?
@@ -143,8 +144,21 @@ pub(super) fn load(
         return Err(CatalogError::Corrupt);
     }
     let blocked:i64=conn.query_row("SELECT count(*) FROM operation_dependencies d JOIN operations o ON o.vault_id=d.vault_id AND o.operation_id=d.depends_on WHERE d.vault_id=?1 AND d.operation_id=?2 AND o.state<>'complete'",params![vault.as_bytes(),id.as_bytes()],|r|r.get(0))?;
+    let priority: i64 = conn
+        .query_row(
+            "SELECT priority FROM transfers WHERE operation_id=?1 AND direction='upload'",
+            [id.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(1);
     Ok(OperationSnapshot {
         intention,
+        created_at,
+        priority: u8::try_from(priority)
+            .ok()
+            .filter(|p| (1..=32).contains(p))
+            .ok_or(CatalogError::Corrupt)?,
         state,
         revision: number(row.get(2)?)?,
         attempts: number(row.get(3)?)?,

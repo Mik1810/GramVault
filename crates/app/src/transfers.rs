@@ -1,7 +1,16 @@
+mod cancel;
+mod retry;
+mod scheduler;
 mod staging;
 mod tdlib;
 mod upload;
 
+pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
+pub use retry::{FailureClass, RetryDecision, RetryPolicy, classify};
+pub use scheduler::{
+    Clock, JobKey, Lane, Limits, ParkReason, Placement, ReadyQueue, Scheduler, SchedulerHandle,
+    SchedulerStats, SystemClock, placement,
+};
 pub(crate) use staging::read_stable;
 pub use staging::{StagedFile, Stager, StagingError};
 pub use tdlib::TdDocuments;

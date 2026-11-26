@@ -80,4 +80,4 @@ Solo nodes/versions/blobs applicati e head autorevole appartengono alla struttur
 
 Migrazione 0004: revisione CAS, resume_state, retry_due_ms, SHA-256 del trasferimento, operation_dependencies, indici e trigger. Le migrazioni pubblicate 0001–0003 restano invariate. Backup API e rollback dell'upgrade sono verificati. Nessuna libreria nuova: serde è riutilizzata dal workspace anche nel catalogo.
 
-Il committer della #12 usa questi stati e il reducer per completare l'evento in modo atomico. I passi #14 e #15 introducono il percorso dei dati reali, #16 il scheduler e #22 la riconciliazione con TDLib e history.
+Il committer della #12 usa questi stati e il reducer per completare l'evento in modo atomico. I passi #14 e #15 introducono il percorso dei dati reali, #16 lo [scheduler, i retry e la cancellazione](SCHEDULER.md) e #22 la riconciliazione con TDLib e history.

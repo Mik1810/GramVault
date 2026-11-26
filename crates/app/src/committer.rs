@@ -1,5 +1,6 @@
 //! Serial event dispatch over the durable catalog. The transport must associate
 //! final receipts with the actual send and classify uncertainty conservatively.
+use crate::transfers::RetryPolicy;
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
@@ -43,14 +44,25 @@ pub enum CommitStep {
     Received(ApplyOutcome),
 }
 
+#[derive(Clone)]
 pub struct Committer {
     catalog: CatalogHandle,
     vault: VaultId,
+    retry: RetryPolicy,
 }
 
 impl Committer {
     pub fn new(catalog: CatalogHandle, vault: VaultId) -> Self {
-        Self { catalog, vault }
+        Self {
+            catalog,
+            vault,
+            retry: RetryPolicy::default(),
+        }
+    }
+
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
     }
 
     /// Does one bounded unit of work. Only the caller that persists BeginEventSend
@@ -135,16 +147,21 @@ impl Committer {
                 CommitStep::Reconcile(id),
             ),
             SendOutcome::Ambiguous => (OperationChange::EventAmbiguous, CommitStep::Reconcile(id)),
-            SendOutcome::KnownFailure { retry_at_ms, code } => (
-                OperationChange::RetryKnownFailure {
-                    not_before_ms: retry_at_ms,
-                    code,
-                },
-                CommitStep::Deferred {
-                    operation: id,
-                    until_ms: retry_at_ms,
-                },
-            ),
+            SendOutcome::KnownFailure { retry_at_ms, code } => {
+                let at = self
+                    .retry
+                    .event_failure(id, code, sending.attempts, now_ms, retry_at_ms);
+                (
+                    OperationChange::RetryKnownFailure {
+                        not_before_ms: at,
+                        code,
+                    },
+                    CommitStep::Deferred {
+                        operation: id,
+                        until_ms: at,
+                    },
+                )
+            }
         };
         match self.update(&sending, change).await {
             Ok(_) => Ok(step),

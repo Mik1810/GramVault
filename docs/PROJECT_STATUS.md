@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 7 novembre 2026 per il blocco GV-12. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 26 novembre 2026 per il blocco GV-15 su `dev`. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -35,10 +35,11 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Requisiti ancora aperti
 
-- **#5 autenticazione/selezione e #20 history:** pubblicazione di un solo bootstrap su un canale privato, rilettura dei byte e creazione del catalogo al seq 0 verificate con la CLI Windows. La prova ha richiesto di isolare la copia locale di upload prima della rilettura. Il codice su `dev` esegue questo passaggio quando trova il messaggio definitivo. Restano la scansione persistente con replay e il collegamento di StopJobs al gestore dei job (#16). [Verifiche bootstrap](validation/BOOTSTRAP_DISCOVERY.md).
+- **#5 autenticazione/selezione e #20 history:** pubblicazione di un solo bootstrap su un canale privato, rilettura dei byte e creazione del catalogo al seq 0 verificate con la CLI Windows. La prova ha richiesto di isolare la copia locale di upload prima della rilettura. Il codice su `dev` esegue questo passaggio quando trova il messaggio definitivo. Resta la scansione persistente con replay. `StopJobs` ferma lo scheduler di #16 tramite `apply_session_effect`; l'inoltro dal runtime desktop arriva con #23. [Verifiche bootstrap](validation/BOOTSTRAP_DISCOVERY.md).
 - **#14:** staging e deduplicazione completati e verificati su `dev`. [Verifiche GV-13](validation/GV-13.md).
 - **#15:** percorso dati/evento verificato offline. Restano la verifica sul canale e i punti aperti del [resoconto GV-14](validation/GV-14.md).
-- **#16–29:** gestione dei job, recupero da Telegram, interfaccia e release seguono le rispettive specifiche.
+- **#16:** scheduler con priorità stabile e anti-starvation, limiti per corsia, retry classificati con backoff e attese esatte del servizio, cancellazione idempotente e shutdown sicuro, verificati offline su `dev`. `StopJobs` della sessione ferma lo scheduler; resta l'avvio dal runtime desktop (#23). [Scheduler](SCHEDULER.md), [verifiche GV-15](validation/GV-15.md).
+- **#17–29:** download, recupero da Telegram, interfaccia e release seguono le rispettive specifiche.
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

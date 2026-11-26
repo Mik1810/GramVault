@@ -1,4 +1,7 @@
-use super::{StagedFile, Stager, StagingError};
+use super::{
+    StagedFile, Stager, StagingError,
+    retry::{RetryDecision, RetryPolicy},
+};
 use crate::{
     committer::{Committer, EventTransport, SendOutcome},
     operations::{OperationService, ProgressGate},
@@ -61,10 +64,12 @@ pub enum UploadStep {
     Rejected,
 }
 
+#[derive(Clone)]
 pub struct UploadService {
     catalog: CatalogHandle,
     vault: VaultId,
     stager: Stager,
+    retry: RetryPolicy,
 }
 
 impl UploadService {
@@ -73,7 +78,17 @@ impl UploadService {
             catalog,
             vault,
             stager,
+            retry: RetryPolicy::default(),
         }
+    }
+
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    pub fn vault(&self) -> VaultId {
+        self.vault
     }
 
     pub async fn submit(&self, draft: Intention) -> Result<OperationSnapshot, UploadError> {
@@ -159,7 +174,7 @@ impl UploadService {
                 .await?;
                 Ok(UploadStep::Prepared)
             }
-            NextStep::DispatchPreparedData => self.dispatch(op, transport).await,
+            NextStep::DispatchPreparedData => self.dispatch(op, now_ms, transport).await,
             NextStep::ReconcileData => self.reconcile_data(op, transport).await,
             NextStep::WaitForDependencies => Ok(UploadStep::WaitingForDependencies),
             NextStep::Done => Ok(UploadStep::Done),
@@ -171,6 +186,7 @@ impl UploadService {
     async fn dispatch(
         &self,
         op: OperationSnapshot,
+        now_ms: i64,
         transport: &impl UploadTransport,
     ) -> Result<UploadStep, UploadError> {
         let id = op.intention.command.operation_id;
@@ -213,20 +229,23 @@ impl UploadService {
                 },
                 UploadStep::Reconcile,
             ),
-            SendOutcome::KnownFailure {
-                code:
-                    code @ (FailureCode::Permissions
-                    | FailureCode::InvalidData
-                    | FailureCode::Precondition),
-                ..
-            } => (OperationChange::FailKnown { code }, UploadStep::Rejected),
-            SendOutcome::KnownFailure { retry_at_ms, code } => (
-                OperationChange::RetryKnownFailure {
-                    not_before_ms: retry_at_ms,
-                    code,
-                },
-                UploadStep::Deferred(retry_at_ms),
-            ),
+            SendOutcome::KnownFailure { retry_at_ms, code } => {
+                match self
+                    .retry
+                    .data_failure(id, code, sending.attempts, now_ms, retry_at_ms)
+                {
+                    RetryDecision::Fail(code) => {
+                        (OperationChange::FailKnown { code }, UploadStep::Rejected)
+                    }
+                    RetryDecision::RetryAt(at) => (
+                        OperationChange::RetryKnownFailure {
+                            not_before_ms: at,
+                            code,
+                        },
+                        UploadStep::Deferred(at),
+                    ),
+                }
+            }
             _ => (OperationChange::DataAmbiguous, UploadStep::Reconcile),
         };
         self.change(&sending, change).await?;
