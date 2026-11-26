@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 26 novembre 2026 per i blocchi GV-15 e GV-16 su `dev`. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 26 novembre 2026 per i blocchi GV-15, GV-16 e GV-17 su `dev`. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -40,7 +40,8 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **#15:** percorso dati/evento verificato offline. Restano la verifica sul canale e i punti aperti del [resoconto GV-14](validation/GV-14.md).
 - **#16:** scheduler con priorità stabile e anti-starvation, limiti per corsia, retry classificati con backoff e attese esatte del servizio, cancellazione idempotente e shutdown sicuro, verificati offline su `dev`. `StopJobs` della sessione ferma lo scheduler; resta l'avvio dal runtime desktop (#23). [Scheduler](SCHEDULER.md), [verifiche GV-15](validation/GV-15.md).
 - **#17:** download con verifica SHA-256 e quarantena, cache LRU con lease e pin, riparazione dopo crash, export atomico con politiche di conflitto, copie aperte separate e apertura di sistema senza shell, verificati offline su `dev`. Restano il limite della cache di TDLib, la prova sul canale e il collegamento alla GUI. [Cache](CACHE.md), [verifiche GV-16](validation/GV-16.md).
-- **#18–29:** operazioni su file, recupero da Telegram, interfaccia e release seguono le rispettive specifiche.
+- **#18:** rinomina e spostamento con validazione immediata, cestino e ripristino di cartelle come job persistenti in post-order e pre-order con lease sul sottoalbero, ripresa senza doppie operazioni e pausa su modifiche esterne, verificati offline su `dev` (migrazione 0007). Resta l'aggancio al runtime e alla UI. [Operazioni su file](FILE_OPERATIONS.md), [verifiche GV-17](validation/GV-17.md).
+- **#19–29:** import/export di cartelle, recupero da Telegram, interfaccia e release seguono le rispettive specifiche.
 - **#46:** chiarimento dei termini API per la distribuzione a terzi. La checklist di release comprende la prova di recupero e l'export indipendente.
 - **#30:** backlog di estensioni, esterno alla prima release.
 

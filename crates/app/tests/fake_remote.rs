@@ -10,6 +10,9 @@ mod scheduler_flow;
 #[path = "support/download_flow.rs"]
 mod download_flow;
 
+#[path = "support/usecases_flow.rs"]
+mod usecases_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},

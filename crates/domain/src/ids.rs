@@ -82,6 +82,7 @@ identity!(VersionId);
 identity!(OperationId);
 identity!(EventId);
 identity!(WriterId);
+identity!(JobId);
 
 /// Digest bytes; computing the digest belongs to the streaming/protocol layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

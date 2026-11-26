@@ -5,6 +5,7 @@ use crate::outbox::{
 use crate::{
     CatalogError, connection,
     content::{self, CacheEntry, ContentRef},
+    jobs::{self, Job, JobItem, JobItemUpdate, JobState, NewJob},
     migrations,
     queries::{
         self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor,
@@ -100,6 +101,14 @@ enum Request {
     CacheList(VaultId, Reply<Vec<CacheEntry>>),
     CacheTouch(VaultId, Vec<(BlobId, Timestamp)>, Reply<()>),
     CacheRemove(VaultId, BlobId, Reply<()>),
+    CreateJob(VaultId, NewJob, Reply<Job>),
+    GetJob(VaultId, JobId, Reply<Job>),
+    ActiveJobs(VaultId, Reply<Vec<Job>>),
+    LastTrash(VaultId, NodeId, Reply<Option<Job>>),
+    JobItems(VaultId, JobId, Reply<Vec<JobItem>>),
+    UpdateJobItem(JobItemUpdate, Reply<()>),
+    SetJobState(VaultId, JobId, JobState, Option<String>, Reply<Job>),
+    ActiveSubtree(VaultId, NodeId, Reply<Vec<NodeId>>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -212,6 +221,49 @@ impl CatalogHandle {
     }
     pub async fn cache_remove(&self, vault: VaultId, blob: BlobId) -> Result<(), CatalogError> {
         self.call(|r| Request::CacheRemove(vault, blob, r)).await
+    }
+    pub async fn create_job(&self, vault: VaultId, job: NewJob) -> Result<Job, CatalogError> {
+        self.call(|r| Request::CreateJob(vault, job, r)).await
+    }
+    pub async fn job(&self, vault: VaultId, job: JobId) -> Result<Job, CatalogError> {
+        self.call(|r| Request::GetJob(vault, job, r)).await
+    }
+    pub async fn active_jobs(&self, vault: VaultId) -> Result<Vec<Job>, CatalogError> {
+        self.call(|r| Request::ActiveJobs(vault, r)).await
+    }
+    pub async fn last_trash_job(
+        &self,
+        vault: VaultId,
+        root: NodeId,
+    ) -> Result<Option<Job>, CatalogError> {
+        self.call(|r| Request::LastTrash(vault, root, r)).await
+    }
+    pub async fn job_items(
+        &self,
+        vault: VaultId,
+        job: JobId,
+    ) -> Result<Vec<JobItem>, CatalogError> {
+        self.call(|r| Request::JobItems(vault, job, r)).await
+    }
+    pub async fn update_job_item(&self, update: JobItemUpdate) -> Result<(), CatalogError> {
+        self.call(|r| Request::UpdateJobItem(update, r)).await
+    }
+    pub async fn set_job_state(
+        &self,
+        vault: VaultId,
+        job: JobId,
+        state: JobState,
+        reason: Option<String>,
+    ) -> Result<Job, CatalogError> {
+        self.call(|r| Request::SetJobState(vault, job, state, reason, r))
+            .await
+    }
+    pub async fn active_subtree(
+        &self,
+        vault: VaultId,
+        root: NodeId,
+    ) -> Result<Vec<NodeId>, CatalogError> {
+        self.call(|r| Request::ActiveSubtree(vault, root, r)).await
     }
     async fn call<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, CatalogError> {
         if self.stop.load(Ordering::Acquire) {
@@ -431,6 +483,39 @@ impl Catalog {
                         }
                         Request::CacheRemove(v, b, r) => {
                             let _ = r.send(content::cache_remove(&conn, v, b));
+                        }
+                        Request::CreateJob(v, job, r) => {
+                            let _ = r.send(jobs::create(&mut conn, v, &job));
+                        }
+                        Request::GetJob(v, job, r) => {
+                            let _ = r.send(jobs::get(&conn, v, job));
+                        }
+                        Request::ActiveJobs(v, r) => {
+                            let _ = r.send(jobs::active(&conn, v));
+                        }
+                        Request::LastTrash(v, root, r) => {
+                            let _ = r.send(jobs::last_trash(&conn, v, root));
+                        }
+                        Request::JobItems(v, job, r) => {
+                            let _ = r.send(jobs::items(&conn, v, job));
+                        }
+                        Request::UpdateJobItem(u, r) => {
+                            let _ = r.send(jobs::update_item(
+                                &conn,
+                                u.vault_id,
+                                u.job_id,
+                                u.node_id,
+                                u.operation_id,
+                                u.state,
+                                u.error.as_deref(),
+                            ));
+                        }
+                        Request::SetJobState(v, job, state, reason, r) => {
+                            let _ =
+                                r.send(jobs::set_state(&conn, v, job, state, reason.as_deref()));
+                        }
+                        Request::ActiveSubtree(v, root, r) => {
+                            let _ = r.send(jobs::active_subtree(&conn, v, root));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

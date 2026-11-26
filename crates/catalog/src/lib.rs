@@ -5,6 +5,7 @@ pub mod apply;
 mod connection;
 pub mod content;
 mod error;
+pub mod jobs;
 pub mod migrations;
 pub mod outbox;
 pub mod queries;
