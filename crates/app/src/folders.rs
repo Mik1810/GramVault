@@ -6,6 +6,7 @@ pub mod paths;
 pub use import::{ImportError, ImportService, ImportStarted, ImportSummary};
 
 pub use export::{
-    ExportError, ExportReport, ExportSummary, MANIFEST, MANIFEST_FORMAT, MANIFEST_VERSION,
-    Manifest, ManifestEntry, Outcome, VerifyReport, export_folder, verify_export,
+    ExportError, ExportOptions, ExportReport, ExportSummary, MANIFEST, MANIFEST_FORMAT,
+    MANIFEST_VERSION, Manifest, ManifestEntry, Outcome, VerifyReport, export_folder,
+    export_folder_with, verify_export,
 };

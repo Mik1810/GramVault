@@ -79,6 +79,127 @@ fn downloads(rig: &Rig) -> DownloadService {
     DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache)
 }
 
+struct Halt;
+impl gramvault_app::transfers::Clock for Halt {
+    fn now_ms(&self) -> i64 {
+        0
+    }
+}
+
+#[tokio::test]
+async fn conserved_versions_are_exported_beside_the_file_without_overwrites() {
+    use gramvault_app::{
+        folders::{ExportOptions, export_folder_with},
+        transfers::{Limits, RetryPolicy, Scheduler, Stager, UploadService},
+    };
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let (report, _) = put_file(&rig, docs, "report.txt", b"first draft\n").await;
+    let staging = rig.path("staging-files");
+    fs::create_dir_all(&staging).unwrap();
+    let uploads = UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(staging, 1 << 20, 0, 1 << 20).unwrap(),
+    );
+    let source = rig.path("final draft");
+    fs::write(&source, b"final version\n").unwrap();
+    let revision = rig
+        .catalog
+        .handle()
+        .node(rig.seed.vault_id, report)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    uploads
+        .submit(Intention::new(
+            Command {
+                operation_id: OperationId::new_random(),
+                vault_id: rig.seed.vault_id,
+                action: Action::AddFileVersion {
+                    node_id: report,
+                    expected_revision: revision,
+                    version_id: VersionId::new_random(),
+                    blob_id: BlobId::new_random(),
+                },
+            },
+            DataPlan::Upload { source },
+        ))
+        .await
+        .unwrap();
+    let mut scheduler = Scheduler::new(
+        uploads,
+        rig.catalog.handle(),
+        &rig.fake,
+        std::sync::Arc::new(Halt),
+        Limits::default(),
+        RetryPolicy::default(),
+    );
+    scheduler.rebuild().await.unwrap();
+    scheduler.run_until_idle(0).await.unwrap();
+    drop(scheduler);
+
+    let service = downloads(&rig);
+    let out = rig.path("versions-out");
+    fs::create_dir(&out).unwrap();
+    let plain = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read(plain.root.join("report.txt")).unwrap(),
+        b"final version\n"
+    );
+    assert!(
+        !plain.root.join("report (versione 1).txt").exists(),
+        "current only by default"
+    );
+
+    let full = export_folder_with(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+        ExportOptions {
+            include_older: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(full.complete);
+    assert_eq!(
+        fs::read(full.root.join("report.txt")).unwrap(),
+        b"final version\n"
+    );
+    assert_eq!(
+        fs::read(full.root.join("report (versione 1).txt")).unwrap(),
+        b"first draft\n"
+    );
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(full.root.join(MANIFEST)).unwrap()).unwrap();
+    let version = manifest
+        .entries
+        .iter()
+        .find(|e| e.kind == "version")
+        .unwrap();
+    assert_eq!(version.node_id, report);
+    assert_eq!(version.path, "report (versione 1).txt");
+    let verified = verify_export(&full.root).unwrap();
+    assert!(verified.mismatched.is_empty());
+    assert_eq!(verified.verified, 2);
+}
+
 #[tokio::test]
 async fn folder_export_is_a_verifiable_tree_with_mapped_names_and_partial_results() {
     let rig = Rig::new().await;

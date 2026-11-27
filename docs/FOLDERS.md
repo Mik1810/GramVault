@@ -20,9 +20,12 @@ Codice: `crates/app/src/folders/{import,export,paths}.rs`, `crates/catalog/src/e
 - **Manifest**: `gramvault-export.json`, versione 1, contiene vault, radice, head, e per ogni elemento il percorso effettivo, il nome logico se diverso, gli ID, la dimensione, lo SHA-256 e l'esito (`ok`, `missing`, `denied`, `offline`, `hash_failed`, `write_failed`, `cancelled`), più un riepilogo e il flag `complete`. Viene scritto in streaming e pubblicato per ultimo. Non contiene credenziali, sessione, staging né intenzioni pendenti.
 - **Verifica offline**: `verify_export` controlla cartelle, file, dimensioni e hash usando solo il manifest e il disco, senza SQLite né Telegram, ed elenca gli elementi da riprendere.
 
+## Versioni conservate
+
+Per impostazione predefinita l'export contiene solo le versioni correnti. Con `export_folder_with` e `ExportOptions { include_older: true }`, lo snapshot elenca per ogni file anche le versioni precedenti, dalla più vecchia. Ognuna viene scritta accanto al file come `nome (versione n).ext`, con n = 1 per la più vecchia. Il nome passa dalla stessa mappatura per Windows, quindi non può sovrascrivere un altro elemento. Nel manifest queste voci hanno tipo `version`, l'ID del nodo e quello della versione, e la verifica offline le controlla come i file.
+
 ## Da fare
 
-- Includere le versioni conservate oltre a quelle correnti, con percorsi distinti.
 - Riprendere un export parziale nella stessa cartella. Oggi si rilancia un nuovo export.
 - Fare una prova su Windows reale con nomi riservati, percorsi lunghi e file bloccati, nella CI Windows o in Sandbox (#26).
 - Usare un backup SQLite verso un database temporaneo per cataloghi molto grandi, se le misure di #27 lo richiedono.

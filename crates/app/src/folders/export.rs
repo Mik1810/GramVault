@@ -187,8 +187,51 @@ impl ManifestWriter {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExportOptions {
+    /// Also write conserved (non-current) versions, next to each file.
+    pub include_older: bool,
+}
+
+/// `report.txt`, 2 → `report (versione 2).txt`; 1 is the oldest.
+fn version_name(name: &str, number: usize) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} (versione {number}).{ext}"),
+        _ => format!("{name} (versione {number})"),
+    }
+}
+
+async fn write_blob(
+    downloads: &DownloadService,
+    transport: &impl DownloadTransport,
+    blob: BlobId,
+    parent: &Path,
+    name: &str,
+    cancel: Option<&CancelToken>,
+) -> Outcome {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Outcome::Cancelled;
+    }
+    let lease = match downloads.fetch_blob(blob, transport).await {
+        Ok(lease) => lease,
+        Err(error) => return outcome(&error),
+    };
+    let Ok(name) = LogicalName::new(name) else {
+        return Outcome::WriteFailed;
+    };
+    match downloads
+        .cache()
+        .export(&lease, parent, &name, Conflict::Skip)
+        .await
+    {
+        Ok(ExportOutcome::Written(_)) => Outcome::Ok,
+        Err(CacheError::Corrupt) => Outcome::HashFailed,
+        _ => Outcome::WriteFailed,
+    }
+}
+
 /// Exports the active subtree of `node` (default: the whole vault) into a
-/// new folder inside `destination`.
+/// new folder inside `destination`, current versions only.
 pub async fn export_folder(
     downloads: &DownloadService,
     catalog: &CatalogHandle,
@@ -197,6 +240,31 @@ pub async fn export_folder(
     destination: &Path,
     transport: &impl DownloadTransport,
     cancel: Option<&CancelToken>,
+) -> Result<ExportReport, ExportError> {
+    export_folder_with(
+        downloads,
+        catalog,
+        vault,
+        node,
+        destination,
+        transport,
+        cancel,
+        ExportOptions::default(),
+    )
+    .await
+}
+
+/// Like [`export_folder`], with options such as conserved versions.
+#[allow(clippy::too_many_arguments)]
+pub async fn export_folder_with(
+    downloads: &DownloadService,
+    catalog: &CatalogHandle,
+    vault: VaultId,
+    node: Option<NodeId>,
+    destination: &Path,
+    transport: &impl DownloadTransport,
+    cancel: Option<&CancelToken>,
+    options: ExportOptions,
 ) -> Result<ExportReport, ExportError> {
     if !destination.is_absolute() || !plain_dir(destination) {
         return Err(ExportError::InvalidDestination);
@@ -274,25 +342,9 @@ pub async fn export_folder(
                 Ok(_) => Outcome::Ok,
                 Err(_) => Outcome::WriteFailed,
             }
-        } else if cancel.is_some_and(CancelToken::is_cancelled) {
-            Outcome::Cancelled
         } else {
             let blob = entry.blob_id.ok_or(ExportError::Io)?;
-            match downloads.fetch_blob(blob, transport).await {
-                Err(error) => outcome(&error),
-                Ok(lease) => match LogicalName::new(effective.clone()) {
-                    Err(_) => Outcome::WriteFailed,
-                    Ok(name) => match downloads
-                        .cache()
-                        .export(&lease, &parent_abs, &name, Conflict::Skip)
-                        .await
-                    {
-                        Ok(ExportOutcome::Written(_)) => Outcome::Ok,
-                        Err(CacheError::Corrupt) => Outcome::HashFailed,
-                        _ => Outcome::WriteFailed,
-                    },
-                },
-            }
+            write_blob(downloads, transport, blob, &parent_abs, &effective, cancel).await
         };
         if entry.directory {
             dirs.insert(
@@ -310,11 +362,47 @@ pub async fn export_folder(
             version_id: entry.version_id,
             blob_id: entry.blob_id,
             path: rel,
-            original_name: (effective != original).then_some(original),
+            original_name: (effective != original).then_some(original.clone()),
             size: entry.size,
             sha256: entry.sha256,
             outcome: result,
         })?;
+        if options.include_older && !entry.directory {
+            // Conserved versions sit next to the file under distinct names
+            // from the same mapper, so they can never overwrite anything.
+            for (index, older) in entry.older.iter().enumerate() {
+                let name = mapper.assign(&Some(parent), &version_name(&original, index + 1));
+                let path = if parent_rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{parent_rel}/{name}")
+                };
+                let result = if parent_ok {
+                    write_blob(
+                        downloads,
+                        transport,
+                        older.blob_id,
+                        &parent_abs,
+                        &name,
+                        cancel,
+                    )
+                    .await
+                } else {
+                    Outcome::WriteFailed
+                };
+                writer.push(&ManifestEntry {
+                    kind: "version".into(),
+                    node_id: entry.node_id,
+                    version_id: Some(older.version_id),
+                    blob_id: Some(older.blob_id),
+                    path,
+                    original_name: None,
+                    size: Some(older.size),
+                    sha256: Some(older.sha256),
+                    outcome: result,
+                })?;
+            }
+        }
     }
     let manifest = export_root.join(MANIFEST);
     let (summary, complete) = writer.finish(&manifest)?;

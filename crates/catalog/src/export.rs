@@ -24,6 +24,19 @@ pub struct SnapshotEntry {
     pub blob_id: Option<BlobId>,
     pub size: Option<u64>,
     pub sha256: Option<Hash256>,
+    /// Conserved (non-current) versions of a file, oldest first.
+    #[serde(default)]
+    pub older: Vec<OlderVersion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OlderVersion {
+    pub version_id: VersionId,
+    pub blob_id: BlobId,
+    pub size: u64,
+    pub sha256: Hash256,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,9 +99,36 @@ pub(crate) fn snapshot(
                             .map_err(|_| CatalogError::Corrupt)
                     })
                     .transpose()?,
+                older: Vec::new(),
             };
             if !directory && (entry.blob_id.is_none() || entry.sha256.is_none()) {
                 return Err(CatalogError::Corrupt);
+            }
+            let mut entry = entry;
+            if !directory {
+                let mut older = tx.prepare_cached(
+                    "SELECT v.version_id,v.blob_id,b.size,b.sha256,v.created_at FROM versions v JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id
+                     WHERE v.vault_id=?1 AND v.node_id=?2 AND v.version_id<>?3 ORDER BY v.created_at,v.version_id",
+                )?;
+                let mut versions = older.query(params![
+                    vault.as_bytes(),
+                    entry.node_id.as_bytes(),
+                    entry.version_id.map(VersionId::into_bytes)
+                ])?;
+                while let Some(v) = versions.next()? {
+                    entry.older.push(OlderVersion {
+                        version_id: VersionId::from_bytes(queries::bytes16(v.get(0)?)?)?,
+                        blob_id: BlobId::from_bytes(queries::bytes16(v.get(1)?)?)?,
+                        size: u64::try_from(v.get::<_, i64>(2)?)
+                            .map_err(|_| CatalogError::Corrupt)?,
+                        sha256: Hash256::from_bytes(
+                            v.get::<_, Vec<u8>>(3)?
+                                .try_into()
+                                .map_err(|_| CatalogError::Corrupt)?,
+                        ),
+                        created_at: v.get(4)?,
+                    });
+                }
             }
             serde_json::to_writer(&mut writer, &entry).map_err(|_| CatalogError::Io)?;
             writer.write_all(b"\n")?;
