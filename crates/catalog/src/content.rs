@@ -128,6 +128,108 @@ pub(crate) fn mark_remote(
     Ok(())
 }
 
+/// One physical copy to (re)check, with the size its blob must have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyToCheck {
+    pub blob_id: BlobId,
+    pub locator: RemoteLocator,
+    pub size: u64,
+    pub availability: RemoteAvailability,
+}
+
+/// Copies of the vault chat in `availability`, after a message cursor.
+pub(crate) fn copies_to_check(
+    conn: &Connection,
+    vault: VaultId,
+    availability_filter: RemoteAvailability,
+    after_message: i64,
+    limit: u16,
+) -> Result<Vec<CopyToCheck>, CatalogError> {
+    if !(1..=1000).contains(&limit) {
+        return Err(CatalogError::InvalidOptions);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT r.blob_id,r.chat_id,r.message_id,b.size,r.availability FROM remote_objects r
+         JOIN vaults v ON v.vault_id=r.vault_id AND v.chat_id=r.chat_id
+         JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id
+         WHERE r.vault_id=?1 AND r.availability=?2 AND r.message_id>?3 ORDER BY r.message_id LIMIT ?4",
+    )?;
+    let mut rows = stmt.query(params![
+        vault.as_bytes(),
+        availability_str(availability_filter),
+        after_message,
+        i64::from(limit)
+    ])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        items.push(CopyToCheck {
+            blob_id: blob(row.get(0)?)?,
+            locator: RemoteLocator {
+                chat_id: ChatId::new(row.get(1)?).ok_or(CatalogError::Corrupt)?,
+                message_id: MessageId::new(row.get(2)?).ok_or(CatalogError::Corrupt)?,
+            },
+            size: unsigned(row.get(3)?)?,
+            availability: availability(&row.get::<_, String>(4)?)?,
+        });
+    }
+    Ok(items)
+}
+
+/// Aggregate figures for the recovery report (#22).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryCounts {
+    pub copies_available: u64,
+    pub copies_unknown: u64,
+    pub copies_missing: u64,
+    pub copies_inaccessible: u64,
+    pub blobs: u64,
+    /// Blobs whose bytes were read in full and matched SHA-256 (verified cache).
+    pub blobs_verified: u64,
+    pub pending_operations: u64,
+    /// Data documents observed whose operation is unknown or not applied.
+    pub orphan_data: u64,
+    pub unresolved_events: u64,
+}
+
+pub(crate) fn recovery_counts(
+    conn: &Connection,
+    vault: VaultId,
+) -> Result<RecoveryCounts, CatalogError> {
+    let record = queries::vault(conn, vault)?;
+    let count = |sql: &str| -> Result<u64, CatalogError> {
+        let value: i64 =
+            conn.query_row(sql, params![vault.as_bytes(), record.chat_id], |r| r.get(0))?;
+        unsigned(value)
+    };
+    let copies = |state: &str| {
+        count(&format!(
+            "SELECT count(*) FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND availability='{state}'"
+        ))
+    };
+    Ok(RecoveryCounts {
+        copies_available: copies("available")?,
+        copies_unknown: copies("unknown")?,
+        copies_missing: copies("missing")?,
+        copies_inaccessible: copies("inaccessible")?,
+        blobs: count("SELECT count(*) FROM blobs WHERE vault_id=?1 AND ?2 IS NOT NULL")?,
+        blobs_verified: count(
+            "SELECT count(*) FROM cache_entries WHERE vault_id=?1 AND state='verified' AND ?2 IS NOT NULL",
+        )?,
+        pending_operations: count(
+            "SELECT count(*) FROM operations WHERE vault_id=?1 AND state NOT IN ('complete','failed','cancelled') AND ?2 IS NOT NULL",
+        )?,
+        orphan_data: count(
+            "SELECT count(*) FROM observations o WHERE o.vault_id=?1 AND o.chat_id=?2 AND o.marker_type='data'
+             AND NOT EXISTS(SELECT 1 FROM remote_objects r WHERE r.vault_id=o.vault_id AND r.chat_id=o.chat_id AND r.message_id=o.message_id)
+             AND NOT EXISTS(SELECT 1 FROM operations p WHERE p.vault_id=o.vault_id AND p.operation_id=o.marker_operation_id AND p.state NOT IN ('failed','cancelled'))",
+        )?,
+        unresolved_events: count(
+            "SELECT (SELECT count(*) FROM observations WHERE vault_id=?1 AND chat_id=?2 AND marker_type='event' AND validation_state='unvalidated')
+                  + (SELECT count(*) FROM replay_candidates WHERE vault_id=?1)",
+        )?,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheState {
     Partial,

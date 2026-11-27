@@ -25,6 +25,9 @@ mod history_flow;
 #[path = "support/checkpoint_flow.rs"]
 mod checkpoint_flow;
 
+#[path = "support/reconcile_flow.rs"]
+mod reconcile_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},

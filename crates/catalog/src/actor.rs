@@ -6,7 +6,7 @@ use crate::{
     CatalogError,
     checkpoint::{self, CheckpointRecord, CheckpointSnapshot},
     connection,
-    content::{self, CacheEntry, ContentRef},
+    content::{self, CacheEntry, ContentRef, CopyToCheck, RecoveryCounts},
     export::{self, SnapshotInfo},
     history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
     jobs::{self, DiscoveredItem, Job, JobItem, JobItemUpdate, JobState, NewJob},
@@ -127,6 +127,14 @@ enum Request {
         Reply<Vec<Observation>>,
     ),
     SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
+    CopiesToCheck(
+        VaultId,
+        RemoteAvailability,
+        i64,
+        u16,
+        Reply<Vec<CopyToCheck>>,
+    ),
+    RecoveryCounts(VaultId, Reply<RecoveryCounts>),
     CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
     RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
     RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
@@ -329,6 +337,19 @@ impl CatalogHandle {
     ) -> Result<(), CatalogError> {
         self.call(|r| Request::SetValidation(vault, locator, validation, r))
             .await
+    }
+    pub async fn copies_to_check(
+        &self,
+        vault: VaultId,
+        availability: RemoteAvailability,
+        after_message: i64,
+        limit: u16,
+    ) -> Result<Vec<CopyToCheck>, CatalogError> {
+        self.call(|r| Request::CopiesToCheck(vault, availability, after_message, limit, r))
+            .await
+    }
+    pub async fn recovery_counts(&self, vault: VaultId) -> Result<RecoveryCounts, CatalogError> {
+        self.call(|r| Request::RecoveryCounts(vault, r)).await
     }
     /// Writes every confirmed record, in checkpoint order, to a new file.
     pub async fn checkpoint_records(
@@ -649,6 +670,12 @@ impl Catalog {
                         }
                         Request::SetValidation(v, l, val, r) => {
                             let _ = r.send(history::set_validation(&conn, v, l, val));
+                        }
+                        Request::CopiesToCheck(v, a, after, limit, r) => {
+                            let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));
+                        }
+                        Request::RecoveryCounts(v, r) => {
+                            let _ = r.send(content::recovery_counts(&conn, v));
                         }
                         Request::CheckpointRecords(v, out, r) => {
                             let _ = r.send(checkpoint::snapshot_records(&mut conn, v, &out));
