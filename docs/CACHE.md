@@ -30,8 +30,12 @@ L'adattatore TDLib (`TdDocuments`) rilegge ogni volta il messaggio per ottenere 
 - Le copie aperte vengono conservate e rimosse separatamente da `cleanup_open_copies`, in base all'età. Una copia ancora bloccata da un'applicazione resta per un passaggio successivo.
 - `usage` riporta i byte di blob, file parziali, quarantena e copie aperte.
 
+## Cache di TDLib
+
+I file scaricati da TDLib sono solo una sorgente temporanea: i byte verificati vivono nella cache di GramVault. `TdDocuments::limit_tdlib_cache` limita la cache di TDLib con `optimizeStorage`, usando i parametri dello schema fissato (`size` impostato, gli altri limiti ai valori predefiniti di TDLib). Non agisce, e risponde `Deferred`, mentre ci sono trasferimenti attivi o invii pendenti nell'adattatore. In più, TDLib non cancella i file creati nell'ultima ora (`TD_CACHE_IMMUNITY_SECONDS`), così un download che si sta ancora copiando nella cache verificata è protetto. `tdlib_cache_bytes` riporta la dimensione dei file di TDLib per la vista dell'uso del disco, accanto a `BlobCache::usage`. La dimensione si legge solo da una risposta `storageStatistics` esplicita.
+
 ## Da fare
 
-- Impostare il limite della cache di TDLib (`optimizeStorage` o le opzioni della build) senza toccare i file in trasferimento. Serve una prova con la sessione reale.
+- Provare il limite della cache di TDLib con la sessione reale, e chiamarlo dal runtime quando lo scheduler è inattivo.
 - Collegare la corsia Download dello scheduler e le azioni della GUI (#24). Oggi `DownloadService` si usa su richiesta.
 - Fare una prova sul canale reale con l'adattatore TDLib.

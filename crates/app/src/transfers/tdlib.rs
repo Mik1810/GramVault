@@ -296,6 +296,63 @@ impl UploadTransport for TdDocuments<'_> {
     }
 }
 
+/// Outcome of bounding TDLib's own file cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TdCacheLimit {
+    /// TDLib reports this many bytes after optimization.
+    Applied { size_bytes: Option<u64> },
+    /// Transfers are running: nothing was deleted; retry when idle.
+    Deferred,
+}
+
+/// Files younger than this survive optimization (a download still being
+/// copied into the verified cache).
+pub const TD_CACHE_IMMUNITY_SECONDS: i32 = 3600;
+
+fn storage_size(value: &Value) -> Option<u64> {
+    // Read defensively: only an explicit storageStatistics size is reported.
+    (value["@type"] == "storageStatistics")
+        .then(|| value["size"].as_u64())
+        .flatten()
+}
+
+impl TdDocuments<'_> {
+    /// Bounds TDLib's cache to `max_bytes`. TDLib's files are temporary
+    /// sources: verified bytes live in GramVault's own cache. Called only when
+    /// no transfer is active, and recent files are immune, so nothing in use
+    /// is deleted.
+    pub async fn limit_tdlib_cache(
+        &self,
+        max_bytes: u64,
+        transfers_active: bool,
+    ) -> Result<TdCacheLimit, RemoteError> {
+        if transfers_active {
+            return Ok(TdCacheLimit::Deferred);
+        }
+        let size = i64::try_from(max_bytes).map_err(|_| RemoteError::Budget)?;
+        let mut state = self.state.lock().await;
+        if !state.pending_files.is_empty() {
+            return Ok(TdCacheLimit::Deferred);
+        }
+        self.authority(state.live)?;
+        let response = query(
+            state.live,
+            documents::optimize_storage(size, TD_CACHE_IMMUNITY_SECONDS),
+        )
+        .await?;
+        Ok(TdCacheLimit::Applied {
+            size_bytes: storage_size(response.payload()),
+        })
+    }
+
+    /// Aggregate size of TDLib's own files, for the disk usage view.
+    pub async fn tdlib_cache_bytes(&self) -> Result<Option<u64>, RemoteError> {
+        let mut state = self.state.lock().await;
+        let response = query(state.live, documents::storage_statistics()).await?;
+        Ok(storage_size(response.payload()))
+    }
+}
+
 impl DownloadTransport for TdDocuments<'_> {
     /// Re-reads the message for a fresh file reference, lets TDLib download
     /// into its own directory and copies those bytes to an exclusive staging
@@ -506,6 +563,19 @@ pub(crate) async fn download_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_storage_statistics_report_a_size() {
+        assert_eq!(
+            storage_size(&json!({"@type":"storageStatistics","size":4096,"count":2})),
+            Some(4096)
+        );
+        assert_eq!(storage_size(&json!({"@type":"ok"})), None);
+        assert_eq!(
+            storage_size(&json!({"@type":"storageStatistics","size":-1})),
+            None
+        );
+    }
 
     #[test]
     fn receipt_requires_exact_chat_caption_and_final_size() {
