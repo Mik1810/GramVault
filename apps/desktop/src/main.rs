@@ -4,6 +4,10 @@
 )]
 
 #[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[allow(dead_code)]
+mod bridge;
+
+#[cfg(any(test, all(windows, feature = "desktop-ui")))]
 mod catalog;
 
 #[cfg(all(windows, feature = "desktop-ui"))]
