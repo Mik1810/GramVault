@@ -423,8 +423,7 @@ pub struct VerifyReport {
     pub incomplete: Vec<String>,
 }
 
-/// Checks an export using only its manifest and the files on disk.
-pub fn verify_export(root: &Path) -> Result<VerifyReport, ExportError> {
+fn read_manifest(root: &Path) -> Result<Manifest, ExportError> {
     let manifest: Manifest = serde_json::from_reader(BufReader::new(
         fs::File::open(root.join(MANIFEST)).map_err(|_| ExportError::Manifest)?,
     ))
@@ -432,36 +431,122 @@ pub fn verify_export(root: &Path) -> Result<VerifyReport, ExportError> {
     if manifest.format != MANIFEST_FORMAT || manifest.version != MANIFEST_VERSION {
         return Err(ExportError::Manifest);
     }
+    Ok(manifest)
+}
+
+/// Joins a manifest path below `root`, refusing anything but plain names.
+fn entry_path(root: &Path, relative: &str) -> Result<PathBuf, ExportError> {
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':']) {
+            return Err(ExportError::Manifest);
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// True when the entry is present on disk with its recorded type and bytes.
+fn entry_ok(entry: &ManifestEntry, path: &Path) -> bool {
+    if entry.kind == "dir" {
+        return plain_dir(path);
+    }
+    match (entry.size, entry.sha256) {
+        (Some(size), Some(hash)) => {
+            open_regular(path)
+                .ok()
+                .and_then(|(mut file, meta)| {
+                    (meta.len() == size).then(|| stream(&mut file, &mut io::sink(), size).ok())
+                })
+                .flatten()
+                == Some(hash)
+        }
+        _ => false,
+    }
+}
+
+/// Retries, in the same folder, every entry the manifest records as not
+/// written. Finished entries are left untouched and an existing file is
+/// never overwritten. The manifest is replaced atomically at the end; the
+/// head is unchanged because blobs are immutable.
+pub async fn resume_export(
+    downloads: &DownloadService,
+    root: &Path,
+    transport: &impl DownloadTransport,
+    cancel: Option<&CancelToken>,
+) -> Result<ExportReport, ExportError> {
+    if !root.is_absolute() || !plain_dir(root) {
+        return Err(ExportError::InvalidDestination);
+    }
+    let mut manifest = read_manifest(root)?;
+    for entry in manifest.entries.iter_mut() {
+        if entry.outcome == Outcome::Ok {
+            continue;
+        }
+        let path = entry_path(root, &entry.path)?;
+        let parent = path.parent().ok_or(ExportError::Manifest)?;
+        entry.outcome = if entry_ok(entry, &path) {
+            // Written by a run interrupted before its manifest was saved.
+            Outcome::Ok
+        } else if !plain_dir(parent) || fs::symlink_metadata(&path).is_ok() {
+            Outcome::WriteFailed
+        } else if entry.kind == "dir" {
+            match fs::create_dir(&path) {
+                Ok(()) => Outcome::Ok,
+                Err(_) => Outcome::WriteFailed,
+            }
+        } else {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or(ExportError::Manifest)?;
+            let blob = entry.blob_id.ok_or(ExportError::Manifest)?;
+            write_blob(downloads, transport, blob, parent, name, cancel).await
+        };
+    }
+    let mut summary = ExportSummary::default();
+    for entry in &manifest.entries {
+        match entry.outcome {
+            Outcome::Ok => summary.ok += 1,
+            Outcome::Cancelled => summary.cancelled += 1,
+            _ => summary.failed += 1,
+        }
+        if entry.original_name.is_some() {
+            summary.renamed += 1;
+        }
+    }
+    manifest.complete = summary.failed == 0 && summary.cancelled == 0;
+    manifest.summary = summary;
+    let target = root.join(MANIFEST);
+    let mut temp = tempfile::Builder::new()
+        .prefix(".gramvault-manifest-")
+        .tempfile_in(root)?;
+    {
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        serde_json::to_writer(&mut writer, &manifest).map_err(|_| ExportError::Io)?;
+        writer.flush()?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist(&target).map_err(|_| ExportError::Io)?;
+    Ok(ExportReport {
+        root: root.to_path_buf(),
+        manifest: target,
+        summary,
+        complete: manifest.complete,
+    })
+}
+
+/// Checks an export using only its manifest and the files on disk.
+pub fn verify_export(root: &Path) -> Result<VerifyReport, ExportError> {
+    let manifest = read_manifest(root)?;
     let mut report = VerifyReport::default();
     for entry in &manifest.entries {
         if entry.outcome != Outcome::Ok {
             report.incomplete.push(entry.path.clone());
             continue;
         }
-        let mut path = root.to_path_buf();
-        for part in entry.path.split('/') {
-            if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':']) {
-                return Err(ExportError::Manifest);
-            }
-            path.push(part);
-        }
-        let ok = if entry.kind == "dir" {
-            plain_dir(&path)
-        } else {
-            match (entry.size, entry.sha256) {
-                (Some(size), Some(hash)) => {
-                    open_regular(&path)
-                        .ok()
-                        .and_then(|(mut file, meta)| {
-                            (meta.len() == size)
-                                .then(|| stream(&mut file, &mut io::sink(), size).ok())
-                        })
-                        .flatten()
-                        == Some(hash)
-                }
-                _ => false,
-            }
-        };
+        let path = entry_path(root, &entry.path)?;
+        let ok = entry_ok(entry, &path);
         if ok {
             report.verified += 1;
         } else {

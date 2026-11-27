@@ -24,9 +24,11 @@ Codice: `crates/app/src/folders/{import,export,paths}.rs`, `crates/catalog/src/e
 
 Per impostazione predefinita l'export contiene solo le versioni correnti. Con `export_folder_with` e `ExportOptions { include_older: true }`, lo snapshot elenca per ogni file anche le versioni precedenti, dalla più vecchia. Ognuna viene scritta accanto al file come `nome (versione n).ext`, con n = 1 per la più vecchia. Il nome passa dalla stessa mappatura per Windows, quindi non può sovrascrivere un altro elemento. Nel manifest queste voci hanno tipo `version`, l'ID del nodo e quello della versione, e la verifica offline le controlla come i file.
 
-## Da fare
+## Ripresa
 
-- Riprendere un export parziale nella stessa cartella. Oggi si rilancia un nuovo export.
+`resume_export` riprende un export parziale nella stessa cartella, partendo dal suo manifest. Rifà solo gli elementi non riusciti, nell'ordine del manifest (le cartelle prima del loro contenuto). Un elemento già presente con il tipo e i byte attesi viene contato come completato. Gli elementi finiti non vengono toccati e un file comparso nel frattempo non viene mai sovrascritto: resta segnato come non riuscito. Il manifest viene sostituito in modo atomico. La head registrata resta la stessa, perché i blob sono immutabili.
+
+## Da fare
 - Fare una prova su Windows reale con nomi riservati, percorsi lunghi e file bloccati, nella CI Windows o in Sandbox (#26).
 - Usare un backup SQLite verso un database temporaneo per cataloghi molto grandi, se le misure di #27 lo richiedono.
 - Collegare l'import alla GUI e al runtime (#24).

@@ -79,6 +79,95 @@ fn downloads(rig: &Rig) -> DownloadService {
     DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache)
 }
 
+struct NoNetwork;
+impl gramvault_app::transfers::DownloadTransport for NoNetwork {
+    async fn download(&self, _: RemoteLocator, _: u64, _: PathBuf) -> Result<(), RemoteError> {
+        Err(RemoteError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_export_resumes_in_the_same_folder_without_touching_finished_files() {
+    use gramvault_app::folders::resume_export;
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let sub = put_dir(&rig, docs, "sub").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    put_file(&rig, sub, "b.bin", &[3; 200]).await;
+    let service = downloads(&rig);
+    let out = rig.path("resume-out");
+    fs::create_dir(&out).unwrap();
+    // Offline: folders are written, files are recorded as offline.
+    let first = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &NoNetwork,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!first.complete);
+    assert_eq!(first.summary.failed, 2);
+    assert_eq!(
+        verify_export(&first.root).unwrap().incomplete,
+        vec!["a.txt".to_string(), "sub/b.bin".to_string()]
+    );
+    let before = fs::read_dir(&out).unwrap().count();
+    let resumed = resume_export(&service, &first.root, &rig.fake, None)
+        .await
+        .unwrap();
+    assert!(resumed.complete);
+    assert_eq!(resumed.root, first.root);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), before, "same folder");
+    assert_eq!(fs::read(first.root.join("a.txt")).unwrap(), b"alpha\n");
+    assert_eq!(
+        fs::read(first.root.join("sub/b.bin")).unwrap(),
+        vec![3; 200]
+    );
+    let verified = verify_export(&first.root).unwrap();
+    assert!(verified.incomplete.is_empty() && verified.mismatched.is_empty());
+    // Resuming a complete export changes nothing.
+    let again = resume_export(&service, &first.root, &NoNetwork, None)
+        .await
+        .unwrap();
+    assert!(again.complete);
+    assert_eq!(again.summary, resumed.summary);
+}
+
+#[tokio::test]
+async fn resume_never_overwrites_a_file_that_appeared_meanwhile() {
+    use gramvault_app::folders::resume_export;
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    let service = downloads(&rig);
+    let out = rig.path("resume-clash");
+    fs::create_dir(&out).unwrap();
+    let first = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &NoNetwork,
+        None,
+    )
+    .await
+    .unwrap();
+    fs::write(first.root.join("a.txt"), b"someone else's file").unwrap();
+    let resumed = resume_export(&service, &first.root, &rig.fake, None)
+        .await
+        .unwrap();
+    assert!(!resumed.complete);
+    assert_eq!(
+        fs::read(first.root.join("a.txt")).unwrap(),
+        b"someone else's file"
+    );
+}
+
 struct Halt;
 impl gramvault_app::transfers::Clock for Halt {
     fn now_ms(&self) -> i64 {
