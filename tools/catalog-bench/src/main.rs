@@ -290,9 +290,127 @@ pub async fn run(nodes: u64, seed: u64, dir: &Path, runs: usize) {
     catalog.close().unwrap();
 }
 
+/// Replays `events` signed directory events through the reducer and measures
+/// a checkpoint snapshot every `cadence` events (#21 cadence input).
+pub async fn run_replay(events: u64, cadence: u64, dir: &Path) -> Vec<(u64, u64)> {
+    use gramvault_catalog::apply::ConfirmedEvent;
+    use gramvault_protocol::{
+        scalars::{ChatId, MessageId, RemoteLocator, WireInt, WireName},
+        wire::{DirCreate, Event, Mutation},
+    };
+    let catalog = open(&dir.join("replay"));
+    let handle = catalog.handle();
+    let mut rng = Rng(27);
+    let vault = VaultSeed {
+        vault_id: VaultId::from_bytes(rng.id()).unwrap(),
+        account_id: 1,
+        chat_id: -100_000_000_002,
+        root_id: NodeId::from_bytes(rng.id()).unwrap(),
+        writer_id: WriterId::from_bytes(rng.id()).unwrap(),
+        genesis_hash: Hash256::from_bytes([9; 32]),
+        policy: VaultPolicy::default(),
+    };
+    handle.create_local_vault(vault.clone()).await.unwrap();
+    let chat = ChatId::new(vault.chat_id).unwrap();
+    let created_at = Timestamp::parse("2026-11-27T00:00:00Z").unwrap();
+    let mut previous: gramvault_protocol::Hash256 = vault.genesis_hash.into();
+    let mut apply = Vec::with_capacity(events as usize);
+    let mut sizes = Vec::new();
+    let mut snapshot_times = Vec::new();
+    let started = Instant::now();
+    for seq in 1..=events {
+        let event = Event {
+            vault_id: vault.vault_id.into(),
+            writer_id: vault.writer_id.into(),
+            seq: WireInt::new(seq).unwrap(),
+            event_id: gramvault_domain::EventId::from_bytes(rng.id())
+                .unwrap()
+                .into(),
+            operation_id: gramvault_domain::OperationId::from_bytes(rng.id())
+                .unwrap()
+                .into(),
+            prev_event_hash: previous,
+            created_at: created_at.clone(),
+            mutation: Mutation::DirCreate(DirCreate {
+                node_id: NodeId::from_bytes(rng.id()).unwrap().into(),
+                parent_id: vault.root_id.into(),
+                name: WireName::parse(&format!("evento {seq:07}")).unwrap(),
+            }),
+        }
+        .encode()
+        .unwrap();
+        previous = event.event_hash;
+        let start = Instant::now();
+        handle
+            .apply_confirmed(
+                vault.vault_id,
+                ConfirmedEvent {
+                    remote: RemoteLocator {
+                        chat_id: chat,
+                        message_id: MessageId::new(seq as i64).unwrap(),
+                    },
+                    bytes: event.bytes,
+                },
+            )
+            .await
+            .unwrap();
+        apply.push(start.elapsed());
+        if seq % cadence == 0 {
+            let out = dir.join(format!("snapshot-{seq}.jsonl"));
+            let start = Instant::now();
+            handle
+                .checkpoint_records(vault.vault_id, out.clone())
+                .await
+                .unwrap();
+            snapshot_times.push(start.elapsed());
+            sizes.push((seq, size(&out)));
+            let _ = std::fs::remove_file(out);
+        }
+    }
+    let total = started.elapsed();
+    let (min, p50, p95, p99) = percentiles(apply);
+    println!("## Replay: {events} eventi firmati applicati dal reducer\n");
+    println!(
+        "Totale {:.1} s (snapshot inclusi). Per evento: min {} ms, p50 {} ms, p95 {} ms, p99 {} ms.\n",
+        total.as_secs_f64(),
+        ms(min),
+        ms(p50),
+        ms(p95),
+        ms(p99)
+    );
+    println!("| Dopo eventi | Snapshot KiB | Tempo snapshot ms |");
+    println!("| --- | --- | --- |");
+    for ((seq, bytes), time) in sizes.iter().zip(&snapshot_times) {
+        println!("| {seq} | {} | {} |", bytes / 1024, ms(*time));
+    }
+    println!("\n| Cadenza (eventi) | Checkpoint | Byte cumulativi KiB | Replay residuo max |");
+    println!("| --- | --- | --- | --- |");
+    for factor in [1_u64, 4, 10] {
+        let every = cadence * factor;
+        let chosen: Vec<_> = sizes.iter().filter(|(seq, _)| seq % every == 0).collect();
+        let cumulative: u64 = chosen.iter().map(|(_, bytes)| bytes).sum();
+        println!(
+            "| {every} | {} | {} | {} |",
+            chosen.len(),
+            cumulative / 1024,
+            every - 1
+        );
+    }
+    catalog.close().unwrap();
+    sizes
+}
+
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("replay") {
+        args.next();
+        let events: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(10_000);
+        let cadence: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(500);
+        let temp = tempfile::tempdir().unwrap();
+        run_replay(events, cadence.max(1), temp.path()).await;
+        return;
+    }
     let nodes: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(10_000);
     let seed: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(26);
     let keep = args.next().map(PathBuf::from);
@@ -338,5 +456,16 @@ mod tests {
             101,
             "root plus a 100-level chain at 400 nodes"
         );
+    }
+
+    #[tokio::test]
+    async fn replay_applies_a_signed_chain_and_snapshots_grow() {
+        let dir = tempfile::tempdir().unwrap();
+        let sizes = run_replay(60, 20, dir.path()).await;
+        assert_eq!(
+            sizes.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+            vec![20, 40, 60]
+        );
+        assert!(sizes.windows(2).all(|w| w[1].1 > w[0].1), "{sizes:?}");
     }
 }
