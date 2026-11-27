@@ -1,0 +1,342 @@
+//! Local catalog benchmark (#27). Generates a deterministic catalog from a
+//! seed and reports p50/p95/p99 for paged listing, prefix search and
+//! breadcrumb, plus checkpoint snapshot and restore cost. Local SQLite only:
+//! no network, no Telegram, no rendering.
+//!
+//!     cargo run --release -p gramvault-catalog-bench -- <nodes> [seed] [dir]
+use gramvault_catalog::{
+    Catalog, CatalogHandle, CatalogOptions, FileMetadata, VaultSeed,
+    queries::{children::ChildrenQuery, search::SearchQuery},
+};
+use gramvault_domain::{
+    BlobId, Hash256, LogicalName, NodeId, VaultId, VaultPolicy, VersionId, WriterId,
+};
+use gramvault_platform::lock::WriterLock;
+use gramvault_protocol::scalars::Timestamp;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Deterministic generator (SplitMix64): the same seed builds the same tree.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn id(&mut self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&self.next().to_le_bytes());
+        bytes[8..].copy_from_slice(&self.next().to_le_bytes());
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        bytes
+    }
+}
+
+const WORDS: [&str; 8] = [
+    "Relazione",
+    "Café",
+    "фото",
+    "日本語",
+    "Ñandú",
+    "report",
+    "Ελλάδα",
+    "naïve",
+];
+
+fn name(rng: &mut Rng, index: u64) -> LogicalName {
+    let word = WORDS[(rng.next() % WORDS.len() as u64) as usize];
+    LogicalName::new(format!("{word} {index:07}")).expect("valid generated name")
+}
+
+pub struct Dataset {
+    pub seed: VaultSeed,
+    pub wide: NodeId,
+    pub deepest: NodeId,
+    pub nodes: u64,
+}
+
+async fn generate(handle: &CatalogHandle, nodes: u64, seed: u64) -> Dataset {
+    let mut rng = Rng(seed);
+    let vault = VaultSeed {
+        vault_id: VaultId::from_bytes(rng.id()).unwrap(),
+        account_id: 1,
+        chat_id: -100_000_000_001,
+        root_id: NodeId::from_bytes(rng.id()).unwrap(),
+        writer_id: WriterId::from_bytes(rng.id()).unwrap(),
+        genesis_hash: Hash256::from_bytes([7; 32]),
+        policy: VaultPolicy::default(),
+    };
+    handle.create_local_vault(vault.clone()).await.unwrap();
+    let created_at = Timestamp::parse("2026-11-27T00:00:00Z").unwrap();
+    let mut made = 1_u64;
+    let mut counter = 0_u64;
+    let dir = |rng: &mut Rng, parent: NodeId, counter: &mut u64| {
+        *counter += 1;
+        (
+            NodeId::from_bytes(rng.id()).unwrap(),
+            parent,
+            name(rng, *counter),
+        )
+    };
+    // A chain at the maximum depth (root is depth 0).
+    let mut parent = vault.root_id;
+    for _ in 0..255.min(nodes / 4) {
+        let (id, p, n) = dir(&mut rng, parent, &mut counter);
+        handle
+            .materialize_directory(vault.vault_id, id, p, n)
+            .await
+            .unwrap();
+        parent = id;
+        made += 1;
+    }
+    let deepest = parent;
+    // One very wide folder: up to 100k children, half of a small dataset.
+    let (wide, p, n) = dir(&mut rng, vault.root_id, &mut counter);
+    handle
+        .materialize_directory(vault.vault_id, wide, p, n)
+        .await
+        .unwrap();
+    made += 1;
+    let wide_children = (nodes / 2).min(100_000);
+    let file = |rng: &mut Rng, parent: NodeId, counter: &mut u64| {
+        *counter += 1;
+        let mut sha = [0_u8; 32];
+        sha[..8].copy_from_slice(&counter.to_le_bytes());
+        sha[8..16].copy_from_slice(&rng.next().to_le_bytes());
+        FileMetadata {
+            vault_id: vault.vault_id,
+            node_id: NodeId::from_bytes(rng.id()).unwrap(),
+            parent_id: parent,
+            name: name(rng, *counter),
+            version_id: VersionId::from_bytes(rng.id()).unwrap(),
+            blob_id: BlobId::from_bytes(rng.id()).unwrap(),
+            sha256: Hash256::from_bytes(sha),
+            size: rng.next() % (64 << 20),
+            created_at: created_at.clone(),
+        }
+    };
+    for _ in 0..wide_children {
+        handle
+            .materialize_file(file(&mut rng, wide, &mut counter))
+            .await
+            .unwrap();
+        made += 1;
+    }
+    // The rest: folders of about 50 entries, one level in five a subfolder.
+    let mut folders = vec![vault.root_id];
+    while made < nodes {
+        let parent = folders[(rng.next() % folders.len() as u64) as usize];
+        if rng.next().is_multiple_of(5) {
+            let (id, p, n) = dir(&mut rng, parent, &mut counter);
+            handle
+                .materialize_directory(vault.vault_id, id, p, n)
+                .await
+                .unwrap();
+            folders.push(id);
+        } else {
+            handle
+                .materialize_file(file(&mut rng, parent, &mut counter))
+                .await
+                .unwrap();
+        }
+        made += 1;
+    }
+    Dataset {
+        seed: vault,
+        wide,
+        deepest,
+        nodes: made,
+    }
+}
+
+fn percentiles(mut samples: Vec<Duration>) -> (Duration, Duration, Duration, Duration) {
+    samples.sort_unstable();
+    let at = |q: f64| samples[((samples.len() as f64 - 1.0) * q).round() as usize];
+    (samples[0], at(0.50), at(0.95), at(0.99))
+}
+
+fn ms(duration: Duration) -> String {
+    format!("{:.2}", duration.as_secs_f64() * 1000.0)
+}
+
+async fn measure<F, Fut>(label: &str, runs: usize, mut work: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = usize>,
+{
+    let cold = Instant::now();
+    let rows = work().await;
+    let cold = cold.elapsed();
+    let mut samples = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let start = Instant::now();
+        work().await;
+        samples.push(start.elapsed());
+    }
+    let (min, p50, p95, p99) = percentiles(samples);
+    println!(
+        "| {label} | {rows} | {} | {} | {} | {} | {} |",
+        ms(cold),
+        ms(min),
+        ms(p50),
+        ms(p95),
+        ms(p99)
+    );
+}
+
+fn size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+fn open(dir: &Path) -> Catalog {
+    std::fs::create_dir_all(dir).unwrap();
+    Catalog::open_with_guard(
+        CatalogOptions::new(dir.join("catalog.sqlite3"), dir.join("backups")),
+        WriterLock::acquire(dir).unwrap(),
+    )
+    .unwrap()
+}
+
+pub async fn run(nodes: u64, seed: u64, dir: &Path, runs: usize) {
+    let catalog = open(&dir.join("source"));
+    let handle = catalog.handle();
+    let started = Instant::now();
+    let data = generate(&handle, nodes, seed).await;
+    let generated = started.elapsed();
+    let db = dir.join("source/catalog.sqlite3");
+    println!("## Catalogo: {} nodi (seed {seed})\n", data.nodes);
+    println!(
+        "Generazione {:.1} s. DB {} KiB, WAL {} KiB.\n",
+        generated.as_secs_f64(),
+        size(&db) / 1024,
+        size(&db.with_extension("sqlite3-wal")) / 1024
+    );
+    println!("| Misura | Righe | Fredda ms | Min ms | p50 ms | p95 ms | p99 ms |");
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    let vault = data.seed.vault_id;
+    measure("elenco 200 righe, cartella ampia", runs, || async {
+        handle
+            .children(ChildrenQuery::new(vault, data.wide), None)
+            .await
+            .unwrap()
+            .items
+            .len()
+    })
+    .await;
+    measure("elenco 200 righe, radice", runs, || async {
+        handle
+            .children(ChildrenQuery::new(vault, data.seed.root_id), None)
+            .await
+            .unwrap()
+            .items
+            .len()
+    })
+    .await;
+    measure("ricerca per prefisso \"caf\"", runs, || async {
+        handle
+            .search(SearchQuery::new(vault, "caf").unwrap(), None)
+            .await
+            .unwrap()
+            .items
+            .len()
+    })
+    .await;
+    measure("breadcrumb a profondità massima", runs, || async {
+        handle
+            .breadcrumb(vault, data.deepest)
+            .await
+            .unwrap()
+            .nodes
+            .len()
+    })
+    .await;
+    // Checkpoint snapshot and restore cost (#21 policy input).
+    let records = dir.join("records.jsonl");
+    let start = Instant::now();
+    let snapshot = handle
+        .checkpoint_records(vault, records.clone())
+        .await
+        .unwrap();
+    let snapshot_time = start.elapsed();
+    let target = open(&dir.join("restored"));
+    let start = Instant::now();
+    target
+        .handle()
+        .restore_checkpoint(
+            data.seed.clone(),
+            snapshot.seq,
+            snapshot.head_hash,
+            records.clone(),
+        )
+        .await
+        .unwrap();
+    let restore_time = start.elapsed();
+    println!(
+        "\nCheckpoint: record {} KiB ({} nodi), snapshot {} ms, restore {} ms.",
+        size(&records) / 1024,
+        snapshot.counts.nodes.get(),
+        ms(snapshot_time),
+        ms(restore_time)
+    );
+    target.close().unwrap();
+    catalog.close().unwrap();
+}
+
+#[tokio::main]
+async fn main() {
+    let mut args = std::env::args().skip(1);
+    let nodes: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(10_000);
+    let seed: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(26);
+    let keep = args.next().map(PathBuf::from);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = keep.unwrap_or_else(|| temp.path().to_owned());
+    if !dir.is_absolute() {
+        eprintln!("the directory must be absolute");
+        std::process::exit(2);
+    }
+    run(nodes, seed, &dir, 200).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_small_dataset_is_deterministic_and_measurable() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let a = open(first.path());
+        let b = open(second.path());
+        let x = generate(&a.handle(), 400, 9).await;
+        let y = generate(&b.handle(), 400, 9).await;
+        assert_eq!(x.nodes, 400);
+        assert_eq!(
+            (x.seed.vault_id, x.wide, x.deepest),
+            (y.seed.vault_id, y.wide, y.deepest)
+        );
+        let page = a
+            .handle()
+            .children(ChildrenQuery::new(x.seed.vault_id, x.wide), None)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 200, "first page of the wide folder");
+        let path = a
+            .handle()
+            .breadcrumb(x.seed.vault_id, x.deepest)
+            .await
+            .unwrap();
+        assert_eq!(
+            path.nodes.len(),
+            101,
+            "root plus a 100-level chain at 400 nodes"
+        );
+    }
+}
