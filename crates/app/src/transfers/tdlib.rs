@@ -1,16 +1,18 @@
 use super::{
-    DownloadTransport, ExpectedDocument, UploadTransport,
+    ExpectedDocument, UploadTransport,
     staging::{is_link, verify_download},
 };
 use crate::{
-    committer::{EventDocument, EventTransport, SendOutcome},
+    committer::SendOutcome,
     live_session::{LiveError, LiveSession},
-    remote::{Document, DocumentSource, RemoteError},
+    remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
     session::{Destination, SessionError},
 };
 use gramvault_catalog::{VaultRecord, outbox::FailureCode};
 use gramvault_protocol::{
     caption::{Caption, Marker},
+    checkpoint::ValidatedCheckpointRoot,
+    limits::MAX_CHECKPOINT_PART_BYTES,
     scalars::{ChatId, MessageId, RemoteLocator},
     wire::ValidatedEvent,
 };
@@ -73,8 +75,12 @@ impl<'a> TdDocuments<'a> {
 
     fn marker(&self, chat: ChatId, caption: &str) -> Option<Marker> {
         let selection = self.destination.selection();
-        let Caption::Marker(marker @ (Marker::Data { .. } | Marker::Event { .. })) =
-            Caption::classify(caption)
+        let Caption::Marker(
+            marker @ (Marker::Data { .. }
+            | Marker::Event { .. }
+            | Marker::CheckpointPart { .. }
+            | Marker::Checkpoint { .. }),
+        ) = Caption::classify(caption)
         else {
             return None;
         };
@@ -120,6 +126,42 @@ impl<'a> TdDocuments<'a> {
                     return rejected(FailureCode::InvalidData);
                 }
                 let path = self.staging.join(format!("event-{operation_id}.json"));
+                if publish_control(&path, &bytes).is_err() {
+                    return rejected(FailureCode::InvalidData);
+                }
+                (path, bytes.len() as u64)
+            }
+            // Checkpoint parts are written by the checkpoint writer below the
+            // vault staging directory; nothing outside it is ever sent.
+            (Marker::CheckpointPart { .. }, DocumentSource::StagedFile(path)) => {
+                match (path.canonicalize(), fs::symlink_metadata(&path)) {
+                    (Ok(real), Ok(meta))
+                        if real.starts_with(&self.staging)
+                            && meta.is_file()
+                            && !is_link(&meta)
+                            && meta.len() > 0
+                            && meta.len() <= MAX_CHECKPOINT_PART_BYTES =>
+                    {
+                        (real, meta.len())
+                    }
+                    _ => return rejected(FailureCode::InvalidData),
+                }
+            }
+            (
+                Marker::Checkpoint {
+                    vault_id,
+                    checkpoint_id,
+                },
+                DocumentSource::Control(bytes),
+            ) => {
+                if !ValidatedCheckpointRoot::parse(&bytes).is_ok_and(|root| {
+                    root.root.vault_id == vault_id && root.root.checkpoint_id == checkpoint_id
+                }) {
+                    return rejected(FailureCode::InvalidData);
+                }
+                let path = self
+                    .staging
+                    .join(format!("checkpoint-{checkpoint_id}.json"));
                 if publish_control(&path, &bytes).is_err() {
                     return rejected(FailureCode::InvalidData);
                 }
@@ -226,17 +268,6 @@ impl<'a> TdDocuments<'a> {
             return Err(RemoteError::Unavailable);
         }
         Ok(file["remote"]["uploaded_size"].as_u64())
-    }
-}
-
-impl EventTransport for TdDocuments<'_> {
-    async fn send_event(&self, event: EventDocument) -> SendOutcome {
-        self.send(Document {
-            chat: event.chat,
-            caption: event.caption,
-            source: DocumentSource::Control(event.bytes),
-        })
-        .await
     }
 }
 
@@ -353,43 +384,144 @@ impl TdDocuments<'_> {
     }
 }
 
-impl DownloadTransport for TdDocuments<'_> {
+/// A confirmed message of the vault channel as a remote observation:
+/// document caption and size, or an empty caption for other content.
+/// Pending (unsent) messages are never reported.
+fn remote_message(value: &Value, chat: ChatId) -> Option<RemoteMessage> {
+    if value["@type"] != "message"
+        || value["chat_id"].as_i64() != Some(chat.get())
+        || !value["sending_state"].is_null()
+    {
+        return None;
+    }
+    let id = MessageId::new(value["id"].as_i64()?)?;
+    let (caption, size) = if value["content"]["@type"] == "messageDocument" {
+        (
+            value["content"]["caption"]["text"].as_str()?.to_owned(),
+            value["content"]["document"]["document"]["size"].as_u64()?,
+        )
+    } else {
+        (String::new(), 0)
+    };
+    Some(RemoteMessage {
+        locator: RemoteLocator {
+            chat_id: chat,
+            message_id: id,
+        },
+        caption,
+        size,
+    })
+}
+
+impl TdDocuments<'_> {
+    fn ours(&self, chat: ChatId) -> Result<(), RemoteError> {
+        if chat.get() == self.destination.selection().chat_id {
+            Ok(())
+        } else {
+            Err(RemoteError::Denied)
+        }
+    }
+
+    /// getMessage with "not found" reported as Missing, not as transient.
+    async fn message(
+        &self,
+        live: &mut LiveSession,
+        locator: RemoteLocator,
+    ) -> Result<Value, RemoteError> {
+        let request = Request::new(json!({"@type":"getMessage","chat_id":locator.chat_id.get(),"message_id":locator.message_id.get()}))
+            .map_err(|_| RemoteError::Unavailable)?;
+        match live.perform(request).await {
+            Ok(response) => Ok(response.payload().clone()),
+            Err(LiveError::Telegram(Error::TdLib {
+                class: ErrorClass::Permission | ErrorClass::Authentication,
+                ..
+            })) => Err(RemoteError::Denied),
+            Err(LiveError::Telegram(Error::TdLib {
+                class: ErrorClass::Parameters,
+                ..
+            })) => Err(RemoteError::Missing),
+            Err(_) => Err(RemoteError::Unavailable),
+        }
+    }
+}
+
+impl RemoteBackend for TdDocuments<'_> {
+    async fn send_document(&self, document: Document) -> SendOutcome {
+        self.send(document).await
+    }
+
+    async fn fetch_message(&self, locator: RemoteLocator) -> Result<RemoteMessage, RemoteError> {
+        self.ours(locator.chat_id)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let value = self.message(state.live, locator).await?;
+        remote_message(&value, locator.chat_id)
+            .filter(|m| m.locator == locator)
+            .ok_or(RemoteError::Missing)
+    }
+
+    /// getChatHistory includes `before` itself (offset 0): the page may
+    /// repeat the cursor message, which the scanner drops as overlap and
+    /// reports as no progress if nothing older came back.
+    async fn history_page(
+        &self,
+        chat: ChatId,
+        before: Option<MessageId>,
+        limit: u16,
+    ) -> Result<Vec<RemoteMessage>, RemoteError> {
+        self.ours(chat)?;
+        let limit = limit.clamp(1, 100);
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let page = query(
+            state.live,
+            json!({"@type":"getChatHistory","chat_id":chat.get(),"from_message_id":before.map_or(0, MessageId::get),"offset":0,"limit":limit,"only_local":false}),
+        )
+        .await?;
+        let payload = page.payload();
+        let items = payload["messages"]
+            .as_array()
+            .filter(|items| payload["@type"] == "messages" && items.len() <= 100)
+            .ok_or(RemoteError::Unavailable)?;
+        Ok(items
+            .iter()
+            .filter_map(|item| remote_message(item, chat))
+            .take(usize::from(limit))
+            .collect())
+    }
+
     /// Re-reads the message for a fresh file reference, lets TDLib download
     /// into its own directory and copies those bytes to an exclusive staging
     /// file. The caller verifies size and SHA-256 before any use.
-    async fn download(
+    async fn download_document(
         &self,
         locator: RemoteLocator,
-        expected_bytes: u64,
         staging: PathBuf,
+        max_bytes: u64,
     ) -> Result<(), RemoteError> {
-        if locator.chat_id.get() != self.destination.selection().chat_id {
-            return Err(RemoteError::Denied);
-        }
+        self.ours(locator.chat_id)?;
         let mut state = self.state.lock().await;
         self.authority(state.live)?;
-        let message = query(
-            state.live,
-            json!({"@type":"getMessage","chat_id":locator.chat_id.get(),"message_id":locator.message_id.get()}),
-        )
-        .await?;
-        let data = message.payload();
+        let data = self.message(state.live, locator).await?;
         let file = &data["content"]["document"]["document"];
         if data["@type"] != "message"
             || data["id"].as_i64() != Some(locator.message_id.get())
             || data["chat_id"].as_i64() != Some(locator.chat_id.get())
             || data["content"]["@type"] != "messageDocument"
             || file["@type"] != "file"
-            || file["size"].as_u64() != Some(expected_bytes)
         {
             return Err(RemoteError::Missing);
+        }
+        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
+        if size > max_bytes {
+            return Err(RemoteError::Budget);
         }
         let file_id = file["id"]
             .as_i64()
             .and_then(|id| i32::try_from(id).ok())
             .filter(|id| *id > 0)
             .ok_or(RemoteError::Unavailable)?;
-        let source = download_cached(state.live, file_id, expected_bytes, 0).await?;
+        let source = download_cached(state.live, file_id, size, 0).await?;
         self.authority(state.live)?;
         let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
         state
@@ -399,6 +531,23 @@ impl DownloadTransport for TdDocuments<'_> {
             .map_err(|_| RemoteError::Unavailable)?
             .map_err(|_| RemoteError::Unavailable)?
             .map_err(|_| RemoteError::Unavailable)
+    }
+
+    /// TDLib pushes updates to the LiveSession; there is no replayable log
+    /// to read by offset here. Recovery relies on history scans instead.
+    async fn observe_updates(
+        &self,
+        _offset: usize,
+        _limit: u16,
+    ) -> Result<Vec<RemoteUpdate>, RemoteError> {
+        Ok(Vec::new())
+    }
+
+    /// Never reports a removal it cannot prove: a pending send stays to be
+    /// reconciled from the history.
+    async fn cancel(&self, chat: ChatId, _temporary_message_id: i64) -> Result<bool, RemoteError> {
+        self.ours(chat)?;
+        Ok(false)
     }
 }
 
@@ -563,6 +712,29 @@ pub(crate) async fn download_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_messages_become_observations_only_when_confirmed_in_our_chat() {
+        let chat = ChatId::new(-10042).unwrap();
+        let document = json!({"@type":"message","id":91,"chat_id":chat.get(),"sending_state":null,
+            "content":{"@type":"messageDocument","caption":{"text":"GV1 BOOTSTRAP vault=x"},
+                "document":{"document":{"@type":"file","id":7,"size":300}}}});
+        let seen = remote_message(&document, chat).unwrap();
+        assert_eq!(seen.locator.message_id.get(), 91);
+        assert_eq!(
+            (seen.caption.as_str(), seen.size),
+            ("GV1 BOOTSTRAP vault=x", 300)
+        );
+        // Non-document content (e.g. the channel creation) is still observed.
+        let service = json!({"@type":"message","id":1,"chat_id":chat.get(),"sending_state":null,
+            "content":{"@type":"messageChatCreate"}});
+        let created = remote_message(&service, chat).unwrap();
+        assert_eq!((created.caption.as_str(), created.size), ("", 0));
+        let mut pending = document.clone();
+        pending["sending_state"] = json!({"@type":"messageSendingStatePending"});
+        assert!(remote_message(&pending, chat).is_none());
+        assert!(remote_message(&document, ChatId::new(-1).unwrap()).is_none());
+    }
 
     #[test]
     fn only_explicit_storage_statistics_report_a_size() {

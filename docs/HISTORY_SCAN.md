@@ -28,5 +28,14 @@ Codice: `crates/app/src/recovery/history.rs`, `crates/catalog/src/history.rs` (t
 
 - Collegare la scansione al runtime e alla selezione del vault su un PC nuovo (#5, #23).
 - Usare la ricerca TDLib per accelerare la discovery, sempre con la scansione completa come ripiego.
-- Fare una prova sul canale reale con l'adattatore TDLib. L'adattatore della history (`getChatHistory`) esiste nella discovery del bootstrap, ma non implementa ancora `RemoteBackend`.
+- Fare una prova sul canale reale con l'adattatore TDLib.
+
+## Adattatore TDLib
+
+`TdDocuments` implementa `RemoteBackend`:
+- `history_page` usa `getChatHistory` con `offset` 0, che include anche il messaggio del cursore. Lo scanner lo scarta come sovrapposizione e segnala `NoProgress` se non arriva nulla di più vecchio.
+- `fetch_message` usa `getMessage` e restituisce `Missing` quando TDLib risponde che il messaggio non esiste, distinguendolo dagli errori transitori.
+- `download_document` rilegge il messaggio, rispetta il limite di byte, lascia scaricare TDLib e copia il file in un file nuovo ed esclusivo.
+- Vengono osservati solo messaggi confermati della chat del vault; i contenuti che non sono documenti (per esempio la creazione del canale) compaiono con caption vuota.
+- `observe_updates` è vuoto, perché TDLib invia gli aggiornamenti alla `LiveSession`. `cancel` non dichiara mai una rimozione che non può dimostrare.
 - Collegare il restore dal checkpoint di #21.

@@ -28,6 +28,6 @@ Codice: `crates/app/src/recovery/checkpoint.rs`, `crates/catalog/src/checkpoint.
 
 ## Da fare
 
-- Collegare gli adattatori TDLib per parti e root. Oggi `TdDocuments` accetta solo marker dati ed evento.
+- Fare una prova con l'adattatore TDLib sul canale reale. `TdDocuments` invia le parti solo se sono file regolari sotto la cartella di staging del vault, entro 16 MiB, e la root solo dopo averla validata e averne confrontato vault e checkpoint con il marker. Per questo con TDLib la cartella di lavoro del checkpoint deve stare dentro lo staging del vault.
 - Fare le misure di dimensione e tempo e scegliere la cadenza automatica (#27).
 - Collegare la UI di restore (#24).
