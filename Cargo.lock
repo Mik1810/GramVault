@@ -1270,6 +1270,7 @@ dependencies = [
 name = "gramvault-catalog-bench"
 version = "0.1.0"
 dependencies = [
+ "gramvault-app",
  "gramvault-catalog",
  "gramvault-domain",
  "gramvault-platform",

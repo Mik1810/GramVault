@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+gramvault-app.workspace = true
 gramvault-catalog.workspace = true
 gramvault-domain.workspace = true
 gramvault-platform.workspace = true
