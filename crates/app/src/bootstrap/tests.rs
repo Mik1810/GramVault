@@ -306,6 +306,67 @@ fn authorization_requires_exact_local_genesis_and_identity() {
     ));
 }
 
+#[tokio::test]
+async fn reopening_accepts_an_advanced_head_but_never_another_identity() {
+    let vault = VaultId::new_random();
+    let verified = body(vault.into());
+    let selection = Selection {
+        account_id: 7,
+        chat_id: -10042,
+        vault_id: vault.as_uuid(),
+    };
+    let seed = seed_of(selection, &verified).unwrap();
+    assert_eq!(seed.vault_id, vault);
+    assert_eq!(seed.root_id, NodeId::from(verified.bootstrap.root_node_id));
+    assert_eq!(seed.writer_id, WriterId::from(verified.bootstrap.writer_id));
+    assert_eq!(seed.genesis_hash, Hash256::from(verified.genesis_hash));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    assert!(
+        local_identity(&path, selection, &verified)
+            .unwrap()
+            .is_none()
+    );
+    let catalog = gramvault_catalog::Catalog::open_with_guard(
+        gramvault_catalog::CatalogOptions::new(path.clone(), dir.path().join("backups")),
+        WriterLock::acquire(dir.path()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        local_identity(&path, selection, &verified).unwrap(),
+        Some(false),
+        "a catalog without this vault is not the vault"
+    );
+    catalog.handle().create_local_vault(seed).await.unwrap();
+    assert_eq!(
+        local_identity(&path, selection, &verified).unwrap(),
+        Some(true)
+    );
+    let mut record = catalog.handle().vault(vault).await.unwrap();
+    record.head_seq = 12;
+    record.head_hash = Hash256::from_bytes([9; 32]);
+    assert!(validate_identity(&record, selection, &verified).is_ok());
+    assert!(matches!(
+        validate_local(&record, selection, &verified),
+        Err(BootstrapError::CatalogMismatch)
+    ));
+    record.writer_id = WriterId::new_random();
+    assert!(matches!(
+        validate_identity(&record, selection, &verified),
+        Err(BootstrapError::CatalogMismatch)
+    ));
+    let other = Selection {
+        account_id: 8,
+        ..selection
+    };
+    assert!(matches!(
+        local_identity(&path, other, &verified),
+        Err(BootstrapError::CatalogMismatch)
+    ));
+    catalog.close().unwrap();
+}
+
 #[test]
 fn local_draft_survives_restart_and_cannot_be_reused_in_another_channel() {
     let dir = tempfile::tempdir().unwrap();

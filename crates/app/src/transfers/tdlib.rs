@@ -8,7 +8,8 @@ use crate::{
     remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
     session::{Destination, SessionError},
 };
-use gramvault_catalog::{VaultRecord, outbox::FailureCode};
+use gramvault_catalog::{VaultRecord, VaultSeed, outbox::FailureCode};
+use gramvault_domain::VaultId;
 use gramvault_protocol::{
     caption::{Caption, Marker},
     checkpoint::ValidatedCheckpointRoot,
@@ -49,11 +50,36 @@ impl<'a> TdDocuments<'a> {
         vault: &VaultRecord,
         staging: &Path,
     ) -> Result<Self, SessionError> {
+        Self::for_identity(
+            live,
+            vault.account_id,
+            vault.chat_id,
+            vault.vault_id,
+            staging,
+        )
+    }
+
+    /// For a restore, before the vault exists in the target catalog.
+    pub fn for_seed(
+        live: &'a mut LiveSession,
+        seed: &VaultSeed,
+        staging: &Path,
+    ) -> Result<Self, SessionError> {
+        Self::for_identity(live, seed.account_id, seed.chat_id, seed.vault_id, staging)
+    }
+
+    fn for_identity(
+        live: &'a mut LiveSession,
+        account_id: i64,
+        chat_id: i64,
+        vault_id: VaultId,
+        staging: &Path,
+    ) -> Result<Self, SessionError> {
         let destination = live.session().destination()?;
         let selection = destination.selection();
-        if selection.account_id != vault.account_id
-            || selection.chat_id != vault.chat_id
-            || selection.vault_id != vault.vault_id.as_uuid()
+        if selection.account_id != account_id
+            || selection.chat_id != chat_id
+            || selection.vault_id != vault_id.as_uuid()
         {
             return Err(SessionError::StaleDestination);
         }

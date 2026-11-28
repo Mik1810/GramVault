@@ -5,8 +5,8 @@ use crate::{
     session::{BootstrapEvidence, ChannelAuthority, Selection, SessionError},
     transfers::{download_cached, read_stable},
 };
-use gramvault_catalog::{CatalogError, CatalogReader, VaultRecord};
-use gramvault_domain::{Hash256, NodeId, VaultId, WriterId};
+use gramvault_catalog::{CatalogError, CatalogReader, VaultRecord, VaultSeed};
+use gramvault_domain::{Hash256, NodeId, VaultId, VaultPolicy, WriterId};
 use gramvault_platform::{
     lock::{LockError, WriterLock},
     paths::{AppPaths, PathError},
@@ -68,6 +68,12 @@ pub enum BootstrapError {
         "bootstrap publication is unconfirmed; run the same command to reconcile without resending"
     )]
     PublicationPending,
+    #[error("the channel has no verified bootstrap for the selected vault")]
+    MissingBootstrapDocument,
+    #[error("no local catalog for this vault: adopt it explicitly from the channel")]
+    NoLocalCatalog,
+    #[error("a local catalog already exists for this vault: open it instead")]
+    CatalogExists,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -452,6 +458,83 @@ impl LiveSession {
         })
     }
 
+    /// Reopens a vault whose local catalog already exists. The bootstrap is
+    /// read and verified again; the local identity must match it exactly,
+    /// while the head may be ahead of seq 0. Reconciliation then checks the
+    /// event chain. Grants write authority for this channel token only.
+    pub async fn open_vault(&mut self, data_root: &Path) -> Result<VaultSeed, BootstrapError> {
+        let (scan, authority) = self.scan_selected_bootstrap().await?;
+        let selection = authority.selection;
+        let (_, bootstrap) = scan
+            .bootstrap
+            .ok_or(BootstrapError::MissingBootstrapDocument)?;
+        let seed = seed_of(selection, &bootstrap)?;
+        let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
+        let path = paths.catalog.join("catalog.sqlite3");
+        let found =
+            tokio::task::spawn_blocking(move || local_identity(&path, selection, &bootstrap));
+        match self
+            .wait_for_input(found)
+            .await?
+            .map_err(|_| CatalogError::Worker)??
+        {
+            Some(true) => {}
+            Some(false) => return Err(BootstrapError::CatalogMismatch),
+            None => return Err(BootstrapError::NoLocalCatalog),
+        }
+        self.authorize(authority)?;
+        Ok(seed)
+    }
+
+    /// Takes over a vault from its channel on a new installation: there is
+    /// no local catalog and the operator confirms channel and genesis hash,
+    /// stating that the previous writer is stopped (protocol v1 has no
+    /// distributed lock). The caller restores the catalog from the channel.
+    pub async fn adopt_vault(
+        &mut self,
+        data_root: &Path,
+        confirm_chat_id: i64,
+        genesis_hash: &str,
+    ) -> Result<VaultSeed, BootstrapError> {
+        let (scan, authority) = self.scan_selected_bootstrap().await?;
+        let selection = authority.selection;
+        let (_, bootstrap) = scan
+            .bootstrap
+            .ok_or(BootstrapError::MissingBootstrapDocument)?;
+        let genesis: Hash256 = genesis_hash
+            .parse()
+            .map_err(|_| BootstrapError::ConfirmationMismatch)?;
+        if confirm_chat_id != selection.chat_id || genesis != Hash256::from(bootstrap.genesis_hash)
+        {
+            return Err(BootstrapError::ConfirmationMismatch);
+        }
+        let seed = seed_of(selection, &bootstrap)?;
+        let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
+        let path = paths.catalog.join("catalog.sqlite3");
+        let found =
+            tokio::task::spawn_blocking(move || local_identity(&path, selection, &bootstrap));
+        if self
+            .wait_for_input(found)
+            .await?
+            .map_err(|_| CatalogError::Worker)??
+            .is_some()
+        {
+            return Err(BootstrapError::CatalogExists);
+        }
+        self.authorize(authority)?;
+        Ok(seed)
+    }
+
+    fn authorize(&mut self, authority: ChannelAuthority) -> Result<(), BootstrapError> {
+        let vault_id = authority.selection.vault_id;
+        self.drain_updates()?;
+        self.apply_bootstrap_authority(
+            authority,
+            BootstrapEvidence::ExistingValidated { vault_id },
+        )?;
+        Ok(())
+    }
+
     async fn scan_selected_bootstrap(
         &mut self,
     ) -> Result<(Scan, ChannelAuthority), BootstrapError> {
@@ -588,6 +671,23 @@ fn validate_local(
     selection: Selection,
     verified: &ValidatedBootstrap,
 ) -> Result<(), BootstrapError> {
+    validate_identity(record, selection, verified)?;
+    if record.head_seq != 0
+        || record.head_hash != Hash256::from(verified.genesis_hash)
+        || record.read_only.is_some()
+    {
+        return Err(BootstrapError::CatalogMismatch);
+    }
+    Ok(())
+}
+
+/// Same vault, account, channel, root, writer and policy. The head may have
+/// advanced: reconciliation then verifies the chain against the channel.
+fn validate_identity(
+    record: &VaultRecord,
+    selection: Selection,
+    verified: &ValidatedBootstrap,
+) -> Result<(), BootstrapError> {
     let bootstrap = &verified.bootstrap;
     if record.account_id != selection.account_id
         || record.chat_id != selection.chat_id
@@ -596,13 +696,57 @@ fn validate_local(
         || record.writer_id != WriterId::from(bootstrap.writer_id)
         || u64::from(record.policy.max_depth()) != bootstrap.policy.max_depth.get()
         || record.policy.max_name_utf8_bytes() as u64 != bootstrap.policy.max_name_utf8_bytes.get()
-        || record.head_seq != 0
-        || record.head_hash != Hash256::from(verified.genesis_hash)
-        || record.read_only.is_some()
     {
         return Err(BootstrapError::CatalogMismatch);
     }
     Ok(())
+}
+
+/// The catalog seed described by a verified bootstrap for this selection.
+fn seed_of(
+    selection: Selection,
+    verified: &ValidatedBootstrap,
+) -> Result<VaultSeed, BootstrapError> {
+    let bootstrap = &verified.bootstrap;
+    let policy = VaultPolicy::new(
+        bootstrap.policy.max_depth.get() as u16,
+        bootstrap.policy.max_name_utf8_bytes.get() as u16,
+    )
+    .map_err(CatalogError::from)?;
+    Ok(VaultSeed {
+        vault_id: bootstrap.vault_id.into(),
+        account_id: selection.account_id,
+        chat_id: selection.chat_id,
+        root_id: bootstrap.root_node_id.into(),
+        writer_id: bootstrap.writer_id.into(),
+        genesis_hash: verified.genesis_hash.into(),
+        policy,
+    })
+}
+
+/// Whether a catalog file exists and, if so, whether it holds this vault
+/// with the bootstrap identity (any head).
+fn local_identity(
+    path: &Path,
+    selection: Selection,
+    bootstrap: &ValidatedBootstrap,
+) -> Result<Option<bool>, BootstrapError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(CatalogError::Io.into()),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(BootstrapError::CatalogMismatch);
+    }
+    let reader = CatalogReader::open(path)?;
+    let record = match reader.vault(VaultId::from(bootstrap.bootstrap.vault_id)) {
+        Ok(record) => record,
+        Err(CatalogError::NotFound) => return Ok(Some(false)),
+        Err(error) => return Err(error.into()),
+    };
+    validate_identity(&record, selection, bootstrap)?;
+    Ok(Some(true))
 }
 
 #[cfg(test)]

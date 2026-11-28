@@ -17,3 +17,4 @@ pub mod search;
 pub mod session;
 pub mod transfers;
 pub mod usecases;
+pub mod vault;

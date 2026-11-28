@@ -1,0 +1,488 @@
+//! A vault opened on the real channel through an authenticated session.
+//!
+//! It binds the services already tested against the fake backend to
+//! `TdDocuments`: folder import with the scheduler, export with hash
+//! verification, checkpoint creation, a restore check in a scratch catalog
+//! and reconciliation. It is used by the local CLI for real-channel tests.
+//! Nothing here deletes remote messages.
+use crate::{
+    bootstrap::BootstrapError,
+    cache::{BlobCache, CacheConfig, CacheError},
+    folders::{ExportError, ImportError, ImportService, export_folder, verify_export},
+    live_session::{LiveError, LiveSession},
+    recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore},
+    session::SessionError,
+    transfers::{
+        DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
+        TdDocuments, UploadService,
+    },
+};
+use gramvault_catalog::{Catalog, CatalogError, CatalogHandle, CatalogOptions, VaultSeed};
+use gramvault_domain::VaultId;
+use gramvault_platform::{
+    lock::{LockError, WriterLock},
+    paths::{AppPaths, PathError},
+};
+use gramvault_protocol::{
+    limits::CheckpointBudget,
+    scalars::{ChatId, RemoteLocator},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Staging budget for one vault: enough for the test folders, bounded.
+const STAGING_BUDGET: u64 = 1 << 30;
+const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
+const CACHE_BUDGET: u64 = 1 << 30;
+/// Upper bound for one drain of the upload queue.
+const DRAIN_LIMIT: Duration = Duration::from_secs(900);
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    #[error(transparent)]
+    Bootstrap(#[from] BootstrapError),
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    Live(#[from] LiveError),
+    #[error(transparent)]
+    Recovery(#[from] RecoveryError),
+    #[error(transparent)]
+    Import(#[from] ImportError),
+    #[error(transparent)]
+    Export(#[from] ExportError),
+    #[error(transparent)]
+    Cache(#[from] CacheError),
+    #[error(transparent)]
+    Staging(#[from] StagingError),
+    #[error(transparent)]
+    Paths(#[from] PathError),
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error("local vault files are not usable")]
+    Io,
+    #[error("uploads are still pending after the drain limit; run the same command again")]
+    Pending,
+    #[error("no complete checkpoint is recorded for this vault")]
+    NoCheckpoint,
+}
+
+pub struct LiveVault {
+    catalog: Catalog,
+    paths: AppPaths,
+    seed: VaultSeed,
+}
+
+/// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
+/// `lock_root`: the vault root for the live catalog, the scratch directory
+/// for a restore check.
+async fn open_catalog(
+    live: &mut LiveSession,
+    lock_root: PathBuf,
+    catalog_dir: PathBuf,
+    backups: PathBuf,
+) -> Result<Catalog, VaultError> {
+    let opened = tokio::task::spawn_blocking(move || -> Result<Catalog, VaultError> {
+        std::fs::create_dir_all(&catalog_dir).map_err(|_| VaultError::Io)?;
+        std::fs::create_dir_all(&backups).map_err(|_| VaultError::Io)?;
+        let guard = WriterLock::acquire(&lock_root)?;
+        Ok(Catalog::open_with_guard(
+            CatalogOptions::new(catalog_dir.join("catalog.sqlite3"), backups),
+            guard,
+        )?)
+    });
+    live.wait_for_input(opened)
+        .await?
+        .map_err(|_| CatalogError::Worker)?
+}
+
+async fn open_live(live: &mut LiveSession, paths: &AppPaths) -> Result<Catalog, VaultError> {
+    open_catalog(
+        live,
+        paths.vault_root.clone(),
+        paths.catalog.clone(),
+        paths.backups.clone(),
+    )
+    .await
+}
+
+async fn close_catalog(live: &mut LiveSession, catalog: Catalog) -> Result<(), VaultError> {
+    let closed = tokio::task::spawn_blocking(move || catalog.close());
+    Ok(live
+        .wait_for_input(closed)
+        .await?
+        .map_err(|_| CatalogError::Worker)??)
+}
+
+fn work_dir(paths: &AppPaths, kind: &str) -> Result<PathBuf, VaultError> {
+    let dir = paths
+        .vault_root
+        .join("work")
+        .join(format!("{kind}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).map_err(|_| VaultError::Io)?;
+    Ok(dir)
+}
+
+fn locator(chat: i64, message: i64) -> Option<RemoteLocator> {
+    Some(RemoteLocator {
+        chat_id: ChatId::new(chat)?,
+        message_id: gramvault_protocol::scalars::MessageId::new(message)?,
+    })
+}
+
+impl LiveVault {
+    /// Reopens the local catalog of the selected vault.
+    pub async fn open(live: &mut LiveSession, data_root: &Path) -> Result<Self, VaultError> {
+        let seed = live.open_vault(data_root).await?;
+        let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
+        paths.create_directories()?;
+        let catalog = open_live(live, &paths).await?;
+        Ok(Self {
+            catalog,
+            paths,
+            seed,
+        })
+    }
+
+    /// Adopts the selected vault on this installation and rebuilds its
+    /// catalog from the channel: newest valid checkpoint found by the history
+    /// scan if any, otherwise replay from the bootstrap.
+    pub async fn adopt(
+        live: &mut LiveSession,
+        data_root: &Path,
+        confirm_chat_id: i64,
+        genesis_hash: &str,
+    ) -> Result<(Self, Value), VaultError> {
+        let seed = live
+            .adopt_vault(data_root, confirm_chat_id, genesis_hash)
+            .await?;
+        let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
+        paths.create_directories()?;
+        let catalog = open_live(live, &paths).await?;
+        let vault = Self {
+            catalog,
+            paths,
+            seed,
+        };
+        let report = vault
+            .restore_into(live, &vault.catalog.handle(), &[])
+            .await?;
+        Ok((vault, report))
+    }
+
+    pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {
+        close_catalog(live, self.catalog).await
+    }
+
+    fn vault(&self) -> VaultId {
+        self.seed.vault_id
+    }
+
+    fn handle(&self) -> CatalogHandle {
+        self.catalog.handle()
+    }
+
+    fn uploads(&self) -> Result<UploadService, VaultError> {
+        Ok(UploadService::new(
+            self.handle(),
+            self.vault(),
+            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?,
+        ))
+    }
+
+    pub async fn status(&self) -> Result<Value, VaultError> {
+        let record = self.handle().vault(self.vault()).await?;
+        let counts = self.handle().recovery_counts(self.vault()).await?;
+        let checkpoints = self.handle().checkpoints(self.vault()).await?;
+        Ok(json!({
+            "vault_id": self.vault().as_uuid(),
+            "head_seq": record.head_seq,
+            "head_hash": record.head_hash.to_string(),
+            "read_only": record.read_only.map(|reason| format!("{reason:?}")),
+            "pending_operations": counts.pending_operations,
+            "blobs": counts.blobs,
+            "blobs_verified": counts.blobs_verified,
+            "copies_available": counts.copies_available,
+            "copies_unknown": counts.copies_unknown,
+            "copies_missing": counts.copies_missing,
+            "orphan_data": counts.orphan_data,
+            "unresolved_events": counts.unresolved_events,
+            "checkpoints": checkpoints.iter().map(|c| json!({
+                "seq": c.seq, "state": c.state, "root": c.root.map(|m| m.get()),
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Imports `source` below the vault root and drains the upload queue
+    /// until every operation is confirmed or the drain limit is reached.
+    pub async fn import_folder(
+        &self,
+        live: &mut LiveSession,
+        source: &Path,
+    ) -> Result<Value, VaultError> {
+        let importer = ImportService::new(self.handle(), self.uploads()?);
+        let started = importer.import_folder(source, self.seed.root_id).await?;
+        let rounds = self.drain(live).await?;
+        let summary = importer.summary(started.job).await?;
+        let record = self.handle().vault(self.vault()).await?;
+        Ok(json!({
+            "discovered": started.discovered,
+            "skipped": started.skipped,
+            "completed": summary.completed,
+            "pending": summary.pending,
+            "failed": summary.failed,
+            "drain_rounds": rounds,
+            "head_seq": record.head_seq,
+        }))
+    }
+
+    /// Runs the scheduler on the real channel until no operation is pending.
+    /// Between rounds the session borrow ends, so updates keep flowing while
+    /// waiting for a retry.
+    async fn drain(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
+        let started = Instant::now();
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            let next = {
+                let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+                let mut scheduler = Scheduler::new(
+                    self.uploads()?,
+                    self.handle(),
+                    &docs,
+                    Arc::new(SystemClock),
+                    Limits::default(),
+                    RetryPolicy::default(),
+                );
+                scheduler.rebuild().await?;
+                scheduler.run_until_idle(now_ms()).await?;
+                scheduler.next_wake()
+            };
+            let pending = self
+                .handle()
+                .recovery_counts(self.vault())
+                .await?
+                .pending_operations;
+            if pending == 0 {
+                return Ok(rounds);
+            }
+            if started.elapsed() > DRAIN_LIMIT {
+                return Err(VaultError::Pending);
+            }
+            let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));
+            live.wait_for_input(tokio::time::sleep(Duration::from_millis(wait as u64)))
+                .await?;
+        }
+    }
+
+    /// Exports the whole vault into a new folder inside `destination` and
+    /// verifies every written file against the manifest hashes.
+    pub async fn export(
+        &self,
+        live: &mut LiveSession,
+        destination: &Path,
+    ) -> Result<Value, VaultError> {
+        let cache = BlobCache::open(
+            self.handle(),
+            self.vault(),
+            CacheConfig {
+                root: self.paths.cache.clone(),
+                open_copies: self.paths.open_copies.clone(),
+                budget_bytes: CACHE_BUDGET,
+            },
+        )?;
+        let downloads = DownloadService::new(self.handle(), self.vault(), cache);
+        let report = {
+            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            export_folder(
+                &downloads,
+                &self.handle(),
+                self.vault(),
+                None,
+                destination,
+                &docs,
+                None,
+            )
+            .await?
+        };
+        let verify = verify_export(&report.root)?;
+        Ok(json!({
+            "complete": report.complete,
+            "ok": report.summary.ok,
+            "failed": report.summary.failed,
+            "renamed": report.summary.renamed,
+            "verified": verify.verified,
+            "mismatched": verify.mismatched.len(),
+            "incomplete": verify.incomplete.len(),
+        }))
+    }
+
+    pub async fn checkpoint(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let work = work_dir(&self.paths, "checkpoint")?;
+        let report = {
+            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            create_checkpoint(
+                &self.handle(),
+                self.vault(),
+                &docs,
+                &work,
+                &CheckpointOptions::default(),
+            )
+            .await
+        };
+        let _ = std::fs::remove_dir_all(&work);
+        let report = report?;
+        Ok(json!({
+            "seq": report.seq,
+            "parts": report.parts,
+            "bytes": report.bytes,
+            "root_message_id": report.root.message_id.get(),
+        }))
+    }
+
+    /// Restores the newest complete checkpoint into a scratch catalog and
+    /// compares it with the live catalog. The live catalog is not modified.
+    pub async fn verify_restore(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let root = self
+            .handle()
+            .checkpoints(self.vault())
+            .await?
+            .into_iter()
+            .filter(|c| c.state == "complete")
+            .max_by_key(|c| c.seq)
+            .and_then(|c| c.root)
+            .and_then(|message| locator(self.seed.chat_id, message.get()))
+            .ok_or(VaultError::NoCheckpoint)?;
+        let scratch = work_dir(&self.paths, "restore-check")?;
+        let target = open_catalog(
+            live,
+            scratch.clone(),
+            scratch.join("catalog"),
+            scratch.join("backups"),
+        )
+        .await;
+        let result = match target {
+            Ok(target) => {
+                let report = self.restore_into(live, &target.handle(), &[root]).await;
+                let compared = match &report {
+                    Ok(_) => self.compare(&target.handle(), &scratch).await,
+                    Err(_) => Ok(json!(null)),
+                };
+                let closed = close_catalog(live, target).await;
+                match (report, compared, closed) {
+                    (Ok(mut report), Ok(compared), Ok(())) => {
+                        report["comparison"] = compared;
+                        Ok(report)
+                    }
+                    (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let _ = std::fs::remove_dir_all(&scratch);
+        result
+    }
+
+    async fn restore_into(
+        &self,
+        live: &mut LiveSession,
+        target: &CatalogHandle,
+        candidates: &[RemoteLocator],
+    ) -> Result<Value, VaultError> {
+        let work = work_dir(&self.paths, "restore")?;
+        let report = {
+            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            restore(
+                target,
+                &self.seed,
+                &docs,
+                candidates,
+                &work,
+                &CheckpointBudget::default(),
+            )
+            .await
+        };
+        let _ = std::fs::remove_dir_all(&work);
+        let report = report?;
+        Ok(json!({
+            "source": format!("{:?}", report.source),
+            "rejected": report.rejected.iter().map(|(_, reason)| *reason).collect::<Vec<_>>(),
+            "scan": format!("{:?}", report.scan),
+            "replay_applied": report.replay.applied,
+            "replay_invalid": report.replay.invalid,
+            "replay_unavailable": report.replay.unavailable,
+            "head_seq": report.head_seq,
+            "unresolved_events": report.unresolved_events,
+        }))
+    }
+
+    /// Same head and same active tree, compared as snapshot hashes.
+    async fn compare(&self, target: &CatalogHandle, scratch: &Path) -> Result<Value, VaultError> {
+        let live_record = self.handle().vault(self.vault()).await?;
+        let restored = target.vault(self.vault()).await?;
+        let mut hashes = Vec::new();
+        for (name, handle) in [("live", self.handle()), ("restored", target.clone())] {
+            let out = scratch.join(format!("{name}.jsonl"));
+            handle
+                .export_snapshot(self.vault(), None, out.clone())
+                .await?;
+            let bytes = std::fs::read(&out).map_err(|_| VaultError::Io)?;
+            hashes.push(hex(&Sha256::digest(&bytes)));
+        }
+        Ok(json!({
+            "same_head": live_record.head_seq == restored.head_seq
+                && live_record.head_hash == restored.head_hash,
+            "same_tree": hashes[0] == hashes[1],
+            "live_head_seq": live_record.head_seq,
+            "restored_head_seq": restored.head_seq,
+        }))
+    }
+
+    pub async fn reconcile(
+        &self,
+        live: &mut LiveSession,
+        copy_checks: u64,
+    ) -> Result<Value, VaultError> {
+        let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
+        let work = work_dir(&self.paths, "reconcile")?;
+        let report = {
+            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            Reconciler::new(self.handle(), chat, self.uploads()?)
+                .reconcile(&docs, &work, copy_checks)
+                .await
+        };
+        let _ = std::fs::remove_dir_all(&work);
+        let report = report?;
+        Ok(json!({
+            "access": format!("{:?}", report.access),
+            "head_seq": report.head_seq,
+            "read_only": report.read_only.map(|reason| format!("{reason:?}")),
+            "scan": report.scan.map(|scan| format!("{scan:?}")),
+            "replay_applied": report.replay.applied,
+            "replay_already_applied": report.replay.already_applied,
+            "resolved_operations": report.resolved_operations,
+            "still_ambiguous": report.still_ambiguous,
+            "copies_checked": report.copies_checked,
+            "copies_available": report.counts.copies_available,
+            "copies_missing": report.counts.copies_missing,
+            "orphan_data": report.counts.orphan_data,
+        }))
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

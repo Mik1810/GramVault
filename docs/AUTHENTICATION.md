@@ -55,6 +55,19 @@ Per la Sandbox senza desktop, `--input-dir ABSOLUTE_DIRECTORY` attiva un canale 
 - Il produttore locale scrive una richiesta in un file temporaneo e lo rinomina atomicamente in `request.json`. Una richiesta valida viene consumata e rimossa. I valori non vengono copiati in status o diagnostica; il buffer originale viene azzerato. Un file incompleto/non valido resta disponibile per la correzione e non genera chiamate Telegram.
 - Comandi di autenticazione: `phone`, `code`, `password`, `email_address`, `email_code`; campi obbligatori `generation` e `value`. La generazione deve coincidere con quella di status. Nessuna telefonata, codice o password deve essere inserita in chat/GitHub.
 - Comandi di gestione: `list_channels` con `offset` e `limit`, `select_channel` con `chat_id` e `vault_id`, `inspect_bootstrap` con `before_message_id` inizialmente 0 e poi il cursore restituito, `close`, `logout`. Nessuna richiesta TDLib arbitraria può essere inviata da questo canale.
+- Comandi del vault, per le prove sul canale reale. Dopo `select_channel`:
+  - `open_vault` riapre il catalogo locale. Prima rilegge e verifica il bootstrap: account, canale, vault, radice, writer e policy devono coincidere, mentre la head può essere avanti.
+  - `adopt_vault` con `confirm_chat_id` e `genesis_hash` prende in carico il vault su un'installazione senza catalogo e lo ricostruisce dal canale. Usa un checkpoint valido se c'è, altrimenti riapplica gli eventi dal bootstrap. Va usato solo se l'altro writer è fermo: il protocollo v1 non ha un lock distribuito.
+
+  Con il vault aperto:
+  - `vault_status` riporta head, conteggi e checkpoint.
+  - `import_folder` con `source` assoluto importa una cartella e svuota la coda di upload.
+  - `export_vault` con `destination` assoluta esporta tutto il vault e verifica gli hash del manifest.
+  - `create_checkpoint` crea un checkpoint del vault.
+  - `verify_restore` ripristina l'ultimo checkpoint in un catalogo temporaneo e confronta head e albero con quello locale.
+  - `reconcile` con `copy_checks` opzionale (predefinito 20) esegue una riconciliazione.
+
+  Nessun comando cancella messaggi dal canale. Selezionare di nuovo il canale o ricontrollare il bootstrap revoca l'autorità di scrittura: dopo serve un nuovo `open_vault`.
 - L'elenco esplicito restituisce ID e titoli dei canali candidati in quella cartella privata. Selezionare un canale salva la selezione ma restituisce `write_authorized=false` e `bootstrap=unverified`; non inizializza un vault.
 
 Il sink della diagnostica CLI registra solo sequenza/tipo dell'osservazione in un file temporaneo, con rotazione a 1 MiB e cancellazione alla chiusura. Questo registro oscurato non sostituisce il catalogo delle osservazioni dei trasferimenti, che non sono avviati da questo comando.

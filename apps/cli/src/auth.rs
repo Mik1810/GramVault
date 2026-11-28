@@ -1,5 +1,6 @@
 use gramvault_app::live_session::LiveSession;
 use gramvault_app::probe::{ProbeAction, ProbeStore};
+use gramvault_app::vault::LiveVault;
 use gramvault_platform::credentials;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use gramvault_telegram::requests::Error;
@@ -92,8 +93,35 @@ enum LocalCommand {
     Probe {
         action: ProbeAction,
     },
+    /// Reopens the local catalog of the selected vault.
+    OpenVault,
+    /// Takes over the selected vault on this installation, rebuilding the
+    /// catalog from the channel; the previous writer must be stopped.
+    AdoptVault {
+        confirm_chat_id: i64,
+        genesis_hash: String,
+    },
+    VaultStatus,
+    /// Imports a local folder (absolute path) into the vault root.
+    ImportFolder {
+        source: PathBuf,
+    },
+    /// Exports the whole vault into a new folder inside `destination`.
+    ExportVault {
+        destination: PathBuf,
+    },
+    CreateCheckpoint,
+    VerifyRestore,
+    Reconcile {
+        #[serde(default = "default_copy_checks")]
+        copy_checks: u64,
+    },
     Close,
     Logout,
+}
+
+fn default_copy_checks() -> u64 {
+    20
 }
 
 fn read_local_command(directory: &Path) -> Result<Option<LocalCommand>> {
@@ -124,6 +152,15 @@ fn read_local_command(directory: &Path) -> Result<Option<LocalCommand>> {
         }
         LocalCommand::InspectBootstrap { before_message_id } if *before_message_id < 0 => {
             return Err("Cursore history non valido".into());
+        }
+        LocalCommand::ImportFolder { source: path }
+        | LocalCommand::ExportVault { destination: path }
+            if !path.is_absolute() =>
+        {
+            return Err("Usa un percorso assoluto".into());
+        }
+        LocalCommand::Reconcile { copy_checks } if *copy_checks > 10_000 => {
+            return Err("Controlli delle copie fuori limite".into());
         }
         _ => {}
     }
@@ -185,12 +222,76 @@ async fn terminal_input(challenge: Challenge) -> Result<LocalCommand> {
     })
 }
 
+/// Vault commands on the real channel. `None` means "not a vault command".
+async fn vault_command(
+    live: &mut LiveSession,
+    data_root: &Path,
+    vault: &mut Option<LiveVault>,
+    command: &LocalCommand,
+) -> Option<Result<Value>> {
+    let result = match command {
+        LocalCommand::OpenVault | LocalCommand::AdoptVault { .. } => {
+            if let Some(open) = vault.take()
+                && let Err(error) = open.close(live).await
+            {
+                return Some(Err(error.into()));
+            }
+            let opened = match command {
+                LocalCommand::AdoptVault {
+                    confirm_chat_id,
+                    genesis_hash,
+                } => LiveVault::adopt(live, data_root, *confirm_chat_id, genesis_hash)
+                    .await
+                    .map(|(opened, report)| (opened, json!({"restore": report}))),
+                _ => LiveVault::open(live, data_root)
+                    .await
+                    .map(|opened| (opened, json!({}))),
+            };
+            match opened {
+                Ok((opened, mut report)) => {
+                    let status = opened.status().await;
+                    *vault = Some(opened);
+                    status.map(|status| {
+                        report["vault"] = status;
+                        report
+                    })
+                }
+                Err(error) => Err(error),
+            }
+        }
+        LocalCommand::VaultStatus
+        | LocalCommand::ImportFolder { .. }
+        | LocalCommand::ExportVault { .. }
+        | LocalCommand::CreateCheckpoint
+        | LocalCommand::VerifyRestore
+        | LocalCommand::Reconcile { .. } => {
+            let Some(open) = vault.as_ref() else {
+                return Some(Err(
+                    "Nessun vault aperto: usa open_vault o adopt_vault".into()
+                ));
+            };
+            match command {
+                LocalCommand::VaultStatus => open.status().await,
+                LocalCommand::ImportFolder { source } => open.import_folder(live, source).await,
+                LocalCommand::ExportVault { destination } => open.export(live, destination).await,
+                LocalCommand::CreateCheckpoint => open.checkpoint(live).await,
+                LocalCommand::VerifyRestore => open.verify_restore(live).await,
+                LocalCommand::Reconcile { copy_checks } => open.reconcile(live, *copy_checks).await,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(result.map_err(Into::into))
+}
+
 async fn drive(
     live: &mut LiveSession,
     data_root: &Path,
     input_dir: Option<&Path>,
     logout: bool,
     probes: Option<&ProbeStore>,
+    vault: &mut Option<LiveVault>,
 ) -> Result<bool> {
     let mut last_error = None::<String>;
     let mut last_result = Value::Null;
@@ -254,6 +355,13 @@ async fn drive(
         };
         last_error = None;
         last_result = Value::Null;
+        if let Some(result) = vault_command(live, data_root, vault, &command).await {
+            match result {
+                Ok(report) => last_result = json!({"vault": report}),
+                Err(error) => last_error = Some(error.to_string()),
+            }
+            continue;
+        }
         let outcome: Result<()> = match command {
             LocalCommand::Probe { action } => match probes {
                 Some(store) => match store.execute(live, action).await {
@@ -370,14 +478,24 @@ pub async fn run(
         }),
     };
     let mut live = LiveSession::open(dll, &data_root, profile_id, credentials, sink).await?;
+    let mut vault = None;
     let result = drive(
         &mut live,
         &data_root,
         input_dir.as_deref(),
         logout,
         probes.as_ref(),
+        &mut vault,
     )
     .await;
+    // The catalog is closed (WAL checkpoint, lock released) before TDLib.
+    if let Some(open) = vault.take() {
+        let closed = open.close(&mut live).await;
+        if let (Ok(_), Err(error)) = (&result, closed) {
+            let _ = live.close().await;
+            return Err(error.into());
+        }
+    }
     match result {
         Ok(true) => live.logout().await?,
         Ok(false) => live.close().await?,
@@ -444,6 +562,42 @@ mod tests {
         assert!(!error.to_string().contains("secret"));
         assert!(path.exists());
     }
+    #[test]
+    fn vault_commands_parse_and_relative_paths_are_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("request.json");
+        let absolute = directory.path().join("folder");
+        for command in [
+            json!({"command":"open_vault"}),
+            json!({"command":"adopt_vault","confirm_chat_id":-1001,"genesis_hash":"00"}),
+            json!({"command":"vault_status"}),
+            json!({"command":"import_folder","source":absolute}),
+            json!({"command":"export_vault","destination":absolute}),
+            json!({"command":"create_checkpoint"}),
+            json!({"command":"verify_restore"}),
+            json!({"command":"reconcile"}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&command).unwrap()).unwrap();
+            assert!(read_local_command(directory.path()).unwrap().is_some());
+            assert!(!path.exists());
+        }
+        std::fs::write(&path, br#"{"command":"reconcile"}"#).unwrap();
+        assert!(matches!(
+            read_local_command(directory.path()).unwrap(),
+            Some(LocalCommand::Reconcile { copy_checks: 20 })
+        ));
+        for command in [
+            json!({"command":"import_folder","source":"relative/folder"}),
+            json!({"command":"export_vault","destination":"out"}),
+            json!({"command":"reconcile","copy_checks":10_001}),
+            json!({"command":"import_folder","source":absolute,"unexpected":true}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&command).unwrap()).unwrap();
+            assert!(read_local_command(directory.path()).is_err());
+            assert!(path.exists());
+        }
+    }
+
     #[test]
     fn invalid_page_or_destination_is_rejected_before_becoming_a_remote_request() {
         let directory = tempfile::tempdir().unwrap();
