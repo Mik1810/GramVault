@@ -11,7 +11,7 @@ use crate::{
     folders::{ExportError, ImportError, ImportService, export_folder, verify_export},
     live_session::{LiveError, LiveSession},
     recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore},
-    session::SessionError,
+    session::{Connection, SessionError},
     transfers::{
         DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
         TdDocuments, UploadService,
@@ -42,6 +42,8 @@ const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
 const CACHE_BUDGET: u64 = 1 << 30;
 /// Upper bound for one drain of the upload queue.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
+/// Upper bound for waiting for the connection and re-verifying authority.
+const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
@@ -200,12 +202,33 @@ impl LiveVault {
     /// The session revokes write authority on some channel updates (edited
     /// or permanently deleted messages, connection changes). Before using the
     /// channel, verify the bootstrap and the catalog identity again.
+    /// A connection change also clears the channel selection: wait until the
+    /// connection is ready again, select the same channel (read-only checks
+    /// of membership and posting rights), then verify the bootstrap.
     async fn documents<'a>(
         &self,
         live: &'a mut LiveSession,
     ) -> Result<TdDocuments<'a>, VaultError> {
-        live.drain_updates()?;
-        if live.session().destination().is_err() {
+        let deadline = Instant::now() + REAUTHORIZE_LIMIT;
+        loop {
+            live.drain_updates()?;
+            if live.session().destination().is_ok() {
+                break;
+            }
+            if Instant::now() > deadline {
+                self.trace(live, "reauthorize_timeout", json!({}));
+                return Err(SessionError::NotAuthorized.into());
+            }
+            if live.session().connection() != Connection::Ready {
+                live.wait_for_input(tokio::time::sleep(Duration::from_millis(500)))
+                    .await?;
+                continue;
+            }
+            self.trace(live, "reauthorize", json!({}));
+            if live.session().selected_channel().is_none() {
+                live.select_channel(self.seed.chat_id, self.seed.vault_id.as_uuid())
+                    .await?;
+            }
             let seed = live.open_vault(&self.data_root).await?;
             let same = seed.vault_id == self.seed.vault_id
                 && seed.account_id == self.seed.account_id
@@ -223,6 +246,51 @@ impl LiveVault {
             &self.seed,
             &self.paths.staging,
         )?)
+    }
+
+    /// One JSON line per event in the vault log directory: counters, states
+    /// and update kinds only, never payloads, names or credentials.
+    fn trace(&self, live: &LiveSession, event: &str, mut detail: Value) {
+        detail["t_ms"] = json!(now_ms());
+        detail["event"] = json!(event);
+        detail["connection"] = json!(format!("{:?}", live.session().connection()));
+        detail["write_authority"] = json!(live.session().destination().is_ok());
+        detail["last_revocation"] = json!(live.session().last_revocation());
+        let line = format!("{detail}\n");
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.paths.logs.join("vault-trace.jsonl"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+    }
+
+    /// States of the operations still pending (first page), for the trace.
+    async fn pending_states(&self) -> Value {
+        let Ok(page) = self
+            .handle()
+            .pending_operations(self.vault(), None, 50)
+            .await
+        else {
+            return json!(null);
+        };
+        let mut items = Vec::new();
+        for item in page.items {
+            let entry = match self
+                .handle()
+                .operation(self.vault(), item.operation_id)
+                .await
+            {
+                Ok(op) => json!({
+                    "state": format!("{:?}", op.state),
+                    "attempts": op.attempts,
+                    "failure": op.failure.map(|f| format!("{f:?}")),
+                    "retry_in_ms": op.retry_due_ms.map(|due| due - now_ms()),
+                }),
+                Err(_) => json!({"state": format!("{:?}", item.state)}),
+            };
+            items.push(entry);
+        }
+        json!(items)
     }
 
     fn uploads(&self) -> Result<UploadService, VaultError> {
@@ -299,8 +367,19 @@ impl LiveVault {
         let mut rounds = 0;
         loop {
             rounds += 1;
-            let next = {
-                let docs = self.documents(live).await?;
+            let round_started = Instant::now();
+            let (next, stats) = {
+                let docs = match self.documents(live).await {
+                    Ok(docs) => docs,
+                    Err(error) => {
+                        self.trace(
+                            live,
+                            "round_error",
+                            json!({"round": rounds, "error": error.to_string()}),
+                        );
+                        return Err(error);
+                    }
+                };
                 let mut scheduler = Scheduler::new(
                     self.uploads()?,
                     self.handle(),
@@ -311,13 +390,27 @@ impl LiveVault {
                 );
                 scheduler.rebuild().await?;
                 scheduler.run_until_idle(now_ms()).await?;
-                scheduler.next_wake()
+                (scheduler.next_wake(), scheduler.stats())
             };
             let pending = self
                 .handle()
                 .recovery_counts(self.vault())
                 .await?
                 .pending_operations;
+            let states = self.pending_states().await;
+            self.trace(
+                live,
+                "round",
+                json!({
+                    "round": rounds,
+                    "round_ms": round_started.elapsed().as_millis() as u64,
+                    "dispatched": stats.dispatched,
+                    "completed": stats.completed,
+                    "pending": pending,
+                    "next_wake_in_ms": next.map(|due| due - now_ms()),
+                    "operations": states,
+                }),
+            );
             if pending == 0 {
                 return Ok(rounds);
             }
