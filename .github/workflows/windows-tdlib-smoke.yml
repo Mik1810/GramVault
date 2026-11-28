@@ -30,6 +30,11 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
   workflow_dispatch:
+  # Scheduled runs execute on main. Restoring the caches counts as access, so
+  # main's TDLib bundle (which dev can also read) is not evicted after 7 idle
+  # days and a later merge does not rebuild TDLib from source (~70 minutes).
+  schedule:
+    - cron: '23 5 * * 1,4'
 
 permissions:
   contents: read
