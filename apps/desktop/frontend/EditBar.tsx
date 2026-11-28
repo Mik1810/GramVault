@@ -21,11 +21,16 @@ function typing(target: EventTarget | null) {
 function Status({ live }: { live: Live }) {
   const busy = live.status?.snapshot?.busy ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
+  const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   const last = live.results.find((item) => edits.has(item.command));
   return <>
     {offline(live) && <p className="offline-banner" role="alert">Telegram non è raggiungibile. Le modifiche sono sospese finché la connessione non torna; la vista mostra il catalogo confermato.</p>}
-    {pending > 0 && !busy && <div className="pending-banner">
-      <span>{pending === 1 ? '1 modifica locale' : `${pending} modifiche locali`} in attesa di conferma sul canale. Non fanno ancora parte del catalogo mostrato.</span>
+    {(pending > 0 || jobs > 0) && !busy && <div className="pending-banner">
+      <span>
+        {pending > 0 && <>{pending === 1 ? '1 modifica locale' : `${pending} modifiche locali`} in attesa di conferma sul canale; non fanno ancora parte del catalogo mostrato. </>}
+        {jobs > 0 && <>{jobs === 1 ? '1 cestino o ripristino di cartella' : `${jobs} cestini o ripristini di cartelle`} da riprendere. </>}
+        GramVault li completa da solo appena può.
+      </span>
       <button className="action" disabled={offline(live)} onClick={() => void live.send({ command: 'drain_uploads' })}>Completa ora</button>
     </div>}
     <p className="edit-status" role="status" aria-live="polite">

@@ -291,6 +291,8 @@ pub struct Snapshot {
     /// Local intentions not yet confirmed on the channel (open vault only).
     /// They are not part of the confirmed catalog until their event lands.
     pub pending_operations: Option<u64>,
+    /// Trash or restore jobs interrupted before the end (open vault only).
+    pub interrupted_jobs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -305,7 +307,7 @@ impl Snapshot {
         challenge: Challenge,
         vault_open: bool,
         busy: Option<&'static str>,
-        pending_operations: Option<u64>,
+        work: Work,
     ) -> Self {
         let session = live.session();
         let channel = |selection: crate::session::Selection| SelectedChannel {
@@ -326,7 +328,8 @@ impl Snapshot {
             vault_open,
             busy,
             connection: format!("{:?}", session.connection()),
-            pending_operations,
+            pending_operations: work.operations,
+            interrupted_jobs: work.jobs,
         }
     }
 
@@ -344,6 +347,7 @@ impl Snapshot {
             busy: None,
             connection: "Unknown".into(),
             pending_operations: None,
+            interrupted_jobs: None,
         }
     }
 }
@@ -357,6 +361,37 @@ pub trait DriverSink<I> {
     fn catalog_changed(&mut self) {}
     /// Work started by the driver itself (completing pending uploads).
     fn background(&mut self, _label: &'static str, _outcome: Result<Value, String>) {}
+}
+
+/// Work left in the open vault: queued operations and interrupted jobs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    operations: Option<u64>,
+    jobs: Option<u64>,
+}
+
+impl Work {
+    async fn of(vault: Option<&LiveVault>) -> Self {
+        let Some(open) = vault else {
+            return Self::default();
+        };
+        Self {
+            operations: open.pending_operations().await.ok(),
+            jobs: open
+                .resumable_jobs()
+                .await
+                .ok()
+                .map(|jobs| jobs.len() as u64),
+        }
+    }
+
+    /// Total for the background decision; `None` without an open vault.
+    pub(crate) fn total(self) -> Option<u64> {
+        match (self.operations, self.jobs) {
+            (None, None) => None,
+            (operations, jobs) => Some(operations.unwrap_or(0) + jobs.unwrap_or(0)),
+        }
+    }
 }
 
 /// Label of the automatic completion of pending operations.
@@ -440,11 +475,18 @@ async fn drive<I>(
     vault: &mut Option<LiveVault>,
 ) -> Result<Exit, LiveError> {
     let mut last = None::<Snapshot>;
-    let mut pending = None::<u64>;
+    let mut work = Work::default();
     let mut background = Background::default();
     loop {
         let challenge = live.advance().await?;
-        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, pending);
+        // Lost permissions or a logout stop background work: the next
+        // automatic attempt waits for the backoff instead of retrying now.
+        while let Some(effect) = live.take_effect() {
+            if effect == crate::session::SessionEffect::StopJobs {
+                background.record(Instant::now(), false);
+            }
+        }
+        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -461,15 +503,25 @@ async fn drive<I>(
         let Ok(next) = live.wait_for_input(next).await? else {
             let now = Instant::now();
             if let Some(open) = vault.as_ref()
-                && background.due(pending, live.session().connection(), now)
+                && background.due(work.total(), live.session().connection(), now)
             {
-                let busy = Snapshot::of(live, challenge, true, Some(BACKGROUND_DRAIN), pending);
+                let busy = Snapshot::of(live, challenge, true, Some(BACKGROUND_DRAIN), work);
                 sink.state(&busy);
                 last = Some(busy);
-                let outcome = open.drain_uploads(live).await.map_err(error_text);
+                // Interrupted jobs first (their items are adopted, never
+                // submitted twice), then whatever is still queued.
+                let outcome = async {
+                    let jobs = open.resume_jobs(live).await?;
+                    let drained = open.drain_uploads(live).await?;
+                    Ok::<_, crate::vault::VaultError>(
+                        json!({ "jobs": jobs["jobs"], "vault": drained }),
+                    )
+                }
+                .await
+                .map_err(error_text);
                 let ok = outcome.is_ok();
                 background.record(Instant::now(), ok);
-                pending = open.pending_operations().await.ok();
+                work = Work::of(Some(open)).await;
                 sink.background(BACKGROUND_DRAIN, outcome);
                 if ok {
                     sink.catalog_changed();
@@ -501,16 +553,13 @@ async fn drive<I>(
                 return Ok(Exit::Logout);
             }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), pending);
+                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), work);
                 sink.state(&busy);
                 last = Some(busy);
                 let changes = command.changes_catalog();
                 let outcome = execute(live, data_root, vault, challenge, command).await;
                 let changed = changes && outcome.is_ok();
-                pending = match vault.as_ref() {
-                    Some(open) => open.pending_operations().await.ok(),
-                    None => None,
-                };
+                work = Work::of(vault.as_ref()).await;
                 sink.finished(id, label, outcome);
                 if changed {
                     sink.catalog_changed();

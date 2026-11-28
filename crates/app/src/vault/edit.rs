@@ -115,6 +115,32 @@ impl LiveVault {
         }
     }
 
+    /// Trash and restore jobs left queued or running (e.g. by a crash or a
+    /// closed window). Paused jobs wait for the user: the tree changed.
+    pub async fn resumable_jobs(&self) -> Result<Vec<JobId>, VaultError> {
+        Ok(self
+            .handle()
+            .active_jobs(self.vault())
+            .await?
+            .into_iter()
+            .filter(|job| {
+                job.kind != gramvault_catalog::jobs::JobKind::Import
+                    && job.state != gramvault_catalog::jobs::JobState::Paused
+            })
+            .map(|job| job.job_id)
+            .collect())
+    }
+
+    /// Resumes every interrupted trash or restore job; each item operation
+    /// adopts what was submitted before the interruption, never twice.
+    pub async fn resume_jobs(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let mut outcomes = Vec::new();
+        for job in self.resumable_jobs().await? {
+            outcomes.push(self.run_job(live, job).await?);
+        }
+        Ok(json!({ "jobs": outcomes }))
+    }
+
     /// Advances a trash or restore job until it ends or pauses. Every item
     /// operation is confirmed on the channel before the next one is planned.
     async fn run_job(&self, live: &mut LiveSession, job: JobId) -> Result<Value, VaultError> {

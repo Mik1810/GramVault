@@ -6,7 +6,7 @@ export type Snapshot = {
   state: string; generation: number; code_delivery: string | null; account_verified: boolean;
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; busy: string | null;
-  connection: string; pending_operations: number | null;
+  connection: string; pending_operations: number | null; interrupted_jobs: number | null;
 };
 export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean };
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };

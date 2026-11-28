@@ -235,6 +235,17 @@ fn pending_work_is_completed_in_background_with_backoff() {
 }
 
 #[test]
+fn background_work_counts_operations_and_interrupted_jobs() {
+    assert_eq!(Work::default().total(), None);
+    let work = |operations, jobs| Work { operations, jobs };
+    assert_eq!(work(Some(0), Some(0)).total(), Some(0));
+    assert_eq!(work(Some(2), Some(1)).total(), Some(3));
+    // A failed count does not hide the other kind of work.
+    assert_eq!(work(None, Some(1)).total(), Some(1));
+    assert_eq!(work(Some(4), None).total(), Some(4));
+}
+
+#[test]
 fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());
