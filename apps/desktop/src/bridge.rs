@@ -117,6 +117,12 @@ impl<C> CommandQueue<C> {
     pub fn close(&mut self) {
         self.receiver.close();
     }
+
+    /// Hands the receiver to a consumer that runs its own loop (the TDLib
+    /// driver); events then go through the sender kept by the bus.
+    pub fn into_receiver(self) -> mpsc::Receiver<(CommandId, C)> {
+        self.receiver
+    }
 }
 
 /// Monotonic view generations shared by the IPC handlers.

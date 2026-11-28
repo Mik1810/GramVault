@@ -111,6 +111,23 @@ tbody tr[data-selected='true'] { background: var(--selected); }
 .catalog-card ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .catalog-card li button { white-space: normal; overflow-wrap: anywhere; }
 .catalog-card button:hover, .statusbar button:hover, .switch-archive:hover { background: var(--selected); }
+.telegram-card { width: min(100%, 720px); }
+.telegram-card h2 { margin-top: 6px; font-size: 17px; }
+.telegram-card label { display: grid; gap: 6px; color: #c4d3e1; font-size: 14px; }
+.telegram-card label input { height: 38px; padding: 0 11px; border: 1px solid #56697c; border-radius: 7px; background: var(--surface); }
+.telegram-card label input:focus { border-color: var(--accent); outline: none; }
+.telegram-card details { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
+.telegram-card summary { cursor: pointer; color: var(--accent); }
+.telegram-form { display: grid; gap: 9px; }
+.telegram-card .hint { font-size: 13px; }
+.action.primary:not(:disabled) { background: #1d5b78; border-color: var(--accent); }
+.action.danger { border-color: #ff9e98; color: #ffcdc9; }
+.channel-list button { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
+.session-actions { padding-top: 12px; border-top: 1px solid var(--border); }
+.results { max-height: 320px; overflow-y: auto; }
+.result { display: grid; gap: 6px; padding: 9px 11px; border-left: 3px solid var(--green); border-radius: 4px; background: var(--surface); font-size: 13px; }
+.result.failed { border-left-color: #ff9e98; }
+.result pre { overflow-x: auto; max-height: 180px; margin: 0; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 1120px) {
   .app-shell { grid-template-columns: 194px minmax(0, 1fr); }

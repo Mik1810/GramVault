@@ -1,0 +1,139 @@
+use super::*;
+
+fn parse(text: &str) -> Command {
+    serde_json::from_str(text).unwrap()
+}
+
+fn challenge(kind: AuthKind) -> Challenge {
+    Challenge {
+        generation: 7,
+        kind,
+    }
+}
+
+#[test]
+fn commands_parse_with_defaults_and_unknown_fields_are_refused() {
+    assert!(matches!(
+        parse(r#"{"command":"list_channels"}"#),
+        Command::ListChannels {
+            offset: 0,
+            limit: 200
+        }
+    ));
+    assert!(matches!(
+        parse(r#"{"command":"reconcile"}"#),
+        Command::Reconcile { copy_checks: 20 }
+    ));
+    // serde ignores extra fields on unit variants of an internally tagged
+    // enum; variants with data refuse them.
+    assert!(
+        serde_json::from_str::<Command>(r#"{"command":"reconcile","copy_checks":1,"extra":1}"#)
+            .is_err()
+    );
+    assert!(serde_json::from_str::<Command>(r#"{"command":"delete_everything"}"#).is_err());
+}
+
+#[test]
+fn validation_refuses_bad_input_before_any_request() {
+    let refused = [
+        (
+            r#"{"command":"answer","generation":1,"value":"   "}"#,
+            CommandError::Value,
+        ),
+        (
+            r#"{"command":"list_channels","limit":0}"#,
+            CommandError::Page,
+        ),
+        (
+            r#"{"command":"list_channels","limit":1001}"#,
+            CommandError::Page,
+        ),
+        (
+            r#"{"command":"select_channel","chat_id":5,"vault_id":"17a6db3c-0000-4000-8000-000000000001"}"#,
+            CommandError::Channel,
+        ),
+        (
+            r#"{"command":"select_channel","chat_id":-5,"vault_id":"00000000-0000-0000-0000-000000000000"}"#,
+            CommandError::Channel,
+        ),
+        (
+            r#"{"command":"adopt_vault","confirm_chat_id":-5,"genesis_hash":" "}"#,
+            CommandError::Confirmation,
+        ),
+        (
+            r#"{"command":"import_folder","source":"relative/dir"}"#,
+            CommandError::RelativePath,
+        ),
+        (
+            r#"{"command":"export_vault","destination":"out"}"#,
+            CommandError::RelativePath,
+        ),
+        (
+            r#"{"command":"reconcile","copy_checks":10001}"#,
+            CommandError::CopyChecks,
+        ),
+    ];
+    for (text, expected) in refused {
+        assert_eq!(parse(text).validate(), Err(expected), "{text}");
+    }
+    let absolute = if cfg!(windows) { r"C:\\in" } else { "/in" };
+    let accepted = [
+        r#"{"command":"answer","generation":1,"value":"+390000000000"}"#.to_owned(),
+        r#"{"command":"select_channel","chat_id":-5,"vault_id":"17a6db3c-0000-4000-8000-000000000001"}"#.to_owned(),
+        format!(r#"{{"command":"import_folder","source":"{absolute}"}}"#),
+        r#"{"command":"logout"}"#.to_owned(),
+    ];
+    for text in accepted {
+        assert_eq!(parse(&text).validate(), Ok(()), "{text}");
+    }
+}
+
+#[test]
+fn answers_follow_the_current_challenge_and_stale_forms_are_refused() {
+    let value = || "  12345 ".to_owned();
+    assert!(matches!(
+        auth_input(challenge(AuthKind::Code), 7, value()),
+        Ok(AuthInput::Code(code)) if code == "12345"
+    ));
+    assert!(matches!(
+        auth_input(challenge(AuthKind::Password), 7, value()),
+        Ok(AuthInput::Password(_))
+    ));
+    assert!(matches!(
+        auth_input(challenge(AuthKind::Phone), 7, value()),
+        Ok(AuthInput::Phone(_))
+    ));
+    assert_eq!(
+        auth_input(challenge(AuthKind::Code), 6, value()).err(),
+        Some(CommandError::StaleChallenge)
+    );
+    assert_eq!(
+        auth_input(challenge(AuthKind::Ready), 7, value()).err(),
+        Some(CommandError::NotAsked)
+    );
+    assert_eq!(
+        auth_input(challenge(AuthKind::OtherDeviceConfirmation), 7, value()).err(),
+        Some(CommandError::Unsupported)
+    );
+}
+
+#[test]
+fn debug_and_snapshots_never_carry_the_typed_value() {
+    let secret = "+391234567890";
+    let command = parse(&format!(
+        r#"{{"command":"answer","generation":1,"value":"{secret}"}}"#
+    ));
+    assert!(!format!("{command:?}").contains(secret));
+    assert_eq!(format!("{command:?}"), "Command(answer)");
+    let closed = serde_json::to_string(&Snapshot::closed()).unwrap();
+    assert!(closed.contains(r#""state":"Closed""#));
+    assert!(!closed.contains("title"));
+}
+
+#[test]
+fn only_writing_commands_invalidate_the_explorer() {
+    assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
+    assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());
+    assert!(!parse(r#"{"command":"vault_status"}"#).changes_catalog());
+    assert!(!parse(r#"{"command":"verify_restore"}"#).changes_catalog());
+}

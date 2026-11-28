@@ -1299,15 +1299,18 @@ dependencies = [
 name = "gramvault-desktop"
 version = "0.1.0"
 dependencies = [
+ "gramvault-app",
  "gramvault-catalog",
  "gramvault-domain",
  "gramvault-platform",
  "gramvault-protocol",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

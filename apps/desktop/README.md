@@ -27,4 +27,18 @@ npm run desktop:dev
 
 `npm run desktop:build` produce `target/release/gramvault-desktop.exe` dalla radice del workspace. Il workflow **Desktop prototype** pubblica lo stesso eseguibile come artefatto di CI. La build usa la feature Cargo `desktop-ui`, separata dai controlli ordinari del workspace.
 
+## Telegram e vault
+
+Dalla schermata degli archivi, **Telegram e vault** apre la sessione Telegram dentro l'app. Il pannello permette di accedere (telefono, codice, password in due passaggi) e scegliere il canale. Poi apre il vault o lo prende in carico ricostruendolo dal canale, e offre stato, import di una cartella, completamento degli upload, export, checkpoint, verifica del restore e riconciliazione. Sono gli stessi comandi della CLI (`gramvault_app::driver`), eseguiti da un solo ciclo su un thread dedicato. Una richiesta in più mentre GramVault lavora riceve subito «occupato» e la finestra non si blocca.
+
+L'app cerca:
+
+- `tdjson.dll` accanto all'eseguibile, oppure il percorso in `GRAMVAULT_TDJSON`;
+- le credenziali API (`api_id`, `api_hash`) in `telegram-api.env` nella cartella dati, oppure nel file indicato da `GRAMVAULT_ENV_FILE`;
+- la sessione salvata in `sessions/` nella cartella dati. Se ce n'è una sola la riusa senza nuovo accesso. Se non ce n'è nessuna ne crea una nuova. Con più sessioni scegli con `GRAMVAULT_PROFILE_ID`.
+
+Quello che digiti per l'accesso arriva solo a TDLib: non compare nello stato, nei risultati o nei log. Chiudendo la finestra l'app chiude il vault e TDLib e conserva la sessione. Se un comando è ancora in corso dopo 15 secondi, la chiusura procede e il comando viene riconciliato al riavvio. **Esci da Telegram** chiede una seconda conferma, poi fa il logout ed elimina la chiave protetta.
+
+## Cataloghi locali
+
 Il programma cerca `accounts/<account>/vaults/<vault>/catalog/catalog.sqlite3` sotto la cartella dati locale di GramVault. Per una prova isolata o un percorso personalizzato, imposta `GRAMVAULT_DATA_ROOT` a una cartella assoluta prima dell'avvio. Se trova un solo catalogo, lo apre direttamente. Con più cataloghi mostra il selettore. La lettura non acquisisce il lock del writer e non esegue migrazioni. La UI funziona offline e mostra lo stato remoto registrato nel catalogo, senza contattare Telegram.

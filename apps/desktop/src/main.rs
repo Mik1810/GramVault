@@ -10,18 +10,38 @@ mod bridge;
 #[cfg(any(test, all(windows, feature = "desktop-ui")))]
 mod catalog;
 
+#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+mod live;
+
 #[cfg(all(windows, feature = "desktop-ui"))]
 mod ipc;
 
 #[cfg(all(windows, feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
-    tauri::Builder::default()
+    use tauri::Manager;
+    let app = tauri::Builder::default()
         .manage(ipc::CatalogState::new())
+        .manage(ipc::LiveState::new())
         .invoke_handler(tauri::generate_handler![
             ipc::catalog_sources,
-            ipc::catalog_view
+            ipc::catalog_view,
+            ipc::live_start,
+            ipc::live_poll,
+            ipc::live_submit
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?;
+    app.run(|handle, event| {
+        // Close the vault and TDLib (keeping the session) before the process
+        // ends; a command still running at the deadline is reconciled on the
+        // next start.
+        if let tauri::RunEvent::Exit = event {
+            handle
+                .state::<ipc::LiveState>()
+                .core
+                .stop(ipc::LIVE_SHUTDOWN);
+        }
+    });
+    Ok(())
 }
 
 #[cfg(not(all(windows, feature = "desktop-ui")))]

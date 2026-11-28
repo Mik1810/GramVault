@@ -1,0 +1,418 @@
+//! Telegram session inside the desktop process (#23). The TDLib driver runs
+//! on its own thread with a single-threaded runtime: the session and the open
+//! vault are owned by one ordered loop, and the UI only talks to it through
+//! the bounded command bus. No Tauri types here; `ipc` adapts the output.
+use crate::bridge::{CommandBus, CommandId, Submit};
+use gramvault_app::driver::{self, Command, DriverSink, Exit, QuietSink, Snapshot};
+use gramvault_app::live_session::LiveSession;
+use serde::Serialize;
+use serde_json::Value;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// Commands waiting behind the one being executed; more answers `Busy`.
+const QUEUE: usize = 8;
+/// File name looked up in the data folder when no credential path is set.
+pub const API_FILE: &str = "telegram-api.env";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveConfig {
+    pub dll: PathBuf,
+    pub env_file: PathBuf,
+    pub data_root: PathBuf,
+    pub profile_id: Uuid,
+    /// No session folder existed: the first start asks for the phone number.
+    pub new_profile: bool,
+}
+
+fn absolute_file(path: PathBuf, missing: impl FnOnce(&Path) -> String) -> Result<PathBuf, String> {
+    if path.is_absolute() && path.is_file() {
+        Ok(path)
+    } else {
+        Err(missing(&path))
+    }
+}
+
+/// Finds TDLib, the API credentials and the session profile. Explicit
+/// variables win; otherwise the DLL sits next to the executable, the
+/// credentials in the data folder and the profile is the only one there.
+pub fn resolve(
+    var: impl Fn(&str) -> Option<OsString>,
+    exe_dir: &Path,
+    data_root: &Path,
+) -> Result<LiveConfig, String> {
+    if !data_root.is_absolute() {
+        return Err("La cartella dati di GramVault deve essere un percorso assoluto.".into());
+    }
+    let dll = absolute_file(
+        var("GRAMVAULT_TDJSON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| exe_dir.join("tdjson.dll")),
+        |path| {
+            format!(
+                "TDLib non trovata in {}. Copia tdjson.dll accanto all'eseguibile o imposta GRAMVAULT_TDJSON.",
+                path.display()
+            )
+        },
+    )?;
+    let env_file = absolute_file(
+        var("GRAMVAULT_ENV_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_root.join(API_FILE)),
+        |path| {
+            format!(
+                "Credenziali API non trovate in {}. Imposta GRAMVAULT_ENV_FILE o copia lì il file con api_id e api_hash.",
+                path.display()
+            )
+        },
+    )?;
+    let (profile_id, new_profile) = match var("GRAMVAULT_PROFILE_ID") {
+        Some(value) => {
+            let id = value
+                .to_str()
+                .and_then(|text| Uuid::parse_str(text.trim()).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or("GRAMVAULT_PROFILE_ID non è un identificativo valido.")?;
+            (
+                id,
+                !data_root.join("sessions").join(id.to_string()).is_dir(),
+            )
+        }
+        None => {
+            let mut found = existing_profiles(&data_root.join("sessions"))?;
+            match found.len() {
+                0 => (Uuid::new_v4(), true),
+                1 => (found.remove(0), false),
+                _ => {
+                    return Err(
+                        "Ci sono più sessioni Telegram salvate: scegli quale usare con GRAMVAULT_PROFILE_ID."
+                            .into(),
+                    );
+                }
+            }
+        }
+    };
+    Ok(LiveConfig {
+        dll,
+        env_file,
+        data_root: data_root.to_owned(),
+        profile_id,
+        new_profile,
+    })
+}
+
+fn existing_profiles(sessions: &Path) -> Result<Vec<Uuid>, String> {
+    let entries = match std::fs::read_dir(sessions) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("Impossibile leggere le sessioni salvate.".into()),
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let id = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Uuid::parse_str(name).ok())
+            .filter(|id| !id.is_nil());
+        if let Some(id) = id
+            && entry.path().is_dir()
+        {
+            found.push(id);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// One finished command, as shown by the UI. Results never hold secrets.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Finished {
+    pub id: CommandId,
+    pub command: &'static str,
+    pub ok: bool,
+    pub result: Value,
+    pub error: Option<String>,
+}
+
+/// Output of the session thread, adapted to Tauri events by `ipc`.
+pub trait Emit: Send + Sync + 'static {
+    fn state(&self, status: &LiveStatus);
+    fn finished(&self, finished: &Finished);
+    /// The open catalog changed: explorer views must reload.
+    fn invalidated(&self);
+}
+
+/// Results kept for the UI between two polls; older ones are dropped first.
+const INBOX: usize = 64;
+
+/// What the UI collects with each poll: the status is read from the core,
+/// finished commands are handed over once, and the catalog generation grows
+/// every time the open catalog changed.
+#[derive(Clone, Default)]
+pub struct Inbox(Arc<Mutex<InboxState>>);
+
+#[derive(Default)]
+struct InboxState {
+    finished: std::collections::VecDeque<Finished>,
+    catalog_generation: u64,
+}
+
+impl Inbox {
+    /// Takes the finished commands not yet seen and the catalog generation.
+    pub fn take(&self) -> (Vec<Finished>, u64) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (state.finished.drain(..).collect(), state.catalog_generation)
+    }
+}
+
+impl Emit for Inbox {
+    fn state(&self, _status: &LiveStatus) {}
+
+    fn finished(&self, finished: &Finished) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.finished.len() == INBOX {
+            state.finished.pop_front();
+        }
+        state.finished.push_back(finished.clone());
+    }
+
+    fn invalidated(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.catalog_generation += 1;
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStatus {
+    pub running: bool,
+    pub snapshot: Option<Snapshot>,
+    /// Why the session cannot start or why it stopped.
+    pub problem: Option<String>,
+    pub new_profile: bool,
+}
+
+struct Running {
+    bus: CommandBus<Command>,
+    thread: JoinHandle<()>,
+}
+
+pub struct LiveCore {
+    data_root: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    running: Mutex<Option<Running>>,
+    status: Arc<Mutex<LiveStatus>>,
+}
+
+/// Holds no command sender: dropping the bus in `stop` must end the queue.
+struct ThreadSink<E> {
+    emit: Arc<E>,
+    status: Arc<Mutex<LiveStatus>>,
+}
+
+impl<E: Emit> ThreadSink<E> {
+    fn update(&self, change: impl FnOnce(&mut LiveStatus)) {
+        let snapshot = {
+            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            change(&mut status);
+            status.clone()
+        };
+        self.emit.state(&snapshot);
+    }
+}
+
+impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
+    fn state(&mut self, snapshot: &Snapshot) {
+        let snapshot = snapshot.clone();
+        self.update(|status| status.snapshot = Some(snapshot));
+    }
+
+    fn finished(&mut self, id: CommandId, label: &'static str, outcome: Result<Value, String>) {
+        let finished = match outcome {
+            Ok(result) => Finished {
+                id,
+                command: label,
+                ok: true,
+                result,
+                error: None,
+            },
+            Err(reason) => Finished {
+                id,
+                command: label,
+                ok: false,
+                result: Value::Null,
+                error: Some(reason),
+            },
+        };
+        self.emit.finished(&finished);
+    }
+
+    fn catalog_changed(&mut self) {
+        self.emit.invalidated();
+    }
+}
+
+async fn session(
+    config: LiveConfig,
+    mut commands: tokio::sync::mpsc::Receiver<(CommandId, Command)>,
+    sink: &mut dyn DriverSink<CommandId>,
+) -> Result<(), String> {
+    let credentials = gramvault_platform::credentials::read_file(&config.env_file)
+        .map_err(|error| format!("Credenziali API non utilizzabili: {error}"))?;
+    let mut live = LiveSession::open(
+        config.dll,
+        &config.data_root,
+        config.profile_id,
+        credentials,
+        QuietSink,
+    )
+    .await
+    .map_err(|error| format!("Avvio di Telegram non riuscito: {error}"))?;
+    let exit = driver::run(&mut live, &config.data_root, &mut commands, sink).await;
+    let closed = match exit {
+        Ok(Exit::Logout) => live.logout().await,
+        Ok(Exit::Close) => live.close().await,
+        Ok(Exit::Closed) => Ok(()),
+        Err(error) => {
+            let _ = live.close().await;
+            return Err(format!("Sessione Telegram interrotta: {error}"));
+        }
+    };
+    closed.map_err(|error| format!("Chiusura di Telegram non confermata: {error}"))
+}
+
+impl LiveCore {
+    pub fn new(data_root: Option<PathBuf>, exe_dir: Option<PathBuf>) -> Self {
+        Self {
+            data_root,
+            exe_dir,
+            running: Mutex::new(None),
+            status: Arc::new(Mutex::new(LiveStatus::default())),
+        }
+    }
+
+    pub fn status(&self) -> LiveStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn config(&self) -> Result<LiveConfig, String> {
+        let data_root = self
+            .data_root
+            .as_deref()
+            .ok_or("Cartella dati di GramVault non disponibile.")?;
+        let exe_dir = self
+            .exe_dir
+            .as_deref()
+            .ok_or("Cartella dell'eseguibile non disponibile.")?;
+        resolve(|name| std::env::var_os(name), exe_dir, data_root)
+    }
+
+    /// Starts the session thread unless it already runs. A configuration
+    /// problem is reported in the status and nothing is started.
+    pub fn start<E: Emit>(&self, emit: E) -> LiveStatus {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running
+            .as_ref()
+            .is_some_and(|current| !current.thread.is_finished())
+        {
+            return self.status();
+        }
+        let emit = Arc::new(emit);
+        let config = match self.config() {
+            Ok(config) => config,
+            Err(problem) => {
+                let status = LiveStatus {
+                    problem: Some(problem),
+                    ..LiveStatus::default()
+                };
+                *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
+                emit.state(&status);
+                return status;
+            }
+        };
+        let (bus, queue) = CommandBus::new(QUEUE);
+        let receiver = queue.into_receiver();
+        let starting = LiveStatus {
+            running: true,
+            snapshot: None,
+            problem: None,
+            new_profile: config.new_profile,
+        };
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
+        emit.state(&starting);
+        let mut sink = ThreadSink {
+            emit,
+            status: self.status.clone(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("gramvault-telegram".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "Impossibile avviare il runtime della sessione.".to_owned())
+                    .and_then(|runtime| runtime.block_on(session(config, receiver, &mut sink)));
+                sink.update(|status| {
+                    status.running = false;
+                    status.snapshot = Some(Snapshot::closed());
+                    status.problem = result.err();
+                });
+            });
+        match thread {
+            Ok(thread) => *running = Some(Running { bus, thread }),
+            Err(_) => {
+                let status = LiveStatus {
+                    problem: Some("Impossibile avviare il thread della sessione.".into()),
+                    ..LiveStatus::default()
+                };
+                *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
+                return status;
+            }
+        }
+        self.status()
+    }
+
+    /// Never waits: a full queue answers `Busy` at once.
+    pub fn submit(&self, command: Command) -> Result<Submit, String> {
+        command.validate().map_err(|error| error.to_string())?;
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(current) = running.as_ref() else {
+            return Ok(Submit::Closed);
+        };
+        Ok(current.bus.submit(command))
+    }
+
+    /// Closes the queue so the driver closes the vault and TDLib (keeping the
+    /// session), then waits up to `deadline`. A command still running at the
+    /// deadline is left to the durable state: the next start reconciles it.
+    pub fn stop(&self, deadline: Duration) -> bool {
+        let Some(Running { bus, thread }) = self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return true;
+        };
+        drop(bus);
+        let start = Instant::now();
+        while !thread.is_finished() {
+            if start.elapsed() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        thread.join().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
+import { TelegramPanel } from './TelegramPanel';
 import { folderEntries, folderPath } from './demo';
 
 const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
@@ -46,7 +47,7 @@ function DemoExplorer({ switchArchive }: { switchArchive?: () => void }) {
 
 function CatalogLauncher() {
   const [sources, setSources] = useState<Source[] | null>(null);
-  const [choice, setChoice] = useState<Source | 'demo' | null>(null);
+  const [choice, setChoice] = useState<Source | 'demo' | 'telegram' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scan, setScan] = useState(0);
 
@@ -55,7 +56,7 @@ function CatalogLauncher() {
     void invoke<Source[]>('catalog_sources').then((list) => {
       if (!active) return;
       setSources(list);
-      if (list.length === 1) setChoice((previous) => previous ?? list[0]);
+      if (list.length === 1 && scan === 0) setChoice((previous) => previous ?? list[0]);
     }, (reason: unknown) => {
       if (active) setError(typeof reason === 'string' ? reason : 'Impossibile trovare i cataloghi locali.');
     });
@@ -63,6 +64,7 @@ function CatalogLauncher() {
   }, [scan]);
 
   if (choice === 'demo') return <DemoExplorer switchArchive={() => setChoice(null)} />;
+  if (choice === 'telegram') return <TelegramPanel back={() => { setSources(null); setScan((value) => value + 1); setChoice(null); }} catalogChanged={() => setScan((value) => value + 1)} />;
   if (choice) return <CatalogExplorer key={`${choice.account}:${choice.vault}`} source={choice} switchArchive={() => setChoice(null)} />;
 
   return <main className="catalog-launcher">
@@ -76,6 +78,7 @@ function CatalogLauncher() {
             <button className="action" onClick={() => setChoice(source)}>Account {source.account} · {source.vault}</button>
           </li>)}</ul></>}
       <div className="actions">
+        <button className="action primary" onClick={() => setChoice('telegram')}>Telegram e vault</button>
         <button className="action" onClick={() => setChoice('demo')}>Apri demo</button>
         {(sources !== null || error) && <button className="action" onClick={() => { setSources(null); setError(null); setScan((value) => value + 1); }}>Cerca di nuovo</button>}
       </div>
