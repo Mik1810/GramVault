@@ -75,6 +75,11 @@ pub enum Command {
     Restore {
         node: NodeId,
     },
+    /// Downloads and verifies a file, then opens a separate copy with the
+    /// application associated by the system.
+    OpenFile {
+        node: NodeId,
+    },
     ExportVault {
         destination: PathBuf,
     },
@@ -147,6 +152,7 @@ impl Command {
             Self::Rename { .. } => "rename",
             Self::Trash { .. } => "trash",
             Self::Restore { .. } => "restore",
+            Self::OpenFile { .. } => "open_file",
             Self::ExportVault { .. } => "export_vault",
             Self::CreateCheckpoint => "create_checkpoint",
             Self::VerifyRestore => "verify_restore",
@@ -471,6 +477,7 @@ async fn execute(
                 Command::Rename { node, name } => open.rename(live, node, &name).await,
                 Command::Trash { node } => open.trash(live, node).await,
                 Command::Restore { node } => open.restore_node(live, node).await,
+                Command::OpenFile { node } => open.open_file(live, node).await,
                 Command::ExportVault { destination } => open.export(live, &destination).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::VerifyRestore => open.verify_restore(live).await,

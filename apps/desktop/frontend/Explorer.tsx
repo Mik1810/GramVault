@@ -109,12 +109,19 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder'> & {
   editor?: ReactNode;
   /** Status line shown in the sidebar instead of the read-only label. */
   mode?: string;
+  /** Opens the trash view; the sidebar button stays disabled without it. */
+  openTrash?: () => void;
+  /** In the trash, rows (folders too) are selected instead of opened. */
+  trashView?: boolean;
+  /** Double click on a file. */
+  activate?: (id: string) => void;
 };
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const selected = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
+  const picked = (entry: Entry) => trashView ? entry.id === selectedId : entry.id === selected?.id;
   const navigate = tree.navigate;
   const searchLabel = live ? 'Cerca nell’archivio' : `Cerca in ${current.name}`;
   const SortIcon = ascending ? ArrowUp : ArrowDown;
@@ -124,13 +131,13 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
         <div className="brand"><Box aria-hidden="true" /><strong>GramVault</strong></div>
         <div className="section-label">Archivio personale</div>
         <nav className="sections" aria-label="Sezioni">
-          <button aria-current="page" onClick={() => navigate(root.id)}><FolderIcon aria-hidden="true" />Esplora file</button>
+          <button aria-current={trashView ? undefined : 'page'} onClick={() => navigate(root.id)}><FolderIcon aria-hidden="true" />Esplora file</button>
           <button disabled><ArrowUpDown aria-hidden="true" />Trasferimenti</button>
           <button disabled><History aria-hidden="true" />Ripristino</button>
         </nav>
         <nav className="folder-nav" aria-label="Cartelle">
           <ul><FolderBranch folder={root} active={current.id} {...tree} /></ul>
-          <button className="trash" disabled><Trash2 aria-hidden="true" />Cestino</button>
+          <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
         <div className="demo-indicator"><span /> {mode ?? (live ? 'Catalogo locale · sola lettura' : 'Archivio dimostrativo')}</div>
         {switchArchive && <button className="switch-archive" onClick={switchArchive}>Cambia archivio</button>}
@@ -165,8 +172,10 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
                   <th scope="col">Dimensione</th>{!live && <th scope="col">Modificato</th>}<th scope="col">{live ? 'Disponibilità' : 'Stato'}</th>
                 </tr></thead>
                 <tbody>
-                  {shown.map((entry) => <tr key={entry.id} data-selected={entry.id === selected?.id}>
-                    <td><button className="entry-name" aria-pressed={entry.kind === 'file' ? entry.id === selected?.id : undefined} onClick={() => entry.kind === 'folder' ? navigate(entry.id) : select(entry.id)}>
+                  {shown.map((entry) => <tr key={entry.id} data-selected={picked(entry)}>
+                    <td><button className="entry-name" aria-pressed={trashView || entry.kind === 'file' ? picked(entry) : undefined}
+                      onClick={() => !trashView && entry.kind === 'folder' ? navigate(entry.id) : select(entry.id)}
+                      onDoubleClick={() => { if (!trashView && entry.kind === 'file') activate?.(entry.id); }}>
                       <EntryIcon entry={entry} /><span>{entry.name}</span>
                     </button></td>
                     <td>{entry.kind === 'file' ? size(entry.bytes) : '—'}</td>

@@ -1,6 +1,6 @@
-import { FolderPlus, PencilLine, Share2, Trash2, Upload } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
-import type { FileEntry, Folder } from './demo';
+import { ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import type { Entry, FileEntry, Folder } from './demo';
 import { labels, type Command, type Live } from './live';
 
 type Kind = 'import' | 'folder' | 'rename' | 'export';
@@ -12,7 +12,20 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
   export: { label: 'Cartella in cui esportare l’intero vault (percorso completo)', placeholder: 'D:\\Backup', submit: 'Esporta' },
 };
 
-const edits = new Set(['import_folder', 'create_folder', 'rename', 'trash', 'export_vault']);
+const edits = new Set(['import_folder', 'create_folder', 'rename', 'trash', 'restore', 'export_vault', 'open_file']);
+
+function typing(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+}
+
+function Status({ live }: { live: Live }) {
+  const busy = live.status?.snapshot?.busy ?? null;
+  const last = live.results.find((item) => edits.has(item.command));
+  return <p className="edit-status" role="status" aria-live="polite">
+    {busy ? `In corso: ${labels[busy] ?? busy}… Le modifiche compaiono quando Telegram le conferma.`
+      : live.notice ?? (last ? `${labels[last.command] ?? last.command}: ${last.ok ? (last.command === 'open_file' ? 'copia aperta' : 'confermato sul canale') : last.error ?? 'non riuscito'}` : '')}
+  </p>;
+}
 
 /**
  * Explorer actions on the open vault. The target folder or file is captured
@@ -24,7 +37,6 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   const [value, setValue] = useState('');
   const [confirmTrash, setConfirmTrash] = useState<string | null>(null);
   const busy = live.status?.snapshot?.busy ?? null;
-  const last = live.results.find((item) => edits.has(item.command));
 
   function open(next: Kind) {
     setKind(next);
@@ -57,6 +69,17 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     void live.send({ command: 'trash', node: selected.id });
   }
 
+  // F2 renames and Canc trashes the selected file, outside text fields.
+  useEffect(() => {
+    function key(event: KeyboardEvent) {
+      if (busy || !selected || typing(event.target)) return;
+      if (event.key === 'F2') { event.preventDefault(); open('rename'); }
+      else if (event.key === 'Delete') { event.preventDefault(); trash(); }
+    }
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+
   const field = kind ? fields[kind] : null;
   return <div className="edit-bar">
     <div className="actions" aria-label="Azioni sui file">
@@ -66,6 +89,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
       <button className={confirmTrash && confirmTrash === selected?.id ? 'action danger' : 'action'} disabled={!!busy || !selected} onClick={trash}>
         <Trash2 aria-hidden="true" />{confirmTrash && confirmTrash === selected?.id ? 'Conferma cestino' : 'Cestino'}
       </button>
+      <button className="action" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'open_file', node: selected.id })}><ExternalLink aria-hidden="true" />Apri</button>
       <button className="action" disabled={!!busy} onClick={() => open('export')}><Share2 aria-hidden="true" />Esporta</button>
     </div>
     {field && <form className="edit-form" onSubmit={submit}>
@@ -78,9 +102,20 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
       </div>
       {kind === 'import' && <p className="hint">Verrà creata una cartella dentro «{folder.name}».</p>}
     </form>}
-    <p className="edit-status" role="status" aria-live="polite">
-      {busy ? `In corso: ${labels[busy] ?? busy}… Le modifiche compaiono quando Telegram le conferma.`
-        : live.notice ?? (last ? `${labels[last.command] ?? last.command}: ${last.ok ? 'confermato sul canale' : last.error ?? 'non riuscito'}` : '')}
-    </p>
+    <Status live={live} />
+  </div>;
+}
+
+/** Trash view: restores the selected node to its original folder and name. */
+export function TrashBar({ live, selected }: { live: Live; selected: Entry | undefined }) {
+  const busy = live.status?.snapshot?.busy ?? null;
+  return <div className="edit-bar">
+    <div className="actions" aria-label="Azioni sul cestino">
+      <button className="action primary" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}>
+        <RotateCcw aria-hidden="true" />Ripristina
+      </button>
+    </div>
+    <p className="hint">Il ripristino rimette l’elemento nella cartella e con il nome originali. Se lì c’è già un elemento con lo stesso nome, l’operazione viene rifiutata senza sovrascrivere.</p>
+    <Status live={live} />
   </div>;
 }

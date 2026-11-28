@@ -1304,6 +1304,7 @@ dependencies = [
  "gramvault-domain",
  "gramvault-platform",
  "gramvault-protocol",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

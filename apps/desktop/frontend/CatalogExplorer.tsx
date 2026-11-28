@@ -1,20 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, FileEntry, Folder } from './demo';
-import { EditBar } from './EditBar';
+import { EditBar, TrashBar } from './EditBar';
 import { Explorer } from './Explorer';
 import { editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
-type Query = { folder: string | null; prefix: string; cursor: string | null };
+type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean };
 
 type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
 export function CatalogExplorer({ source, switchArchive, live }: { source: Source; switchArchive: () => void; live?: Live }) {
-  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null });
+  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +57,7 @@ export function CatalogExplorer({ source, switchArchive, live }: { source: Sourc
 
   function navigate(id: string) {
     setCollapsed(new Set());
-    load({ folder: id, prefix: '', cursor: null });
+    load({ folder: id, prefix: '', cursor: null, trash: false });
   }
 
   function toggle(id: string) {
@@ -70,6 +70,11 @@ export function CatalogExplorer({ source, switchArchive, live }: { source: Sourc
   }
 
   function first() { load({ ...request, cursor: null }); }
+
+  function openTrash() {
+    setCollapsed(new Set());
+    load({ folder: null, prefix: '', cursor: null, trash: true });
+  }
 
   if (!view) return <main className="catalog-launcher"><section className="catalog-card">
     <h1>Archivio locale</h1>
@@ -86,14 +91,21 @@ export function CatalogExplorer({ source, switchArchive, live }: { source: Sourc
   for (const folder of view.path.slice(1)) {
     if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
   }
-  if (!request.prefix.trim()) {
+  // Trashed folders cannot be opened, so they never become tree branches.
+  if (!request.prefix.trim() && !request.trash) {
     branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
   }
 
   const canEdit = editable(live, source.vault);
   const selectedFile = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
-  return <Explorer live path={view.path} mode={canEdit ? 'Vault aperto · modifiche sul canale' : undefined}
-    editor={canEdit && live ? <EditBar live={live} folder={view.path.at(-1)!} selected={selectedFile} /> : undefined} shown={shown} selectedId={selectedId} select={select}
+  const selectedEntry = shown.find((entry) => entry.id === selectedId);
+  const editor = !canEdit || !live ? undefined : request.trash
+    ? <TrashBar live={live} selected={selectedEntry} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedFile} />;
+  return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
+    mode={request.trash ? 'Cestino' : canEdit ? 'Vault aperto · modifiche sul canale' : undefined}
+    activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
+    editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
     switchArchive={switchArchive} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}

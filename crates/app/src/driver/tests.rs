@@ -177,4 +177,9 @@ fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());
     assert!(!parse(r#"{"command":"vault_status"}"#).changes_catalog());
     assert!(!parse(r#"{"command":"verify_restore"}"#).changes_catalog());
+    // Opening downloads into the cache but never changes the tree.
+    assert!(
+        !parse(r#"{"command":"open_file","node":"8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b"}"#)
+            .changes_catalog()
+    );
 }

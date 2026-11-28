@@ -1,7 +1,8 @@
 use gramvault_catalog::{
     CatalogError, CatalogReader,
     queries::{
-        NodeEntry, PageCursor, RemoteAvailability, children::ChildrenQuery, search::SearchQuery,
+        NodeEntry, PageCursor, RemoteAvailability, Visibility, children::ChildrenQuery,
+        search::SearchQuery,
     },
 };
 use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId};
@@ -28,6 +29,9 @@ pub struct ViewRequest {
     pub folder: Option<NodeId>,
     pub prefix: Option<String>,
     pub cursor: Option<OperationId>,
+    /// Lists every trashed node of the vault instead of a folder.
+    #[serde(default)]
+    pub trash: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -192,7 +196,11 @@ impl Browser {
             });
         }
         let open = self.open.as_mut().ok_or(CatalogError::NotFound)?;
-        let folder = request.folder.unwrap_or(open.root);
+        let folder = if request.trash {
+            open.root
+        } else {
+            request.folder.unwrap_or(open.root)
+        };
         let cursor = request
             .cursor
             .map(|token| {
@@ -211,11 +219,19 @@ impl Browser {
         {
             return Err(CatalogError::NotFound);
         }
-        let page = match request
+        let prefix = request
             .prefix
             .as_deref()
-            .filter(|prefix| !prefix.is_empty())
-        {
+            .filter(|prefix| !prefix.is_empty());
+        let page = match prefix {
+            // An empty prefix matches every name: the whole trash, paged.
+            _ if request.trash => open.reader.search(
+                SearchQuery {
+                    visibility: Visibility::Trashed,
+                    ..SearchQuery::new(open.source.vault, prefix.unwrap_or(""))?
+                },
+                cursor,
+            )?,
             Some(prefix) => open
                 .reader
                 .search(SearchQuery::new(open.source.vault, prefix)?, cursor)?,

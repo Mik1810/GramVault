@@ -73,6 +73,8 @@ pub enum VaultError {
     Lock(#[from] LockError),
     #[error(transparent)]
     Ops(#[from] crate::usecases::OpsError),
+    #[error(transparent)]
+    Download(#[from] crate::transfers::DownloadError),
     #[error("local vault files are not usable")]
     Io,
     #[error("uploads are still pending after the drain limit; run the same command again")]
@@ -454,16 +456,7 @@ impl LiveVault {
         live: &mut LiveSession,
         destination: &Path,
     ) -> Result<Value, VaultError> {
-        let cache = BlobCache::open(
-            self.handle(),
-            self.vault(),
-            CacheConfig {
-                root: self.paths.cache.clone(),
-                open_copies: self.paths.open_copies.clone(),
-                budget_bytes: CACHE_BUDGET,
-            },
-        )?;
-        let downloads = DownloadService::new(self.handle(), self.vault(), cache);
+        let downloads = self.downloads()?;
         let report = {
             let docs = self.documents(live).await?;
             export_folder(
@@ -487,6 +480,37 @@ impl LiveVault {
             "mismatched": verify.mismatched.len(),
             "incomplete": verify.incomplete.len(),
         }))
+    }
+
+    fn downloads(&self) -> Result<DownloadService, VaultError> {
+        let cache = BlobCache::open(
+            self.handle(),
+            self.vault(),
+            CacheConfig {
+                root: self.paths.cache.clone(),
+                open_copies: self.paths.open_copies.clone(),
+                budget_bytes: CACHE_BUDGET,
+            },
+        )?;
+        Ok(DownloadService::new(self.handle(), self.vault(), cache))
+    }
+
+    /// Downloads the current version of a file (or reuses the verified cache
+    /// copy), writes a separate named copy and opens it with the system
+    /// association. Edits to that copy never change the vault.
+    pub async fn open_file(
+        &self,
+        live: &mut LiveSession,
+        node: gramvault_domain::NodeId,
+    ) -> Result<Value, VaultError> {
+        let downloads = self.downloads()?;
+        let copy = {
+            let docs = self.documents(live).await?;
+            downloads
+                .open_node(node, &docs, &crate::transfers::SystemOpener)
+                .await?
+        };
+        Ok(json!({ "opened": copy.file_name().and_then(|name| name.to_str()) }))
     }
 
     pub async fn checkpoint(&self, live: &mut LiveSession) -> Result<Value, VaultError> {

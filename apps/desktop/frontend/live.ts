@@ -18,7 +18,7 @@ export const labels: Record<string, string> = {
   adopt_vault: 'Presa in carico', vault_status: 'Stato del vault', drain_uploads: 'Completamento upload',
   import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica restore',
   reconcile: 'Riconciliazione', create_folder: 'Nuova cartella', rename: 'Rinomina', trash: 'Cestino',
-  restore: 'Ripristino', close: 'Chiusura', logout: 'Uscita',
+  restore: 'Ripristino', open_file: 'Apertura', close: 'Chiusura', logout: 'Uscita',
 };
 
 export type Live = {

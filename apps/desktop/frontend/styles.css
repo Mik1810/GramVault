@@ -42,7 +42,9 @@ h1, h2, p { margin: 0; }
 .tree-toggle, .tree-spacer { display: grid; width: 23px; flex: none; place-items: center; padding: 0; color: var(--muted); }
 .tree-location { display: flex; min-width: 0; flex: 1; align-items: center; gap: 8px; min-height: 35px; padding: 0 7px 0 0; text-align: left; }
 .tree-location span, .entry-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trash { margin-top: 7px; }
+.trash { margin-top: 7px; width: 100%; }
+.trash[aria-current] { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
+.trash[aria-current] svg { color: var(--accent); }
 .demo-indicator { display: flex; align-items: center; gap: 9px; margin-top: auto; padding: 16px 4px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
 .demo-indicator span { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 
