@@ -482,7 +482,13 @@ impl LiveVault {
     }
 
     pub async fn checkpoint(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
-        let work = work_dir(&self.paths, "checkpoint")?;
+        // Parts are sent from disk: TdDocuments only sends checkpoint parts
+        // located below the vault staging directory.
+        let work = self
+            .paths
+            .staging
+            .join(format!("checkpoint-work-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&work).map_err(|_| VaultError::Io)?;
         let report = {
             let docs = self.documents(live).await?;
             create_checkpoint(
