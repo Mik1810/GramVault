@@ -185,6 +185,33 @@ fn explorer_edits_carry_node_ids_and_refuse_bad_names_or_ids() {
 }
 
 #[test]
+fn offline_only_status_close_and_logout_stay_available() {
+    use crate::session::Connection;
+    assert!(offline(Connection::WaitingForNetwork));
+    assert!(offline(Connection::Connecting));
+    assert!(!offline(Connection::Ready));
+    assert!(!offline(Connection::Updating));
+    for local in [
+        r#"{"command":"vault_status"}"#,
+        r#"{"command":"close"}"#,
+        r#"{"command":"logout"}"#,
+    ] {
+        assert!(!parse(local).needs_connection(), "{local}");
+    }
+    for remote in [
+        r#"{"command":"create_folder","name":"A"}"#,
+        r#"{"command":"open_vault"}"#,
+        r#"{"command":"export_vault","destination":"/out"}"#,
+        r#"{"command":"open_file","node":"8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b"}"#,
+    ] {
+        assert!(parse(remote).needs_connection(), "{remote}");
+    }
+    let snapshot = serde_json::to_value(Snapshot::closed()).unwrap();
+    assert_eq!(snapshot["connection"], "Unknown");
+    assert!(snapshot["pending_operations"].is_null());
+}
+
+#[test]
 fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());

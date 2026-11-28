@@ -120,6 +120,9 @@ tbody tr[data-selected='true'] { background: var(--selected); }
 .edit-form input:focus { border-color: var(--accent); outline: none; }
 .edit-form .hint, .edit-status { color: var(--muted); font-size: 13px; }
 .edit-status:empty { display: none; }
+.offline-banner, .pending-banner { padding: 9px 12px; border-radius: 6px; font-size: 13px; line-height: 1.4; }
+.offline-banner { border: 1px solid #ff9e98; background: #3a2224; color: #ffd9d6; }
+.pending-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--gold); background: #3a321f; color: #ffe9b8; }
 .telegram-card { width: min(100%, 720px); }
 .telegram-card h2 { margin-top: 6px; font-size: 17px; }
 .telegram-card label { display: grid; gap: 6px; color: #c4d3e1; font-size: 14px; }

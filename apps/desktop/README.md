@@ -49,6 +49,8 @@ Quando il vault aperto nella sessione è lo stesso mostrato da Esplora file, i p
 - trascinare un elemento su una cartella della lista, del percorso o dell'albero lo sposta lì. Cicli e collisioni di nome vengono rifiutati dal core. Durante una ricerca il trascinamento è disattivato. Su Windows il trascinamento HTML5 funziona solo con il drop nativo di Tauri disattivato (`dragDropEnabled: false` in `tauri.conf.json`), quindi per ora i file non si trascinano da Esplora risorse;
 - **Cestino**, nella barra laterale, elenca gli elementi cestinati anche senza sessione. Con il vault aperto, **Ripristina** li rimette nella cartella e con il nome originali, e rifiuta una collisione di nome invece di sovrascrivere.
 
+Senza connessione a Telegram compare un avviso e le modifiche sono disattivate: il driver rifiuta subito ogni comando che richiederebbe la rete, invece di metterlo in coda come se fosse fatto. Le modifiche locali non ancora confermate sul canale sono contate a parte, perché non fanno ancora parte del catalogo mostrato. Si completano con **Completa ora**.
+
 La destinazione viene fissata quando invii il comando, quindi cambiare cartella dopo non la sposta. La vista si aggiorna quando Telegram conferma l'evento. Senza sessione o con un altro vault, i pulsanti restano disabilitati come nella demo.
 
 Quello che digiti per l'accesso arriva solo a TDLib: non compare nello stato, nei risultati o nei log. Chiudendo la finestra l'app chiude il vault e TDLib e conserva la sessione. Se un comando è ancora in corso dopo 15 secondi, la chiusura procede e il comando viene riconciliato al riavvio. **Esci da Telegram** chiede una seconda conferma, poi fa il logout ed elimina la chiave protetta.

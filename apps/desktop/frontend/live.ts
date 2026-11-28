@@ -6,6 +6,7 @@ export type Snapshot = {
   state: string; generation: number; code_delivery: string | null; account_verified: boolean;
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; busy: string | null;
+  connection: string; pending_operations: number | null;
 };
 export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean };
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
@@ -79,6 +80,12 @@ export function useLive(): Live {
   }, []);
 
   return { status, results, catalogGeneration, notice, start, send };
+}
+
+/** TDLib has no usable connection: edits are refused until it returns. */
+export function offline(live: Live | undefined): boolean {
+  const connection = live?.status?.snapshot?.connection;
+  return connection === 'WaitingForNetwork' || connection === 'Connecting';
 }
 
 /** True when this vault is open in the session and can be edited now. */

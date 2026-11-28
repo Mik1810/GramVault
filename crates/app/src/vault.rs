@@ -307,6 +307,15 @@ impl LiveVault {
         ))
     }
 
+    /// Intentions recorded locally and not yet confirmed on the channel.
+    pub async fn pending_operations(&self) -> Result<u64, VaultError> {
+        Ok(self
+            .handle()
+            .recovery_counts(self.vault())
+            .await?
+            .pending_operations)
+    }
+
     pub async fn status(&self, live: &LiveSession) -> Result<Value, VaultError> {
         let record = self.handle().vault(self.vault()).await?;
         let counts = self.handle().recovery_counts(self.vault()).await?;

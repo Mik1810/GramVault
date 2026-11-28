@@ -1,7 +1,7 @@
 import { ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { labels, type Command, type Live } from './live';
+import { labels, offline, type Command, type Live } from './live';
 
 type Kind = 'import' | 'folder' | 'rename' | 'export';
 
@@ -20,11 +20,19 @@ function typing(target: EventTarget | null) {
 
 function Status({ live }: { live: Live }) {
   const busy = live.status?.snapshot?.busy ?? null;
+  const pending = live.status?.snapshot?.pending_operations ?? 0;
   const last = live.results.find((item) => edits.has(item.command));
-  return <p className="edit-status" role="status" aria-live="polite">
+  return <>
+    {offline(live) && <p className="offline-banner" role="alert">Telegram non è raggiungibile. Le modifiche sono sospese finché la connessione non torna; la vista mostra il catalogo confermato.</p>}
+    {pending > 0 && !busy && <div className="pending-banner">
+      <span>{pending === 1 ? '1 modifica locale' : `${pending} modifiche locali`} in attesa di conferma sul canale. Non fanno ancora parte del catalogo mostrato.</span>
+      <button className="action" disabled={offline(live)} onClick={() => void live.send({ command: 'drain_uploads' })}>Completa ora</button>
+    </div>}
+    <p className="edit-status" role="status" aria-live="polite">
     {busy ? `In corso: ${labels[busy] ?? busy}… Le modifiche compaiono quando Telegram le conferma.`
       : live.notice ?? (last ? `${labels[last.command] ?? last.command}: ${last.ok ? (last.command === 'open_file' ? 'copia aperta' : 'confermato sul canale') : last.error ?? 'non riuscito'}` : '')}
-  </p>;
+    </p>
+  </>;
 }
 
 /**
@@ -36,7 +44,8 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   const [kind, setKind] = useState<Kind | null>(null);
   const [value, setValue] = useState('');
   const [confirmTrash, setConfirmTrash] = useState<string | null>(null);
-  const busy = live.status?.snapshot?.busy ?? null;
+  // Offline counts as busy for edits: nothing would be confirmed.
+  const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
 
   function open(next: Kind) {
     setKind(next);
@@ -108,7 +117,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
 
 /** Trash view: restores the selected node to its original folder and name. */
 export function TrashBar({ live, selected }: { live: Live; selected: Entry | undefined }) {
-  const busy = live.status?.snapshot?.busy ?? null;
+  const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
   return <div className="edit-bar">
     <div className="actions" aria-label="Azioni sul cestino">
       <button className="action primary" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}>

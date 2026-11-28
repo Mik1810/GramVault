@@ -141,6 +141,8 @@ pub enum CommandError {
     Name,
     #[error("Una cartella non può essere spostata dentro se stessa.")]
     MoveIntoItself,
+    #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
+    Offline,
 }
 
 impl Command {
@@ -206,6 +208,15 @@ impl Command {
         }
     }
 
+    /// Commands that talk to Telegram. Status, close and logout stay available
+    /// offline; logout is completed by TDLib when the network returns.
+    pub fn needs_connection(&self) -> bool {
+        !matches!(
+            self,
+            Self::Answer { .. } | Self::VaultStatus | Self::Close | Self::Logout
+        )
+    }
+
     /// Commands that change the channel or the catalog; the explorer reloads
     /// its view after they finish.
     pub fn changes_catalog(&self) -> bool {
@@ -224,6 +235,15 @@ impl Command {
                 | Self::Reconcile { .. }
         )
     }
+}
+
+/// TDLib has no usable connection: requests would only wait.
+pub fn offline(connection: crate::session::Connection) -> bool {
+    use crate::session::Connection;
+    matches!(
+        connection,
+        Connection::WaitingForNetwork | Connection::Connecting
+    )
 }
 
 /// Maps an answer onto the challenge it was typed for.
@@ -265,6 +285,11 @@ pub struct Snapshot {
     pub vault_open: bool,
     /// Label of the command being executed, if any.
     pub busy: Option<&'static str>,
+    /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
+    pub connection: String,
+    /// Local intentions not yet confirmed on the channel (open vault only).
+    /// They are not part of the confirmed catalog until their event lands.
+    pub pending_operations: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -279,6 +304,7 @@ impl Snapshot {
         challenge: Challenge,
         vault_open: bool,
         busy: Option<&'static str>,
+        pending_operations: Option<u64>,
     ) -> Self {
         let session = live.session();
         let channel = |selection: crate::session::Selection| SelectedChannel {
@@ -298,6 +324,8 @@ impl Snapshot {
             write_authorized: session.destination().is_ok(),
             vault_open,
             busy,
+            connection: format!("{:?}", session.connection()),
+            pending_operations,
         }
     }
 
@@ -313,6 +341,8 @@ impl Snapshot {
             write_authorized: false,
             vault_open: false,
             busy: None,
+            connection: "Unknown".into(),
+            pending_operations: None,
         }
     }
 }
@@ -366,9 +396,10 @@ async fn drive<I>(
     vault: &mut Option<LiveVault>,
 ) -> Result<Exit, LiveError> {
     let mut last = None::<Snapshot>;
+    let mut pending = None::<u64>;
     loop {
         let challenge = live.advance().await?;
-        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None);
+        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, pending);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -393,6 +424,12 @@ async fn drive<I>(
             sink.finished(id, label, Err(error.to_string()));
             continue;
         }
+        // Offline, nothing is queued: an edit would only wait for the network
+        // while the UI showed it as done.
+        if command.needs_connection() && offline(live.session().connection()) {
+            sink.finished(id, label, Err(CommandError::Offline.to_string()));
+            continue;
+        }
         match command {
             Command::Close => {
                 sink.finished(id, label, Ok(Value::Null));
@@ -403,12 +440,16 @@ async fn drive<I>(
                 return Ok(Exit::Logout);
             }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label));
+                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), pending);
                 sink.state(&busy);
                 last = Some(busy);
                 let changes = command.changes_catalog();
                 let outcome = execute(live, data_root, vault, challenge, command).await;
                 let changed = changes && outcome.is_ok();
+                pending = match vault.as_ref() {
+                    Some(open) => open.pending_operations().await.ok(),
+                    None => None,
+                };
                 sink.finished(id, label, outcome);
                 if changed {
                     sink.catalog_changed();
