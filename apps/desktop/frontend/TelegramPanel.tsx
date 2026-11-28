@@ -145,7 +145,7 @@ export function TelegramPanel({ live, back }: { live: Live; back: () => void }) 
     </>}
 
     {notice && <p role="alert">{notice}</p>}
-    {results.length > 0 && <ul className="results">{results.map((item) => <Result key={item.id} item={item} />)}</ul>}
+    {results.length > 0 && <ul className="results">{results.map((item, index) => <Result key={`${item.id}-${index}`} item={item} />)}</ul>}
     <div className="actions"><button className="action" onClick={back}>Torna agli archivi</button></div>
   </section></main>;
 }

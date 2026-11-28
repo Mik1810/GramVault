@@ -12,7 +12,7 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
   export: { label: 'Cartella in cui esportare l’intero vault (percorso completo)', placeholder: 'D:\\Backup', submit: 'Esporta' },
 };
 
-const edits = new Set(['import_folder', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file']);
+const edits = new Set(['import_folder', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
 
 function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));

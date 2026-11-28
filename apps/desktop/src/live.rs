@@ -255,6 +255,11 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     fn catalog_changed(&mut self) {
         self.emit.invalidated();
     }
+
+    /// Driver-initiated work has no command: it is reported with ID 0.
+    fn background(&mut self, label: &'static str, outcome: Result<Value, String>) {
+        self.finished(CommandId(0), label, outcome);
+    }
 }
 
 async fn session(

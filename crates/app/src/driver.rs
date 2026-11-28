@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -22,7 +23,7 @@ pub const MAX_COPY_CHECKS: u64 = 10_000;
 /// Upper bound for one page of the channel list.
 pub const MAX_CHANNEL_PAGE: usize = 1000;
 /// How often an idle driver republishes a changed snapshot.
-const REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
+const REFRESH: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
@@ -354,6 +355,49 @@ pub trait DriverSink<I> {
     fn finished(&mut self, id: I, label: &'static str, outcome: Result<Value, String>);
     /// The open catalog changed (after `finished`): views must reload.
     fn catalog_changed(&mut self) {}
+    /// Work started by the driver itself (completing pending uploads).
+    fn background(&mut self, _label: &'static str, _outcome: Result<Value, String>) {}
+}
+
+/// Label of the automatic completion of pending operations.
+pub const BACKGROUND_DRAIN: &str = "background_drain";
+/// First wait between automatic attempts; doubled after each failure.
+const BACKGROUND_INTERVAL: Duration = Duration::from_secs(60);
+const BACKGROUND_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// When the driver completes pending operations on its own: vault open,
+/// something pending, a usable connection, and the backoff elapsed. A
+/// failure doubles the wait so a broken channel is not hammered.
+#[derive(Debug, Default)]
+pub(crate) struct Background {
+    last: Option<Instant>,
+    failures: u32,
+}
+
+impl Background {
+    pub(crate) fn wait(&self) -> Duration {
+        BACKGROUND_INTERVAL
+            .saturating_mul(1 << self.failures.min(8))
+            .min(BACKGROUND_MAX)
+    }
+
+    pub(crate) fn due(
+        &self,
+        pending: Option<u64>,
+        connection: crate::session::Connection,
+        now: Instant,
+    ) -> bool {
+        pending.is_some_and(|count| count > 0)
+            && !offline(connection)
+            && self
+                .last
+                .is_none_or(|last| now.saturating_duration_since(last) >= self.wait())
+    }
+
+    pub(crate) fn record(&mut self, at: Instant, ok: bool) {
+        self.last = Some(at);
+        self.failures = if ok { 0 } else { self.failures + 1 };
+    }
 }
 
 /// How the session should end once the loop returns.
@@ -397,6 +441,7 @@ async fn drive<I>(
 ) -> Result<Exit, LiveError> {
     let mut last = None::<Snapshot>;
     let mut pending = None::<u64>;
+    let mut background = Background::default();
     loop {
         let challenge = live.advance().await?;
         let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, pending);
@@ -414,6 +459,22 @@ async fn drive<I>(
         // command (connection, authority revoked, session closed elsewhere).
         let next = tokio::time::timeout(REFRESH, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
+            let now = Instant::now();
+            if let Some(open) = vault.as_ref()
+                && background.due(pending, live.session().connection(), now)
+            {
+                let busy = Snapshot::of(live, challenge, true, Some(BACKGROUND_DRAIN), pending);
+                sink.state(&busy);
+                last = Some(busy);
+                let outcome = open.drain_uploads(live).await.map_err(error_text);
+                let ok = outcome.is_ok();
+                background.record(Instant::now(), ok);
+                pending = open.pending_operations().await.ok();
+                sink.background(BACKGROUND_DRAIN, outcome);
+                if ok {
+                    sink.catalog_changed();
+                }
+            }
             continue;
         };
         let Some((id, command)) = next else {

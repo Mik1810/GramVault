@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 
 fn parse(text: &str) -> Command {
     serde_json::from_str(text).unwrap()
@@ -209,6 +210,28 @@ fn offline_only_status_close_and_logout_stay_available() {
     let snapshot = serde_json::to_value(Snapshot::closed()).unwrap();
     assert_eq!(snapshot["connection"], "Unknown");
     assert!(snapshot["pending_operations"].is_null());
+}
+
+#[test]
+fn pending_work_is_completed_in_background_with_backoff() {
+    use crate::session::Connection;
+    let start = Instant::now();
+    let mut background = Background::default();
+    // Nothing pending, no vault or offline: no automatic sends.
+    assert!(!background.due(None, Connection::Ready, start));
+    assert!(!background.due(Some(0), Connection::Ready, start));
+    assert!(!background.due(Some(3), Connection::WaitingForNetwork, start));
+    assert!(background.due(Some(3), Connection::Ready, start));
+    background.record(start, false);
+    assert_eq!(background.wait(), BACKGROUND_INTERVAL * 2);
+    assert!(!background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL));
+    assert!(background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL * 2));
+    for _ in 0..20 {
+        background.record(start, false);
+    }
+    assert_eq!(background.wait(), BACKGROUND_MAX);
+    background.record(start, true);
+    assert_eq!(background.wait(), BACKGROUND_INTERVAL);
 }
 
 #[test]
