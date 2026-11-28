@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useEffect, useState } from 'react';
-import type { CatalogFile, Entry, Folder } from './demo';
+import { useEffect, useRef, useState } from 'react';
+import type { CatalogFile, Entry, FileEntry, Folder } from './demo';
+import { EditBar } from './EditBar';
 import { Explorer } from './Explorer';
+import { editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
@@ -11,13 +13,22 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
-export function CatalogExplorer({ source, switchArchive }: { source: Source; switchArchive: () => void }) {
+export function CatalogExplorer({ source, switchArchive, live }: { source: Source; switchArchive: () => void; live?: Live }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, select] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const generation = live?.catalogGeneration;
+  const loaded = useRef(generation);
+
+  // A confirmed edit changed the catalog: reload the current folder.
+  useEffect(() => {
+    if (generation === undefined || generation === loaded.current) return;
+    loaded.current = generation;
+    setRequest((previous) => ({ ...previous, cursor: null }));
+  }, [generation]);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +90,10 @@ export function CatalogExplorer({ source, switchArchive }: { source: Source; swi
     branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
   }
 
-  return <Explorer live path={view.path} shown={shown} selectedId={selectedId} select={select}
+  const canEdit = editable(live, source.vault);
+  const selectedFile = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
+  return <Explorer live path={view.path} mode={canEdit ? 'Vault aperto · modifiche sul canale' : undefined}
+    editor={canEdit && live ? <EditBar live={live} folder={view.path.at(-1)!} selected={selectedFile} /> : undefined} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
     switchArchive={switchArchive} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}

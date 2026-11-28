@@ -111,6 +111,13 @@ tbody tr[data-selected='true'] { background: var(--selected); }
 .catalog-card ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .catalog-card li button { white-space: normal; overflow-wrap: anywhere; }
 .catalog-card button:hover, .statusbar button:hover, .switch-archive:hover { background: var(--selected); }
+.edit-bar { display: grid; gap: 10px; }
+.edit-form { display: grid; gap: 9px; max-width: 640px; }
+.edit-form label { display: grid; gap: 6px; color: #c4d3e1; font-size: 14px; }
+.edit-form input { height: 38px; padding: 0 11px; border: 1px solid #56697c; border-radius: 7px; background: var(--panel); }
+.edit-form input:focus { border-color: var(--accent); outline: none; }
+.edit-form .hint, .edit-status { color: var(--muted); font-size: 13px; }
+.edit-status:empty { display: none; }
 .telegram-card { width: min(100%, 720px); }
 .telegram-card h2 { margin-top: 6px; font-size: 17px; }
 .telegram-card label { display: grid; gap: 6px; color: #c4d3e1; font-size: 14px; }

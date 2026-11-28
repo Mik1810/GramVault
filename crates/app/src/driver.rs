@@ -8,6 +8,7 @@
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
 use crate::vault::LiveVault;
+use gramvault_domain::NodeId;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,8 +51,29 @@ pub enum Command {
     },
     VaultStatus,
     DrainUploads,
+    /// Imports a local folder below `parent` (the vault root by default).
     ImportFolder {
         source: PathBuf,
+        #[serde(default)]
+        parent: Option<NodeId>,
+    },
+    /// Creates an empty folder below `parent` (the vault root by default).
+    CreateFolder {
+        #[serde(default)]
+        parent: Option<NodeId>,
+        name: String,
+    },
+    Rename {
+        node: NodeId,
+        name: String,
+    },
+    /// Moves a file, or a folder with its contents, to the trash.
+    Trash {
+        node: NodeId,
+    },
+    /// Restores a trashed node to its original folder and name.
+    Restore {
+        node: NodeId,
     },
     ExportVault {
         destination: PathBuf,
@@ -105,6 +127,8 @@ pub enum CommandError {
     Value,
     #[error("Nessun vault aperto: aprilo o prendilo in carico.")]
     NoVault,
+    #[error("Il nome è vuoto o troppo lungo.")]
+    Name,
 }
 
 impl Command {
@@ -119,6 +143,10 @@ impl Command {
             Self::VaultStatus => "vault_status",
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
+            Self::CreateFolder { .. } => "create_folder",
+            Self::Rename { .. } => "rename",
+            Self::Trash { .. } => "trash",
+            Self::Restore { .. } => "restore",
             Self::ExportVault { .. } => "export_vault",
             Self::CreateCheckpoint => "create_checkpoint",
             Self::VerifyRestore => "verify_restore",
@@ -146,13 +174,18 @@ impl Command {
             } if *confirm_chat_id >= 0 || genesis_hash.trim().is_empty() => {
                 Err(CommandError::Confirmation)
             }
-            Self::ImportFolder { source: path } | Self::ExportVault { destination: path }
+            Self::ImportFolder { source: path, .. } | Self::ExportVault { destination: path }
                 if !path.is_absolute() =>
             {
                 Err(CommandError::RelativePath)
             }
             Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
                 Err(CommandError::CopyChecks)
+            }
+            Self::CreateFolder { name, .. } | Self::Rename { name, .. }
+                if name.trim().is_empty() || name.len() > 1024 =>
+            {
+                Err(CommandError::Name)
             }
             _ => Ok(()),
         }
@@ -167,6 +200,10 @@ impl Command {
                 | Self::AdoptVault { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
+                | Self::CreateFolder { .. }
+                | Self::Rename { .. }
+                | Self::Trash { .. }
+                | Self::Restore { .. }
                 | Self::CreateCheckpoint
                 | Self::Reconcile { .. }
         )
@@ -425,7 +462,15 @@ async fn execute(
             match command {
                 Command::VaultStatus => open.status(live).await,
                 Command::DrainUploads => open.drain_uploads(live).await,
-                Command::ImportFolder { source } => open.import_folder(live, &source).await,
+                Command::ImportFolder { source, parent } => {
+                    open.import_folder(live, &source, parent).await
+                }
+                Command::CreateFolder { parent, name } => {
+                    open.create_folder(live, parent, &name).await
+                }
+                Command::Rename { node, name } => open.rename(live, node, &name).await,
+                Command::Trash { node } => open.trash(live, node).await,
+                Command::Restore { node } => open.restore_node(live, node).await,
                 Command::ExportVault { destination } => open.export(live, &destination).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::VerifyRestore => open.verify_restore(live).await,

@@ -2,7 +2,7 @@
 
 Esplora file usa React e TypeScript con Vite. Su Windows legge i cataloghi SQLite già presenti e mostra cartelle, percorso, ricerca per prefisso nell'intero archivio e dettagli della versione corrente. La lista usa l'ordinamento del catalogo e pagine da 200 elementi. L'albero segue il percorso e le cartelle della pagina corrente.
 
-La demo si apre su `Archivio → Documenti → Università` con sei elementi di esempio. Il browser usa direttamente la demo. In Tauri puoi sceglierla dalla schermata degli archivi. Le azioni di trasferimento sono disabilitate in entrambe le modalità.
+La demo si apre su `Archivio → Documenti → Università` con sei elementi di esempio. Il browser usa direttamente la demo. In Tauri puoi sceglierla dalla schermata degli archivi. Nella demo e nei cataloghi aperti in sola lettura le azioni sono disabilitate. Si attivano con la sessione Telegram (vedi sotto).
 
 ## Anteprima in WSL
 
@@ -36,6 +36,15 @@ L'app cerca:
 - `tdjson.dll` accanto all'eseguibile, oppure il percorso in `GRAMVAULT_TDJSON`;
 - le credenziali API (`api_id`, `api_hash`) in `telegram-api.env` nella cartella dati, oppure nel file indicato da `GRAMVAULT_ENV_FILE`;
 - la sessione salvata in `sessions/` nella cartella dati. Se ce n'è una sola la riusa senza nuovo accesso. Se non ce n'è nessuna ne crea una nuova. Con più sessioni scegli con `GRAMVAULT_PROFILE_ID`.
+
+Quando il vault aperto nella sessione è lo stesso mostrato da Esplora file, i pulsanti della barra lavorano sul canale:
+
+- **Importa** crea una cartella con il contenuto della cartella locale indicata, dentro la cartella corrente;
+- **Nuova cartella** la crea nella cartella corrente;
+- **Rinomina** e **Cestino** agiscono sul file selezionato. Il cestino chiede una seconda conferma;
+- **Esporta** scarica l'intero vault in una cartella nuova e verifica ogni file.
+
+La destinazione viene fissata quando invii il comando, quindi cambiare cartella dopo non la sposta. La vista si aggiorna quando Telegram conferma l'evento. Senza sessione o con un altro vault, i pulsanti restano disabilitati come nella demo.
 
 Quello che digiti per l'accesso arriva solo a TDLib: non compare nello stato, nei risultati o nei log. Chiudendo la finestra l'app chiude il vault e TDLib e conserva la sessione. Se un comando è ancora in corso dopo 15 secondi, la chiusura procede e il comando viene riconciliato al riavvio. **Esci da Telegram** chiede una seconda conferma, poi fa il logout ed elimina la chiave protetta.
 

@@ -276,7 +276,9 @@ async fn vault_command(
             match command {
                 LocalCommand::VaultStatus => open.status(live).await,
                 LocalCommand::DrainUploads => open.drain_uploads(live).await,
-                LocalCommand::ImportFolder { source } => open.import_folder(live, source).await,
+                LocalCommand::ImportFolder { source } => {
+                    open.import_folder(live, source, None).await
+                }
                 LocalCommand::ExportVault { destination } => open.export(live, destination).await,
                 LocalCommand::CreateCheckpoint => open.checkpoint(live).await,
                 LocalCommand::VerifyRestore => open.verify_restore(live).await,

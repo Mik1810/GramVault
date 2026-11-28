@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
 import { TelegramPanel } from './TelegramPanel';
+import { useLive } from './live';
 import { folderEntries, folderPath } from './demo';
 
 const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
@@ -46,6 +47,7 @@ function DemoExplorer({ switchArchive }: { switchArchive?: () => void }) {
 }
 
 function CatalogLauncher() {
+  const live = useLive();
   const [sources, setSources] = useState<Source[] | null>(null);
   const [choice, setChoice] = useState<Source | 'demo' | 'telegram' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,8 +66,8 @@ function CatalogLauncher() {
   }, [scan]);
 
   if (choice === 'demo') return <DemoExplorer switchArchive={() => setChoice(null)} />;
-  if (choice === 'telegram') return <TelegramPanel back={() => { setSources(null); setScan((value) => value + 1); setChoice(null); }} catalogChanged={() => setScan((value) => value + 1)} />;
-  if (choice) return <CatalogExplorer key={`${choice.account}:${choice.vault}`} source={choice} switchArchive={() => setChoice(null)} />;
+  if (choice === 'telegram') return <TelegramPanel live={live} back={() => { setSources(null); setScan((value) => value + 1); setChoice(null); }} />;
+  if (choice) return <CatalogExplorer key={`${choice.account}:${choice.vault}`} source={choice} live={live} switchArchive={() => setChoice(null)} />;
 
   return <main className="catalog-launcher">
     <section className="catalog-card">

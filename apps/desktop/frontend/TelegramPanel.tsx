@@ -1,24 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-
-type Channel = { chat_id: number; vault_id: string };
-type Snapshot = {
-  state: string; generation: number; code_delivery: string | null; account_verified: boolean;
-  selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
-  vault_open: boolean; busy: string | null;
-};
-type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean };
-type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
-type LiveView = { status: Status; finished: Finished[]; catalogGeneration: number };
-type Reply = { accepted: number | null; busy: boolean; closed: boolean };
-type Command = { command: string; [field: string]: unknown };
-
-const labels: Record<string, string> = {
-  answer: 'Accesso', list_channels: 'Elenco canali', select_channel: 'Scelta canale', open_vault: 'Apertura vault',
-  adopt_vault: 'Presa in carico', vault_status: 'Stato del vault', drain_uploads: 'Completamento upload',
-  import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica restore',
-  reconcile: 'Riconciliazione', close: 'Chiusura', logout: 'Uscita',
-};
+import { useEffect, useState, type FormEvent } from 'react';
+import { labels, type Command, type Finished, type Live } from './live';
 
 const prompts: Record<string, { label: string; type: string; hint: string }> = {
   Phone: { label: 'Numero di telefono', type: 'tel', hint: 'Formato internazionale, per esempio +39…, senza spazi.' },
@@ -33,10 +14,6 @@ const deliveries: Record<string, string> = {
   FlashCall: 'con una chiamata breve', MissedCall: 'con una chiamata persa', Fragment: 'tramite Fragment',
 };
 
-function message(reason: unknown, fallback: string) {
-  return typeof reason === 'string' ? reason : fallback;
-}
-
 function Result({ item }: { item: Finished }) {
   const title = labels[item.command] ?? item.command;
   return <li className={item.ok ? 'result ok' : 'result failed'}>
@@ -46,40 +23,18 @@ function Result({ item }: { item: Finished }) {
   </li>;
 }
 
-export function TelegramPanel({ back, catalogChanged }: { back: () => void; catalogChanged: () => void }) {
-  const [status, setStatus] = useState<Status | null>(null);
-  const [results, setResults] = useState<Finished[]>([]);
-  const [channels, setChannels] = useState<{ chat_id: number; title: string }[] | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+type ChannelRow = { chat_id: number; title: string };
+
+export function TelegramPanel({ live, back }: { live: Live; back: () => void }) {
+  const { status, results, notice, start } = live;
   const [answer, setAnswer] = useState('');
   const [vaultId, setVaultId] = useState('');
   const [genesis, setGenesis] = useState('');
   const [source, setSource] = useState('');
   const [destination, setDestination] = useState('');
   const [confirmLogout, setConfirmLogout] = useState(false);
-  const generation = useRef<number | null>(null);
-
-  function absorb(view: LiveView) {
-    setStatus(view.status);
-    if (view.finished.length > 0) {
-      setResults((previous) => [...view.finished.slice().reverse(), ...previous].slice(0, 12));
-      for (const item of view.finished) {
-        if (item.ok && item.command === 'list_channels') {
-          setChannels((item.result as { channels: { chat_id: number; title: string }[] }).channels);
-        }
-      }
-    }
-    if (generation.current !== null && view.catalogGeneration !== generation.current) catalogChanged();
-    generation.current = view.catalogGeneration;
-  }
-
-  useEffect(() => {
-    let active = true;
-    const poll = () => void invoke<LiveView>('live_poll').then((view) => { if (active) absorb(view); }, () => undefined);
-    poll();
-    const timer = window.setInterval(poll, 500);
-    return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  const listed = results.find((item) => item.ok && item.command === 'list_channels');
+  const channels = listed ? (listed.result as { channels: ChannelRow[] }).channels : null;
 
   const snapshot = status?.snapshot ?? null;
   useEffect(() => {
@@ -87,20 +42,9 @@ export function TelegramPanel({ back, catalogChanged }: { back: () => void; cata
     if (chosen && !vaultId) setVaultId(chosen.vault_id);
   }, [snapshot, vaultId]);
 
-  function start() {
-    setNotice(null);
-    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason, 'Avvio non riuscito.')));
-  }
-
   function send(command: Command, after?: () => void) {
-    setNotice(null);
-    void invoke<Reply>('live_submit', { command }).then((reply) => {
-      if (reply.busy) setNotice('GramVault sta ancora lavorando: riprova tra poco.');
-      else if (reply.closed) setNotice('La sessione Telegram non è attiva.');
-      else after?.();
-    }, (reason: unknown) => setNotice(message(reason, 'Richiesta non valida.')));
+    void live.send(command).then((queued) => { if (queued) after?.(); });
   }
-
   function submitAnswer(event: FormEvent) {
     event.preventDefault();
     if (!snapshot) return;

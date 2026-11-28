@@ -3,6 +3,7 @@ import {
   Clock3, Download, File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus,
   History, Search, Share2, Trash2, Upload, X,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
@@ -104,9 +105,13 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder'> & {
   reload?: () => void;
   loading?: boolean;
   error?: string | null;
+  /** Replaces the disabled demo actions when the vault can be edited. */
+  editor?: ReactNode;
+  /** Status line shown in the sidebar instead of the read-only label. */
+  mode?: string;
 };
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const selected = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
@@ -127,7 +132,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
           <ul><FolderBranch folder={root} active={current.id} {...tree} /></ul>
           <button className="trash" disabled><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
-        <div className="demo-indicator"><span /> {live ? 'Catalogo locale · sola lettura' : 'Archivio dimostrativo'}</div>
+        <div className="demo-indicator"><span /> {mode ?? (live ? 'Catalogo locale · sola lettura' : 'Archivio dimostrativo')}</div>
         {switchArchive && <button className="switch-archive" onClick={switchArchive}>Cambia archivio</button>}
       </aside>
 
@@ -148,11 +153,11 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
 
         <div className="content">
           <section className="file-pane" aria-label="Contenuto cartella">
-            <div className="actions" aria-label="Azioni sui file">
+            {editor ?? <div className="actions" aria-label="Azioni sui file">
               <button className="action primary" disabled><Upload aria-hidden="true" />Importa</button>
               <button className="action" disabled><FolderPlus aria-hidden="true" />Nuova cartella</button>
               <button className="action" disabled><Share2 aria-hidden="true" />Esporta</button>
-            </div>
+            </div>}
             <div className="table-frame" aria-busy={loading || undefined}>
               <table>
                 <thead><tr>

@@ -36,6 +36,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod edit;
+
 /// Staging budget for one vault: enough for the test folders, bounded.
 const STAGING_BUDGET: u64 = 1 << 30;
 const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
@@ -69,6 +71,8 @@ pub enum VaultError {
     Paths(#[from] PathError),
     #[error(transparent)]
     Lock(#[from] LockError),
+    #[error(transparent)]
+    Ops(#[from] crate::usecases::OpsError),
     #[error("local vault files are not usable")]
     Io,
     #[error("uploads are still pending after the drain limit; run the same command again")]
@@ -327,15 +331,19 @@ impl LiveVault {
         }))
     }
 
-    /// Imports `source` below the vault root and drains the upload queue
-    /// until every operation is confirmed or the drain limit is reached.
+    /// Imports `source` below `parent` (the vault root by default) and drains
+    /// the upload queue until every operation is confirmed or the drain limit
+    /// is reached. The target is fixed when the command is given.
     pub async fn import_folder(
         &self,
         live: &mut LiveSession,
         source: &Path,
+        parent: Option<gramvault_domain::NodeId>,
     ) -> Result<Value, VaultError> {
         let importer = ImportService::new(self.handle(), self.uploads()?);
-        let started = importer.import_folder(source, self.seed.root_id).await?;
+        let started = importer
+            .import_folder(source, parent.unwrap_or(self.seed.root_id))
+            .await?;
         let rounds = self.drain(live).await?;
         let summary = importer.summary(started.job).await?;
         let record = self.handle().vault(self.vault()).await?;
