@@ -46,7 +46,7 @@ Quando il vault aperto nella sessione è lo stesso mostrato da Esplora file, i p
 - **Apri** (o doppio click sul file) scarica e verifica la versione corrente, poi apre una copia separata con l'app associata. Le modifiche a quella copia non cambiano il vault;
 - un click seleziona file e cartelle; doppio click o Invio aprono la cartella o il file;
 - **F2** rinomina e **Canc** sposta nel cestino l'elemento selezionato, fuori dai campi di testo. Il cestino di una cartella procede un elemento alla volta;
-- trascinare un elemento su una cartella della lista, del percorso o dell'albero lo sposta lì. Cicli e collisioni di nome vengono rifiutati dal core. Durante una ricerca il trascinamento è disattivato;
+- trascinare un elemento su una cartella della lista, del percorso o dell'albero lo sposta lì. Cicli e collisioni di nome vengono rifiutati dal core. Durante una ricerca il trascinamento è disattivato. Su Windows il trascinamento HTML5 funziona solo con il drop nativo di Tauri disattivato (`dragDropEnabled: false` in `tauri.conf.json`), quindi per ora i file non si trascinano da Esplora risorse;
 - **Cestino**, nella barra laterale, elenca gli elementi cestinati anche senza sessione. Con il vault aperto, **Ripristina** li rimette nella cartella e con il nome originali, e rifiuta una collisione di nome invece di sovrascrivere.
 
 La destinazione viene fissata quando invii il comando, quindi cambiare cartella dopo non la sposta. La vista si aggiorna quando Telegram conferma l'evento. Senza sessione o con un altro vault, i pulsanti restano disabilitati come nella demo.
