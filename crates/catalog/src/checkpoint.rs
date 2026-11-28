@@ -211,6 +211,26 @@ pub(crate) fn restore_records(
     head_hash: Hash256,
     records: &Path,
 ) -> Result<(), CatalogError> {
+    // UUID keys arrive in random order: a larger page cache keeps the index
+    // B-trees in memory while the restore runs. The previous size comes back
+    // afterwards, whether the restore succeeded or not.
+    let previous: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+    conn.pragma_update(None, "cache_size", RESTORE_CACHE_KIB)?;
+    let result = restore_inner(conn, seed, seq, head_hash, records);
+    conn.pragma_update(None, "cache_size", previous)?;
+    result
+}
+
+/// Page cache used during a restore, in KiB (negative value for SQLite).
+const RESTORE_CACHE_KIB: i64 = -32_768;
+
+fn restore_inner(
+    conn: &mut Connection,
+    seed: &VaultSeed,
+    seq: u64,
+    head_hash: Hash256,
+    records: &Path,
+) -> Result<(), CatalogError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing: Option<i64> = tx
         .query_row("SELECT count(*) FROM vaults", [], |r| r.get(0))
@@ -235,7 +255,9 @@ pub(crate) fn restore_records(
         ],
     )?;
     tx.execute_batch(
-        "CREATE TEMP TABLE staged_nodes(node_id BLOB PRIMARY KEY,parent_id BLOB,kind TEXT NOT NULL,name TEXT,revision INTEGER NOT NULL,current_version_id BLOB,deleted_at TEXT)",
+        // The parent index serves the recursive walk in insert_nodes.
+        "CREATE TEMP TABLE staged_nodes(node_id BLOB PRIMARY KEY,parent_id BLOB,kind TEXT NOT NULL,name TEXT,revision INTEGER NOT NULL,current_version_id BLOB,deleted_at TEXT);
+         CREATE INDEX temp.staged_nodes_parent ON staged_nodes(parent_id);",
     )?;
     let mut staged = 0_i64;
     let mut root_seen = false;
@@ -251,9 +273,9 @@ pub(crate) fn restore_records(
                     }
                     root_seen = true;
                 }
-                tx.execute(
-                    "INSERT INTO staged_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                    params![
+                // Cached statements: one SQL compile per kind, not per record.
+                tx.prepare_cached("INSERT INTO staged_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)")?
+                    .execute(params![
                         bytes(node.node_id),
                         node.parent_id.map(bytes),
                         if node.kind == NodeKind::Dir {
@@ -266,20 +288,19 @@ pub(crate) fn restore_records(
                             .map_err(|_| CatalogError::InvalidEvent)?,
                         node.current_version_id.map(bytes),
                         node.deleted_at.as_ref().map(Timestamp::as_str)
-                    ],
-                )?;
+                    ])?;
                 staged += 1;
             }
             Record::Blob(blob) => {
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
-                    params![
-                        vault.as_bytes(),
-                        BlobId::from_bytes(bytes(blob.blob_id))?.as_bytes(),
-                        Hash256::from(blob.sha256).as_bytes(),
-                        i64::try_from(blob.size.get()).map_err(|_| CatalogError::InvalidEvent)?
-                    ],
-                )?;
+                )?
+                .execute(params![
+                    vault.as_bytes(),
+                    BlobId::from_bytes(bytes(blob.blob_id))?.as_bytes(),
+                    Hash256::from(blob.sha256).as_bytes(),
+                    i64::try_from(blob.size.get()).map_err(|_| CatalogError::InvalidEvent)?
+                ])?;
             }
             Record::Version(version) => {
                 // Nodes must exist for the version trigger: flush them first.
@@ -287,8 +308,9 @@ pub(crate) fn restore_records(
                     insert_nodes(&tx, seed, staged, root_seen)?;
                     staged = 0;
                 }
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO versions(vault_id,version_id,node_id,blob_id,created_at) VALUES(?1,?2,?3,?4,?5)",
+                )?.execute(
                     params![
                         vault.as_bytes(),
                         VersionId::from_bytes(bytes(version.version_id))?.as_bytes(),
@@ -303,8 +325,9 @@ pub(crate) fn restore_records(
                     return Err(CatalogError::InvalidEvent);
                 }
                 // Availability is an observation: re-checked after restore.
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,'unknown')",
+                )?.execute(
                     params![
                         vault.as_bytes(),
                         BlobId::from_bytes(bytes(object.blob_id))?.as_bytes(),
@@ -321,8 +344,9 @@ pub(crate) fn restore_records(
                 if event.remote.chat_id.get() != seed.chat_id {
                     return Err(CatalogError::InvalidEvent);
                 }
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO applied_events(vault_id,seq,event_id,operation_id,event_hash,prev_hash,message_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                )?.execute(
                     params![
                         vault.as_bytes(),
                         i64::try_from(event.seq.get()).map_err(|_| CatalogError::InvalidEvent)?,
