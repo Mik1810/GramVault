@@ -371,6 +371,22 @@ impl LiveVault {
             let (next, stats) = {
                 let docs = match self.documents(live).await {
                     Ok(docs) => docs,
+                    // Our own sends still in flight make the history look
+                    // incomplete to the bootstrap scan: wait and retry.
+                    Err(
+                        error @ VaultError::Bootstrap(
+                            BootstrapError::IncompleteHistory | BootstrapError::HistoryChanged,
+                        ),
+                    ) if started.elapsed() < DRAIN_LIMIT => {
+                        self.trace(
+                            live,
+                            "reauthorize_retry",
+                            json!({"round": rounds, "error": error.to_string()}),
+                        );
+                        live.wait_for_input(tokio::time::sleep(Duration::from_secs(2)))
+                            .await?;
+                        continue;
+                    }
                     Err(error) => {
                         self.trace(
                             live,

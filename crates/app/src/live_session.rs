@@ -112,6 +112,9 @@ impl LiveSession {
         self.session.validate_channel_authority(token)?;
         self.session.verify_bootstrap(evidence)
     }
+    pub(crate) fn note_bootstrap_message(&mut self, message_id: i64) {
+        self.session.note_bootstrap_message(message_id);
+    }
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()
     }

@@ -465,7 +465,7 @@ impl LiveSession {
     pub async fn open_vault(&mut self, data_root: &Path) -> Result<VaultSeed, BootstrapError> {
         let (scan, authority) = self.scan_selected_bootstrap().await?;
         let selection = authority.selection;
-        let (_, bootstrap) = scan
+        let (message, bootstrap) = scan
             .bootstrap
             .ok_or(BootstrapError::MissingBootstrapDocument)?;
         let seed = seed_of(selection, &bootstrap)?;
@@ -482,7 +482,7 @@ impl LiveSession {
             Some(false) => return Err(BootstrapError::CatalogMismatch),
             None => return Err(BootstrapError::NoLocalCatalog),
         }
-        self.authorize(authority)?;
+        self.authorize(authority, message)?;
         Ok(seed)
     }
 
@@ -498,7 +498,7 @@ impl LiveSession {
     ) -> Result<VaultSeed, BootstrapError> {
         let (scan, authority) = self.scan_selected_bootstrap().await?;
         let selection = authority.selection;
-        let (_, bootstrap) = scan
+        let (message, bootstrap) = scan
             .bootstrap
             .ok_or(BootstrapError::MissingBootstrapDocument)?;
         let genesis: Hash256 = genesis_hash
@@ -521,17 +521,22 @@ impl LiveSession {
         {
             return Err(BootstrapError::CatalogExists);
         }
-        self.authorize(authority)?;
+        self.authorize(authority, message)?;
         Ok(seed)
     }
 
-    fn authorize(&mut self, authority: ChannelAuthority) -> Result<(), BootstrapError> {
+    fn authorize(
+        &mut self,
+        authority: ChannelAuthority,
+        bootstrap_message: MessageId,
+    ) -> Result<(), BootstrapError> {
         let vault_id = authority.selection.vault_id;
         self.drain_updates()?;
         self.apply_bootstrap_authority(
             authority,
             BootstrapEvidence::ExistingValidated { vault_id },
         )?;
+        self.note_bootstrap_message(bootstrap_message.get());
         Ok(())
     }
 

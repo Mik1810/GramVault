@@ -178,6 +178,21 @@ pub struct Session {
     /// Update type that last revoked channel or bootstrap authority, for
     /// diagnostics only (no payload).
     last_revocation: Option<&'static str>,
+    bootstrap_message: Option<i64>,
+}
+
+/// A document whose caption is a bootstrap, invalid or unknown-version marker.
+fn bootstrap_like(content: &Value) -> bool {
+    use gramvault_protocol::caption::{Caption, Marker};
+    content["@type"] == "messageDocument"
+        && content["caption"]["text"].as_str().is_some_and(|text| {
+            matches!(
+                Caption::classify(text),
+                Caption::Marker(Marker::Bootstrap { .. })
+                    | Caption::InvalidMarker
+                    | Caption::UnknownVersion
+            )
+        })
 }
 
 impl Session {
@@ -197,6 +212,7 @@ impl Session {
             invalidated: false,
             auth_update_failed: false,
             last_revocation: None,
+            bootstrap_message: None,
         })
     }
 
@@ -207,6 +223,12 @@ impl Session {
     /// Which update last revoked the write authority, if any.
     pub fn last_revocation(&self) -> Option<&'static str> {
         self.last_revocation
+    }
+
+    /// The bootstrap message verified for the selected vault: an edit of it
+    /// revokes the write authority.
+    pub(crate) fn note_bootstrap_message(&mut self, message_id: i64) {
+        self.bootstrap_message = Some(message_id);
     }
     pub fn answer(
         &mut self,
@@ -260,6 +282,7 @@ impl Session {
 
     fn invalidate_destination(&mut self) {
         self.selected = None;
+        self.bootstrap_message = None;
         self.invalidate_bootstrap();
     }
 
@@ -308,25 +331,20 @@ impl Session {
         if let Some(reason) = self.selected_channel().and_then(|selection| {
             let chat = Some(selection.chat_id);
             let revokes = match update["@type"].as_str() {
-                Some("updateMessageContent") => update["chat_id"].as_i64() == chat,
+                // TDLib also reports content updates for our own sends; the
+                // bootstrap authority only depends on the bootstrap message.
+                // Other vault documents are verified by hash on reconcile.
+                Some("updateMessageContent") => {
+                    update["chat_id"].as_i64() == chat
+                        && (update["message_id"].as_i64() == self.bootstrap_message
+                            || bootstrap_like(&update["new_content"]))
+                }
                 Some("updateDeleteMessages") => {
                     update["chat_id"].as_i64() == chat && update["is_permanent"] == true
                 }
                 Some("updateNewMessage") => {
                     let message = &update["message"];
-                    message["chat_id"].as_i64() == chat
-                        && message["content"]["@type"] == "messageDocument"
-                        && message["content"]["caption"]["text"]
-                            .as_str()
-                            .is_some_and(|text| {
-                                matches!(
-                                    gramvault_protocol::caption::Caption::classify(text),
-                                    gramvault_protocol::caption::Caption::Marker(
-                                        gramvault_protocol::caption::Marker::Bootstrap { .. }
-                                    ) | gramvault_protocol::caption::Caption::InvalidMarker
-                                        | gramvault_protocol::caption::Caption::UnknownVersion
-                                )
-                            })
+                    message["chat_id"].as_i64() == chat && bootstrap_like(&message["content"])
                 }
                 _ => false,
             };

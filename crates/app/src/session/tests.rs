@@ -229,11 +229,36 @@ fn bootstrap_changes_invalidate_the_inspection_and_write_token() {
     assert_eq!(session.selected_channel().unwrap().vault_id, vault);
     assert_eq!(session.last_revocation(), Some("bootstrap_message"));
     select(&mut session);
+    session.note_bootstrap_message(1);
+    // TDLib reports content updates for our own sends: an event document
+    // is not the bootstrap and keeps the write authority.
+    let event = format!("GV1 EVENT vault={vault} op=00000000-0000-4000-8000-000000000001 seq=1");
     session
-        .observe(&json!({"@type":"updateMessageContent","chat_id":-100123,"message_id":1}))
+        .observe(
+            &json!({"@type":"updateMessageContent","chat_id":-100123,"message_id":2,
+            "new_content":{"@type":"messageDocument","caption":{"text":event}}}),
+        )
+        .unwrap();
+    assert!(session.destination().is_ok());
+    // An edit of the verified bootstrap message revokes it.
+    session
+        .observe(
+            &json!({"@type":"updateMessageContent","chat_id":-100123,"message_id":1,
+            "new_content":{"@type":"messageDocument","caption":{"text":"edited"}}}),
+        )
         .unwrap();
     assert!(session.destination().is_err());
     assert_eq!(session.last_revocation(), Some("message_content"));
+    // So does any document turned into a bootstrap-like or invalid marker.
+    select(&mut session);
+    session.note_bootstrap_message(1);
+    session
+        .observe(
+            &json!({"@type":"updateMessageContent","chat_id":-100123,"message_id":3,
+            "new_content":{"@type":"messageDocument","caption":{"text":caption}}}),
+        )
+        .unwrap();
+    assert!(session.destination().is_err());
     select(&mut session);
     session
         .observe(&connection("connectionStateConnecting"))
