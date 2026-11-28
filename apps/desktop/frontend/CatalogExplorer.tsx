@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
-import type { CatalogFile, Entry, FileEntry, Folder } from './demo';
+import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
 import { Explorer } from './Explorer';
 import { editable, type Live } from './live';
@@ -97,14 +97,14 @@ export function CatalogExplorer({ source, switchArchive, live }: { source: Sourc
   }
 
   const canEdit = editable(live, source.vault);
-  const selectedFile = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
   const selectedEntry = shown.find((entry) => entry.id === selectedId);
   const editor = !canEdit || !live ? undefined : request.trash
     ? <TrashBar live={live} selected={selectedEntry} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedFile} />;
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={request.trash ? 'Cestino' : canEdit ? 'Vault aperto · modifiche sul canale' : undefined}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
+    moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
     editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}

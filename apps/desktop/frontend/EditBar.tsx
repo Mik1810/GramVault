@@ -1,6 +1,6 @@
 import { ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import type { Entry, FileEntry, Folder } from './demo';
+import type { Entry, Folder } from './demo';
 import { labels, type Command, type Live } from './live';
 
 type Kind = 'import' | 'folder' | 'rename' | 'export';
@@ -12,7 +12,7 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
   export: { label: 'Cartella in cui esportare l’intero vault (percorso completo)', placeholder: 'D:\\Backup', submit: 'Esporta' },
 };
 
-const edits = new Set(['import_folder', 'create_folder', 'rename', 'trash', 'restore', 'export_vault', 'open_file']);
+const edits = new Set(['import_folder', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file']);
 
 function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -32,7 +32,7 @@ function Status({ live }: { live: Live }) {
  * when the command is sent, so navigating afterwards never changes it. Each
  * command finishes only after its event is confirmed on the channel.
  */
-export function EditBar({ live, folder, selected }: { live: Live; folder: Folder; selected: FileEntry | undefined }) {
+export function EditBar({ live, folder, selected }: { live: Live; folder: Folder; selected: Entry | undefined }) {
   const [kind, setKind] = useState<Kind | null>(null);
   const [value, setValue] = useState('');
   const [confirmTrash, setConfirmTrash] = useState<string | null>(null);
@@ -69,7 +69,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     void live.send({ command: 'trash', node: selected.id });
   }
 
-  // F2 renames and Canc trashes the selected file, outside text fields.
+  // F2 renames and Canc trashes the selected entry, outside text fields.
   useEffect(() => {
     function key(event: KeyboardEvent) {
       if (busy || !selected || typing(event.target)) return;
@@ -89,7 +89,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
       <button className={confirmTrash && confirmTrash === selected?.id ? 'action danger' : 'action'} disabled={!!busy || !selected} onClick={trash}>
         <Trash2 aria-hidden="true" />{confirmTrash && confirmTrash === selected?.id ? 'Conferma cestino' : 'Cestino'}
       </button>
-      <button className="action" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'open_file', node: selected.id })}><ExternalLink aria-hidden="true" />Apri</button>
+      <button className="action" disabled={!!busy || selected?.kind !== 'file'} onClick={() => selected && void live.send({ command: 'open_file', node: selected.id })}><ExternalLink aria-hidden="true" />Apri</button>
       <button className="action" disabled={!!busy} onClick={() => open('export')}><Share2 aria-hidden="true" />Esporta</button>
     </div>
     {field && <form className="edit-form" onSubmit={submit}>

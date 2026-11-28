@@ -74,6 +74,19 @@ impl LiveVault {
         self.edited(json!({})).await
     }
 
+    /// Moves a node below `parent`. Cycles, depth and name collisions are
+    /// checked by the catalog before anything is queued.
+    pub async fn move_node(
+        &self,
+        live: &mut LiveSession,
+        node: NodeId,
+        parent: NodeId,
+    ) -> Result<Value, VaultError> {
+        self.ops().move_to(node, parent).await?;
+        self.drain(live).await?;
+        self.edited(json!({})).await
+    }
+
     pub async fn trash(&self, live: &mut LiveSession, node: NodeId) -> Result<Value, VaultError> {
         let started = self.ops().trash(node).await?;
         self.finish(live, started).await

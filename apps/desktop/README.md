@@ -44,7 +44,9 @@ Quando il vault aperto nella sessione è lo stesso mostrato da Esplora file, i p
 - **Rinomina** e **Cestino** agiscono sul file selezionato. Il cestino chiede una seconda conferma;
 - **Esporta** scarica l'intero vault in una cartella nuova e verifica ogni file;
 - **Apri** (o doppio click sul file) scarica e verifica la versione corrente, poi apre una copia separata con l'app associata. Le modifiche a quella copia non cambiano il vault;
-- **F2** rinomina e **Canc** sposta nel cestino il file selezionato, fuori dai campi di testo;
+- un click seleziona file e cartelle; doppio click o Invio aprono la cartella o il file;
+- **F2** rinomina e **Canc** sposta nel cestino l'elemento selezionato, fuori dai campi di testo. Il cestino di una cartella procede un elemento alla volta;
+- trascinare un elemento su una cartella della lista, del percorso o dell'albero lo sposta lì. Cicli e collisioni di nome vengono rifiutati dal core. Durante una ricerca il trascinamento è disattivato;
 - **Cestino**, nella barra laterale, elenca gli elementi cestinati anche senza sessione. Con il vault aperto, **Ripristina** li rimette nella cartella e con il nome originali, e rifiuta una collisione di nome invece di sovrascrivere.
 
 La destinazione viene fissata quando invii il comando, quindi cambiare cartella dopo non la sposta. La vista si aggiorna quando Telegram conferma l'evento. Senza sessione o con un altro vault, i pulsanti restano disabilitati come nella demo.

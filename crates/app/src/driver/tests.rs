@@ -159,6 +159,19 @@ fn explorer_edits_carry_node_ids_and_refuse_bad_names_or_ids() {
             ..
         }
     ));
+    let other = "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b";
+    let moved = parse(&format!(
+        r#"{{"command":"move","node":"{node}","parent":"{other}"}}"#
+    ));
+    assert_eq!(moved.validate(), Ok(()));
+    assert!(moved.changes_catalog());
+    assert_eq!(
+        parse(&format!(
+            r#"{{"command":"move","node":"{node}","parent":"{node}"}}"#
+        ))
+        .validate(),
+        Err(CommandError::MoveIntoItself)
+    );
     for refused in [
         r#"{"command":"trash","node":"not-a-uuid"}"#,
         r#"{"command":"trash","node":"00000000-0000-0000-0000-000000000000"}"#,

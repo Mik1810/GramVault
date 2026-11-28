@@ -67,6 +67,11 @@ pub enum Command {
         node: NodeId,
         name: String,
     },
+    /// Moves a node below another folder of the vault.
+    Move {
+        node: NodeId,
+        parent: NodeId,
+    },
     /// Moves a file, or a folder with its contents, to the trash.
     Trash {
         node: NodeId,
@@ -134,6 +139,8 @@ pub enum CommandError {
     NoVault,
     #[error("Il nome è vuoto o troppo lungo.")]
     Name,
+    #[error("Una cartella non può essere spostata dentro se stessa.")]
+    MoveIntoItself,
 }
 
 impl Command {
@@ -150,6 +157,7 @@ impl Command {
             Self::ImportFolder { .. } => "import_folder",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
+            Self::Move { .. } => "move",
             Self::Trash { .. } => "trash",
             Self::Restore { .. } => "restore",
             Self::OpenFile { .. } => "open_file",
@@ -188,6 +196,7 @@ impl Command {
             Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
                 Err(CommandError::CopyChecks)
             }
+            Self::Move { node, parent } if node == parent => Err(CommandError::MoveIntoItself),
             Self::CreateFolder { name, .. } | Self::Rename { name, .. }
                 if name.trim().is_empty() || name.len() > 1024 =>
             {
@@ -208,6 +217,7 @@ impl Command {
                 | Self::ImportFolder { .. }
                 | Self::CreateFolder { .. }
                 | Self::Rename { .. }
+                | Self::Move { .. }
                 | Self::Trash { .. }
                 | Self::Restore { .. }
                 | Self::CreateCheckpoint
@@ -475,6 +485,7 @@ async fn execute(
                     open.create_folder(live, parent, &name).await
                 }
                 Command::Rename { node, name } => open.rename(live, node, &name).await,
+                Command::Move { node, parent } => open.move_node(live, node, parent).await,
                 Command::Trash { node } => open.trash(live, node).await,
                 Command::Restore { node } => open.restore_node(live, node).await,
                 Command::OpenFile { node } => open.open_file(live, node).await,

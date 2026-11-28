@@ -3,7 +3,7 @@ import {
   Clock3, Download, File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus,
   History, Search, Share2, Trash2, Upload, X,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { DragEvent, ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
@@ -35,8 +35,30 @@ function FileStatus({ status }: { status: FileEntry['status'] }) {
   return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{labels[status]}</span>;
 }
 
+const NODE = 'application/x-gramvault-node';
+type Move = (node: string, parent: string) => void;
+
+/** Drop target for a dragged entry: the core still checks cycles and names. */
+function dropOn(folder: string, moveTo?: Move) {
+  if (!moveTo) return {};
+  return {
+    onDragOver: (event: DragEvent) => {
+      if (!event.dataTransfer.types.includes(NODE)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    },
+    onDrop: (event: DragEvent) => {
+      const node = event.dataTransfer.getData(NODE);
+      if (!node) return;
+      event.preventDefault();
+      if (node !== folder) moveTo(node, folder);
+    },
+  };
+}
+
 type TreeProps = {
   folder: Folder;
+  moveTo?: Move;
   active: string;
   expanded: ReadonlySet<string>;
   navigate: (id: string) => void;
@@ -56,7 +78,7 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
             <ExpandIcon aria-hidden="true" />
           </button>
         ) : <span className="tree-spacer" />}
-        <button className="tree-location" aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
+        <button className="tree-location" aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)} {...dropOn(folder.id, tree.moveTo)}>
           <EntryIcon entry={folder} /><span>{folder.name}</span>
         </button>
       </div>
@@ -121,7 +143,13 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
   const current = path.at(-1)!;
   const root = path[0];
   const selected = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
-  const picked = (entry: Entry) => trashView ? entry.id === selectedId : entry.id === selected?.id;
+  const picked = (entry: Entry) => entry.id === selectedId;
+  const moveTo = trashView ? undefined : tree.moveTo;
+  function open(entry: Entry) {
+    if (trashView) return;
+    if (entry.kind === 'folder') navigate(entry.id);
+    else activate?.(entry.id);
+  }
   const navigate = tree.navigate;
   const searchLabel = live ? 'Cerca nell’archivio' : `Cerca in ${current.name}`;
   const SortIcon = ascending ? ArrowUp : ArrowDown;
@@ -136,7 +164,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
           <button disabled><History aria-hidden="true" />Ripristino</button>
         </nav>
         <nav className="folder-nav" aria-label="Cartelle">
-          <ul><FolderBranch folder={root} active={current.id} {...tree} /></ul>
+          <ul><FolderBranch folder={root} active={current.id} {...tree} moveTo={moveTo} /></ul>
           <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
         <div className="demo-indicator"><span /> {mode ?? (live ? 'Catalogo locale · sola lettura' : 'Archivio dimostrativo')}</div>
@@ -149,7 +177,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
           <nav className="breadcrumbs" aria-label="Percorso">
             {path.map((folder, index) => <span key={folder.id}>
               {index > 0 && <ChevronRight aria-hidden="true" />}
-              {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1> : <button onClick={() => navigate(folder.id)}>{folder.name}</button>}
+              {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1> : <button onClick={() => navigate(folder.id)} {...dropOn(folder.id, moveTo)}>{folder.name}</button>}
             </span>)}
           </nav>
           <label className="search">
@@ -173,9 +201,12 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
                 </tr></thead>
                 <tbody>
                   {shown.map((entry) => <tr key={entry.id} data-selected={picked(entry)}>
-                    <td><button className="entry-name" aria-pressed={trashView || entry.kind === 'file' ? picked(entry) : undefined}
-                      onClick={() => !trashView && entry.kind === 'folder' ? navigate(entry.id) : select(entry.id)}
-                      onDoubleClick={() => { if (!trashView && entry.kind === 'file') activate?.(entry.id); }}>
+                    <td><button className="entry-name" aria-pressed={picked(entry)}
+                      title={trashView ? undefined : entry.kind === 'folder' ? 'Doppio click o Invio per aprire' : activate ? 'Doppio click o Invio per aprire' : undefined}
+                      onClick={() => select(entry.id)} onDoubleClick={() => open(entry)}
+                      onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); open(entry); } }}
+                      draggable={!!moveTo} onDragStart={(event) => { event.dataTransfer.setData(NODE, entry.id); event.dataTransfer.effectAllowed = 'move'; }}
+                      {...(entry.kind === 'folder' ? dropOn(entry.id, moveTo) : {})}>
                       <EntryIcon entry={entry} /><span>{entry.name}</span>
                     </button></td>
                     <td>{entry.kind === 'file' ? size(entry.bytes) : '—'}</td>
@@ -190,7 +221,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
           <Details file={selected} clear={() => select(null)} locate={live && query.trim() && selected ? () => navigate(selected.parentId) : undefined} />
         </div>
         <footer className="statusbar">
-          <span aria-live="polite">{!loading && !error && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{selected && ' · 1 selezionato'}</>}</span>
+          <span aria-live="polite">{!loading && !error && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{shown.some(picked) && ' · 1 selezionato'}</>}</span>
           {first && <button onClick={first}>Prima pagina</button>}
           {next && <button onClick={next}>Pagina successiva <ChevronRight aria-hidden="true" /></button>}
         </footer>
