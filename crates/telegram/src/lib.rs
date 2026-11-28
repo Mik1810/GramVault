@@ -2,6 +2,7 @@
 pub mod auth;
 pub mod chats;
 pub mod client;
+pub mod documents;
 mod ffi;
 pub mod requests;
 pub mod updates;

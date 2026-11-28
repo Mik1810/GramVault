@@ -213,6 +213,23 @@ fn unrelated_group_update_does_not_stop_the_selected_vault() {
 }
 
 #[test]
+fn bootstrap_changes_invalidate_the_inspection_and_write_token() {
+    let mut session = ready();
+    let (vault, token) = select(&mut session);
+    let inspection = session.channel_authority().unwrap();
+    let caption = format!("GV1 BOOTSTRAP vault={vault}");
+    let mut update = json!({"@type":"updateNewMessage","message":{"chat_id":-100456,
+        "content":{"@type":"messageDocument","caption":{"text":caption}}}});
+    assert_eq!(session.observe(&update).unwrap(), SessionEffect::None);
+    assert!(session.validate_channel_authority(inspection).is_ok());
+    update["message"]["chat_id"] = json!(-100123);
+    assert_eq!(session.observe(&update).unwrap(), SessionEffect::StopJobs);
+    assert!(session.validate_channel_authority(inspection).is_err());
+    assert!(session.validate_destination(token).is_err());
+    assert_eq!(session.selected_channel().unwrap().vault_id, vault);
+}
+
+#[test]
 fn missing_or_foreign_bootstrap_never_implicitly_initializes_a_vault() {
     let mut session = ready();
     let selected = session

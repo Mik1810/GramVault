@@ -1,0 +1,247 @@
+use gramvault_catalog::{
+    CatalogError, CatalogReader,
+    queries::{
+        NodeEntry, PageCursor, RemoteAvailability, children::ChildrenQuery, search::SearchQuery,
+    },
+};
+use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId};
+use gramvault_platform::paths::AppPaths;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    // Preserve the full signed SQLite account ID across JavaScript IPC.
+    pub account: String,
+    pub vault: VaultId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewRequest {
+    pub source: Source,
+    pub folder: Option<NodeId>,
+    pub prefix: Option<String>,
+    pub cursor: Option<OperationId>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: NodeId,
+    pub parent_id: Option<NodeId>,
+    pub name: String,
+    pub kind: &'static str,
+    pub revision: String,
+    pub bytes: Option<String>,
+    pub version_id: Option<VersionId>,
+    pub availability: Option<&'static str>,
+}
+
+impl Entry {
+    fn node(node: Node) -> Self {
+        Self {
+            id: node.id,
+            parent_id: node.parent_id,
+            name: node
+                .name
+                .map_or_else(|| "Archivio".into(), |name| name.as_str().to_owned()),
+            kind: match node.kind {
+                NodeKind::Directory => "folder",
+                NodeKind::File => "file",
+            },
+            revision: node.revision.get().to_string(),
+            bytes: None,
+            version_id: None,
+            availability: None,
+        }
+    }
+
+    fn item(item: NodeEntry) -> Self {
+        let mut entry = Self::node(item.node);
+        entry.bytes = item.size.map(|size| size.to_string());
+        entry.version_id = item.current_version_id;
+        entry.availability = item.availability.map(|status| match status {
+            RemoteAvailability::Available => "available",
+            RemoteAvailability::Unknown => "unknown",
+            RemoteAvailability::Inaccessible => "inaccessible",
+            RemoteAvailability::Missing => "missing",
+        });
+        entry
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct View {
+    pub path: Vec<Entry>,
+    pub entries: Vec<Entry>,
+    pub next: Option<OperationId>,
+}
+
+pub struct Browser {
+    root: PathBuf,
+    sources: Vec<(Source, PathBuf)>,
+    open: Option<OpenVault>,
+}
+
+struct OpenVault {
+    source: Source,
+    reader: CatalogReader,
+    root: NodeId,
+    cursors: VecDeque<(OperationId, PageCursor)>,
+}
+
+fn directories(path: &Path) -> Result<Vec<fs::DirEntry>, CatalogError> {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut directories = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            directories.push(entry);
+        }
+    }
+    Ok(directories)
+}
+
+impl Browser {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            sources: Vec::new(),
+            open: None,
+        }
+    }
+
+    pub fn sources(&mut self) -> Result<Vec<Source>, CatalogError> {
+        if !self.root.is_absolute() {
+            return Err(CatalogError::InvalidOptions);
+        }
+        let mut sources = Vec::new();
+        for account in directories(&self.root.join("accounts"))? {
+            let name = account.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.parse::<i64>().ok()) else {
+                continue;
+            };
+            if id <= 0 || name != id.to_string().as_str() {
+                continue;
+            }
+            for vault in directories(&account.path().join("vaults"))? {
+                let Some(vault_id) = vault
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<VaultId>().ok())
+                else {
+                    continue;
+                };
+                let paths = AppPaths::for_vault(&self.root, id, vault_id.as_uuid())
+                    .map_err(|_| CatalogError::InvalidOptions)?;
+                let path = paths.catalog.join("catalog.sqlite3");
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => sources.push((
+                        Source {
+                            account: id.to_string(),
+                            vault: vault_id,
+                        },
+                        path,
+                    )),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        sources.sort_by(|(left, _), (right, _)| {
+            (&left.account, left.vault).cmp(&(&right.account, right.vault))
+        });
+        let result = sources.iter().map(|(source, _)| source.clone()).collect();
+        self.sources = sources;
+        self.open = None;
+        Ok(result)
+    }
+
+    pub fn view(&mut self, request: ViewRequest) -> Result<View, CatalogError> {
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.source != request.source)
+        {
+            let (_, path) = self
+                .sources
+                .iter()
+                .find(|(source, _)| *source == request.source)
+                .ok_or(CatalogError::NotFound)?;
+            let reader = CatalogReader::open(path)?;
+            let vault = reader.vault(request.source.vault)?;
+            if vault.account_id.to_string() != request.source.account {
+                return Err(CatalogError::Corrupt);
+            }
+            self.open = Some(OpenVault {
+                source: request.source.clone(),
+                reader,
+                root: vault.root_id,
+                cursors: VecDeque::new(),
+            });
+        }
+        let open = self.open.as_mut().ok_or(CatalogError::NotFound)?;
+        let folder = request.folder.unwrap_or(open.root);
+        let cursor = request
+            .cursor
+            .map(|token| {
+                open.cursors
+                    .iter()
+                    .find(|(id, _)| *id == token)
+                    .map(|(_, cursor)| cursor.clone())
+                    .ok_or(CatalogError::StaleCursor)
+            })
+            .transpose()?;
+        let path = open.reader.breadcrumb(open.source.vault, folder)?;
+        if path
+            .nodes
+            .iter()
+            .any(|node| node.trashed || node.kind != NodeKind::Directory)
+        {
+            return Err(CatalogError::NotFound);
+        }
+        let page = match request
+            .prefix
+            .as_deref()
+            .filter(|prefix| !prefix.is_empty())
+        {
+            Some(prefix) => open
+                .reader
+                .search(SearchQuery::new(open.source.vault, prefix)?, cursor)?,
+            None => open
+                .reader
+                .children(ChildrenQuery::new(open.source.vault, folder), cursor)?,
+        };
+        if path.snapshot != page.snapshot {
+            return Err(CatalogError::StaleCursor);
+        }
+        let next = page.next.map(|cursor| {
+            const MAX_CURSORS: usize = 16;
+            let id = OperationId::new_random();
+            if open.cursors.len() == MAX_CURSORS {
+                open.cursors.pop_front();
+            }
+            open.cursors.push_back((id, cursor));
+            id
+        });
+        Ok(View {
+            path: path.nodes.into_iter().map(Entry::node).collect(),
+            entries: page.items.into_iter().map(Entry::item).collect(),
+            next,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -100,6 +100,17 @@ tbody tr[data-selected='true'] { background: var(--selected); }
 .detail-empty h2 { font-size: 15px; }
 .detail-empty p { font-size: 13px; }
 .statusbar { display: flex; align-items: center; padding: 0 16px; border-top: 1px solid var(--border); background: var(--panel); color: #c4d3e1; font-size: 13px; }
+.statusbar span { margin-right: auto; }
+.statusbar button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; color: var(--accent); }
+.switch-archive { margin-bottom: 12px; padding: 5px; color: var(--accent); text-align: left; font-size: 13px; }
+.details .download + .download { margin-top: 8px; }
+.catalog-launcher { display: grid; min-height: 100dvh; place-items: center; padding: 22px; }
+.catalog-card { display: grid; gap: 15px; width: min(100%, 550px); padding: 28px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.catalog-card .section-label { margin: 0; color: var(--accent); }
+.catalog-card p { color: var(--muted); line-height: 1.45; }
+.catalog-card ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.catalog-card li button { white-space: normal; overflow-wrap: anywhere; }
+.catalog-card button:hover, .statusbar button:hover, .switch-archive:hover { background: var(--selected); }
 
 @media (max-width: 1120px) {
   .app-shell { grid-template-columns: 194px minmax(0, 1fr); }

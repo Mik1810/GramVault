@@ -1,5 +1,6 @@
 //! Durable local intentions and outbox state. No transport, scheduler or reducer.
 mod codec;
+mod dedup;
 mod reserve;
 pub(crate) use reserve::reserve;
 mod types;
@@ -220,16 +221,25 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                             .as_ref()
                             .is_some_and(|t| t.phase == TransferState::Preparing)),
             )?;
-            let t = op
-                .transfer
-                .as_ref()
-                .ok_or(CatalogError::InvalidTransition)?;
-            require(t.sha256.is_some() && t.size.is_some() && t.staging_path.is_some())?;
-            tx.execute("UPDATE transfers SET phase='sending',temp_message_id=NULL,bytes_done=0 WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
-            state = S::DataSending;
-            attempts = attempts
-                .checked_add(1)
-                .ok_or(CatalogError::InvalidTransition)?;
+            validate(tx, &op)?;
+            match dedup::claim(tx, &op)? {
+                dedup::Claim::Upload => {
+                    tx.execute("UPDATE transfers SET phase='sending',temp_message_id=NULL,bytes_done=0 WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
+                    state = S::DataSending;
+                    attempts = attempts
+                        .checked_add(1)
+                        .ok_or(CatalogError::InvalidTransition)?;
+                }
+                dedup::Claim::Reuse(blob) => {
+                    tx.execute("UPDATE transfers SET phase='complete',reused_blob_id=?2,bytes_done=bytes_total WHERE operation_id=?1 AND direction='upload'",params![id.as_bytes(), blob.as_bytes()])?;
+                    state = S::ReadyToCommit;
+                }
+                dedup::Claim::Unavailable => {
+                    tx.execute("UPDATE transfers SET phase='failed' WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
+                    state = S::Failed;
+                    failure = Some(FailureCode::Precondition);
+                }
+            }
         }
         C::DataPending {
             temporary_message_id,
@@ -265,11 +275,20 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
         } => {
             require(
                 matches!(op.state, S::DataSending | S::DataUnknown)
+                    || (op.state == S::Cancelled
+                        && op
+                            .transfer
+                            .as_ref()
+                            .is_some_and(|t| t.phase == TransferState::Unknown))
                     || (op.state == S::RetryWait && op.resume_state == Some(S::DataSending)),
             )?;
             require(message_id > 0 && queries::vault(tx, vault)?.chat_id == chat_id)?;
             tx.execute("UPDATE transfers SET phase='complete',final_message_id=?1,bytes_done=bytes_total WHERE operation_id=?2 AND direction='upload'",params![message_id,id.as_bytes()])?;
-            state = S::ReadyToCommit;
+            state = if op.cancel_requested {
+                S::Cancelled
+            } else {
+                S::ReadyToCommit
+            };
         }
         C::MetadataReady => {
             require(
@@ -311,11 +330,16 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                         .ok_or(CatalogError::InvalidTransition)?
                 || Hash256::from(event.event.prev_event_hash) != record.head_hash
                 || gramvault_protocol::reducer::action_from_event(&event)?
-                    != op.intention.command.action
+                    != codec::effective_action(&op)
             {
                 return Err(CatalogError::InvalidIntention);
             }
             codec::check_event_data(&op, &event, record.chat_id)?;
+            if let Some(reused) = op.transfer.as_ref().and_then(|t| t.reused_blob_id)
+                && !dedup::available(tx, vault, reused)?
+            {
+                return Err(CatalogError::InvalidIntention);
+            }
             if !crate::apply::check_file_references(tx, &record, &event, 0)? {
                 return Err(CatalogError::InvalidIntention);
             }
@@ -459,9 +483,23 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
         C::Cancel => {
             require(!matches!(op.state, S::Complete | S::Cancelled | S::Failed))?;
             cancelled = true;
+            let remote_may_exist = op.state == S::DataUnknown
+                || (op.state == S::DataSending
+                    && op
+                        .transfer
+                        .as_ref()
+                        .is_some_and(|t| t.phase == TransferState::Sending));
             if op.event.is_none() {
                 state = S::Cancelled;
-                tx.execute("UPDATE transfers SET phase='cancelled' WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()])?;
+                let phase = if remote_may_exist {
+                    TransferState::Unknown
+                } else {
+                    TransferState::Cancelled
+                };
+                tx.execute(
+                    "UPDATE transfers SET phase=?2 WHERE operation_id=?1 AND direction='upload'",
+                    params![id.as_bytes(), phase.as_str()],
+                )?;
             } else {
                 resume = op.resume_state;
                 due = op.retry_due_ms;

@@ -1,0 +1,776 @@
+use super::{
+    ExpectedDocument, UploadTransport,
+    staging::{is_link, verify_download},
+};
+use crate::{
+    committer::SendOutcome,
+    live_session::{LiveError, LiveSession},
+    remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
+    session::{Destination, SessionError},
+};
+use gramvault_catalog::{VaultRecord, outbox::FailureCode};
+use gramvault_protocol::{
+    caption::{Caption, Marker},
+    checkpoint::ValidatedCheckpointRoot,
+    limits::MAX_CHECKPOINT_PART_BYTES,
+    scalars::{ChatId, MessageId, RemoteLocator},
+    wire::ValidatedEvent,
+};
+use gramvault_telegram::{
+    documents,
+    requests::{Error, ErrorClass, Request, Response},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{sync::Mutex, time::Instant};
+
+/// Upload adapter tied to one account, channel and validated vault token.
+/// Selecting a channel or obtaining a diagnostic permit never creates it.
+pub struct TdDocuments<'a> {
+    destination: Destination,
+    staging: PathBuf,
+    state: Mutex<State<'a>>,
+}
+
+struct State<'a> {
+    live: &'a mut LiveSession,
+    pending_files: BTreeMap<i64, i32>,
+}
+
+impl<'a> TdDocuments<'a> {
+    pub fn new(
+        live: &'a mut LiveSession,
+        vault: &VaultRecord,
+        staging: &Path,
+    ) -> Result<Self, SessionError> {
+        let destination = live.session().destination()?;
+        let selection = destination.selection();
+        if selection.account_id != vault.account_id
+            || selection.chat_id != vault.chat_id
+            || selection.vault_id != vault.vault_id.as_uuid()
+        {
+            return Err(SessionError::StaleDestination);
+        }
+        let staging = staging
+            .canonicalize()
+            .map_err(|_| SessionError::InvalidResponse)?;
+        if !staging.is_dir() {
+            return Err(SessionError::InvalidResponse);
+        }
+        Ok(Self {
+            destination,
+            staging,
+            state: Mutex::new(State {
+                live,
+                pending_files: BTreeMap::new(),
+            }),
+        })
+    }
+
+    fn marker(&self, chat: ChatId, caption: &str) -> Option<Marker> {
+        let selection = self.destination.selection();
+        let Caption::Marker(
+            marker @ (Marker::Data { .. }
+            | Marker::Event { .. }
+            | Marker::CheckpointPart { .. }
+            | Marker::Checkpoint { .. }),
+        ) = Caption::classify(caption)
+        else {
+            return None;
+        };
+        (chat.get() == selection.chat_id && *marker.vault_id().as_uuid() == selection.vault_id)
+            .then_some(marker)
+    }
+
+    fn authority(&self, live: &mut LiveSession) -> Result<(), RemoteError> {
+        live.drain_updates().map_err(|_| RemoteError::Unavailable)?;
+        live.session()
+            .validate_destination(self.destination)
+            .map_err(|_| RemoteError::Denied)?;
+        Ok(())
+    }
+
+    async fn send(&self, document: Document) -> SendOutcome {
+        let Some(marker) = self.marker(document.chat, &document.caption) else {
+            return rejected(FailureCode::Permissions);
+        };
+        let (path, size) = match (marker, document.source) {
+            (Marker::Data { operation_id, .. }, DocumentSource::StagedFile(path)) => {
+                if path != self.staging.join(format!("{operation_id}.ready")) {
+                    return rejected(FailureCode::InvalidData);
+                }
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() && !is_link(&meta) => (path, meta.len()),
+                    _ => return rejected(FailureCode::InvalidData),
+                }
+            }
+            (
+                Marker::Event {
+                    vault_id,
+                    operation_id,
+                    seq,
+                },
+                DocumentSource::Control(bytes),
+            ) => {
+                if !ValidatedEvent::parse(&bytes).is_ok_and(|event| {
+                    event.event.vault_id == vault_id
+                        && event.event.operation_id == operation_id
+                        && event.event.seq == seq
+                }) {
+                    return rejected(FailureCode::InvalidData);
+                }
+                let path = self.staging.join(format!("event-{operation_id}.json"));
+                if publish_control(&path, &bytes).is_err() {
+                    return rejected(FailureCode::InvalidData);
+                }
+                (path, bytes.len() as u64)
+            }
+            // Checkpoint parts are written by the checkpoint writer below the
+            // vault staging directory; nothing outside it is ever sent.
+            (Marker::CheckpointPart { .. }, DocumentSource::StagedFile(path)) => {
+                match (path.canonicalize(), fs::symlink_metadata(&path)) {
+                    (Ok(real), Ok(meta))
+                        if real.starts_with(&self.staging)
+                            && meta.is_file()
+                            && !is_link(&meta)
+                            && meta.len() > 0
+                            && meta.len() <= MAX_CHECKPOINT_PART_BYTES =>
+                    {
+                        (real, meta.len())
+                    }
+                    _ => return rejected(FailureCode::InvalidData),
+                }
+            }
+            (
+                Marker::Checkpoint {
+                    vault_id,
+                    checkpoint_id,
+                },
+                DocumentSource::Control(bytes),
+            ) => {
+                if !ValidatedCheckpointRoot::parse(&bytes).is_ok_and(|root| {
+                    root.root.vault_id == vault_id && root.root.checkpoint_id == checkpoint_id
+                }) {
+                    return rejected(FailureCode::InvalidData);
+                }
+                let path = self
+                    .staging
+                    .join(format!("checkpoint-{checkpoint_id}.json"));
+                if publish_control(&path, &bytes).is_err() {
+                    return rejected(FailureCode::InvalidData);
+                }
+                (path, bytes.len() as u64)
+            }
+            _ => return rejected(FailureCode::InvalidData),
+        };
+        let Some(path) = path.to_str() else {
+            return rejected(FailureCode::InvalidData);
+        };
+        let Ok(request) = Request::new(documents::send_document(
+            document.chat.get(),
+            path,
+            &document.caption,
+        )) else {
+            return rejected(FailureCode::InvalidData);
+        };
+        let mut state = self.state.lock().await;
+        if self.authority(state.live).is_err() {
+            return rejected(FailureCode::Permissions);
+        }
+        let mut early = None;
+        let mut conflict = false;
+        let result = state
+            .live
+            .perform_observing(request, |update| {
+                if update["@type"] != "updateMessageSendSucceeded" {
+                    return;
+                }
+                let Some(old) = update["old_message_id"].as_i64().filter(|id| *id != 0) else {
+                    return;
+                };
+                if let Some(Message::Final { id, .. }) =
+                    parse_message(&update["message"], document.chat, &document.caption, size)
+                {
+                    if early.is_some_and(|receipt| receipt != (old, id)) {
+                        conflict = true;
+                    }
+                    early = Some((old, id));
+                }
+            })
+            .await;
+        if conflict {
+            return SendOutcome::Ambiguous;
+        }
+        let chat_id = document.chat;
+        let confirmed = |message_id| {
+            SendOutcome::Confirmed(RemoteLocator {
+                chat_id,
+                message_id,
+            })
+        };
+        match result {
+            Ok(response) => {
+                match parse_message(response.payload(), chat_id, &document.caption, size) {
+                    Some(Message::Final { id, .. })
+                        if early.is_none_or(|(_, final_id)| id == final_id) =>
+                    {
+                        confirmed(id)
+                    }
+                    Some(Message::Pending { id, file }) => match early {
+                        Some((old, final_id)) if old == id => confirmed(final_id),
+                        Some(_) => SendOutcome::Ambiguous,
+                        None => {
+                            if state.pending_files.len() >= 128 {
+                                state.pending_files.pop_first();
+                            }
+                            state.pending_files.insert(id, file);
+                            SendOutcome::Pending {
+                                temporary_message_id: id,
+                            }
+                        }
+                    },
+                    _ => SendOutcome::Ambiguous,
+                }
+            }
+            Err(_) if early.is_some() => confirmed(early.unwrap().1),
+            Err(LiveError::Telegram(Error::TdLib {
+                class: ErrorClass::Permission | ErrorClass::Authentication,
+                ..
+            })) => rejected(FailureCode::Permissions),
+            Err(LiveError::Telegram(Error::TdLib {
+                class: ErrorClass::Parameters,
+                ..
+            })) => rejected(FailureCode::InvalidData),
+            Err(LiveError::Telegram(Error::Backpressure)) => rejected(FailureCode::Network),
+            Err(_) => SendOutcome::Ambiguous,
+        }
+    }
+
+    /// A file-upload counter is deliberately separate from message confirmation.
+    pub async fn uploaded_bytes(
+        &self,
+        temporary_message_id: i64,
+    ) -> Result<Option<u64>, RemoteError> {
+        let mut state = self.state.lock().await;
+        let Some(id) = state.pending_files.get(&temporary_message_id).copied() else {
+            return Ok(None);
+        };
+        self.authority(state.live)?;
+        let response = query(state.live, json!({"@type":"getFile","file_id":id})).await?;
+        let file = response.payload();
+        if file["@type"] != "file" || file["id"].as_i64() != Some(i64::from(id)) {
+            return Err(RemoteError::Unavailable);
+        }
+        Ok(file["remote"]["uploaded_size"].as_u64())
+    }
+}
+
+impl UploadTransport for TdDocuments<'_> {
+    async fn send_data(&self, document: Document) -> SendOutcome {
+        self.send(document).await
+    }
+
+    async fn find_confirmed(
+        &self,
+        expected: ExpectedDocument,
+    ) -> Result<Option<RemoteLocator>, RemoteError> {
+        if self.marker(expected.chat, &expected.caption).is_none() {
+            return Err(RemoteError::Denied);
+        }
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let mut before = 0;
+        // TDLib search indexing can lag. Inspect bounded, cursor-driven history
+        // and leave the operation unresolved if no confirmed match is found.
+        for _ in 0..10 {
+            let page = query(state.live, json!({"@type":"getChatHistory","chat_id":expected.chat.get(),"from_message_id":before,"offset":0,"limit":100,"only_local":false})).await?;
+            let items = page.payload()["messages"]
+                .as_array()
+                .filter(|items| items.len() <= 100)
+                .ok_or(RemoteError::Unavailable)?;
+            if page.payload()["@type"] != "messages" {
+                return Err(RemoteError::Unavailable);
+            }
+            let mut next = None;
+            for item in items {
+                let Some(id) = item["id"]
+                    .as_i64()
+                    .filter(|id| *id > 0 && (before == 0 || *id < before))
+                else {
+                    continue;
+                };
+                next = Some(next.map_or(id, |last: i64| last.min(id)));
+                if let Some(Message::Final { id, file }) =
+                    parse_message(item, expected.chat, &expected.caption, expected.bytes)
+                {
+                    verify_remote(state.live, file, &expected).await?;
+                    self.authority(state.live)?;
+                    return Ok(Some(RemoteLocator {
+                        chat_id: expected.chat,
+                        message_id: id,
+                    }));
+                }
+            }
+            let Some(next) = next else {
+                break;
+            };
+            before = next;
+            self.authority(state.live)?;
+        }
+        Ok(None)
+    }
+}
+
+/// Outcome of bounding TDLib's own file cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TdCacheLimit {
+    /// TDLib reports this many bytes after optimization.
+    Applied { size_bytes: Option<u64> },
+    /// Transfers are running: nothing was deleted; retry when idle.
+    Deferred,
+}
+
+/// Files younger than this survive optimization (a download still being
+/// copied into the verified cache).
+pub const TD_CACHE_IMMUNITY_SECONDS: i32 = 3600;
+
+fn storage_size(value: &Value) -> Option<u64> {
+    // Read defensively: only an explicit storageStatistics size is reported.
+    (value["@type"] == "storageStatistics")
+        .then(|| value["size"].as_u64())
+        .flatten()
+}
+
+impl TdDocuments<'_> {
+    /// Bounds TDLib's cache to `max_bytes`. TDLib's files are temporary
+    /// sources: verified bytes live in GramVault's own cache. Called only when
+    /// no transfer is active, and recent files are immune, so nothing in use
+    /// is deleted.
+    pub async fn limit_tdlib_cache(
+        &self,
+        max_bytes: u64,
+        transfers_active: bool,
+    ) -> Result<TdCacheLimit, RemoteError> {
+        if transfers_active {
+            return Ok(TdCacheLimit::Deferred);
+        }
+        let size = i64::try_from(max_bytes).map_err(|_| RemoteError::Budget)?;
+        let mut state = self.state.lock().await;
+        if !state.pending_files.is_empty() {
+            return Ok(TdCacheLimit::Deferred);
+        }
+        self.authority(state.live)?;
+        let response = query(
+            state.live,
+            documents::optimize_storage(size, TD_CACHE_IMMUNITY_SECONDS),
+        )
+        .await?;
+        Ok(TdCacheLimit::Applied {
+            size_bytes: storage_size(response.payload()),
+        })
+    }
+
+    /// Aggregate size of TDLib's own files, for the disk usage view.
+    pub async fn tdlib_cache_bytes(&self) -> Result<Option<u64>, RemoteError> {
+        let mut state = self.state.lock().await;
+        let response = query(state.live, documents::storage_statistics()).await?;
+        Ok(storage_size(response.payload()))
+    }
+}
+
+/// A confirmed message of the vault channel as a remote observation:
+/// document caption and size, or an empty caption for other content.
+/// Pending (unsent) messages are never reported.
+fn remote_message(value: &Value, chat: ChatId) -> Option<RemoteMessage> {
+    if value["@type"] != "message"
+        || value["chat_id"].as_i64() != Some(chat.get())
+        || !value["sending_state"].is_null()
+    {
+        return None;
+    }
+    let id = MessageId::new(value["id"].as_i64()?)?;
+    let (caption, size) = if value["content"]["@type"] == "messageDocument" {
+        (
+            value["content"]["caption"]["text"].as_str()?.to_owned(),
+            value["content"]["document"]["document"]["size"].as_u64()?,
+        )
+    } else {
+        (String::new(), 0)
+    };
+    Some(RemoteMessage {
+        locator: RemoteLocator {
+            chat_id: chat,
+            message_id: id,
+        },
+        caption,
+        size,
+    })
+}
+
+impl TdDocuments<'_> {
+    fn ours(&self, chat: ChatId) -> Result<(), RemoteError> {
+        if chat.get() == self.destination.selection().chat_id {
+            Ok(())
+        } else {
+            Err(RemoteError::Denied)
+        }
+    }
+
+    /// getMessage with "not found" reported as Missing, not as transient.
+    async fn message(
+        &self,
+        live: &mut LiveSession,
+        locator: RemoteLocator,
+    ) -> Result<Value, RemoteError> {
+        let request = Request::new(json!({"@type":"getMessage","chat_id":locator.chat_id.get(),"message_id":locator.message_id.get()}))
+            .map_err(|_| RemoteError::Unavailable)?;
+        match live.perform(request).await {
+            Ok(response) => Ok(response.payload().clone()),
+            Err(LiveError::Telegram(Error::TdLib {
+                class: ErrorClass::Permission | ErrorClass::Authentication,
+                ..
+            })) => Err(RemoteError::Denied),
+            Err(LiveError::Telegram(Error::TdLib {
+                class: ErrorClass::Parameters,
+                ..
+            })) => Err(RemoteError::Missing),
+            Err(_) => Err(RemoteError::Unavailable),
+        }
+    }
+}
+
+impl RemoteBackend for TdDocuments<'_> {
+    async fn send_document(&self, document: Document) -> SendOutcome {
+        self.send(document).await
+    }
+
+    async fn fetch_message(&self, locator: RemoteLocator) -> Result<RemoteMessage, RemoteError> {
+        self.ours(locator.chat_id)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let value = self.message(state.live, locator).await?;
+        remote_message(&value, locator.chat_id)
+            .filter(|m| m.locator == locator)
+            .ok_or(RemoteError::Missing)
+    }
+
+    /// getChatHistory includes `before` itself (offset 0): the page may
+    /// repeat the cursor message, which the scanner drops as overlap and
+    /// reports as no progress if nothing older came back.
+    async fn history_page(
+        &self,
+        chat: ChatId,
+        before: Option<MessageId>,
+        limit: u16,
+    ) -> Result<Vec<RemoteMessage>, RemoteError> {
+        self.ours(chat)?;
+        let limit = limit.clamp(1, 100);
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let page = query(
+            state.live,
+            json!({"@type":"getChatHistory","chat_id":chat.get(),"from_message_id":before.map_or(0, MessageId::get),"offset":0,"limit":limit,"only_local":false}),
+        )
+        .await?;
+        let payload = page.payload();
+        let items = payload["messages"]
+            .as_array()
+            .filter(|items| payload["@type"] == "messages" && items.len() <= 100)
+            .ok_or(RemoteError::Unavailable)?;
+        Ok(items
+            .iter()
+            .filter_map(|item| remote_message(item, chat))
+            .take(usize::from(limit))
+            .collect())
+    }
+
+    /// Re-reads the message for a fresh file reference, lets TDLib download
+    /// into its own directory and copies those bytes to an exclusive staging
+    /// file. The caller verifies size and SHA-256 before any use.
+    async fn download_document(
+        &self,
+        locator: RemoteLocator,
+        staging: PathBuf,
+        max_bytes: u64,
+    ) -> Result<(), RemoteError> {
+        self.ours(locator.chat_id)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let data = self.message(state.live, locator).await?;
+        let file = &data["content"]["document"]["document"];
+        if data["@type"] != "message"
+            || data["id"].as_i64() != Some(locator.message_id.get())
+            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
+            || data["content"]["@type"] != "messageDocument"
+            || file["@type"] != "file"
+        {
+            return Err(RemoteError::Missing);
+        }
+        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
+        if size > max_bytes {
+            return Err(RemoteError::Budget);
+        }
+        let file_id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(RemoteError::Unavailable)?;
+        let source = download_cached(state.live, file_id, size, 0).await?;
+        self.authority(state.live)?;
+        let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
+        state
+            .live
+            .wait_for_input(copy)
+            .await
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)
+    }
+
+    /// TDLib pushes updates to the LiveSession; there is no replayable log
+    /// to read by offset here. Recovery relies on history scans instead.
+    async fn observe_updates(
+        &self,
+        _offset: usize,
+        _limit: u16,
+    ) -> Result<Vec<RemoteUpdate>, RemoteError> {
+        Ok(Vec::new())
+    }
+
+    /// Never reports a removal it cannot prove: a pending send stays to be
+    /// reconciled from the history.
+    async fn cancel(&self, chat: ChatId, _temporary_message_id: i64) -> Result<bool, RemoteError> {
+        self.ours(chat)?;
+        Ok(false)
+    }
+}
+
+/// TDLib's file is only a temporary source: copy it without following links
+/// into a file that must not exist yet.
+fn copy_new(source: &Path, target: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all()) {
+        drop(output);
+        let _ = fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
+}
+
+enum Message {
+    Final { id: MessageId, file: i32 },
+    Pending { id: i64, file: i32 },
+}
+
+fn parse_message(
+    value: &Value,
+    chat: ChatId,
+    caption: &str,
+    expected_bytes: u64,
+) -> Option<Message> {
+    if value["@type"] != "message"
+        || value["chat_id"].as_i64() != Some(chat.get())
+        || value["is_outgoing"] != true
+        || value["content"]["@type"] != "messageDocument"
+        || value["content"]["caption"]["text"].as_str() != Some(caption)
+    {
+        return None;
+    }
+    let id = value["id"].as_i64().filter(|id| *id != 0)?;
+    let file = &value["content"]["document"]["document"];
+    let file_id = i32::try_from(file["id"].as_i64()?)
+        .ok()
+        .filter(|id| *id > 0)?;
+    if file["@type"] != "file" {
+        return None;
+    }
+    let sending = &value["sending_state"];
+    if sending["@type"] == "messageSendingStatePending" {
+        return Some(Message::Pending { id, file: file_id });
+    }
+    if !sending.is_null() || file["size"].as_u64() != Some(expected_bytes) {
+        return None;
+    }
+    Some(Message::Final {
+        id: MessageId::new(id)?,
+        file: file_id,
+    })
+}
+
+fn rejected(code: FailureCode) -> SendOutcome {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            duration.as_millis().min((i64::MAX - 1000) as u128) as i64
+        });
+    SendOutcome::KnownFailure {
+        retry_at_ms: ms + 1000,
+        code,
+    }
+}
+
+fn publish_control(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if path.exists() {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.is_file()
+            && !is_link(&metadata)
+            && metadata.len() == bytes.len() as u64
+            && fs::read(path)? == bytes
+        {
+            return Ok(());
+        }
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path)?;
+    Ok(())
+}
+
+async fn query(live: &mut LiveSession, value: Value) -> Result<Response, RemoteError> {
+    let request = Request::new(value).map_err(|_| RemoteError::Unavailable)?;
+    live.perform(request).await.map_err(|error| match error {
+        LiveError::Telegram(Error::TdLib {
+            class: ErrorClass::Permission | ErrorClass::Authentication,
+            ..
+        }) => RemoteError::Denied,
+        _ => RemoteError::Unavailable,
+    })
+}
+
+async fn verify_remote(
+    live: &mut LiveSession,
+    file: i32,
+    expected: &ExpectedDocument,
+) -> Result<(), RemoteError> {
+    let path = download_cached(live, file, expected.bytes, 0).await?;
+    let (bytes, hash) = (expected.bytes, expected.sha256);
+    let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
+    live.wait_for_input(verify)
+        .await
+        .map_err(|_| RemoteError::Unavailable)?
+        .map_err(|_| RemoteError::Unavailable)?
+        .map_err(|_| RemoteError::Unavailable)
+}
+
+pub(crate) async fn download_cached(
+    live: &mut LiveSession,
+    file: i32,
+    bytes: u64,
+    limit: u64,
+) -> Result<PathBuf, RemoteError> {
+    query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":limit,"synchronous":false})).await?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
+        let data = response.payload();
+        if data["@type"] != "file"
+            || data["id"].as_i64() != Some(i64::from(file))
+            || data["size"].as_u64() != Some(bytes)
+        {
+            return Err(RemoteError::Unavailable);
+        }
+        if data["local"]["is_downloading_completed"] == true {
+            let path = data["local"]["path"]
+                .as_str()
+                .ok_or(RemoteError::Unavailable)?;
+            let path = fs::canonicalize(path).map_err(|_| RemoteError::Unavailable)?;
+            let root = live
+                .files_directory()
+                .canonicalize()
+                .map_err(|_| RemoteError::Unavailable)?;
+            if !path.starts_with(root) {
+                return Err(RemoteError::Unavailable);
+            }
+            return Ok(path);
+        }
+        if Instant::now() >= deadline {
+            return Err(RemoteError::Unavailable);
+        }
+        live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
+            .await
+            .map_err(|_| RemoteError::Unavailable)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_messages_become_observations_only_when_confirmed_in_our_chat() {
+        let chat = ChatId::new(-10042).unwrap();
+        let document = json!({"@type":"message","id":91,"chat_id":chat.get(),"sending_state":null,
+            "content":{"@type":"messageDocument","caption":{"text":"GV1 BOOTSTRAP vault=x"},
+                "document":{"document":{"@type":"file","id":7,"size":300}}}});
+        let seen = remote_message(&document, chat).unwrap();
+        assert_eq!(seen.locator.message_id.get(), 91);
+        assert_eq!(
+            (seen.caption.as_str(), seen.size),
+            ("GV1 BOOTSTRAP vault=x", 300)
+        );
+        // Non-document content (e.g. the channel creation) is still observed.
+        let service = json!({"@type":"message","id":1,"chat_id":chat.get(),"sending_state":null,
+            "content":{"@type":"messageChatCreate"}});
+        let created = remote_message(&service, chat).unwrap();
+        assert_eq!((created.caption.as_str(), created.size), ("", 0));
+        let mut pending = document.clone();
+        pending["sending_state"] = json!({"@type":"messageSendingStatePending"});
+        assert!(remote_message(&pending, chat).is_none());
+        assert!(remote_message(&document, ChatId::new(-1).unwrap()).is_none());
+    }
+
+    #[test]
+    fn only_explicit_storage_statistics_report_a_size() {
+        assert_eq!(
+            storage_size(&json!({"@type":"storageStatistics","size":4096,"count":2})),
+            Some(4096)
+        );
+        assert_eq!(storage_size(&json!({"@type":"ok"})), None);
+        assert_eq!(
+            storage_size(&json!({"@type":"storageStatistics","size":-1})),
+            None
+        );
+    }
+
+    #[test]
+    fn receipt_requires_exact_chat_caption_and_final_size() {
+        let chat = ChatId::new(-10042).unwrap();
+        let mut message = json!({"@type":"message","id":-17,"chat_id":chat.get(),"is_outgoing":true,
+            "sending_state":{"@type":"messageSendingStatePending"},
+            "content":{"@type":"messageDocument","caption":{"text":"test"},
+                "document":{"document":{"@type":"file","id":7,"size":0}}}});
+        assert!(matches!(
+            parse_message(&message, chat, "test", 9),
+            Some(Message::Pending { id: -17, file: 7 })
+        ));
+        message["id"] = json!(91);
+        message["sending_state"] = Value::Null;
+        assert!(parse_message(&message, chat, "test", 9).is_none());
+        message["content"]["document"]["document"]["size"] = json!(9);
+        assert!(matches!(
+            parse_message(&message, chat, "test", 9),
+            Some(Message::Final { file: 7, .. })
+        ));
+        assert!(parse_message(&message, chat, "different", 9).is_none());
+        assert!(parse_message(&message, ChatId::new(-10043).unwrap(), "test", 9).is_none());
+        message["is_outgoing"] = json!(false);
+        assert!(parse_message(&message, chat, "test", 9).is_none());
+    }
+}

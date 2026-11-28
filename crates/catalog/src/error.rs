@@ -40,6 +40,8 @@ pub enum CatalogError {
     DependenciesPending,
     #[error("an immutable outbox event already occupies the committer")]
     CommitterOccupied,
+    #[error("another operation owns the transfer for this content")]
+    TransferOccupied,
     #[error("catalog request queue is full")]
     Busy,
     #[error("catalog is closed")]

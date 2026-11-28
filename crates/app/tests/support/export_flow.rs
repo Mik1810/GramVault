@@ -1,0 +1,378 @@
+use super::*;
+use gramvault_app::{
+    cache::{BlobCache, CacheConfig},
+    folders::{MANIFEST, Manifest, Outcome, export_folder, verify_export},
+    transfers::DownloadService,
+};
+use gramvault_catalog::FileMetadata;
+
+async fn put_file(rig: &Rig, parent: NodeId, name: &str, bytes: &[u8]) -> (NodeId, RemoteLocator) {
+    let SendOutcome::Confirmed(locator) = rig
+        .fake
+        .send_document(Document {
+            chat: rig.chat(),
+            caption: format!("fixture {name}"),
+            source: DocumentSource::Control(bytes.to_vec()),
+        })
+        .await
+    else {
+        panic!("fixture document not confirmed");
+    };
+    let node = NodeId::new_random();
+    let blob = BlobId::new_random();
+    rig.catalog
+        .handle()
+        .materialize_file(FileMetadata {
+            vault_id: rig.seed.vault_id,
+            node_id: node,
+            parent_id: parent,
+            name: LogicalName::new(name).unwrap(),
+            version_id: VersionId::new_random(),
+            blob_id: blob,
+            sha256: Hash256::from_bytes(Sha256::digest(bytes).into()),
+            size: bytes.len() as u64,
+            created_at: time(),
+        })
+        .await
+        .unwrap();
+    Connection::open(rig.path("catalog.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,'unknown')",
+            rusqlite::params![
+                rig.seed.vault_id.as_bytes(),
+                blob.as_bytes(),
+                rig.seed.chat_id,
+                locator.message_id.get()
+            ],
+        )
+        .unwrap();
+    (node, locator)
+}
+
+async fn put_dir(rig: &Rig, parent: NodeId, name: &str) -> NodeId {
+    let id = NodeId::new_random();
+    rig.catalog
+        .handle()
+        .materialize_directory(
+            rig.seed.vault_id,
+            id,
+            parent,
+            LogicalName::new(name).unwrap(),
+        )
+        .await
+        .unwrap();
+    id
+}
+
+fn downloads(rig: &Rig) -> DownloadService {
+    let cache = BlobCache::open(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        CacheConfig {
+            root: rig.path("cache"),
+            open_copies: rig.path("open-copies"),
+            budget_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache)
+}
+
+struct NoNetwork;
+impl gramvault_app::transfers::DownloadTransport for NoNetwork {
+    async fn download(&self, _: RemoteLocator, _: u64, _: PathBuf) -> Result<(), RemoteError> {
+        Err(RemoteError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_export_resumes_in_the_same_folder_without_touching_finished_files() {
+    use gramvault_app::folders::resume_export;
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let sub = put_dir(&rig, docs, "sub").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    put_file(&rig, sub, "b.bin", &[3; 200]).await;
+    let service = downloads(&rig);
+    let out = rig.path("resume-out");
+    fs::create_dir(&out).unwrap();
+    // Offline: folders are written, files are recorded as offline.
+    let first = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &NoNetwork,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!first.complete);
+    assert_eq!(first.summary.failed, 2);
+    assert_eq!(
+        verify_export(&first.root).unwrap().incomplete,
+        vec!["a.txt".to_string(), "sub/b.bin".to_string()]
+    );
+    let before = fs::read_dir(&out).unwrap().count();
+    let resumed = resume_export(&service, &first.root, &rig.fake, None)
+        .await
+        .unwrap();
+    assert!(resumed.complete);
+    assert_eq!(resumed.root, first.root);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), before, "same folder");
+    assert_eq!(fs::read(first.root.join("a.txt")).unwrap(), b"alpha\n");
+    assert_eq!(
+        fs::read(first.root.join("sub/b.bin")).unwrap(),
+        vec![3; 200]
+    );
+    let verified = verify_export(&first.root).unwrap();
+    assert!(verified.incomplete.is_empty() && verified.mismatched.is_empty());
+    // Resuming a complete export changes nothing.
+    let again = resume_export(&service, &first.root, &NoNetwork, None)
+        .await
+        .unwrap();
+    assert!(again.complete);
+    assert_eq!(again.summary, resumed.summary);
+}
+
+#[tokio::test]
+async fn resume_never_overwrites_a_file_that_appeared_meanwhile() {
+    use gramvault_app::folders::resume_export;
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    let service = downloads(&rig);
+    let out = rig.path("resume-clash");
+    fs::create_dir(&out).unwrap();
+    let first = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &NoNetwork,
+        None,
+    )
+    .await
+    .unwrap();
+    fs::write(first.root.join("a.txt"), b"someone else's file").unwrap();
+    let resumed = resume_export(&service, &first.root, &rig.fake, None)
+        .await
+        .unwrap();
+    assert!(!resumed.complete);
+    assert_eq!(
+        fs::read(first.root.join("a.txt")).unwrap(),
+        b"someone else's file"
+    );
+}
+
+struct Halt;
+impl gramvault_app::transfers::Clock for Halt {
+    fn now_ms(&self) -> i64 {
+        0
+    }
+}
+
+#[tokio::test]
+async fn conserved_versions_are_exported_beside_the_file_without_overwrites() {
+    use gramvault_app::{
+        folders::{ExportOptions, export_folder_with},
+        transfers::{Limits, RetryPolicy, Scheduler, Stager, UploadService},
+    };
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let (report, _) = put_file(&rig, docs, "report.txt", b"first draft\n").await;
+    let staging = rig.path("staging-files");
+    fs::create_dir_all(&staging).unwrap();
+    let uploads = UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(staging, 1 << 20, 0, 1 << 20).unwrap(),
+    );
+    let source = rig.path("final draft");
+    fs::write(&source, b"final version\n").unwrap();
+    let revision = rig
+        .catalog
+        .handle()
+        .node(rig.seed.vault_id, report)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    uploads
+        .submit(Intention::new(
+            Command {
+                operation_id: OperationId::new_random(),
+                vault_id: rig.seed.vault_id,
+                action: Action::AddFileVersion {
+                    node_id: report,
+                    expected_revision: revision,
+                    version_id: VersionId::new_random(),
+                    blob_id: BlobId::new_random(),
+                },
+            },
+            DataPlan::Upload { source },
+        ))
+        .await
+        .unwrap();
+    let mut scheduler = Scheduler::new(
+        uploads,
+        rig.catalog.handle(),
+        &rig.fake,
+        std::sync::Arc::new(Halt),
+        Limits::default(),
+        RetryPolicy::default(),
+    );
+    scheduler.rebuild().await.unwrap();
+    scheduler.run_until_idle(0).await.unwrap();
+    drop(scheduler);
+
+    let service = downloads(&rig);
+    let out = rig.path("versions-out");
+    fs::create_dir(&out).unwrap();
+    let plain = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read(plain.root.join("report.txt")).unwrap(),
+        b"final version\n"
+    );
+    assert!(
+        !plain.root.join("report (versione 1).txt").exists(),
+        "current only by default"
+    );
+
+    let full = export_folder_with(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+        ExportOptions {
+            include_older: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(full.complete);
+    assert_eq!(
+        fs::read(full.root.join("report.txt")).unwrap(),
+        b"final version\n"
+    );
+    assert_eq!(
+        fs::read(full.root.join("report (versione 1).txt")).unwrap(),
+        b"first draft\n"
+    );
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(full.root.join(MANIFEST)).unwrap()).unwrap();
+    let version = manifest
+        .entries
+        .iter()
+        .find(|e| e.kind == "version")
+        .unwrap();
+    assert_eq!(version.node_id, report);
+    assert_eq!(version.path, "report (versione 1).txt");
+    let verified = verify_export(&full.root).unwrap();
+    assert!(verified.mismatched.is_empty());
+    assert_eq!(verified.verified, 2);
+}
+
+#[tokio::test]
+async fn folder_export_is_a_verifiable_tree_with_mapped_names_and_partial_results() {
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let nested = put_dir(&rig, docs, "nested").await;
+    put_dir(&rig, docs, "empty").await;
+    put_file(&rig, docs, "report.txt", b"report bytes\n").await;
+    put_file(&rig, nested, "deep.bin", &[7; 300]).await;
+    put_file(&rig, docs, "a:b.txt", b"colon\n").await;
+    put_file(&rig, docs, "CON.txt", b"device\n").await;
+    // Collides with the mapped name of "a:b.txt" (case-insensitive names
+    // are already unique in the catalog).
+    put_file(&rig, docs, "A_B.txt", b"underscore\n").await;
+    put_file(&rig, docs, "gramvault-export.json", b"user file\n").await;
+    let (_, lost) = put_file(&rig, docs, "lost.txt", b"gone\n").await;
+    rig.fake.delete(lost);
+
+    let out = rig.path("export-target");
+    fs::create_dir(&out).unwrap();
+    fs::create_dir(out.join("Docs")).unwrap(); // an existing folder is never merged
+    let service = downloads(&rig);
+    let report = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.root, out.join("Docs (1)"));
+    assert!(
+        !report.complete,
+        "the missing copy makes the export partial"
+    );
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.renamed, 4);
+    let root = &report.root;
+    assert_eq!(
+        fs::read(root.join("report.txt")).unwrap(),
+        b"report bytes\n"
+    );
+    assert_eq!(
+        fs::read(root.join("nested/deep.bin")).unwrap(),
+        vec![7; 300]
+    );
+    assert!(root.join("empty").is_dir());
+    assert_eq!(fs::read(root.join("a_b.txt")).unwrap(), b"colon\n");
+    assert_eq!(fs::read(root.join("A_B (1).txt")).unwrap(), b"underscore\n");
+    assert_eq!(fs::read(root.join("_CON.txt")).unwrap(), b"device\n");
+    assert!(root.join("gramvault-export (1).json").is_file());
+
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(root.join(MANIFEST)).unwrap()).unwrap();
+    let head = rig.catalog.handle().vault(rig.seed.vault_id).await.unwrap();
+    assert_eq!(
+        (manifest.head_seq, manifest.head_hash),
+        (head.head_seq, head.head_hash)
+    );
+    assert_eq!(manifest.root_node_id, docs);
+    let lost_entry = manifest
+        .entries
+        .iter()
+        .find(|e| e.path == "lost.txt")
+        .unwrap();
+    assert_eq!(lost_entry.outcome, Outcome::Missing);
+    let mapped = manifest
+        .entries
+        .iter()
+        .find(|e| e.path == "a_b.txt")
+        .unwrap();
+    assert_eq!(mapped.original_name.as_deref(), Some("a:b.txt"));
+
+    // Offline check from the manifest alone: no catalog, no Telegram.
+    drop(service);
+    let verified = verify_export(root).unwrap();
+    assert!(verified.mismatched.is_empty(), "{:?}", verified.mismatched);
+    assert_eq!(verified.incomplete, vec!["lost.txt".to_string()]);
+    assert_eq!(verified.verified, manifest.summary.ok);
+    fs::write(root.join("nested/deep.bin"), [8; 300]).unwrap();
+    assert_eq!(
+        verify_export(root).unwrap().mismatched,
+        vec!["nested/deep.bin".to_string()]
+    );
+}

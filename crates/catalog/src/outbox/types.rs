@@ -1,4 +1,5 @@
 use gramvault_domain::{commands::Command, *};
+use gramvault_protocol::scalars::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -64,6 +65,7 @@ pub struct TransferSnapshot {
     pub bytes_done: u64,
     pub temporary_message_id: Option<i64>,
     pub final_message_id: Option<i64>,
+    pub reused_blob_id: Option<BlobId>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenEvent {
@@ -79,6 +81,10 @@ pub struct FrozenEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationSnapshot {
     pub intention: Intention,
+    /// Acceptance time; with `priority` and the ID it forms the scheduling key.
+    pub created_at: Timestamp,
+    /// Upload transfer priority, 1–32, larger is more urgent; 1 without a transfer.
+    pub priority: u8,
     pub state: OperationState,
     pub revision: u64,
     pub attempts: u64,

@@ -54,6 +54,39 @@ impl OperationService {
         Ok(true)
     }
 }
+/// Coalesces UI progress per operation: at most one emission per interval
+/// (100 ms by default), plus forced emissions for phase changes. Independent
+/// of persistence, which `ProgressGate` throttles separately.
+pub struct ProgressCoalescer {
+    interval: Duration,
+    last: std::collections::HashMap<OperationId, (Instant, u64)>,
+}
+impl Default for ProgressCoalescer {
+    fn default() -> Self {
+        Self::new(Duration::from_millis(100))
+    }
+}
+impl ProgressCoalescer {
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: std::collections::HashMap::new(),
+        }
+    }
+    /// Returns the value to show now, or None if it is coalesced away.
+    pub fn offer(&mut self, id: OperationId, bytes: u64, now: Instant, force: bool) -> Option<u64> {
+        let emit = self.last.get(&id).is_none_or(|(time, previous)| {
+            force || (bytes != *previous && now.saturating_duration_since(*time) >= self.interval)
+        });
+        emit.then(|| {
+            self.last.insert(id, (now, bytes));
+            bytes
+        })
+    }
+    pub fn finish(&mut self, id: OperationId) {
+        self.last.remove(&id);
+    }
+}
 /// One gate per transfer task. A failed persistence never advances the gate.
 pub struct ProgressGate {
     last: Option<(Instant, u64)>,

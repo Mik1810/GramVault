@@ -2,16 +2,24 @@
 #![forbid(unsafe_code)]
 pub mod actor;
 pub mod apply;
+pub mod checkpoint;
 mod connection;
+pub mod content;
 mod error;
+pub mod export;
+pub mod history;
+pub mod jobs;
 pub mod migrations;
 pub mod outbox;
+pub mod publish;
 pub mod queries;
+mod reader;
 pub mod transactions;
 
 pub use actor::{Catalog, CatalogHandle, CatalogOptions};
 pub use error::CatalogError;
 pub use queries::{CatalogInfo, CheckpointInfo, SqlTreeView, VaultRecord};
+pub use reader::CatalogReader;
 pub use transactions::{FileMetadata, VaultSeed};
 
 #[cfg(test)]

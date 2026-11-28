@@ -1,0 +1,99 @@
+//! Hands a local file to the system association (#17). The path is passed as
+//! one structured argument; no shell or command line is ever built from a
+//! remote file name.
+use std::{io, path::Path};
+
+/// Opens an existing regular file with its associated application.
+pub fn open_with_default_app(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    imp::open(path)
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod imp {
+    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path};
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+        let mut value: Vec<u16> = text.encode_wide().collect();
+        if value.contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        value.push(0);
+        Ok(value)
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<()> {
+        const SW_SHOWNORMAL: i32 = 1;
+        let operation = wide("open".as_ref())?;
+        let file = wide(path.as_os_str())?;
+        // SAFETY: both strings are NUL-terminated and outlive the call; null
+        // parameters and directory are documented as optional.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // Values above 32 mean success (HINSTANCE compatibility contract).
+        if result as usize > 32 {
+            Ok(())
+        } else {
+            Err(io::Error::other("no application could open the file"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::{io, path::Path, process::Command};
+
+    pub(super) fn open(path: &Path) -> io::Result<()> {
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        // The path is a separate argv element: no shell interpretation.
+        Command::new(program).arg(path).spawn().map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_missing_and_directory_targets_are_refused() {
+        assert_eq!(
+            open_with_default_app(Path::new("relative.txt"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let dir = tempfile::tempdir().unwrap();
+        assert!(open_with_default_app(&dir.path().join("missing")).is_err());
+        assert_eq!(
+            open_with_default_app(dir.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}

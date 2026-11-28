@@ -12,6 +12,7 @@
     "desktop:build": "tauri build --no-bundle -- --locked"
   },
   "dependencies": {
+    "@tauri-apps/api": "2.12.4",
     "lucide-react": "1.70.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

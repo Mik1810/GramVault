@@ -1,0 +1,87 @@
+import { invoke } from '@tauri-apps/api/core';
+import { useEffect, useState } from 'react';
+import type { CatalogFile, Entry, Folder } from './demo';
+import { Explorer } from './Explorer';
+
+export type Source = { account: string; vault: string };
+
+type Query = { folder: string | null; prefix: string; cursor: string | null };
+
+type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
+type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
+type View = { path: Folder[]; entries: Entry[]; next: string | null };
+
+export function CatalogExplorer({ source, switchArchive }: { source: Source; switchArchive: () => void }) {
+  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null });
+  const [view, setView] = useState<View | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedId, select] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    let active = true;
+    const prefix = request.prefix.trim();
+    const timer = window.setTimeout(() => {
+      void invoke<WireView>('catalog_view', { request: { ...request, prefix: prefix || null, source } }).then((result) => {
+        if (!active) return;
+        const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
+        setView({ ...result, entries });
+        setLoading(false);
+      }, (reason: unknown) => {
+        if (!active) return;
+        setError(typeof reason === 'string' ? reason : 'Impossibile leggere il catalogo locale.');
+        setLoading(false);
+      });
+    }, prefix && !request.cursor ? 250 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [request, source]);
+
+  function load(next: Query) {
+    select(null);
+    setLoading(true);
+    setError(null);
+    setRequest(next);
+  }
+
+  function navigate(id: string) {
+    setCollapsed(new Set());
+    load({ folder: id, prefix: '', cursor: null });
+  }
+
+  function toggle(id: string) {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function first() { load({ ...request, cursor: null }); }
+
+  if (!view) return <main className="catalog-launcher"><section className="catalog-card">
+    <h1>Archivio locale</h1>
+    {error ? <p role="alert">{error}</p> : <p role="status">Apertura del catalogo in sola lettura…</p>}
+    <div className="actions">
+      {error && <button className="action" onClick={first}>Ricarica</button>}
+      <button className="action" onClick={switchArchive}>Cambia archivio</button>
+    </div>
+  </section></main>;
+
+  const shown = loading || error ? [] : view.entries;
+  const expanded = new Set(view.path.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id));
+  const branches = new Map<string, Folder[]>();
+  for (const folder of view.path.slice(1)) {
+    if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
+  }
+  if (!request.prefix.trim()) {
+    branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
+  }
+
+  return <Explorer live path={view.path} shown={shown} selectedId={selectedId} select={select}
+    query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
+    navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
+    switchArchive={switchArchive} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}
+    first={request.cursor && !loading && !error ? first : undefined} reload={first} loading={loading} error={error} />;
+}

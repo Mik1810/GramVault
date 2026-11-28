@@ -1,6 +1,13 @@
 //! Real TDLib orchestration for authentication and read-only channel discovery.
+pub use crate::bootstrap::{
+    BootstrapDraftReport, BootstrapError, BootstrapPublicationReport, BootstrapReport,
+    BootstrapState,
+};
 use crate::profile::{ProfileError, ProfileRuntime};
-use crate::session::{Connection, Selection, Session, SessionEffect, SessionError};
+use crate::session::{
+    BootstrapEvidence, ChannelAuthority, Connection, Selection, Session, SessionEffect,
+    SessionError,
+};
 use gramvault_platform::credentials::Credentials;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge, Parameters};
 use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary};
@@ -94,6 +101,17 @@ impl LiveSession {
     pub fn session(&self) -> &Session {
         &self.session
     }
+    pub(crate) fn reset_bootstrap_authority(&mut self) {
+        self.session.invalidate_bootstrap();
+    }
+    pub(crate) fn apply_bootstrap_authority(
+        &mut self,
+        token: ChannelAuthority,
+        evidence: BootstrapEvidence,
+    ) -> Result<(), SessionError> {
+        self.session.validate_channel_authority(token)?;
+        self.session.verify_bootstrap(evidence)
+    }
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()
     }
@@ -127,6 +145,14 @@ impl LiveSession {
     /// Drains updates while a request is pending: waiting for a response must
     /// never block the consumer of the bounded update queue.
     pub(crate) async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
+        self.perform_observing(request, |_| {}).await
+    }
+
+    pub(crate) async fn perform_observing(
+        &mut self,
+        request: Request,
+        mut observe: impl FnMut(&serde_json::Value) + Send,
+    ) -> Result<Response, LiveError> {
         let Self {
             client,
             updates,
@@ -143,13 +169,18 @@ impl LiveSession {
         let result = loop {
             tokio::select! {
                 result=&mut response=>break result,
-                update=updates.recv()=>consume(session,directory,effects,update.ok_or(Error::Closed)?)?,
+                update=updates.recv()=> {
+                    let update = update.ok_or(Error::Closed)?;
+                    observe(update.payload());
+                    consume(session,directory,effects,update)?;
+                },
             }
         };
         // TDLib's earlier updates may be queued when oneshot wakes first.
         // Drain a finite snapshot, not an unbounded loop during a busy session.
         for _ in 0..updates.len() {
             if let Ok(update) = updates.try_recv() {
+                observe(update.payload());
                 consume(session, directory, effects, update)?;
             }
         }

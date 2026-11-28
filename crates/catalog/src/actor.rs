@@ -3,10 +3,18 @@ use crate::outbox::{
     self, Intention, OperationSnapshot, OperationUpdate, PendingPage, ProgressUpdate,
 };
 use crate::{
-    CatalogError, connection, migrations,
+    CatalogError,
+    checkpoint::{self, CheckpointRecord, CheckpointSnapshot},
+    connection,
+    content::{self, CacheEntry, ContentRef, CopyToCheck, RecoveryCounts},
+    export::{self, SnapshotInfo},
+    history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
+    jobs::{self, DiscoveredItem, Job, JobItem, JobItemUpdate, JobState, NewJob},
+    migrations,
     queries::{
-        self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor, VaultRecord,
-        ancestors::Breadcrumb, children::ChildrenQuery, search::SearchQuery,
+        self, CatalogInfo, CatalogPage, CheckpointInfo, NavigationState, PageCursor,
+        RemoteAvailability, VaultRecord, ancestors::Breadcrumb, children::ChildrenQuery,
+        search::SearchQuery,
     },
     transactions::{self, FileMetadata, VaultSeed},
 };
@@ -15,7 +23,7 @@ use gramvault_domain::{
     *,
 };
 use gramvault_platform::lock::WriterLock;
-use gramvault_protocol::scalars::Timestamp;
+use gramvault_protocol::scalars::{MessageId, RemoteLocator, Timestamp};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -83,6 +91,54 @@ enum Request {
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
+    NodeContent(VaultId, NodeId, Reply<ContentRef>),
+    BlobContent(VaultId, BlobId, Reply<ContentRef>),
+    MarkRemote(
+        VaultId,
+        RemoteLocator,
+        RemoteAvailability,
+        Timestamp,
+        Reply<()>,
+    ),
+    CachePut(VaultId, CacheEntry, Reply<()>),
+    CacheGet(VaultId, BlobId, Reply<Option<CacheEntry>>),
+    CacheList(VaultId, Reply<Vec<CacheEntry>>),
+    CacheTouch(VaultId, Vec<(BlobId, Timestamp)>, Reply<()>),
+    CacheRemove(VaultId, BlobId, Reply<()>),
+    CreateJob(VaultId, NewJob, Reply<Job>),
+    GetJob(VaultId, JobId, Reply<Job>),
+    ActiveJobs(VaultId, Reply<Vec<Job>>),
+    LastTrash(VaultId, NodeId, Reply<Option<Job>>),
+    JobItems(VaultId, JobId, Reply<Vec<JobItem>>),
+    UpdateJobItem(JobItemUpdate, Reply<()>),
+    SetJobState(VaultId, JobId, JobState, Option<String>, Reply<Job>),
+    ActiveSubtree(VaultId, NodeId, Reply<Vec<NodeId>>),
+    Snapshot(VaultId, Option<NodeId>, PathBuf, Reply<SnapshotInfo>),
+    AppendJobItems(VaultId, JobId, Vec<DiscoveredItem>, Reply<usize>),
+    ScanStateGet(VaultId, Reply<Option<ScanState>>),
+    ScanBegin(VaultId, Option<MessageId>, Reply<ScanState>),
+    ScanPage(ScanPage, Reply<ScanState>),
+    Observations(
+        VaultId,
+        MarkerType,
+        Option<Validation>,
+        i64,
+        u16,
+        Reply<Vec<Observation>>,
+    ),
+    SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
+    CopiesToCheck(
+        VaultId,
+        RemoteAvailability,
+        i64,
+        u16,
+        Reply<Vec<CopyToCheck>>,
+    ),
+    RecoveryCounts(VaultId, Reply<RecoveryCounts>),
+    CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
+    RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
+    RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
+    Checkpoints(VaultId, Reply<Vec<CheckpointRecord>>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -148,6 +204,192 @@ impl CatalogHandle {
     ) -> Result<PendingPage, CatalogError> {
         self.call(|r| Request::Pending(vault, after, limit, r))
             .await
+    }
+    pub async fn node_content(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<ContentRef, CatalogError> {
+        self.call(|r| Request::NodeContent(vault, node, r)).await
+    }
+    pub async fn blob_content(
+        &self,
+        vault: VaultId,
+        blob: BlobId,
+    ) -> Result<ContentRef, CatalogError> {
+        self.call(|r| Request::BlobContent(vault, blob, r)).await
+    }
+    pub async fn mark_remote(
+        &self,
+        vault: VaultId,
+        locator: RemoteLocator,
+        state: RemoteAvailability,
+        checked_at: Timestamp,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::MarkRemote(vault, locator, state, checked_at, r))
+            .await
+    }
+    pub async fn cache_put(&self, vault: VaultId, entry: CacheEntry) -> Result<(), CatalogError> {
+        self.call(|r| Request::CachePut(vault, entry, r)).await
+    }
+    pub async fn cache_get(
+        &self,
+        vault: VaultId,
+        blob: BlobId,
+    ) -> Result<Option<CacheEntry>, CatalogError> {
+        self.call(|r| Request::CacheGet(vault, blob, r)).await
+    }
+    pub async fn cache_list(&self, vault: VaultId) -> Result<Vec<CacheEntry>, CatalogError> {
+        self.call(|r| Request::CacheList(vault, r)).await
+    }
+    pub async fn cache_touch(
+        &self,
+        vault: VaultId,
+        accesses: Vec<(BlobId, Timestamp)>,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::CacheTouch(vault, accesses, r)).await
+    }
+    pub async fn cache_remove(&self, vault: VaultId, blob: BlobId) -> Result<(), CatalogError> {
+        self.call(|r| Request::CacheRemove(vault, blob, r)).await
+    }
+    pub async fn create_job(&self, vault: VaultId, job: NewJob) -> Result<Job, CatalogError> {
+        self.call(|r| Request::CreateJob(vault, job, r)).await
+    }
+    pub async fn job(&self, vault: VaultId, job: JobId) -> Result<Job, CatalogError> {
+        self.call(|r| Request::GetJob(vault, job, r)).await
+    }
+    pub async fn active_jobs(&self, vault: VaultId) -> Result<Vec<Job>, CatalogError> {
+        self.call(|r| Request::ActiveJobs(vault, r)).await
+    }
+    pub async fn last_trash_job(
+        &self,
+        vault: VaultId,
+        root: NodeId,
+    ) -> Result<Option<Job>, CatalogError> {
+        self.call(|r| Request::LastTrash(vault, root, r)).await
+    }
+    pub async fn job_items(
+        &self,
+        vault: VaultId,
+        job: JobId,
+    ) -> Result<Vec<JobItem>, CatalogError> {
+        self.call(|r| Request::JobItems(vault, job, r)).await
+    }
+    pub async fn update_job_item(&self, update: JobItemUpdate) -> Result<(), CatalogError> {
+        self.call(|r| Request::UpdateJobItem(update, r)).await
+    }
+    pub async fn set_job_state(
+        &self,
+        vault: VaultId,
+        job: JobId,
+        state: JobState,
+        reason: Option<String>,
+    ) -> Result<Job, CatalogError> {
+        self.call(|r| Request::SetJobState(vault, job, state, reason, r))
+            .await
+    }
+    pub async fn active_subtree(
+        &self,
+        vault: VaultId,
+        root: NodeId,
+    ) -> Result<Vec<NodeId>, CatalogError> {
+        self.call(|r| Request::ActiveSubtree(vault, root, r)).await
+    }
+    pub async fn append_job_items(
+        &self,
+        vault: VaultId,
+        job: JobId,
+        batch: Vec<DiscoveredItem>,
+    ) -> Result<usize, CatalogError> {
+        self.call(|r| Request::AppendJobItems(vault, job, batch, r))
+            .await
+    }
+    pub async fn scan_state(&self, vault: VaultId) -> Result<Option<ScanState>, CatalogError> {
+        self.call(|r| Request::ScanStateGet(vault, r)).await
+    }
+    pub async fn begin_scan(
+        &self,
+        vault: VaultId,
+        upper: Option<MessageId>,
+    ) -> Result<ScanState, CatalogError> {
+        self.call(|r| Request::ScanBegin(vault, upper, r)).await
+    }
+    /// Observations and cursor in one transaction.
+    pub async fn record_scan_page(&self, page: ScanPage) -> Result<ScanState, CatalogError> {
+        self.call(|r| Request::ScanPage(page, r)).await
+    }
+    pub async fn observations(
+        &self,
+        vault: VaultId,
+        marker: MarkerType,
+        validation: Option<Validation>,
+        after_message: i64,
+        limit: u16,
+    ) -> Result<Vec<Observation>, CatalogError> {
+        self.call(|r| Request::Observations(vault, marker, validation, after_message, limit, r))
+            .await
+    }
+    pub async fn set_observation(
+        &self,
+        vault: VaultId,
+        locator: RemoteLocator,
+        validation: Validation,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::SetValidation(vault, locator, validation, r))
+            .await
+    }
+    pub async fn copies_to_check(
+        &self,
+        vault: VaultId,
+        availability: RemoteAvailability,
+        after_message: i64,
+        limit: u16,
+    ) -> Result<Vec<CopyToCheck>, CatalogError> {
+        self.call(|r| Request::CopiesToCheck(vault, availability, after_message, limit, r))
+            .await
+    }
+    pub async fn recovery_counts(&self, vault: VaultId) -> Result<RecoveryCounts, CatalogError> {
+        self.call(|r| Request::RecoveryCounts(vault, r)).await
+    }
+    /// Writes every confirmed record, in checkpoint order, to a new file.
+    pub async fn checkpoint_records(
+        &self,
+        vault: VaultId,
+        out: PathBuf,
+    ) -> Result<CheckpointSnapshot, CatalogError> {
+        self.call(|r| Request::CheckpointRecords(vault, out, r))
+            .await
+    }
+    /// Populates this empty catalog from validated checkpoint records.
+    pub async fn restore_checkpoint(
+        &self,
+        seed: VaultSeed,
+        seq: u64,
+        head_hash: Hash256,
+        records: PathBuf,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RestoreCheckpoint(Box::new(seed), seq, head_hash, records, r))
+            .await
+    }
+    pub async fn record_checkpoint(
+        &self,
+        vault: VaultId,
+        record: CheckpointRecord,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RecordCheckpoint(vault, record, r))
+            .await
+    }
+    pub async fn checkpoints(&self, vault: VaultId) -> Result<Vec<CheckpointRecord>, CatalogError> {
+        self.call(|r| Request::Checkpoints(vault, r)).await
+    }
+    /// Writes a consistent snapshot of the active subtree to a new JSONL file.
+    pub async fn export_snapshot(
+        &self,
+        vault: VaultId,
+        root: Option<NodeId>,
+        out: PathBuf,
+    ) -> Result<SnapshotInfo, CatalogError> {
+        self.call(|r| Request::Snapshot(vault, root, out, r)).await
     }
     async fn call<T>(&self, build: impl FnOnce(Reply<T>) -> Request) -> Result<T, CatalogError> {
         if self.stop.load(Ordering::Acquire) {
@@ -343,6 +585,111 @@ impl Catalog {
                         }
                         Request::Reserve(v, t, r) => {
                             let _ = r.send(outbox::reserve(&mut conn, v, t));
+                        }
+                        Request::NodeContent(v, n, r) => {
+                            let _ = r.send(content::node_content(&conn, v, n));
+                        }
+                        Request::BlobContent(v, b, r) => {
+                            let _ = r.send(content::blob_content(&conn, v, b));
+                        }
+                        Request::MarkRemote(v, l, s, t, r) => {
+                            let _ = r.send(content::mark_remote(&conn, v, l, s, &t));
+                        }
+                        Request::CachePut(v, e, r) => {
+                            let _ = r.send(content::cache_put(&conn, v, &e));
+                        }
+                        Request::CacheGet(v, b, r) => {
+                            let _ = r.send(content::cache_get(&conn, v, b));
+                        }
+                        Request::CacheList(v, r) => {
+                            let _ = r.send(content::cache_list(&conn, v));
+                        }
+                        Request::CacheTouch(v, a, r) => {
+                            let _ = r.send(content::cache_touch(&mut conn, v, &a));
+                        }
+                        Request::CacheRemove(v, b, r) => {
+                            let _ = r.send(content::cache_remove(&conn, v, b));
+                        }
+                        Request::CreateJob(v, job, r) => {
+                            let _ = r.send(jobs::create(&mut conn, v, &job));
+                        }
+                        Request::GetJob(v, job, r) => {
+                            let _ = r.send(jobs::get(&conn, v, job));
+                        }
+                        Request::ActiveJobs(v, r) => {
+                            let _ = r.send(jobs::active(&conn, v));
+                        }
+                        Request::LastTrash(v, root, r) => {
+                            let _ = r.send(jobs::last_trash(&conn, v, root));
+                        }
+                        Request::JobItems(v, job, r) => {
+                            let _ = r.send(jobs::items(&conn, v, job));
+                        }
+                        Request::UpdateJobItem(u, r) => {
+                            let _ = r.send(jobs::update_item(
+                                &conn,
+                                u.vault_id,
+                                u.job_id,
+                                u.node_id,
+                                u.operation_id,
+                                u.state,
+                                u.error.as_deref(),
+                            ));
+                        }
+                        Request::SetJobState(v, job, state, reason, r) => {
+                            let _ =
+                                r.send(jobs::set_state(&conn, v, job, state, reason.as_deref()));
+                        }
+                        Request::ActiveSubtree(v, root, r) => {
+                            let _ = r.send(jobs::active_subtree(&conn, v, root));
+                        }
+                        Request::Snapshot(v, root, out, r) => {
+                            let _ = r.send(export::snapshot(&mut conn, v, root, &out));
+                        }
+                        Request::AppendJobItems(v, job, batch, r) => {
+                            let _ = r.send(jobs::append_items(&mut conn, v, job, &batch));
+                        }
+                        Request::ScanStateGet(v, r) => {
+                            let _ = r.send(history::state(&conn, v));
+                        }
+                        Request::ScanBegin(v, upper, r) => {
+                            let _ = r.send(history::begin(&mut conn, v, upper));
+                        }
+                        Request::ScanPage(p, r) => {
+                            let _ = r.send(history::record_page(
+                                &mut conn,
+                                p.vault_id,
+                                p.generation,
+                                &p.observations,
+                                p.cursor,
+                                p.complete,
+                            ));
+                        }
+                        Request::Observations(v, m, val, after, limit, r) => {
+                            let _ = r.send(history::list(&conn, v, m, val, after, limit));
+                        }
+                        Request::SetValidation(v, l, val, r) => {
+                            let _ = r.send(history::set_validation(&conn, v, l, val));
+                        }
+                        Request::CopiesToCheck(v, a, after, limit, r) => {
+                            let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));
+                        }
+                        Request::RecoveryCounts(v, r) => {
+                            let _ = r.send(content::recovery_counts(&conn, v));
+                        }
+                        Request::CheckpointRecords(v, out, r) => {
+                            let _ = r.send(checkpoint::snapshot_records(&mut conn, v, &out));
+                        }
+                        Request::RestoreCheckpoint(seed, seq, head, path, r) => {
+                            let _ = r.send(checkpoint::restore_records(
+                                &mut conn, &seed, seq, head, &path,
+                            ));
+                        }
+                        Request::RecordCheckpoint(v, record, r) => {
+                            let _ = r.send(checkpoint::record_checkpoint(&conn, v, &record));
+                        }
+                        Request::Checkpoints(v, r) => {
+                            let _ = r.send(checkpoint::checkpoints(&conn, v));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

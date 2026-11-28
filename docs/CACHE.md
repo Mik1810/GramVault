@@ -1,0 +1,41 @@
+# Download, cache e apertura esterna — GV-16 / #17
+
+Codice: `crates/app/src/cache.rs`, `crates/app/src/transfers/download.rs`, `crates/catalog/src/content.rs`, `crates/platform/src/open.rs`.
+
+## Risoluzione
+
+`DownloadService::fetch_node` parte dal nodo e risolve la versione corrente, il blob e le sue copie fisiche nel canale del vault, tramite `CatalogHandle::node_content`. Le copie vengono provate in quest'ordine: `available`, poi `unknown`. Quelle `missing` o `inaccessible` vengono saltate. Una copia in un'altra chat non viene mai proposta.
+
+L'adattatore TDLib (`TdDocuments`) rilegge ogni volta il messaggio per ottenere un riferimento al file aggiornato, invece di fidarsi di un `file_id` salvato. Lascia scaricare TDLib nella propria cartella e copia quei byte in un file nuovo ed esclusivo nella cartella `partial/` della cache. Il percorso di TDLib è solo una sorgente temporanea.
+
+## Verifica e pubblicazione
+
+- Un download diventa una copia dell'app solo dopo il controllo di dimensione e SHA-256 rispetto al catalogo. Se non corrisponde, il file va in `quarantine/`, non diventa mai un risultato della cache e non viene aperto. Vale anche per un download interrotto che il trasporto ha riportato come riuscito.
+- I byte verificati vengono pubblicati come `blobs/<blob_id>`, dopo flush e rename, e registrati in `cache_entries` con stato `verified`. Il nome originale non è mai un percorso della cache.
+- Ogni lettura dalla cache ricalcola l'hash prima di restituire il file. Una voce corrotta va in quarantena, viene marcata `missing` e il file viene riscaricato. Senza rete l'operazione fallisce senza aprire nulla.
+- Due richieste dello stesso blob condividono un solo download, grazie a una sezione esclusiva per blob: la seconda trova il risultato già in cache.
+- La disponibilità delle copie remote viene aggiornata solo con esiti definitivi. Un download riuscito segna la copia `available`, un messaggio assente `missing`, un accesso negato `inaccessible`. Gli errori transitori non cambiano lo stato.
+
+## Apertura ed export
+
+- **Apertura**: `open_node` crea una copia con il nome del file in `open-copies/<uuid>/`, separata dal blob immutabile, e la passa all'associazione di sistema. Su Windows usa `ShellExecuteW` con il percorso come argomento strutturato. Altrove usa `xdg-open` o `open` con argv separati. Nessuna command line viene costruita da un nome remoto.
+- **Export**: `export_node` scrive in un temporaneo esclusivo nella cartella di destinazione, ricontrolla l'hash, fa flush e poi rinomina secondo la politica scelta. `Skip` non tocca un file esistente. `Rename` sceglie `nome (n).ext`. `Replace` sostituisce in modo atomico. Se la sostituzione fallisce, per esempio con un file bloccato o una cartella con lo stesso nome, la destinazione resta intatta e il temporaneo viene rimosso.
+- I nomi non validi su Windows, cioè dispositivi riservati, caratteri vietati e punto o spazio finale, vengono rifiutati da `ExportPath`.
+
+## Lease, LRU e riparazione
+
+- Un `Lease` impedisce l'evizione di un blob mentre un export o una copia lo legge. Le voci con `pinned` non vengono mai rimosse.
+- L'evizione LRU è misurata in byte: rimuove le voci verificate meno recenti, senza pin né lease, finché la cache rientra nel budget. Gli accessi vengono scritti a gruppi (`flush_access`) e un accesso più vecchio non fa arretrare una voce.
+- `reconcile` ripara dopo un crash: rimuove i file parziali, le voci senza file o lasciate a metà (`partial`, `evicting`, `missing`) e i file in `blobs/` che non hanno una voce.
+- Le copie aperte vengono conservate e rimosse separatamente da `cleanup_open_copies`, in base all'età. Una copia ancora bloccata da un'applicazione resta per un passaggio successivo.
+- `usage` riporta i byte di blob, file parziali, quarantena e copie aperte.
+
+## Cache di TDLib
+
+I file scaricati da TDLib sono solo una sorgente temporanea: i byte verificati vivono nella cache di GramVault. `TdDocuments::limit_tdlib_cache` limita la cache di TDLib con `optimizeStorage`, usando i parametri dello schema fissato (`size` impostato, gli altri limiti ai valori predefiniti di TDLib). Non agisce, e risponde `Deferred`, mentre ci sono trasferimenti attivi o invii pendenti nell'adattatore. In più, TDLib non cancella i file creati nell'ultima ora (`TD_CACHE_IMMUNITY_SECONDS`), così un download che si sta ancora copiando nella cache verificata è protetto. `tdlib_cache_bytes` riporta la dimensione dei file di TDLib per la vista dell'uso del disco, accanto a `BlobCache::usage`. La dimensione si legge solo da una risposta `storageStatistics` esplicita.
+
+## Da fare
+
+- Provare il limite della cache di TDLib con la sessione reale, e chiamarlo dal runtime quando lo scheduler è inattivo.
+- Collegare la corsia Download dello scheduler e le azioni della GUI (#24). Oggi `DownloadService` si usa su richiesta.
+- Fare una prova sul canale reale con l'adattatore TDLib.

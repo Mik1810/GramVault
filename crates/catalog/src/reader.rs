@@ -1,0 +1,94 @@
+use crate::{
+    CatalogError, VaultRecord, connection, migrations,
+    queries::{
+        self, CatalogPage, NavigationState, PageCursor, ancestors::Breadcrumb,
+        children::ChildrenQuery, search::SearchQuery,
+    },
+};
+use gramvault_domain::{NodeId, VaultId};
+use rusqlite::{Connection, OpenFlags};
+use std::{path::Path, time::Duration};
+
+/// Read model for an existing catalog. Opening it never migrates, seeds or
+/// acquires the writer lock. Keep it alive while paging so cursor epochs match.
+pub struct CatalogReader {
+    connection: Connection,
+    navigation: NavigationState,
+}
+
+impl CatalogReader {
+    pub fn open(path: &Path) -> Result<Self, CatalogError> {
+        if !path.is_absolute() {
+            return Err(CatalogError::InvalidOptions);
+        }
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(Duration::from_millis(750))?;
+        connection.pragma_update(None, "trusted_schema", false)?;
+        connection.pragma_update(None, "query_only", true)?;
+        connection::register_functions(&connection)?;
+        // Navigation uses the v5 schema. A viewer can still open that version
+        // before a writer migrates it to add the upload-only columns.
+        if migrations::validate_history(&connection)? < 5 {
+            return Err(CatalogError::MigrationHistory);
+        }
+        Ok(Self {
+            connection,
+            navigation: NavigationState::new(),
+        })
+    }
+
+    pub fn vault(&self, id: VaultId) -> Result<VaultRecord, CatalogError> {
+        queries::vault(&self.connection, id)
+    }
+
+    pub fn children(
+        &mut self,
+        query: ChildrenQuery,
+        cursor: Option<PageCursor>,
+    ) -> Result<CatalogPage, CatalogError> {
+        queries::children::list(&mut self.connection, &mut self.navigation, query, cursor)
+    }
+
+    pub fn search(
+        &mut self,
+        query: SearchQuery,
+        cursor: Option<PageCursor>,
+    ) -> Result<CatalogPage, CatalogError> {
+        queries::search::find(&mut self.connection, &mut self.navigation, query, cursor)
+    }
+
+    pub fn breadcrumb(&mut self, vault: VaultId, node: NodeId) -> Result<Breadcrumb, CatalogError> {
+        queries::ancestors::path(&mut self.connection, &mut self.navigation, vault, node)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Catalog, CatalogOptions};
+    use gramvault_platform::lock::WriterLock;
+
+    #[test]
+    fn read_only_open_does_not_create_or_write_databases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite3");
+        assert!(CatalogReader::open(&path).is_err());
+        assert!(!path.exists());
+
+        let writer = Catalog::open_with_guard(
+            CatalogOptions::new(path.clone(), dir.path().join("backups")),
+            WriterLock::acquire(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let reader = CatalogReader::open(&path).unwrap();
+        assert!(reader.connection.is_readonly("main").unwrap());
+        assert!(
+            reader
+                .connection
+                .execute("UPDATE catalog_generation SET generation = 100", [])
+                .is_err()
+        );
+        drop(reader);
+        writer.close().unwrap();
+    }
+}

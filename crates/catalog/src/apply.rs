@@ -249,6 +249,9 @@ fn apply_in(
     conn.execute("UPDATE vaults SET head_seq=?2, head_hash=?3, read_only_reason=CASE WHEN read_only_reason='event_gap' AND replay_target_seq<=?2 THEN NULL ELSE read_only_reason END WHERE vault_id=?1",params![vault.as_bytes(),identity.seq as i64,identity.hash.as_bytes()])?;
     if matches!(local, Local::Frozen(_)) {
         let operation = identity.operation_id.as_uuid().as_bytes();
+        // Only the local immutable outbox has a validated data-send receipt.
+        // Inbound events alone say where the data should be, not if it is accessible.
+        conn.execute("UPDATE remote_objects SET availability='available' WHERE vault_id=?1 AND chat_id=?2 AND message_id=(SELECT final_message_id FROM transfers WHERE operation_id=?3 AND direction='upload' AND phase='complete')", params![vault.as_bytes(), record.chat_id, operation])?;
         conn.execute(
             "UPDATE outbox SET state='applied',final_message_id=?2 WHERE operation_id=?1",
             params![operation, message],

@@ -1,6 +1,33 @@
 #[path = "support/fake.rs"]
 mod fake;
 
+#[path = "support/upload_flow.rs"]
+mod upload_flow;
+
+#[path = "support/scheduler_flow.rs"]
+mod scheduler_flow;
+
+#[path = "support/download_flow.rs"]
+mod download_flow;
+
+#[path = "support/usecases_flow.rs"]
+mod usecases_flow;
+
+#[path = "support/export_flow.rs"]
+mod export_flow;
+
+#[path = "support/import_flow.rs"]
+mod import_flow;
+
+#[path = "support/history_flow.rs"]
+mod history_flow;
+
+#[path = "support/checkpoint_flow.rs"]
+mod checkpoint_flow;
+
+#[path = "support/reconcile_flow.rs"]
+mod reconcile_flow;
+
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},

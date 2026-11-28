@@ -1,10 +1,12 @@
 use gramvault_app::{
     committer::SendOutcome,
     remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
+    transfers::{ExpectedDocument, UploadTransport},
 };
 use gramvault_catalog::outbox::FailureCode;
 use gramvault_protocol::scalars::{ChatId, MessageId, RemoteLocator};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     fs::{self, OpenOptions},
@@ -28,6 +30,31 @@ impl Clock {
 
     pub fn advance_to(&self, now: i64) {
         assert!(now >= self.0.fetch_max(now, Ordering::Relaxed));
+    }
+}
+
+impl UploadTransport for Fake {
+    async fn send_data(&self, document: Document) -> SendOutcome {
+        self.send_document(document).await
+    }
+
+    async fn find_confirmed(
+        &self,
+        expected: ExpectedDocument,
+    ) -> Result<Option<RemoteLocator>, RemoteError> {
+        let state = self.state.lock().unwrap();
+        state.check_access()?;
+        Ok(state
+            .stored
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.message.locator.chat_id == expected.chat
+                    && entry.message.caption == expected.caption
+                    && entry.message.size == expected.bytes
+                    && &Sha256::digest(&entry.bytes)[..] == expected.sha256.as_bytes()
+            })
+            .map(|entry| entry.message.locator))
     }
 }
 
