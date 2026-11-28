@@ -335,7 +335,7 @@ impl UploadTransport for TdDocuments<'_> {
                 if let Some(Message::Final { id, file }) =
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
-                    verify_remote(state.live, file, &expected).await?;
+                    verify_remote(state.live, file, &expected, &self.staging).await?;
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,
@@ -547,16 +547,24 @@ impl RemoteBackend for TdDocuments<'_> {
             .and_then(|id| i32::try_from(id).ok())
             .filter(|id| *id > 0)
             .ok_or(RemoteError::Unavailable)?;
-        let source = download_cached(state.live, file_id, size, 0).await?;
-        self.authority(state.live)?;
-        let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
-        state
-            .live
-            .wait_for_input(copy)
-            .await
-            .map_err(|_| RemoteError::Unavailable)?
-            .map_err(|_| RemoteError::Unavailable)?
-            .map_err(|_| RemoteError::Unavailable)
+        let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
+        let result = async {
+            let source = download_cached(state.live, file_id, size, 0).await?;
+            self.authority(state.live)?;
+            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
+            state
+                .live
+                .wait_for_input(copy)
+                .await
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)
+        }
+        .await;
+        if let Some(held) = held {
+            held.restore();
+        }
+        result
     }
 
     /// TDLib pushes updates to the LiveSession; there is no replayable log
@@ -684,15 +692,78 @@ async fn verify_remote(
     live: &mut LiveSession,
     file: i32,
     expected: &ExpectedDocument,
+    staging: &Path,
 ) -> Result<(), RemoteError> {
-    let path = download_cached(live, file, expected.bytes, 0).await?;
-    let (bytes, hash) = (expected.bytes, expected.sha256);
-    let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
-    live.wait_for_input(verify)
-        .await
-        .map_err(|_| RemoteError::Unavailable)?
-        .map_err(|_| RemoteError::Unavailable)?
-        .map_err(|_| RemoteError::Unavailable)
+    let held = hold_upload_copy(live, file, staging).await?;
+    let result = async {
+        let path = download_cached(live, file, expected.bytes, 0).await?;
+        let (bytes, hash) = (expected.bytes, expected.sha256);
+        let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
+        live.wait_for_input(verify)
+            .await
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)
+    }
+    .await;
+    if let Some(held) = held {
+        held.restore();
+    }
+    result
+}
+
+/// Our staging copy, moved aside while TDLib fetches the remote document.
+struct HeldCopy {
+    original: PathBuf,
+    hold: PathBuf,
+}
+
+impl HeldCopy {
+    fn restore(self) {
+        // Best effort: the staged bytes are only needed for a resend.
+        let _ = fs::rename(&self.hold, &self.original);
+    }
+}
+
+/// After a send from this installation TDLib reports the uploaded staging
+/// file as the document's completed local copy. Reading it would only check
+/// our own bytes, and `download_cached` refuses paths outside TDLib's
+/// directory. Move that copy aside so TDLib downloads the remote document.
+async fn hold_upload_copy(
+    live: &mut LiveSession,
+    file: i32,
+    staging: &Path,
+) -> Result<Option<HeldCopy>, RemoteError> {
+    let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
+    let local = &response.payload()["local"];
+    if local["is_downloading_completed"] != true {
+        return Ok(None);
+    }
+    let Some(path) = local["path"]
+        .as_str()
+        .and_then(|p| fs::canonicalize(p).ok())
+    else {
+        return Ok(None);
+    };
+    let root = live
+        .files_directory()
+        .canonicalize()
+        .map_err(|_| RemoteError::Unavailable)?;
+    if path.starts_with(&root) || !path.starts_with(staging) {
+        return Ok(None);
+    }
+    let metadata = fs::symlink_metadata(&path).map_err(|_| RemoteError::Unavailable)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(RemoteError::Unavailable);
+    }
+    let mut hold = path.clone().into_os_string();
+    hold.push(".verify-hold");
+    let hold = PathBuf::from(hold);
+    fs::rename(&path, &hold).map_err(|_| RemoteError::Unavailable)?;
+    Ok(Some(HeldCopy {
+        original: path,
+        hold,
+    }))
 }
 
 pub(crate) async fn download_cached(
