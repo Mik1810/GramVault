@@ -30,6 +30,7 @@ use gramvault_protocol::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -78,6 +79,9 @@ pub struct LiveVault {
     catalog: Catalog,
     paths: AppPaths,
     seed: VaultSeed,
+    data_root: PathBuf,
+    /// Times the write authority was revoked by an update and re-verified.
+    reauthorized: Cell<u64>,
 }
 
 /// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
@@ -148,6 +152,8 @@ impl LiveVault {
             catalog,
             paths,
             seed,
+            data_root: data_root.to_owned(),
+            reauthorized: Cell::new(0),
         })
     }
 
@@ -170,6 +176,8 @@ impl LiveVault {
             catalog,
             paths,
             seed,
+            data_root: data_root.to_owned(),
+            reauthorized: Cell::new(0),
         };
         let report = vault
             .restore_into(live, &vault.catalog.handle(), &[])
@@ -189,6 +197,34 @@ impl LiveVault {
         self.catalog.handle()
     }
 
+    /// The session revokes write authority on some channel updates (edited
+    /// or permanently deleted messages, connection changes). Before using the
+    /// channel, verify the bootstrap and the catalog identity again.
+    async fn documents<'a>(
+        &self,
+        live: &'a mut LiveSession,
+    ) -> Result<TdDocuments<'a>, VaultError> {
+        live.drain_updates()?;
+        if live.session().destination().is_err() {
+            let seed = live.open_vault(&self.data_root).await?;
+            let same = seed.vault_id == self.seed.vault_id
+                && seed.account_id == self.seed.account_id
+                && seed.chat_id == self.seed.chat_id
+                && seed.root_id == self.seed.root_id
+                && seed.writer_id == self.seed.writer_id
+                && seed.genesis_hash == self.seed.genesis_hash;
+            if !same {
+                return Err(BootstrapError::CatalogMismatch.into());
+            }
+            self.reauthorized.set(self.reauthorized.get() + 1);
+        }
+        Ok(TdDocuments::for_seed(
+            live,
+            &self.seed,
+            &self.paths.staging,
+        )?)
+    }
+
     fn uploads(&self) -> Result<UploadService, VaultError> {
         Ok(UploadService::new(
             self.handle(),
@@ -197,12 +233,15 @@ impl LiveVault {
         ))
     }
 
-    pub async fn status(&self) -> Result<Value, VaultError> {
+    pub async fn status(&self, live: &LiveSession) -> Result<Value, VaultError> {
         let record = self.handle().vault(self.vault()).await?;
         let counts = self.handle().recovery_counts(self.vault()).await?;
         let checkpoints = self.handle().checkpoints(self.vault()).await?;
         Ok(json!({
             "vault_id": self.vault().as_uuid(),
+            "write_authority": live.session().destination().is_ok(),
+            "last_revocation": live.session().last_revocation(),
+            "reauthorized": self.reauthorized.get(),
             "head_seq": record.head_seq,
             "head_hash": record.head_hash.to_string(),
             "read_only": record.read_only.map(|reason| format!("{reason:?}")),
@@ -243,6 +282,15 @@ impl LiveVault {
         }))
     }
 
+    /// Completes operations already queued, for example after an import was
+    /// interrupted. Nothing new is queued.
+    pub async fn drain_uploads(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let rounds = self.drain(live).await?;
+        let mut status = self.status(live).await?;
+        status["drain_rounds"] = json!(rounds);
+        Ok(status)
+    }
+
     /// Runs the scheduler on the real channel until no operation is pending.
     /// Between rounds the session borrow ends, so updates keep flowing while
     /// waiting for a retry.
@@ -252,7 +300,7 @@ impl LiveVault {
         loop {
             rounds += 1;
             let next = {
-                let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+                let docs = self.documents(live).await?;
                 let mut scheduler = Scheduler::new(
                     self.uploads()?,
                     self.handle(),
@@ -300,7 +348,7 @@ impl LiveVault {
         )?;
         let downloads = DownloadService::new(self.handle(), self.vault(), cache);
         let report = {
-            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            let docs = self.documents(live).await?;
             export_folder(
                 &downloads,
                 &self.handle(),
@@ -327,7 +375,7 @@ impl LiveVault {
     pub async fn checkpoint(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
         let work = work_dir(&self.paths, "checkpoint")?;
         let report = {
-            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            let docs = self.documents(live).await?;
             create_checkpoint(
                 &self.handle(),
                 self.vault(),
@@ -398,7 +446,7 @@ impl LiveVault {
     ) -> Result<Value, VaultError> {
         let work = work_dir(&self.paths, "restore")?;
         let report = {
-            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            let docs = self.documents(live).await?;
             restore(
                 target,
                 &self.seed,
@@ -453,7 +501,7 @@ impl LiveVault {
         let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
         let work = work_dir(&self.paths, "reconcile")?;
         let report = {
-            let docs = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+            let docs = self.documents(live).await?;
             Reconciler::new(self.handle(), chat, self.uploads()?)
                 .reconcile(&docs, &work, copy_checks)
                 .await

@@ -227,6 +227,18 @@ fn bootstrap_changes_invalidate_the_inspection_and_write_token() {
     assert!(session.validate_channel_authority(inspection).is_err());
     assert!(session.validate_destination(token).is_err());
     assert_eq!(session.selected_channel().unwrap().vault_id, vault);
+    assert_eq!(session.last_revocation(), Some("bootstrap_message"));
+    select(&mut session);
+    session
+        .observe(&json!({"@type":"updateMessageContent","chat_id":-100123,"message_id":1}))
+        .unwrap();
+    assert!(session.destination().is_err());
+    assert_eq!(session.last_revocation(), Some("message_content"));
+    select(&mut session);
+    session
+        .observe(&connection("connectionStateConnecting"))
+        .unwrap();
+    assert_eq!(session.last_revocation(), Some("connection_state"));
 }
 
 #[test]

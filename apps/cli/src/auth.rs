@@ -102,6 +102,8 @@ enum LocalCommand {
         genesis_hash: String,
     },
     VaultStatus,
+    /// Completes operations already queued (e.g. after an interrupted import).
+    DrainUploads,
     /// Imports a local folder (absolute path) into the vault root.
     ImportFolder {
         source: PathBuf,
@@ -249,7 +251,7 @@ async fn vault_command(
             };
             match opened {
                 Ok((opened, mut report)) => {
-                    let status = opened.status().await;
+                    let status = opened.status(live).await;
                     *vault = Some(opened);
                     status.map(|status| {
                         report["vault"] = status;
@@ -260,6 +262,7 @@ async fn vault_command(
             }
         }
         LocalCommand::VaultStatus
+        | LocalCommand::DrainUploads
         | LocalCommand::ImportFolder { .. }
         | LocalCommand::ExportVault { .. }
         | LocalCommand::CreateCheckpoint
@@ -271,7 +274,8 @@ async fn vault_command(
                 ));
             };
             match command {
-                LocalCommand::VaultStatus => open.status().await,
+                LocalCommand::VaultStatus => open.status(live).await,
+                LocalCommand::DrainUploads => open.drain_uploads(live).await,
                 LocalCommand::ImportFolder { source } => open.import_folder(live, source).await,
                 LocalCommand::ExportVault { destination } => open.export(live, destination).await,
                 LocalCommand::CreateCheckpoint => open.checkpoint(live).await,

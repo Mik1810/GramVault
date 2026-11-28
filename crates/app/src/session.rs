@@ -175,6 +175,9 @@ pub struct Session {
     intent: Intent,
     invalidated: bool,
     auth_update_failed: bool,
+    /// Update type that last revoked channel or bootstrap authority, for
+    /// diagnostics only (no payload).
+    last_revocation: Option<&'static str>,
 }
 
 impl Session {
@@ -193,11 +196,17 @@ impl Session {
             intent: Intent::None,
             invalidated: false,
             auth_update_failed: false,
+            last_revocation: None,
         })
     }
 
     pub fn auth(&self) -> &AuthMachine {
         &self.auth
+    }
+
+    /// Which update last revoked the write authority, if any.
+    pub fn last_revocation(&self) -> Option<&'static str> {
+        self.last_revocation
     }
     pub fn answer(
         &mut self,
@@ -272,6 +281,7 @@ impl Session {
             };
             if self.connection != Connection::Ready {
                 self.invalidate_destination();
+                self.last_revocation = Some("connection_state");
                 return Ok(SessionEffect::StopJobs);
             }
             return Ok(SessionEffect::None);
@@ -292,11 +302,12 @@ impl Session {
             }
             // Relevant revocation/publication changes invalidate existing tokens.
             self.invalidate_destination();
+            self.last_revocation = Some("supergroup");
             return Ok(SessionEffect::StopJobs);
         }
-        if self.selected_channel().is_some_and(|selection| {
+        if let Some(reason) = self.selected_channel().and_then(|selection| {
             let chat = Some(selection.chat_id);
-            match update["@type"].as_str() {
+            let revokes = match update["@type"].as_str() {
                 Some("updateMessageContent") => update["chat_id"].as_i64() == chat,
                 Some("updateDeleteMessages") => {
                     update["chat_id"].as_i64() == chat && update["is_permanent"] == true
@@ -318,9 +329,15 @@ impl Session {
                             })
                 }
                 _ => false,
-            }
+            };
+            revokes.then(|| match update["@type"].as_str() {
+                Some("updateMessageContent") => "message_content",
+                Some("updateDeleteMessages") => "permanent_delete",
+                _ => "bootstrap_message",
+            })
         }) {
             self.invalidate_bootstrap();
+            self.last_revocation = Some(reason);
             return Ok(SessionEffect::StopJobs);
         }
         let was_ready = self.auth.is_ready();
