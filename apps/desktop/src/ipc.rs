@@ -133,6 +133,43 @@ pub struct SubmitReply {
     closed: bool,
 }
 
+fn paths(picked: Option<Vec<PathBuf>>) -> Vec<String> {
+    picked
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Windows' own picker for files or folders to upload; empty when cancelled.
+#[tauri::command]
+pub async fn pick_upload(window: tauri::Window, folders: bool) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new().set_parent(&window);
+        paths(if folders {
+            dialog.set_title("Cartelle da caricare").pick_folders()
+        } else {
+            dialog.set_title("File da caricare").pick_files()
+        })
+    })
+    .await
+    .map_err(|_| "Selezione interrotta.".to_owned())
+}
+
+/// Windows' own picker for one folder (download or export destination).
+#[tauri::command]
+pub async fn pick_folder(window: tauri::Window, title: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title(title)
+            .pick_folder()
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|_| "Selezione interrotta.".to_owned())
+}
+
 /// The system Downloads folder, shown as the default in Settings.
 #[tauri::command]
 pub fn default_download_dir() -> Option<String> {

@@ -1,5 +1,9 @@
 # GramVault — registro delle dipendenze
 
+## Adozione GV-24 — selettori di file Windows
+
+- rfd =0.18.0, senza feature predefinite, solo per il target Windows e solo con la feature `desktop-ui` dell'app desktop. Apre la finestra standard di Windows per scegliere file e cartelle da caricare e la cartella dei download. Licenza dichiarata MIT. Nel lockfile aggiunge soltanto rfd 0.18.0 e objc2-uniform-type-identifiers 0.3.2 (quest'ultima serve solo su macOS). Le altre dipendenze erano già risolte per Tauri. Verificata con la build locale Windows e il workflow Desktop prototype.
+
 ## Adozione GV-09 — intenzioni e outbox
 
 Nessuna nuova libreria scaricata: il catalogo riutilizza serde 1.x già risolta e fissata in Cargo.lock per i payload locali tipizzati. Il JSON delle intenzioni è indipendente dai byte wire immutabili dell'evento. La migrazione schema 0004 conserva le revisioni precedenti; contratto e verifiche in OPERATIONS.md e validation/GV-09.md.

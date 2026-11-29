@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-desktop-ui = ["dep:tauri", "dep:tauri-build"]
+desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd"]
 custom-protocol = ["tauri?/custom-protocol"]
 
 [dependencies]
@@ -21,6 +21,8 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "=2.12.5", optional = true, default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+# Native Windows file and folder pickers for uploads and the download folder.
+rfd = { version = "=0.18.0", optional = true, default-features = false }
 
 [build-dependencies]
 tauri-build = { version = "=2.7.4", optional = true , features = [] }

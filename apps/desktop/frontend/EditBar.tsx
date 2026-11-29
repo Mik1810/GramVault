@@ -1,18 +1,14 @@
-import { Download, ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
 
-type Kind = 'upload' | 'folder' | 'rename' | 'export';
+type Kind = 'folder' | 'rename';
 
-const fields: Record<Kind, { label: string; placeholder: string; submit: string; hint?: string }> = {
-  upload: {
-    label: 'Percorso di una cartella da caricare', placeholder: 'C:\\Users\\…\\Documenti', submit: 'Carica',
-    hint: 'Più semplice: trascina file o cartelle da Esplora file direttamente in questa finestra.',
-  },
+const fields: Record<Kind, { label: string; placeholder: string; submit: string }> = {
   folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
   rename: { label: 'Nuovo nome', placeholder: '', submit: 'Rinomina' },
-  export: { label: 'Cartella in cui esportare l’intero vault', placeholder: 'D:\\Backup', submit: 'Esporta' },
 };
 
 const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
@@ -149,10 +145,8 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     const text = value.trim();
     if (!text) return null;
     switch (kind) {
-      case 'upload': return { command: 'import_paths', paths: [text], parent: folder.id };
       case 'folder': return { command: 'create_folder', parent: folder.id, name: text };
       case 'rename': return selected ? { command: 'rename', node: selected.id, name: text } : null;
-      case 'export': return { command: 'export_vault', destination: text };
       default: return null;
     }
   }
@@ -161,6 +155,20 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     event.preventDefault();
     const next = command();
     if (next) void live.send(next).then((queued) => { if (queued) { setKind(null); setValue(''); } });
+  }
+
+  /** Windows' picker; the target folder is the one shown when it opened. */
+  async function upload(folders: boolean) {
+    const parent = folder.id;
+    setKind(null);
+    const paths = await invoke<string[]>('pick_upload', { folders }).catch(() => []);
+    if (paths.length) void live.send({ command: 'import_paths', paths, parent });
+  }
+
+  async function exportAll() {
+    setKind(null);
+    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero vault' }).catch(() => null);
+    if (destination) void live.send({ command: 'export_vault', destination });
   }
 
   function trash() {
@@ -188,7 +196,8 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   return <>
     <div className="commands" aria-label="Comandi">
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
-      <button className="command" disabled={!!busy} aria-pressed={kind === 'upload'} onClick={() => open('upload')}><Upload aria-hidden="true" />Carica</button>
+      <button className="command" disabled={!!busy} onClick={() => void upload(false)} title="Oppure trascina i file nella finestra"><Upload aria-hidden="true" />Carica file</button>
+      <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />Carica cartella</button>
       <span className="separator" />
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(downloadCommand(file.id))}><Download aria-hidden="true" />Scarica</button>
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
@@ -198,13 +207,12 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
         <Trash2 aria-hidden="true" />{confirming ? 'Conferma eliminazione' : 'Elimina'}
       </button>
       <span className="separator" />
-      <button className="command" disabled={!!busy} aria-pressed={kind === 'export'} onClick={() => open('export')}><Share2 aria-hidden="true" />Esporta tutto</button>
+      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta tutto</button>
     </div>
     {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}
         <input value={value} onChange={(event) => setValue(event.target.value)} placeholder={field.placeholder} spellCheck={false} maxLength={1024} autoFocus />
       </label>
-      {field.hint && <p className="hint">{field.hint}</p>}
       {kind === 'folder' && <p className="hint">Dentro «{folder.name}».</p>}
       <div className="actions">
         <button className="action primary" disabled={!!busy || !value.trim()}>{field.submit}</button>

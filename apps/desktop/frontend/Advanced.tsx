@@ -72,6 +72,7 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
           <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (!invalid) saveFolder(folder); }}>
             <input aria-label="Cartella dei download" value={folder} placeholder={systemDir ?? 'C:\\Users\\…\\Downloads'} spellCheck={false}
               onChange={(event) => { setFolder(event.target.value); setSaved(false); }} />
+            <button type="button" className="action" onClick={() => void invoke<string | null>('pick_folder', { title: 'Cartella dei download' }).then((picked) => { if (picked) saveFolder(picked); }, () => undefined)}>Sfoglia…</button>
             <button className="action primary" disabled={invalid}>Salva</button>
           </form>
           <div className="settings-row">

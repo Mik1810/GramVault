@@ -33,7 +33,9 @@ fn main() -> tauri::Result<()> {
             ipc::live_start,
             ipc::live_poll,
             ipc::live_submit,
-            ipc::default_download_dir
+            ipc::default_download_dir,
+            ipc::pick_upload,
+            ipc::pick_folder
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {
