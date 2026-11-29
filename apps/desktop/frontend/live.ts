@@ -140,5 +140,7 @@ export function connectionLabel(live: Live | undefined): string {
 /** True when this vault is open in the session and can be edited now. */
 export function editable(live: Live | undefined, vault: string): boolean {
   const snapshot = live?.status?.snapshot;
-  return !!snapshot?.vault_open && snapshot.selection?.vault_id === vault;
+  // A connection change clears the selection until the driver checks the
+  // bootstrap again; the open vault stays the saved one meanwhile.
+  return !!snapshot?.vault_open && (snapshot.selection ?? snapshot.saved_selection)?.vault_id === vault;
 }

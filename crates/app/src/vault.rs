@@ -356,6 +356,12 @@ impl LiveVault {
         )?)
     }
 
+    /// Gets the write authority back after a revocation (a connection change
+    /// clears it), so the next edit does not have to wait for it.
+    pub async fn reauthorize(&self, live: &mut LiveSession) -> Result<(), VaultError> {
+        self.documents(live).await.map(|_| ())
+    }
+
     /// One JSON line per event in the vault log directory: counters, states
     /// and update kinds only, never payloads, names or credentials.
     fn trace(&self, live: &LiveSession, event: &str, mut detail: Value) {

@@ -572,6 +572,7 @@ async fn drive<I>(
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
+    let mut reauthorized_at = None::<Instant>;
     loop {
         let challenge = live.advance().await?;
         // A revoked authority (connection change, permissions) pauses the
@@ -609,6 +610,21 @@ async fn drive<I>(
         let Ok(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
             let now = Instant::now();
+            // The connection is back but the write authority is not: get it
+            // back now (one bootstrap check), at most every few seconds.
+            if let Some(open) = vault.as_ref()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_err()
+                && reauthorized_at.is_none_or(|at: Instant| {
+                    now.saturating_duration_since(at) >= REAUTHORIZE_EVERY
+                })
+            {
+                reauthorized_at = Some(now);
+                if let Err(error) = open.reauthorize(live).await {
+                    tracing::warn!(event = "reauthorize_failed", error = %error);
+                }
+                continue;
+            }
             if let Some(open) = vault.as_ref()
                 && background.due(work.total(), live.session().connection(), now)
             {
@@ -850,6 +866,9 @@ async fn execute(
         }
     }
 }
+
+/// Least time between two automatic attempts to get the write authority back.
+const REAUTHORIZE_EVERY: Duration = Duration::from_secs(5);
 
 /// How often a download or export running in the background is looked at.
 const READ_POLL: Duration = Duration::from_millis(500);
