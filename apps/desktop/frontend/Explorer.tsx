@@ -193,6 +193,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   /** Files from the system are being dragged over this folder. */
   dropTarget?: string | null;
   settings?: () => void;
+  /** Entries shown with a name not yet confirmed on the channel. */
+  pending?: ReadonlyMap<string, string>;
   /** Entry whose name is being edited in its row. */
   renaming?: string | null;
   /** Ends the edit: the new name, or null when cancelled or unchanged. */
@@ -230,7 +232,7 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     onBlur={() => finish(value)} />;
 }
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, pending, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
@@ -326,7 +328,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
                 <td className="muted">{kindLabel(entry)}</td>
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
-              </tr> : <tr key={entry.id} data-selected={entry.id === selectedId} data-drop={entry.kind === 'folder' && highlight === entry.id}
+              </tr> : <tr key={entry.id} data-selected={entry.id === selectedId} data-pending={pending?.has(entry.id) || undefined} data-drop={entry.kind === 'folder' && highlight === entry.id}
                 data-dragging={drag?.id === entry.id}>
                 <td><button className="entry-name" aria-pressed={entry.id === selectedId}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}

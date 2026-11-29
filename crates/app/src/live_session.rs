@@ -206,6 +206,33 @@ impl LiveSession {
         Ok(result?)
     }
 
+    /// Handles updates for at most limit, stopping at the first one for
+    /// which wanted returns true. Returns whether it arrived.
+    pub(crate) async fn observe_until(
+        &mut self,
+        limit: Duration,
+        mut wanted: impl FnMut(&serde_json::Value) -> bool + Send,
+    ) -> Result<bool, LiveError> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let Ok(update) = tokio::time::timeout_at(deadline, self.updates.recv()).await else {
+                return Ok(false);
+            };
+            let update = update.ok_or(Error::Closed)?;
+            let found = wanted(update.payload());
+            consume(
+                &mut self.session,
+                &mut self.directory,
+                &mut self.effects,
+                &mut self.transfers,
+                update,
+            )?;
+            if found {
+                return Ok(true);
+            }
+        }
+    }
+
     pub async fn poll_update(&mut self, timeout: Duration) -> Result<(), LiveError> {
         let update = tokio::time::timeout(timeout, self.updates.recv())
             .await

@@ -275,6 +275,16 @@ impl<'a> TdDocuments<'a> {
                         Some((old, final_id)) if old == id => confirmed(final_id),
                         Some(_) => SendOutcome::Ambiguous,
                         None => {
+                            // A small document (an event) is usually confirmed
+                            // within a second: wait for it here instead of
+                            // looking again at the next queue step.
+                            if size <= CONFIRM_WAIT_BYTES
+                                && let Some(final_id) =
+                                    await_send(state.live, chat_id, &document.caption, size, id)
+                                        .await
+                            {
+                                return confirmed(final_id);
+                            }
                             if state.pending_files.len() >= 128 {
                                 state.pending_files.pop_first();
                             }
@@ -888,6 +898,46 @@ async fn hold_upload_copy(
         original: path,
         hold,
     }))
+}
+
+/// Documents up to this size are waited for until Telegram confirms them.
+const CONFIRM_WAIT_BYTES: u64 = 1024 * 1024;
+/// How long a send waits for that confirmation before leaving it pending.
+const CONFIRM_WAIT: Duration = Duration::from_secs(10);
+
+/// Waits for `updateMessageSendSucceeded` of the temporary message
+/// `temporary`; returns the final message id when it matches the document.
+async fn await_send(
+    live: &mut LiveSession,
+    chat: ChatId,
+    caption: &str,
+    size: u64,
+    temporary: i64,
+) -> Option<MessageId> {
+    let mut confirmed = None;
+    let mut failed = false;
+    let _ = live
+        .observe_until(CONFIRM_WAIT, |update| match update["@type"].as_str() {
+            Some("updateMessageSendSucceeded")
+                if update["old_message_id"].as_i64() == Some(temporary) =>
+            {
+                if let Some(Message::Final { id, .. }) =
+                    parse_message(&update["message"], chat, caption, size)
+                {
+                    confirmed = Some(id);
+                }
+                true
+            }
+            Some("updateMessageSendFailed")
+                if update["old_message_id"].as_i64() == Some(temporary) =>
+            {
+                failed = true;
+                true
+            }
+            _ => false,
+        })
+        .await;
+    if failed { None } else { confirmed }
 }
 
 /// A download is abandoned after this long without new bytes.
