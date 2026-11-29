@@ -7,6 +7,8 @@ export type Snapshot = {
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; busy: string | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
+  /** A download or open running in the background; other commands stay available. */
+  task: string | null;
 };
 export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
 export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean; transfer: Transfer | null };

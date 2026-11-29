@@ -136,6 +136,9 @@ pub struct LiveVault {
     data_root: PathBuf,
     /// Times the write authority was revoked by an update and re-verified.
     reauthorized: Cell<u64>,
+    /// Queue steps, downloads and opens return while TDLib still fetches
+    /// (see `in_background`); recovery and export always wait.
+    background: Cell<bool>,
 }
 
 /// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
@@ -201,6 +204,8 @@ impl LiveVault {
         let seed = live.open_vault(data_root).await?;
         let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
         paths.create_directories()?;
+        // A copy put aside by a verification interrupted at exit goes back.
+        crate::transfers::restore_holds(&paths.staging);
         let catalog = open_live(live, &paths).await?;
         Ok(Self {
             catalog,
@@ -208,6 +213,7 @@ impl LiveVault {
             seed,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
+            background: Cell::new(false),
         })
     }
 
@@ -232,6 +238,7 @@ impl LiveVault {
             seed,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
+            background: Cell::new(false),
         };
         let report = vault
             .restore_into(live, &vault.catalog.handle(), &[])
@@ -241,6 +248,28 @@ impl LiveVault {
 
     pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {
         close_catalog(live, self.catalog).await
+    }
+
+    /// For a caller that steps the work itself (the desktop driver): a
+    /// download still running in TDLib makes `step` look again later,
+    /// and `download_file`/`open_file` return
+    /// `DownloadError::InProgress` until the file is complete, so the
+    /// caller asks again instead of waiting.
+    pub fn in_background(&self) {
+        self.background.set(true);
+    }
+
+    /// Like `documents`, without waiting for downloads in background mode.
+    async fn queue_documents<'a>(
+        &self,
+        live: &'a mut LiveSession,
+    ) -> Result<TdDocuments<'a>, VaultError> {
+        let docs = self.documents(live).await?;
+        Ok(if self.background.get() {
+            docs.without_waiting()
+        } else {
+            docs
+        })
     }
 
     fn vault(&self) -> VaultId {
@@ -704,7 +733,7 @@ impl LiveVault {
         }
         let round_started = Instant::now();
         let (next, stats) = {
-            let docs = self.documents(live).await?;
+            let docs = self.queue_documents(live).await?;
             self.mark("step_authorized");
             let mut scheduler = Scheduler::new(
                 self.uploads()?,
@@ -797,7 +826,7 @@ impl LiveVault {
     ) -> Result<Value, VaultError> {
         let downloads = self.downloads()?;
         let copy = {
-            let docs = self.documents(live).await?;
+            let docs = self.queue_documents(live).await?;
             downloads
                 .open_node(node, &docs, &crate::transfers::SystemOpener)
                 .await?

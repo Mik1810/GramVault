@@ -336,7 +336,7 @@ impl History for TdHistory<'_> {
                 Err(_) => return Err(BootstrapError::Draft),
             }
         }
-        let path = download_cached(self.live, file.id, file.bytes, file.bytes).await?;
+        let path = download_cached(self.live, file.id, file.bytes, file.bytes, true).await?;
         let work = tokio::task::spawn_blocking(move || read_stable(&path, file.bytes));
         let bytes = self
             .live

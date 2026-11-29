@@ -37,6 +37,9 @@ pub struct TdDocuments<'a> {
     destination: Destination,
     staging: PathBuf,
     state: Mutex<State<'a>>,
+    /// False in the desktop: downloads are started and checked again later
+    /// (`RemoteError::InProgress`) instead of waiting inside the call.
+    wait: bool,
 }
 
 struct State<'a> {
@@ -96,7 +99,15 @@ impl<'a> TdDocuments<'a> {
                 live,
                 pending_files: BTreeMap::new(),
             }),
+            wait: true,
         })
+    }
+
+    /// Starts downloads and returns `RemoteError::InProgress` until TDLib
+    /// has the whole file, so the caller can do other work meanwhile.
+    pub fn without_waiting(mut self) -> Self {
+        self.wait = false;
+        self
     }
 
     fn marker(&self, chat: ChatId, caption: &str) -> Option<Marker> {
@@ -348,7 +359,7 @@ impl UploadTransport for TdDocuments<'_> {
                 if let Some(Message::Final { id, file }) =
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
-                    verify_remote(state.live, file, &expected, &self.staging).await?;
+                    verify_remote(state.live, file, &expected, &self.staging, self.wait).await?;
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,
@@ -562,7 +573,7 @@ impl RemoteBackend for TdDocuments<'_> {
             .ok_or(RemoteError::Unavailable)?;
         let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
         let result = async {
-            let source = download_cached(state.live, file_id, size, 0).await?;
+            let source = download_cached(state.live, file_id, size, 0, self.wait).await?;
             self.authority(state.live)?;
             let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
             state
@@ -574,9 +585,7 @@ impl RemoteBackend for TdDocuments<'_> {
                 .map_err(|_| RemoteError::Unavailable)
         }
         .await;
-        if let Some(held) = held {
-            held.restore();
-        }
+        settle_hold(held, &self.staging, &result);
         // The verified bytes now live in GramVault's cache: drop TDLib's copy.
         if result.is_ok() {
             release_tdlib_copy(state.live, file_id).await;
@@ -743,11 +752,12 @@ async fn verify_remote(
     file: i32,
     expected: &ExpectedDocument,
     staging: &Path,
+    wait: bool,
 ) -> Result<(), RemoteError> {
     crate::debug_marks::mark("verify_remote", file);
     let held = hold_upload_copy(live, file, staging).await?;
     let result = async {
-        let path = download_cached(live, file, expected.bytes, 0).await?;
+        let path = download_cached(live, file, expected.bytes, 0, wait).await?;
         let (bytes, hash) = (expected.bytes, expected.sha256);
         let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
         live.wait_for_input(verify)
@@ -757,14 +767,55 @@ async fn verify_remote(
             .map_err(|_| RemoteError::Unavailable)
     }
     .await;
-    if let Some(held) = held {
-        held.restore();
-    }
+    settle_hold(held, staging, &result);
     // The hash matched: the copy read back for the check is not needed.
     if result.is_ok() {
         release_tdlib_copy(live, file).await;
     }
     result
+}
+
+/// While TDLib is still fetching the remote document the staged copy stays
+/// aside, or TDLib could fall back to it; once the attempt is over (success
+/// or failure) every copy put aside is restored.
+fn settle_hold<T>(held: Option<HeldCopy>, staging: &Path, result: &Result<T, RemoteError>) {
+    if matches!(result, Err(RemoteError::InProgress)) {
+        return;
+    }
+    if let Some(held) = held {
+        held.restore();
+    }
+    restore_holds(staging);
+}
+
+/// Puts back every staged copy left aside by an earlier attempt.
+pub(crate) fn restore_holds(staging: &Path) {
+    let mut dirs = vec![staging.to_path_buf()];
+    if let Ok(entries) = fs::read_dir(staging) {
+        dirs.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir()),
+        );
+    }
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if let Some(original) = name.strip_suffix(".verify-hold") {
+                let original = dir.join(original);
+                if !original.exists() {
+                    let _ = fs::rename(&path, original);
+                }
+            }
+        }
+    }
 }
 
 /// Deletes TDLib's local copy of a file after its bytes were verified or
@@ -842,11 +893,39 @@ async fn hold_upload_copy(
 /// A download is abandoned after this long without new bytes.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
 
+/// Last progress seen per file for downloads checked without waiting.
+static PROGRESS: std::sync::Mutex<BTreeMap<i32, (u64, Instant)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Records `downloaded` for `file`; true (and forgotten) once no byte
+/// has arrived for `DOWNLOAD_STALL`.
+fn stalled(file: i32, downloaded: u64, now: Instant) -> bool {
+    let Ok(mut progress) = PROGRESS.lock() else {
+        return false;
+    };
+    let seen = progress.entry(file).or_insert((downloaded, now));
+    if downloaded > seen.0 {
+        *seen = (downloaded, now);
+    }
+    let stalled = now.duration_since(seen.1) >= DOWNLOAD_STALL;
+    if stalled {
+        progress.remove(&file);
+    }
+    stalled
+}
+
+fn forget_stall(file: i32) {
+    if let Ok(mut progress) = PROGRESS.lock() {
+        progress.remove(&file);
+    }
+}
+
 pub(crate) async fn download_cached(
     live: &mut LiveSession,
     file: i32,
     bytes: u64,
     limit: u64,
+    wait: bool,
 ) -> Result<PathBuf, RemoteError> {
     query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":limit,"synchronous":false})).await?;
     // Large files take minutes: give up only when nothing arrives for a while.
@@ -870,12 +949,21 @@ pub(crate) async fn download_cached(
                 .files_directory()
                 .canonicalize()
                 .map_err(|_| RemoteError::Unavailable)?;
+            forget_stall(file);
             if !path.starts_with(root) {
                 return Err(RemoteError::Unavailable);
             }
             return Ok(path);
         }
         let now_downloaded = data["local"]["downloaded_size"].as_u64().unwrap_or(0);
+        // Non-waiting mode: TDLib keeps downloading, the caller asks again.
+        if !wait {
+            return if stalled(file, now_downloaded, Instant::now()) {
+                Err(RemoteError::Unavailable)
+            } else {
+                Err(RemoteError::InProgress)
+            };
+        }
         if now_downloaded > downloaded {
             downloaded = now_downloaded;
             deadline = Instant::now() + DOWNLOAD_STALL;
@@ -892,6 +980,40 @@ pub(crate) async fn download_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_checked_without_waiting_stalls_only_without_new_bytes() {
+        let start = Instant::now();
+        let file = -7;
+        assert!(!stalled(file, 0, start));
+        assert!(!stalled(file, 10, start + DOWNLOAD_STALL));
+        assert!(!stalled(
+            file,
+            10,
+            start + DOWNLOAD_STALL + Duration::from_secs(1)
+        ));
+        assert!(stalled(file, 10, start + DOWNLOAD_STALL * 2));
+        // Forgotten after the stall: a new attempt starts fresh.
+        assert!(!stalled(file, 10, start + DOWNLOAD_STALL * 3));
+        forget_stall(file);
+    }
+
+    #[test]
+    fn copies_put_aside_go_back_unless_the_original_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path();
+        let named = staging.join("op.named");
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(staging.join("a.ready.verify-hold"), b"a").unwrap();
+        std::fs::write(named.join("film.mkv.verify-hold"), b"b").unwrap();
+        std::fs::write(staging.join("c.ready"), b"new").unwrap();
+        std::fs::write(staging.join("c.ready.verify-hold"), b"old").unwrap();
+        restore_holds(staging);
+        assert_eq!(std::fs::read(staging.join("a.ready")).unwrap(), b"a");
+        assert_eq!(std::fs::read(named.join("film.mkv")).unwrap(), b"b");
+        assert_eq!(std::fs::read(staging.join("c.ready")).unwrap(), b"new");
+        assert!(staging.join("c.ready.verify-hold").exists());
+    }
 
     #[test]
     fn data_is_sent_under_its_original_name_and_cleaned_with_the_staged_copy() {

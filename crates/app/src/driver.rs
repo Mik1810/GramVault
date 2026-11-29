@@ -180,6 +180,8 @@ pub enum CommandError {
     NoVaultInChannel,
     #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
     ManyVaults,
+    #[error("Download interrotto: è stato aperto un altro vault.")]
+    VaultChanged,
 }
 
 impl Command {
@@ -351,6 +353,9 @@ pub struct Snapshot {
     pub pending_operations: Option<u64>,
     /// Trash or restore jobs interrupted before the end (open vault only).
     pub interrupted_jobs: Option<u64>,
+    /// Label of a download or open running in the background, if any: other
+    /// commands are accepted meanwhile.
+    pub task: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -366,6 +371,7 @@ impl Snapshot {
         vault_open: bool,
         busy: Option<&'static str>,
         work: Work,
+        task: Option<&'static str>,
     ) -> Self {
         let session = live.session();
         let channel = |selection: crate::session::Selection| SelectedChannel {
@@ -388,6 +394,7 @@ impl Snapshot {
             connection: format!("{:?}", session.connection()),
             pending_operations: work.operations,
             interrupted_jobs: work.jobs,
+            task,
         }
     }
 
@@ -406,6 +413,7 @@ impl Snapshot {
             connection: "Unknown".into(),
             pending_operations: None,
             interrupted_jobs: None,
+            task: None,
         }
     }
 }
@@ -559,6 +567,7 @@ async fn drive<I>(
     let mut step_wait = Duration::from_secs(1);
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
+    let mut reads: Vec<Read<I>> = Vec::new();
     loop {
         let challenge = live.advance().await?;
         // A revoked authority (connection change, permissions) pauses the
@@ -570,7 +579,8 @@ async fn drive<I>(
                 step_wait = STOP_PAUSE;
             }
         }
-        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work);
+        let task = reads.first().map(|read| read.label);
+        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work, task);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -584,13 +594,16 @@ async fn drive<I>(
         // A short wait lets the snapshot follow changes that arrive without a
         // command (connection, authority revoked, session closed elsewhere).
         // With work queued the next step comes as soon as it is worth it.
-        let tick = if work.total().unwrap_or(0) > 0 {
+        let tick = if !reads.is_empty() {
+            READ_POLL
+        } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
         } else {
             REFRESH
         };
         let next = tokio::time::timeout(tick, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
+            advance_reads(live, vault.as_ref(), &mut reads, sink).await;
             let now = Instant::now();
             if let Some(open) = vault.as_ref()
                 && background.due(work.total(), live.session().connection(), now)
@@ -676,12 +689,57 @@ async fn drive<I>(
                 sink.finished(id, label, Ok(Value::Null));
                 return Ok(Exit::Logout);
             }
+            Command::DownloadFile { node, destination } => {
+                let Some(destination) = destination.or_else(downloads_dir) else {
+                    sink.finished(id, label, Err(CommandError::NoDownloads.to_string()));
+                    continue;
+                };
+                let read = Read {
+                    id,
+                    label,
+                    node,
+                    destination: Some(destination),
+                };
+                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
+                    reads.push(read);
+                }
+            }
+            Command::OpenFile { node } => {
+                let read = Read {
+                    id,
+                    label,
+                    node,
+                    destination: None,
+                };
+                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
+                    reads.push(read);
+                }
+            }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), work);
+                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), work, task);
                 sink.state(&busy);
                 last = Some(busy);
+                // Reads belong to the open vault: a vault change ends them.
+                if matches!(
+                    command,
+                    Command::Start { .. }
+                        | Command::SelectChannel { .. }
+                        | Command::OpenVault
+                        | Command::AdoptVault { .. }
+                ) {
+                    for read in reads.drain(..) {
+                        sink.finished(
+                            read.id,
+                            read.label,
+                            Err(CommandError::VaultChanged.to_string()),
+                        );
+                    }
+                }
                 let changes = command.changes_catalog();
                 let outcome = execute(live, data_root, vault, challenge, command).await;
+                if let Some(open) = vault.as_ref() {
+                    open.in_background();
+                }
                 let changed = changes && outcome.is_ok();
                 work = Work::of(vault.as_ref()).await;
                 sink.finished(id, label, outcome);
@@ -762,19 +820,12 @@ async fn execute(
                 Command::Move { node, parent } => open.move_node(node, parent).await,
                 Command::Trash { node } => open.trash(node).await,
                 Command::Restore { node } => open.restore_node(node).await,
-                Command::OpenFile { node } => open.open_file(live, node).await,
                 Command::CacheUsage => open.cache_usage(live).await,
                 Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {
                     Ok(_) => open.cache_usage(live).await,
                     Err(error) => Err(error),
                 },
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
-                Command::DownloadFile { node, destination } => {
-                    let Some(destination) = destination.or_else(downloads_dir) else {
-                        return Err(CommandError::NoDownloads.to_string());
-                    };
-                    open.download_file(live, node, &destination).await
-                }
                 Command::ExportVault { destination } => open.export(live, &destination).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::VerifyRestore => open.verify_restore(live).await,
@@ -782,6 +833,58 @@ async fn execute(
                 _ => return Err(CommandError::NotAsked.to_string()),
             }
             .map_err(error_text)
+        }
+    }
+}
+
+/// How often a download running in the background is looked at.
+const READ_POLL: Duration = Duration::from_millis(500);
+
+/// A download or open waiting for TDLib to finish fetching the file.
+struct Read<I> {
+    id: I,
+    label: &'static str,
+    node: NodeId,
+    /// Target folder of a download; `None` opens the file.
+    destination: Option<PathBuf>,
+}
+
+/// Tries the read once. `Some` while TDLib is still fetching; otherwise
+/// the outcome has been reported and the read is over.
+async fn advance_read<I>(
+    live: &mut LiveSession,
+    vault: Option<&LiveVault>,
+    read: Read<I>,
+    sink: &mut dyn DriverSink<I>,
+) -> Option<Read<I>> {
+    let outcome = match vault {
+        None => Err(CommandError::NoVault.to_string()),
+        Some(open) => {
+            let result = match &read.destination {
+                Some(destination) => open.download_file(live, read.node, destination).await,
+                None => open.open_file(live, read.node).await,
+            };
+            match result {
+                Err(crate::vault::VaultError::Download(
+                    crate::transfers::DownloadError::InProgress,
+                )) => return Some(read),
+                result => result.map_err(error_text),
+            }
+        }
+    };
+    sink.finished(read.id, read.label, outcome);
+    None
+}
+
+async fn advance_reads<I>(
+    live: &mut LiveSession,
+    vault: Option<&LiveVault>,
+    reads: &mut Vec<Read<I>>,
+    sink: &mut dyn DriverSink<I>,
+) {
+    for read in std::mem::take(reads) {
+        if let Some(read) = advance_read(live, vault, read, sink).await {
+            reads.push(read);
         }
     }
 }

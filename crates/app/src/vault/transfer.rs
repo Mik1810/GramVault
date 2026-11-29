@@ -142,7 +142,7 @@ impl LiveVault {
         }
         let downloads = self.downloads()?;
         let outcome = {
-            let docs = self.documents(live).await?;
+            let docs = self.queue_documents(live).await?;
             downloads
                 .export_node(node, destination, Conflict::Rename, &docs)
                 .await?

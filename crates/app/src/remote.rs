@@ -45,6 +45,9 @@ pub enum RemoteError {
     Budget,
     #[error("remote request failed")]
     Unavailable,
+    /// A download TDLib keeps running; ask again later (non-waiting mode).
+    #[error("transfer still in progress")]
+    InProgress,
 }
 
 pub trait RemoteBackend: Send + Sync {

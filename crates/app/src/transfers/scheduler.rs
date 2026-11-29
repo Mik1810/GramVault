@@ -343,6 +343,8 @@ enum Job {
 enum Outcome {
     Refresh,
     Reconcile,
+    /// Check again in a moment (a verification download is running).
+    Soon,
     Park(ParkReason),
     Error,
     Committed,
@@ -696,6 +698,7 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
                 self.queue.at(key, self.retry.reconcile_at(now), lane);
             }
             Outcome::Park(reason) => self.queue.park(key, reason, now + self.limits.park_ms),
+            Outcome::Soon => self.queue.at(key, now.saturating_add(SOON_MS), lane),
             Outcome::Error => {
                 let count = self.errors.entry(id).or_insert(0);
                 *count += 1;
@@ -768,6 +771,9 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
 /// An upload that ended may free the transfer its peers wait for. One that
 /// has just parked waiting for a peer freed nothing: waking peers then would
 /// wake itself, and run_until_idle would spin without end.
+/// Delay before looking again at a verification download.
+const SOON_MS: i64 = 1_000;
+
 fn releases_peers(lane: Lane, outcome: &Outcome) -> bool {
     lane == Lane::Upload && !matches!(outcome, Outcome::Park(ParkReason::Peer))
 }
@@ -821,6 +827,9 @@ async fn run_operation<T: UploadTransport + Sync>(
         Err(UploadError::Catalog(CatalogError::DependenciesPending)) => {
             Outcome::Park(ParkReason::Dependencies)
         }
+        // TDLib is still fetching the document to verify: look again soon,
+        // without counting it as a failure.
+        Err(UploadError::Remote(crate::remote::RemoteError::InProgress)) => Outcome::Soon,
         Err(_) => Outcome::Error,
     }
 }

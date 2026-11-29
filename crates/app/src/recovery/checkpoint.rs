@@ -439,7 +439,9 @@ async fn fetch(
         Err(crate::remote::RemoteError::Denied) => Err(Rejected::Denied),
         Err(crate::remote::RemoteError::Missing) => Err(Rejected::Reason("missing_document")),
         Err(crate::remote::RemoteError::Budget) => Err(Rejected::Reason("over_budget")),
-        Err(crate::remote::RemoteError::Unavailable) => Err(Rejected::Reason("unavailable")),
+        Err(crate::remote::RemoteError::Unavailable | crate::remote::RemoteError::InProgress) => {
+            Err(Rejected::Reason("unavailable"))
+        }
     }
 }
 

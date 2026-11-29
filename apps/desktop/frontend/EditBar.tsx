@@ -156,6 +156,7 @@ function Failures({ live }: { live: Live }) {
 /** Offline notice, pending work and the last outcome, as a small toast. */
 function MainToast({ live }: { live: Live }) {
   const busy = live.status?.snapshot?.busy ?? null;
+  const task = live.status?.snapshot?.task ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   const last = live.results.find((item) => edits.has(item.command));
@@ -170,6 +171,10 @@ function MainToast({ live }: { live: Live }) {
   const transfer = live.status?.transfer ?? null;
   if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
+  </div>;
+  // A download or open runs in the background: its bar, commands stay usable.
+  if (!busy && task && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
+    <Progress transfer={transfer} busy={task} />
   </div>;
   // Queued uploads run in the background: same bar, no command in front.
   if (!busy && !offline(live) && !live.notice && pending > 0 && transfer?.direction === 'upload') {
