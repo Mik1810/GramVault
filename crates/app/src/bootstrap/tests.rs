@@ -417,3 +417,22 @@ fn history_payload_requires_selected_channel_and_confirmed_document() {
     raw["content"]["caption"]["text"] = json!(true);
     assert!(decode_message(&raw, chat).is_err());
 }
+
+#[test]
+fn local_sends_are_not_part_of_the_channel_history() {
+    let confirmed_message = json!({"@type":"message","id":3,"sending_state":null});
+    let pending =
+        json!({"@type":"message","id":9,"sending_state":{"@type":"messageSendingStatePending"}});
+    let failed =
+        json!({"@type":"message","id":8,"sending_state":{"@type":"messageSendingStateFailed"}});
+    let page = [pending.clone(), failed.clone(), confirmed_message.clone()];
+    let kept = confirmed(&page).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["id"], 3);
+    // Only local sends: nothing proves where the history goes on.
+    assert!(matches!(
+        confirmed(&[pending, failed]),
+        Err(BootstrapError::IncompleteHistory)
+    ));
+    assert!(confirmed(&[]).unwrap().is_empty());
+}

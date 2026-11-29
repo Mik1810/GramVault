@@ -299,8 +299,8 @@ impl History for TdHistory<'_> {
             .as_array()
             .filter(|items| items.len() <= PAGE_SIZE)
             .ok_or(BootstrapError::InvalidDocument)?;
-        messages
-            .iter()
+        confirmed(messages)?
+            .into_iter()
             .map(|message| decode_message(message, self.chat))
             .collect()
     }
@@ -315,6 +315,11 @@ impl History for TdHistory<'_> {
         }
         match chat.get("last_message") {
             None | Some(Value::Null) => Ok(None),
+            // A local send (pending or failed) is not the server's head: take
+            // the newest confirmed message instead.
+            Some(value) if !value["sending_state"].is_null() => {
+                Ok(self.page(None).await?.first().map(|message| message.id))
+            }
             Some(value) => Ok(Some(decode_message(value, self.chat)?.id)),
         }
     }
@@ -342,6 +347,21 @@ impl History for TdHistory<'_> {
         self.ensure_current()?;
         Ok(bytes)
     }
+}
+
+/// Messages confirmed by the server. Local sends still pending, or failed and
+/// left in the chat, are not part of the channel history and are skipped; a
+/// page made only of them proves nothing about what lies below, so it stays
+/// an incomplete history.
+fn confirmed(messages: &[Value]) -> Result<Vec<&Value>, BootstrapError> {
+    let kept: Vec<&Value> = messages
+        .iter()
+        .filter(|message| message["sending_state"].is_null())
+        .collect();
+    if kept.is_empty() && !messages.is_empty() {
+        return Err(BootstrapError::IncompleteHistory);
+    }
+    Ok(kept)
 }
 
 fn decode_message(message: &Value, chat: ChatId) -> Result<HistoryMessage, BootstrapError> {
