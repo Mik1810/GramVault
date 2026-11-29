@@ -458,6 +458,9 @@ pub const TDLIB_CACHE_TARGET: u64 = 256 * 1024 * 1024;
 /// How often an idle driver applies that limit.
 const TRIM_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// Pause of the queue after the session revoked the write authority.
+const STOP_PAUSE: Duration = Duration::from_secs(2);
+
 /// Label of the automatic completion of pending operations.
 pub const BACKGROUND_DRAIN: &str = "background_drain";
 /// First wait between automatic attempts; doubled after each failure.
@@ -546,15 +549,20 @@ async fn drive<I>(
     let mut last = None::<Snapshot>;
     let mut work = Work::default();
     let mut background = Background::default();
-    let mut trimmed = Instant::now();
+    // First housekeeping shortly after start, then every TRIM_EVERY.
+    let mut trimmed = Instant::now()
+        .checked_sub(TRIM_EVERY - Duration::from_secs(30))
+        .unwrap_or_else(Instant::now);
     let mut step_wait = Duration::from_secs(1);
     loop {
         let challenge = live.advance().await?;
-        // Lost permissions or a logout stop background work: the next
-        // automatic attempt waits for the backoff instead of retrying now.
+        // A revoked authority (connection change, permissions) pauses the
+        // queue briefly: the next step re-verifies before writing. It is not
+        // a failure, so it never feeds the backoff; revocations are frequent
+        // (every connection change) and would otherwise starve the queue.
         while let Some(effect) = live.take_effect() {
             if effect == crate::session::SessionEffect::StopJobs {
-                background.record(Instant::now(), false);
+                step_wait = STOP_PAUSE;
             }
         }
         let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work);
@@ -615,6 +623,7 @@ async fn drive<I>(
             {
                 // Quiet housekeeping: the result is not shown to the user.
                 trimmed = now;
+                open.clean_staging().await;
                 if let Err(error) = open.trim_tdlib_cache(live, TDLIB_CACHE_TARGET).await {
                     tracing::warn!(event = "tdlib_cache_trim_failed", error = %error);
                 }

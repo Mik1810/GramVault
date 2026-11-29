@@ -123,6 +123,7 @@ impl<'a> TdDocuments<'a> {
     }
 
     async fn send(&self, document: Document) -> SendOutcome {
+        crate::debug_marks::mark("send_begin", &document.caption);
         let Some(marker) = self.marker(document.chat, &document.caption) else {
             return rejected(FailureCode::Permissions);
         };
@@ -215,6 +216,7 @@ impl<'a> TdDocuments<'a> {
             return rejected(FailureCode::InvalidData);
         };
         let mut state = self.state.lock().await;
+        crate::debug_marks::mark("send_locked", &document.caption);
         if self.authority(state.live).is_err() {
             return rejected(FailureCode::Permissions);
         }
@@ -239,6 +241,7 @@ impl<'a> TdDocuments<'a> {
                 }
             })
             .await;
+        crate::debug_marks::mark("send_answered", result.is_ok());
         if conflict {
             return SendOutcome::Ambiguous;
         }
@@ -320,6 +323,7 @@ impl UploadTransport for TdDocuments<'_> {
         }
         let mut state = self.state.lock().await;
         self.authority(state.live)?;
+        crate::debug_marks::mark("find_confirmed", &expected.caption);
         let mut before = 0;
         // TDLib search indexing can lag. Inspect bounded, cursor-driven history
         // and leave the operation unresolved if no confirmed match is found.
@@ -740,6 +744,7 @@ async fn verify_remote(
     expected: &ExpectedDocument,
     staging: &Path,
 ) -> Result<(), RemoteError> {
+    crate::debug_marks::mark("verify_remote", file);
     let held = hold_upload_copy(live, file, staging).await?;
     let result = async {
         let path = download_cached(live, file, expected.bytes, 0).await?;

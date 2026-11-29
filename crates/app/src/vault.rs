@@ -488,6 +488,101 @@ impl LiveVault {
     /// by one item, then one scheduler round dispatches what is ready.
     /// Uploads keep running in TDLib between steps.
     pub async fn step(&self, live: &mut LiveSession) -> Result<StepReport, VaultError> {
+        let result = self.step_inner(live).await;
+        if let Err(error) = &result {
+            self.trace(live, "step_error", json!({ "error": error.to_string() }));
+        }
+        result
+    }
+
+    /// Removes staged copies of completed operations: the `.ready` copy, its
+    /// event and the folder with the original name. Only completed ones are
+    /// removed; a failed or cancelled send may still have a remote effect, so
+    /// its copy stays. Returns how many operations were cleaned.
+    pub async fn clean_staging(&self) -> u64 {
+        let Ok(entries) = std::fs::read_dir(&self.paths.staging) else {
+            return 0;
+        };
+        let names: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        let Ok(uploads) = self.uploads() else {
+            return 0;
+        };
+        let mut cleaned = 0;
+        for name in names {
+            if let Some(id) = name
+                .strip_suffix(".ready")
+                .and_then(|id| id.parse::<gramvault_domain::OperationId>().ok())
+            {
+                if uploads.clean_completed(id).await.is_ok() {
+                    cleaned += 1;
+                } else if self.never_sent_and_closed(id).await {
+                    // Failed or cancelled before any send (e.g. a name taken
+                    // meanwhile): no remote effect is possible, drop the copy.
+                    let staging = &self.paths.staging;
+                    let _ = std::fs::remove_file(staging.join(&name));
+                    let _ = std::fs::remove_file(staging.join(format!("event-{id}.json")));
+                    let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
+                    cleaned += 1;
+                }
+            } else if let Some(id) = name
+                .strip_prefix("event-")
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .and_then(|id| id.parse::<gramvault_domain::OperationId>().ok())
+            {
+                // Events of edits without data (rename, move, trash...).
+                let done = self
+                    .handle()
+                    .operation(self.vault(), id)
+                    .await
+                    .is_ok_and(|op| {
+                        op.state == gramvault_catalog::outbox::OperationState::Complete
+                            && matches!(
+                                op.intention.data,
+                                gramvault_catalog::outbox::DataPlan::None
+                            )
+                    });
+                if done && std::fs::remove_file(self.paths.staging.join(&name)).is_ok() {
+                    cleaned += 1;
+                }
+            }
+        }
+        cleaned
+    }
+
+    /// True for a failed or cancelled operation that never started a send:
+    /// no temporary or final message, and never in the sending phases.
+    async fn never_sent_and_closed(&self, id: gramvault_domain::OperationId) -> bool {
+        use gramvault_catalog::outbox::{OperationState, TransferState};
+        let Ok(op) = self.handle().operation(self.vault(), id).await else {
+            return false;
+        };
+        matches!(op.state, OperationState::Failed | OperationState::Cancelled)
+            && op.transfer.as_ref().is_none_or(|transfer| {
+                transfer.temporary_message_id.is_none()
+                    && transfer.final_message_id.is_none()
+                    && !matches!(
+                        transfer.phase,
+                        TransferState::Sending | TransferState::Unknown
+                    )
+            })
+    }
+
+    /// A trace line that needs no session (used while the session is lent
+    /// to the transport), to locate where a step spends its time.
+    fn mark(&self, event: &str) {
+        let line = format!("{}\n", json!({ "t_ms": now_ms(), "event": event }));
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.paths.logs.join("vault-trace.jsonl"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+    }
+
+    async fn step_inner(&self, live: &mut LiveSession) -> Result<StepReport, VaultError> {
+        self.mark("step_begin");
         let runner = crate::usecases::JobRunner::new(self.handle(), self.vault());
         for job in self.resumable_jobs().await? {
             runner.advance(job).await?;
@@ -495,6 +590,7 @@ impl LiveVault {
         let round_started = Instant::now();
         let (next, stats) = {
             let docs = self.documents(live).await?;
+            self.mark("step_authorized");
             let mut scheduler = Scheduler::new(
                 self.uploads()?,
                 self.handle(),
@@ -504,10 +600,13 @@ impl LiveVault {
                 RetryPolicy::default(),
             );
             scheduler.rebuild().await?;
+            self.mark("step_round_start");
             scheduler.run_until_idle(now_ms()).await?;
+            self.mark("step_round_done");
             (scheduler.next_wake(), scheduler.stats())
         };
         let pending = self.pending_operations().await? + self.resumable_jobs().await?.len() as u64;
+        let cleaned = self.clean_staging().await;
         self.trace(
             live,
             "step",
@@ -516,6 +615,7 @@ impl LiveVault {
                 "dispatched": stats.dispatched,
                 "completed": stats.completed,
                 "pending": pending,
+                "cleaned": cleaned,
             }),
         );
         let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));

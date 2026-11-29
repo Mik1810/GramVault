@@ -128,3 +128,20 @@ fn ui_progress_is_coalesced_per_operation() {
     ui.finish(a);
     assert_eq!(ui.offer(a, 0, at(102), false), Some(0));
 }
+
+#[test]
+fn an_upload_parked_for_its_peer_never_wakes_itself() {
+    // Waking peers after parking would re-dispatch the same job at once and
+    // run_until_idle would spin forever (seen with the same file queued twice).
+    assert!(!releases_peers(
+        Lane::Upload,
+        &Outcome::Park(ParkReason::Peer)
+    ));
+    assert!(releases_peers(Lane::Upload, &Outcome::Refresh));
+    assert!(releases_peers(Lane::Upload, &Outcome::Reconcile));
+    assert!(releases_peers(
+        Lane::Upload,
+        &Outcome::Park(ParkReason::Dependencies)
+    ));
+    assert!(!releases_peers(Lane::Prepare, &Outcome::Refresh));
+}

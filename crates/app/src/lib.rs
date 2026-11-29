@@ -4,6 +4,7 @@ pub mod bootstrap_discovery;
 pub mod cache;
 pub mod committer;
 pub mod config;
+pub mod debug_marks;
 pub mod driver;
 pub mod folders;
 pub mod live_session;

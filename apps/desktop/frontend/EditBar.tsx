@@ -110,7 +110,10 @@ function Status({ live }: { live: Live }) {
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   const last = live.results.find((item) => edits.has(item.command));
   const [hidden, setHidden] = useState<Finished | null>(null);
+  // A failed background step must not hide behind the queue message.
+  const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
   const message = offline(live) ? 'Telegram non è raggiungibile: le modifiche riprendono quando torna la connessione.'
+    : queueFailed ? `La coda non avanza: ${last?.error ?? 'errore sconosciuto'}. GramVault riprova da solo.`
     : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
       : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs === 1 ? '1 modifica' : `${pending + jobs} modifiche`} in coda: GramVault le conferma sul canale in sottofondo.`
         : last && last !== hidden ? outcome(last) : null);

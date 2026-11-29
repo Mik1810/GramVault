@@ -689,6 +689,7 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
             Err(CatalogError::NotFound) => return Ok(()),
             Err(error) => return Err(error),
         };
+        let wakes_peers = releases_peers(lane, &outcome);
         match outcome {
             Outcome::Reconcile => {
                 self.errors.remove(&id);
@@ -706,7 +707,7 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
                 self.refresh(id).await?;
             }
         }
-        if lane == Lane::Upload {
+        if wakes_peers {
             for peer in self.queue.unpark(ParkReason::Peer) {
                 self.refresh(peer).await?;
             }
@@ -764,6 +765,13 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
     }
 }
 
+/// An upload that ended may free the transfer its peers wait for. One that
+/// has just parked waiting for a peer freed nothing: waking peers then would
+/// wake itself, and run_until_idle would spin without end.
+fn releases_peers(lane: Lane, outcome: &Outcome) -> bool {
+    lane == Lane::Upload && !matches!(outcome, Outcome::Park(ParkReason::Peer))
+}
+
 async fn run_operation<T: UploadTransport + Sync>(
     upload: &UploadService,
     catalog: &CatalogHandle,
@@ -773,6 +781,7 @@ async fn run_operation<T: UploadTransport + Sync>(
     now_ms: i64,
     mut token: CancelToken,
 ) -> Outcome {
+    crate::debug_marks::mark("op_begin", format_args!("{id} {lane:?}"));
     let vault = upload.vault();
     let op = match catalog.operation(vault, id).await {
         Ok(op) => op,
@@ -784,6 +793,7 @@ async fn run_operation<T: UploadTransport + Sync>(
     if matches!(op.intention.data, DataPlan::None) {
         return prepare_metadata(catalog, vault, &op).await;
     }
+    crate::debug_marks::mark("op_advance", format_args!("{id} {:?}", op.state));
     let work = upload.advance(id, now_ms, transport);
     let result = if lane == Lane::Prepare {
         // Staging has no remote effect: a cancel may drop it midway.
@@ -794,6 +804,10 @@ async fn run_operation<T: UploadTransport + Sync>(
     } else {
         work.await
     };
+    crate::debug_marks::mark(
+        "op_end",
+        format_args!("{id} {:?}", result.as_ref().map_err(|e| e.to_string())),
+    );
     match result {
         Ok(UploadStep::Reconcile) => Outcome::Reconcile,
         Ok(UploadStep::WaitingForPeer) => Outcome::Park(ParkReason::Peer),

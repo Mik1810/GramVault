@@ -156,9 +156,11 @@ impl UploadService {
                     op = self.change(&op, OperationChange::BeginPreparation).await?;
                 }
                 let stager = self.stager.clone();
+                crate::debug_marks::mark("prepare_begin", id);
                 let result = tokio::task::spawn_blocking(move || stager.prepare(id, &source))
                     .await
                     .map_err(|_| UploadError::Worker)?;
+                crate::debug_marks::mark("prepare_end", id);
                 let staged = match result {
                     Ok(staged) => staged,
                     Err(error) => return self.fail_staging(&op, error).await,
