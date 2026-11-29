@@ -35,6 +35,14 @@ pub enum Command {
         generation: u64,
         value: String,
     },
+    /// One step from a channel to an open vault: finds the vault from the
+    /// channel's bootstrap, saves the choice and opens the local catalog.
+    /// Without `chat_id` the channel saved in the profile is used. When this
+    /// PC has no catalog yet, the result asks for an explicit adoption.
+    Start {
+        #[serde(default)]
+        chat_id: Option<i64>,
+    },
     ListChannels {
         #[serde(default)]
         offset: usize,
@@ -144,6 +152,12 @@ pub enum CommandError {
     MoveIntoItself,
     #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
     Offline,
+    #[error("Nessun canale salvato: scegline uno.")]
+    NoSavedChannel,
+    #[error("In questo canale non c'è un vault GramVault.")]
+    NoVaultInChannel,
+    #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
+    ManyVaults,
 }
 
 impl Command {
@@ -151,6 +165,7 @@ impl Command {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Answer { .. } => "answer",
+            Self::Start { .. } => "start",
             Self::ListChannels { .. } => "list_channels",
             Self::SelectChannel { .. } => "select_channel",
             Self::OpenVault => "open_vault",
@@ -182,6 +197,9 @@ impl Command {
             Self::ListChannels { limit, .. } if *limit == 0 || *limit > MAX_CHANNEL_PAGE => {
                 Err(CommandError::Page)
             }
+            Self::Start {
+                chat_id: Some(chat_id),
+            } if *chat_id >= 0 => Err(CommandError::Channel),
             Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
                 Err(CommandError::Channel)
             }
@@ -223,7 +241,8 @@ impl Command {
     pub fn changes_catalog(&self) -> bool {
         matches!(
             self,
-            Self::OpenVault
+            Self::Start { .. }
+                | Self::OpenVault
                 | Self::AdoptVault { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
@@ -601,6 +620,7 @@ async fn execute(
                 .map_err(error_text)?;
             Ok(Value::Null)
         }
+        Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
         Command::OpenVault | Command::AdoptVault { .. } => {
             if let Some(open) = vault.take() {
                 open.close(live).await.map_err(error_text)?;
@@ -648,6 +668,86 @@ async fn execute(
             }
             .map_err(error_text)
         }
+    }
+}
+
+/// Upper bound for the history pages read to find a channel's bootstrap.
+const DISCOVERY_PAGES: usize = 100;
+
+/// Reads the channel without saving the choice and returns the only vault
+/// announced by a bootstrap caption. The bootstrap itself is validated later,
+/// when the vault is opened.
+async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<Uuid, String> {
+    live.select_probe_channel(chat_id, Uuid::new_v4())
+        .await
+        .map_err(error_text)?;
+    let mut found = std::collections::BTreeSet::new();
+    let mut before = 0;
+    for _ in 0..DISCOVERY_PAGES {
+        let page = live.inspect_bootstrap(before).await.map_err(error_text)?;
+        found.extend(
+            page.candidates
+                .iter()
+                .filter_map(|candidate| candidate.vault_id),
+        );
+        if page.no_earlier_messages_returned {
+            break;
+        }
+        before = page.next_before_message_id;
+    }
+    vault_choice(&found)
+}
+
+/// Exactly one vault per channel can be started without asking.
+pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<Uuid, String> {
+    let mut ids = found.iter();
+    match (ids.next(), ids.next()) {
+        (Some(id), None) => Ok(*id),
+        (None, _) => Err(CommandError::NoVaultInChannel.to_string()),
+        (Some(_), Some(_)) => Err(CommandError::ManyVaults.to_string()),
+    }
+}
+
+async fn start(
+    live: &mut LiveSession,
+    data_root: &Path,
+    vault: &mut Option<LiveVault>,
+    chat_id: Option<i64>,
+) -> Result<Value, String> {
+    if let Some(open) = vault.take() {
+        open.close(live).await.map_err(error_text)?;
+    }
+    let (chat, vault_id) = match chat_id {
+        Some(chat) => (chat, discover_vault(live, chat).await?),
+        None => live
+            .saved_selection()
+            .map(|selection| (selection.chat_id, selection.vault_id))
+            .ok_or_else(|| CommandError::NoSavedChannel.to_string())?,
+    };
+    live.select_channel(chat, vault_id)
+        .await
+        .map_err(error_text)?;
+    match LiveVault::open(live, data_root).await {
+        Ok(opened) => {
+            let status = opened.status(live).await.map_err(error_text);
+            *vault = Some(opened);
+            Ok(json!({ "opened": true, "vault": status? }))
+        }
+        // No catalog on this PC: adopting rebuilds it from the channel and
+        // stays an explicit step, confirmed with the bootstrap's genesis.
+        Err(crate::vault::VaultError::Bootstrap(
+            crate::live_session::BootstrapError::NoLocalCatalog,
+        )) => {
+            let report = live.check_bootstrap(data_root).await.map_err(error_text)?;
+            Ok(json!({
+                "opened": false,
+                "needs_adopt": {
+                    "chat_id": chat,
+                    "genesis_hash": report.genesis_hash.map(|hash| hash.to_string()),
+                },
+            }))
+        }
+        Err(error) => Err(error_text(error)),
     }
 }
 

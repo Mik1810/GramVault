@@ -128,6 +128,16 @@ tbody tr[data-selected='true'] { background: var(--selected); }
 .offline-banner { border: 1px solid #ff9e98; background: #3a2224; color: #ffd9d6; }
 .pending-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--gold); background: #3a321f; color: #ffe9b8; }
 .telegram-card { width: min(100%, 720px); }
+.start-card { width: min(100%, 520px); }
+.waiting { display: flex; align-items: center; gap: 10px; }
+.waiting svg { animation: spin 1s linear infinite; color: var(--accent); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .waiting svg { animation: none; } }
+.link-button { justify-self: start; padding: 4px 0; color: var(--accent); font-size: 14px; text-decoration: underline; }
+.channel-list button[aria-pressed='true'] { border-color: var(--accent); background: var(--selected); }
+.tool-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tool-list li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
+.tool-list p { margin-top: 3px; }
 .telegram-card h2 { margin-top: 6px; font-size: 17px; }
 .telegram-card label { display: grid; gap: 6px; color: #c4d3e1; font-size: 14px; }
 .telegram-card label input { height: 38px; padding: 0 11px; border: 1px solid #56697c; border-radius: 7px; background: var(--surface); }

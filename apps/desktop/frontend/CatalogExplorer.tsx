@@ -13,7 +13,7 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
-export function CatalogExplorer({ source, switchArchive, live }: { source: Source; switchArchive: () => void; live?: Live }) {
+export function CatalogExplorer({ source, switchArchive, settings, live }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,7 +81,8 @@ export function CatalogExplorer({ source, switchArchive, live }: { source: Sourc
     {error ? <p role="alert">{error}</p> : <p role="status">Apertura del catalogo in sola lettura…</p>}
     <div className="actions">
       {error && <button className="action" onClick={first}>Ricarica</button>}
-      <button className="action" onClick={switchArchive}>Cambia archivio</button>
+      {switchArchive && <button className="action" onClick={switchArchive}>Cambia archivio</button>}
+      {settings && <button className="action" onClick={settings}>Impostazioni</button>}
     </div>
   </section></main>;
 
@@ -108,6 +109,6 @@ export function CatalogExplorer({ source, switchArchive, live }: { source: Sourc
     editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
-    switchArchive={switchArchive} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}
+    switchArchive={switchArchive} settings={settings} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}
     first={request.cursor && !loading && !error ? first : undefined} reload={first} loading={loading} error={error} />;
 }

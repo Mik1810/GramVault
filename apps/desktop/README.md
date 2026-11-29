@@ -29,7 +29,9 @@ npm run desktop:dev
 
 ## Telegram e vault
 
-Dalla schermata degli archivi, **Telegram e vault** apre la sessione Telegram dentro l'app. Il pannello permette di accedere (telefono, codice, password in due passaggi) e scegliere il canale. Poi apre il vault o lo prende in carico ricostruendolo dal canale, e offre stato, import di una cartella, completamento degli upload, export, checkpoint, verifica del restore e riconciliazione. Sono gli stessi comandi della CLI (`gramvault_app::driver`), eseguiti da un solo ciclo su un thread dedicato. Una richiesta in più mentre GramVault lavora riceve subito «occupato» e la finestra non si blocca.
+All'avvio l'app si connette a Telegram da sola. Se serve l'accesso, chiede un dato alla volta: telefono, codice, password in due passaggi. Se il profilo ha un canale salvato, lo riapre senza domande e porta direttamente in Esplora file. Altrimenti mostra l'elenco dei canali e basta sceglierne uno: il comando `start` del driver trova il vault dal bootstrap del canale, salva la scelta e apre il catalogo. Se su questo PC il catalogo non c'è ancora, chiede una conferma prima di ricostruirlo dal canale.
+
+Gli strumenti di manutenzione sono in **Impostazioni**, nella barra laterale, ciascuno con una riga che spiega cosa fa: stato, completamento degli invii, checkpoint, verifica del ripristino e controllo del canale. Da lì si trovano anche cambio di canale e uscita da Telegram. Senza connessione, «Sfoglia i cataloghi senza connessione» apre i cataloghi locali in sola lettura. Sono gli stessi comandi della CLI (`gramvault_app::driver`), eseguiti da un solo ciclo su un thread dedicato. Una richiesta in più mentre GramVault lavora riceve subito «occupato» e la finestra non si blocca.
 
 L'app cerca:
 

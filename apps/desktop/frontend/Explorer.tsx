@@ -137,9 +137,11 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder'> & {
   trashView?: boolean;
   /** Double click on a file. */
   activate?: (id: string) => void;
+  /** Opens the advanced settings (session, channel, maintenance). */
+  settings?: () => void;
 };
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, settings, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const selected = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
@@ -168,6 +170,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
           <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
         <div className="demo-indicator"><span /> {mode ?? (live ? 'Catalogo locale · sola lettura' : 'Archivio dimostrativo')}</div>
+        {settings && <button className="switch-archive" onClick={settings}>Impostazioni</button>}
         {switchArchive && <button className="switch-archive" onClick={switchArchive}>Cambia archivio</button>}
       </aside>
 

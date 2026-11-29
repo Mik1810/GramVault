@@ -246,6 +246,34 @@ fn background_work_counts_operations_and_interrupted_jobs() {
 }
 
 #[test]
+fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
+    assert!(matches!(
+        parse(r#"{"command":"start"}"#),
+        Command::Start { chat_id: None }
+    ));
+    let chosen = parse(r#"{"command":"start","chat_id":-1001234}"#);
+    assert_eq!(chosen.validate(), Ok(()));
+    assert!(chosen.changes_catalog() && chosen.needs_connection());
+    assert_eq!(
+        parse(r#"{"command":"start","chat_id":5}"#).validate(),
+        Err(CommandError::Channel)
+    );
+    let mut found = std::collections::BTreeSet::new();
+    assert_eq!(
+        vault_choice(&found),
+        Err(CommandError::NoVaultInChannel.to_string())
+    );
+    let first = Uuid::new_v4();
+    found.insert(first);
+    assert_eq!(vault_choice(&found), Ok(first));
+    found.insert(Uuid::new_v4());
+    assert_eq!(
+        vault_choice(&found),
+        Err(CommandError::ManyVaults.to_string())
+    );
+}
+
+#[test]
 fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());
