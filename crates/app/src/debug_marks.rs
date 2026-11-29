@@ -52,8 +52,14 @@ mod tests {
 
     #[test]
     fn a_failpoint_names_its_point_and_pass() {
-        assert_eq!(failpoint_pass("event_confirmed", "event_confirmed"), Some(1));
-        assert_eq!(failpoint_pass("event_confirmed@2", "event_confirmed"), Some(2));
+        assert_eq!(
+            failpoint_pass("event_confirmed", "event_confirmed"),
+            Some(1)
+        );
+        assert_eq!(
+            failpoint_pass("event_confirmed@2", "event_confirmed"),
+            Some(2)
+        );
         assert_eq!(failpoint_pass("event_confirmed@0", "event_confirmed"), None);
         assert_eq!(failpoint_pass("other@2", "event_confirmed"), None);
         assert_eq!(failpoint_pass("event", "event_confirmed"), None);
