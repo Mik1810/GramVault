@@ -119,6 +119,9 @@ impl LiveSession {
     pub(crate) fn note_bootstrap_message(&mut self, message_id: i64) {
         self.session.note_bootstrap_message(message_id);
     }
+    pub(crate) fn full_scan_done(&mut self) {
+        self.session.full_scan_done();
+    }
     /// Receives every change of the transfer progress, even while a long
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {

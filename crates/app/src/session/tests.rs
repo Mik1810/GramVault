@@ -351,3 +351,46 @@ fn malformed_auth_or_future_state_fails_closed_and_debug_does_not_expose_payload
         .unwrap();
     assert!(session.destination().is_err());
 }
+
+#[test]
+fn only_channel_message_revocations_require_a_full_history_scan() {
+    let mut session = ready();
+    let (vault, _) = select(&mut session);
+    session.note_bootstrap_message(1);
+    // A connection change revokes the authority but the known bootstrap
+    // can be checked alone.
+    session
+        .observe(&connection("connectionStateConnecting"))
+        .unwrap();
+    assert!(!session.full_scan_required());
+    session
+        .observe(&connection("connectionStateReady"))
+        .unwrap();
+    // A new bootstrap-like document requires the full scan, and stays
+    // required across a later connection change until one is done.
+    select(&mut session);
+    let caption = format!("GV1 BOOTSTRAP vault={vault}");
+    session
+        .observe(
+            &json!({"@type":"updateNewMessage","message":{"chat_id":-100123,
+            "content":{"@type":"messageDocument","caption":{"text":caption}}}}),
+        )
+        .unwrap();
+    assert!(session.full_scan_required());
+    session
+        .observe(&connection("connectionStateConnecting"))
+        .unwrap();
+    assert!(session.full_scan_required());
+    session.full_scan_done();
+    assert!(!session.full_scan_required());
+    // A permanent deletion in the channel requires it too.
+    session
+        .observe(&connection("connectionStateReady"))
+        .unwrap();
+    select(&mut session);
+    session
+        .observe(&json!({"@type":"updateDeleteMessages","chat_id":-100123,
+            "message_ids":[9],"is_permanent":true,"from_cache":false}))
+        .unwrap();
+    assert!(session.full_scan_required());
+}

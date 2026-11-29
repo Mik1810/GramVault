@@ -150,6 +150,9 @@ pub struct LiveVault {
     /// Queue steps, downloads and opens return while TDLib still fetches
     /// (see `in_background`); recovery and export always wait.
     background: Cell<bool>,
+    /// Bootstrap message verified when the vault was opened: a later
+    /// reauthorization checks only this message, not the whole history.
+    bootstrap_message: Cell<Option<i64>>,
 }
 
 /// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
@@ -225,6 +228,7 @@ impl LiveVault {
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
+            bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         // Import jobs finished by an earlier run but never closed.
         vault.settle_imports().await?;
@@ -253,6 +257,7 @@ impl LiveVault {
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
+            bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         let report = vault
             .restore_into(live, &vault.catalog.handle(), &[])
@@ -319,12 +324,20 @@ impl LiveVault {
                     .await?;
                 continue;
             }
-            self.trace(live, "reauthorize", json!({}));
+            let targeted =
+                self.bootstrap_message.get().is_some() && !live.session().full_scan_required();
+            self.trace(live, "reauthorize", json!({ "targeted": targeted }));
             if live.session().selected_channel().is_none() {
                 live.select_channel(self.seed.chat_id, self.seed.vault_id.as_uuid())
                     .await?;
             }
-            let seed = live.open_vault(&self.data_root).await?;
+            let seed = match self.bootstrap_message.get() {
+                Some(message) => live.reverify_vault(&self.data_root, message).await?,
+                None => live.open_vault(&self.data_root).await?,
+            };
+            if let Some(message) = live.session().bootstrap_message() {
+                self.bootstrap_message.set(Some(message));
+            }
             let same = seed.vault_id == self.seed.vault_id
                 && seed.account_id == self.seed.account_id
                 && seed.chat_id == self.seed.chat_id

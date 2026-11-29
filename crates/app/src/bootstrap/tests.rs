@@ -8,6 +8,8 @@ struct FakeHistory {
     head: Option<MessageId>,
     files: BTreeMap<i32, Vec<u8>>,
     downloads: usize,
+    messages: Vec<HistoryMessage>,
+    pages_read: usize,
 }
 
 impl FakeHistory {
@@ -20,6 +22,8 @@ impl FakeHistory {
             head: head.map(id),
             files: BTreeMap::new(),
             downloads: 0,
+            messages: Vec::new(),
+            pages_read: 0,
         }
     }
 
@@ -33,6 +37,7 @@ impl History for FakeHistory {
         &mut self,
         before: Option<MessageId>,
     ) -> Result<Vec<HistoryMessage>, BootstrapError> {
+        self.pages_read += 1;
         let (expected, items) = self.pages.pop_front().expect("unexpected history request");
         assert_eq!(before.map(MessageId::get), expected);
         Ok(items)
@@ -46,6 +51,13 @@ impl History for FakeHistory {
             .get(&file.id)
             .cloned()
             .ok_or(BootstrapError::InvalidDocument)
+    }
+    async fn message(&mut self, id: MessageId) -> Result<Option<HistoryMessage>, BootstrapError> {
+        Ok(self
+            .messages
+            .iter()
+            .position(|message| message.id == id)
+            .map(|index| self.messages.remove(index)))
     }
 }
 
@@ -435,4 +447,68 @@ fn local_sends_are_not_part_of_the_channel_history() {
         Err(BootstrapError::IncompleteHistory)
     ));
     assert!(confirmed(&[]).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_known_bootstrap_is_verified_again_without_reading_the_history() {
+    let vault: WireId = VaultId::new_random().into();
+    let bootstrap = body(vault);
+    let mut history = FakeHistory::new([], None);
+    history.add(5, &bootstrap);
+    history.messages.push(candidate(40, 5, &bootstrap));
+    let verified = verify_at(&mut history, vault, id(40)).await.unwrap();
+    assert_eq!(verified.bytes, bootstrap.bytes);
+    assert_eq!((history.pages_read, history.downloads), (0, 1));
+}
+
+#[tokio::test]
+async fn a_missing_changed_or_foreign_bootstrap_is_never_accepted_by_the_targeted_check() {
+    let vault: WireId = VaultId::new_random().into();
+    let other: WireId = VaultId::new_random().into();
+    let mine = body(vault);
+    let foreign = body(other);
+    // Deleted: nothing at that id.
+    let mut gone = FakeHistory::new([], None);
+    assert!(matches!(
+        verify_at(&mut gone, vault, id(40)).await,
+        Err(BootstrapError::MissingBootstrapDocument)
+    ));
+    // Replaced by an ordinary message.
+    let mut plain = FakeHistory::new([], None);
+    plain.messages.push(message(40, Caption::External));
+    assert!(matches!(
+        verify_at(&mut plain, vault, id(40)).await,
+        Err(BootstrapError::MissingBootstrapDocument)
+    ));
+    // Another vault's bootstrap.
+    let mut other_vault = FakeHistory::new([], None);
+    other_vault.add(6, &foreign);
+    other_vault.messages.push(candidate(40, 6, &foreign));
+    assert!(matches!(
+        verify_at(&mut other_vault, vault, id(40)).await,
+        Err(BootstrapError::Conflict)
+    ));
+    // Our caption over another vault's bytes.
+    let mut swapped = FakeHistory::new([], None);
+    swapped.add(7, &foreign);
+    let mut item = candidate(40, 7, &mine);
+    item.file = Some(FileRef {
+        id: 7,
+        bytes: foreign.bytes.len() as u64,
+    });
+    swapped.messages.push(item);
+    assert!(verify_at(&mut swapped, vault, id(40)).await.is_err());
+    // Bytes that do not parse.
+    let mut broken = FakeHistory::new([], None);
+    broken.files.insert(8, vec![b'x'; mine.bytes.len()]);
+    let mut item = candidate(40, 8, &mine);
+    item.file = Some(FileRef {
+        id: 8,
+        bytes: mine.bytes.len() as u64,
+    });
+    broken.messages.push(item);
+    assert!(matches!(
+        verify_at(&mut broken, vault, id(40)).await,
+        Err(BootstrapError::InvalidDocument)
+    ));
 }

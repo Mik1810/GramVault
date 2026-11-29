@@ -139,6 +139,44 @@ trait History {
     ) -> Result<Vec<HistoryMessage>, BootstrapError>;
     async fn head(&mut self) -> Result<Option<MessageId>, BootstrapError>;
     async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError>;
+    /// One confirmed message by id; `None` when it does not exist.
+    async fn message(&mut self, id: MessageId) -> Result<Option<HistoryMessage>, BootstrapError>;
+}
+
+/// Verifies the known bootstrap message again without reading the history:
+/// the message must still be a confirmed bootstrap marker of `vault` whose
+/// document parses as a valid bootstrap of the same vault.
+async fn verify_at(
+    history: &mut impl History,
+    vault: WireId,
+    id: MessageId,
+) -> Result<ValidatedBootstrap, BootstrapError> {
+    let message = history
+        .message(id)
+        .await?
+        .ok_or(BootstrapError::MissingBootstrapDocument)?;
+    if message.id != id {
+        return Err(BootstrapError::InvalidDocument);
+    }
+    match message.caption {
+        Caption::Marker(Marker::Bootstrap { vault_id }) if vault_id == vault => {}
+        Caption::Marker(Marker::Bootstrap { .. }) => return Err(BootstrapError::Conflict),
+        _ => return Err(BootstrapError::MissingBootstrapDocument),
+    }
+    let file = message
+        .file
+        .filter(|file| (1..=MAX_CONTROL_DOCUMENT_BYTES).contains(&file.bytes))
+        .ok_or(BootstrapError::InvalidDocument)?;
+    let bytes = history.document(file).await?;
+    if bytes.len() as u64 != file.bytes {
+        return Err(BootstrapError::InvalidDocument);
+    }
+    let verified =
+        ValidatedBootstrap::parse(&bytes).map_err(|_| BootstrapError::InvalidDocument)?;
+    if verified.bootstrap.vault_id != vault {
+        return Err(BootstrapError::Conflict);
+    }
+    Ok(verified)
 }
 
 async fn scan(
@@ -324,6 +362,17 @@ impl History for TdHistory<'_> {
         }
     }
 
+    async fn message(&mut self, id: MessageId) -> Result<Option<HistoryMessage>, BootstrapError> {
+        let response = self
+            .query(json!({"@type":"getMessage","chat_id":self.chat.get(),"message_id":id.get()}))
+            .await?;
+        let message = response.payload();
+        if message["@type"] != "message" {
+            return Ok(None);
+        }
+        decode_message(message, self.chat).map(Some)
+    }
+
     async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError> {
         self.ensure_current()?;
         if let Some(path) = self.upload_copy.take() {
@@ -484,10 +533,63 @@ impl LiveSession {
     /// event chain. Grants write authority for this channel token only.
     pub async fn open_vault(&mut self, data_root: &Path) -> Result<VaultSeed, BootstrapError> {
         let (scan, authority) = self.scan_selected_bootstrap().await?;
-        let selection = authority.selection;
         let (message, bootstrap) = scan
             .bootstrap
             .ok_or(BootstrapError::MissingBootstrapDocument)?;
+        let seed = self
+            .grant_existing(data_root, authority, message, bootstrap)
+            .await?;
+        self.full_scan_done();
+        Ok(seed)
+    }
+
+    /// Grants the write authority again after a revocation by reading only
+    /// the bootstrap message verified earlier (`message`), so the cost does
+    /// not grow with the history. After a revocation caused by a channel
+    /// message, or if the check fails for any reason, the full scan of
+    /// `open_vault` decides instead.
+    pub async fn reverify_vault(
+        &mut self,
+        data_root: &Path,
+        message: i64,
+    ) -> Result<VaultSeed, BootstrapError> {
+        if self.session().full_scan_required() {
+            return self.open_vault(data_root).await;
+        }
+        let authority = self.selected_bootstrap_authority()?;
+        let selection = authority.selection;
+        let vault = VaultId::from_uuid(selection.vault_id).map_err(CatalogError::from)?;
+        let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
+        let id = MessageId::new(message).ok_or(BootstrapError::InvalidDocument)?;
+        let mut history = TdHistory {
+            live: self,
+            authority,
+            chat,
+            upload_copy: None,
+        };
+        let checked = tokio::time::timeout(
+            Duration::from_secs(60),
+            verify_at(&mut history, vault.into(), id),
+        )
+        .await;
+        match checked {
+            Ok(Ok(bootstrap)) => {
+                self.grant_existing(data_root, authority, id, bootstrap)
+                    .await
+            }
+            _ => self.open_vault(data_root).await,
+        }
+    }
+
+    /// The local catalog must hold exactly the identity of `bootstrap`.
+    async fn grant_existing(
+        &mut self,
+        data_root: &Path,
+        authority: ChannelAuthority,
+        message: MessageId,
+        bootstrap: ValidatedBootstrap,
+    ) -> Result<VaultSeed, BootstrapError> {
+        let selection = authority.selection;
         let seed = seed_of(selection, &bootstrap)?;
         let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
         let path = paths.catalog.join("catalog.sqlite3");
@@ -542,6 +644,7 @@ impl LiveSession {
             return Err(BootstrapError::CatalogExists);
         }
         self.authorize(authority, message)?;
+        self.full_scan_done();
         Ok(seed)
     }
 
