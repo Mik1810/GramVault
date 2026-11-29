@@ -179,7 +179,8 @@ tbody tr[data-dragging='true'] { opacity: .5; }
 }
 .toast.failed { border-left-color: var(--danger); }
 .toast:has(.toast-close) { position: relative; padding-right: 40px; }
-.toasts .toast:has(.toast-close) { position: relative; }
+/* Relative only to anchor the close button: the fixed offsets of .toast must not shift it. */
+.toasts .toast:has(.toast-close) { position: relative; inset: auto; }
 .toast-close { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-radius: 50%; color: var(--text); background: rgb(255 255 255 / 8%); opacity: .75; }
 .toast-close:hover { background: rgb(255 255 255 / 16%); opacity: 1; }
 .toast-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
