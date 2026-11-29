@@ -178,6 +178,12 @@ tbody tr[data-dragging='true'] { opacity: .5; }
   border-radius: 6px; box-shadow: 0 8px 24px #00000080;
 }
 .toast.failed { border-left-color: var(--danger); }
+.toast:has(.toast-close) { position: relative; padding-right: 40px; }
+.toasts .toast:has(.toast-close) { position: relative; }
+.toast-close { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-radius: 50%; color: var(--text); background: rgb(255 255 255 / 8%); opacity: .75; }
+.toast-close:hover { background: rgb(255 255 255 / 16%); opacity: 1; }
+.toast-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.toast-close svg { width: 13px; height: 13px; }
 .entry-name.editing { display: flex; align-items: center; gap: 8px; }
 .rename-field { flex: 1; min-width: 0; padding: 2px 6px; font: inherit; color: var(--text); background: var(--layer); border: 1px solid var(--accent); border-radius: 3px; outline: none; }
 .rename-field::selection { background: var(--accent); color: #000; }
