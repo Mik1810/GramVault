@@ -30,6 +30,12 @@ pub fn optimize_storage(size_limit_bytes: i64, immunity_delay_seconds: i32) -> V
     })
 }
 
+/// Removes TDLib's local copy of a file (schema: file_id:int32). The remote
+/// document is untouched; callers check the copy lies in TDLib's directory.
+pub fn delete_file(file_id: i32) -> Value {
+    json!({"@type":"deleteFile","file_id":file_id})
+}
+
 /// Storage usage of TDLib's own files (verified schema: chat_limit:int32).
 pub fn storage_statistics() -> Value {
     json!({"@type":"getStorageStatistics","chat_limit":0})
@@ -64,5 +70,9 @@ mod tests {
         assert_eq!(request["immunity_delay"], 3600);
         assert_eq!(request["ttl"], -1);
         assert_eq!(storage_statistics()["@type"], "getStorageStatistics");
+        assert_eq!(
+            delete_file(7),
+            serde_json::json!({"@type":"deleteFile","file_id":7})
+        );
     }
 }

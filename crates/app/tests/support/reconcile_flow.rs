@@ -61,6 +61,7 @@ async fn known_file(
             chat: rig.chat(),
             caption: format!("fixture {name}"),
             source: DocumentSource::Control(stored.to_vec()),
+            name: None,
         })
         .await
     else {

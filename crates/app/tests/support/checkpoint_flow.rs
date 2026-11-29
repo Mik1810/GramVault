@@ -225,6 +225,32 @@ async fn a_checkpoint_and_later_events_restore_the_same_catalog_in_a_new_directo
 }
 
 #[tokio::test]
+async fn pending_or_uncertain_sends_are_confirmed_from_the_history() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    // Like TDLib: the part is published but answered as pending, the root
+    // is published with an uncertain answer.
+    rig.fake.script([Mode::Early, Mode::Lost]);
+    let checkpoint = create_checkpoint(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work"),
+        &CheckpointOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(checkpoint.parts, 1);
+    let restored = target();
+    let report = restored.restore_from(&rig, &[checkpoint.root]).await;
+    assert!(matches!(report.source, RestoreSource::Checkpoint { .. }));
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+}
+
+#[tokio::test]
 async fn broken_candidates_fall_back_and_never_mix_into_the_restore() {
     let rig = Rig::new().await;
     archive(&rig).await;

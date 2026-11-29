@@ -156,9 +156,11 @@ impl UploadService {
                     op = self.change(&op, OperationChange::BeginPreparation).await?;
                 }
                 let stager = self.stager.clone();
+                crate::debug_marks::mark("prepare_begin", id);
                 let result = tokio::task::spawn_blocking(move || stager.prepare(id, &source))
                     .await
                     .map_err(|_| UploadError::Worker)?;
+                crate::debug_marks::mark("prepare_end", id);
                 let staged = match result {
                     Ok(staged) => staged,
                     Err(error) => return self.fail_staging(&op, error).await,
@@ -180,6 +182,23 @@ impl UploadService {
             NextStep::Done => Ok(UploadStep::Done),
             NextStep::Intervention | NextStep::Cancelled => Ok(UploadStep::Rejected),
             _ => Ok(UploadStep::ReadyToCommit),
+        }
+    }
+
+    /// The user's file name for the data document; a new version keeps the
+    /// node's current name. Unknown names fall back to the staging name.
+    async fn display_name(&self, op: &OperationSnapshot) -> Option<String> {
+        match &op.intention.command.action {
+            Action::CreateFile { name, .. } => Some(name.as_str().to_owned()),
+            Action::AddFileVersion { node_id, .. } => self
+                .catalog
+                .node(self.vault, *node_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|node| node.name)
+                .map(|name| name.as_str().to_owned()),
+            _ => None,
         }
     }
 
@@ -210,11 +229,13 @@ impl UploadService {
             OperationState::DataSending => {}
             _ => return Err(CatalogError::InvalidTransition.into()),
         }
+        let name = self.display_name(&op).await;
         let outcome = transport
             .send_data(Document {
                 chat: expected.chat,
                 caption: expected.caption,
                 source: DocumentSource::StagedFile(staged.path),
+                name,
             })
             .await;
         let (change, step) = match outcome {

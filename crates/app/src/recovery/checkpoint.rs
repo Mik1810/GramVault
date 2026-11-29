@@ -101,11 +101,39 @@ impl PartFile {
     }
 }
 
-fn confirmed(outcome: SendOutcome, chat: ChatId) -> Result<RemoteLocator, RecoveryError> {
+/// How long a pending or uncertain send is looked for in the history.
+const CONFIRM_ATTEMPTS: u32 = 60;
+const CONFIRM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A real client usually answers a send as pending and confirms it later:
+/// look for the confirmed document (same caption and size) among the newest
+/// messages. The restore verifies every part hash, so caption and size are
+/// enough to reference it here. A send never found leaves an orphan
+/// document; the checkpoint is not published and can be created again.
+async fn confirmed(
+    backend: &impl RemoteBackend,
+    outcome: SendOutcome,
+    chat: ChatId,
+    caption: &str,
+    size: u64,
+) -> Result<RemoteLocator, RecoveryError> {
     match outcome {
         SendOutcome::Confirmed(locator) if locator.chat_id == chat => Ok(locator),
-        // An unconfirmed part leaves an orphan document; the checkpoint is
-        // simply not published and can be created again.
+        SendOutcome::Pending { .. } | SendOutcome::Ambiguous => {
+            for attempt in 0..CONFIRM_ATTEMPTS {
+                if attempt > 0 {
+                    tokio::time::sleep(CONFIRM_INTERVAL).await;
+                }
+                let page = backend.history_page(chat, None, 50).await?;
+                if let Some(message) = page
+                    .iter()
+                    .find(|message| message.caption == caption && message.size == size)
+                {
+                    return Ok(message.locator);
+                }
+            }
+            Err(RecoveryError::Unavailable)
+        }
         _ => Err(RecoveryError::Unavailable),
     }
 }
@@ -196,11 +224,12 @@ async fn create_in(
         let outcome = backend
             .send_document(Document {
                 chat,
-                caption,
+                caption: caption.clone(),
                 source: DocumentSource::StagedFile(path),
+                name: None,
             })
             .await;
-        let remote = match confirmed(outcome, chat) {
+        let remote = match confirmed(backend, outcome, chat, &caption, size).await {
             Ok(remote) => remote,
             Err(error) => {
                 entry.state = "failed".into();
@@ -241,11 +270,13 @@ async fn create_in(
     let outcome = backend
         .send_document(Document {
             chat,
-            caption,
+            caption: caption.clone(),
             source: DocumentSource::Control(root.bytes.clone()),
+            name: None,
         })
         .await;
-    let remote = match confirmed(outcome, chat) {
+    let root_size = root.bytes.len() as u64;
+    let remote = match confirmed(backend, outcome, chat, &caption, root_size).await {
         Ok(remote) => remote,
         Err(error) => {
             entry.state = "failed".into();
@@ -408,7 +439,9 @@ async fn fetch(
         Err(crate::remote::RemoteError::Denied) => Err(Rejected::Denied),
         Err(crate::remote::RemoteError::Missing) => Err(Rejected::Reason("missing_document")),
         Err(crate::remote::RemoteError::Budget) => Err(Rejected::Reason("over_budget")),
-        Err(crate::remote::RemoteError::Unavailable) => Err(Rejected::Reason("unavailable")),
+        Err(crate::remote::RemoteError::Unavailable | crate::remote::RemoteError::InProgress) => {
+            Err(Rejected::Reason("unavailable"))
+        }
     }
 }
 

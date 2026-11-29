@@ -199,7 +199,17 @@ impl Stager {
             return Err(StagingError::InvalidSource);
         }
         remove_regular(path)?;
-        remove_regular(&self.root.join(format!("event-{operation}.json")))
+        remove_regular(&self.root.join(format!("event-{operation}.json")))?;
+        // The same bytes under the original name, used only for the send.
+        let named = super::tdlib::named_dir(&self.root, operation);
+        match fs::symlink_metadata(&named) {
+            Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {
+                Ok(fs::remove_dir_all(&named)?)
+            }
+            Ok(_) => Err(StagingError::InvalidSource),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

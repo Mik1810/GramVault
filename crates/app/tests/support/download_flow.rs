@@ -88,6 +88,7 @@ async fn stored(rig: &Rig, name: &str, bytes: &[u8]) -> Stored {
             chat: rig.chat(),
             caption: format!("fixture {name}"),
             source: DocumentSource::Control(bytes.to_vec()),
+            name: None,
         })
         .await
     else {

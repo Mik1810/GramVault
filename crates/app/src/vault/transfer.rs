@@ -1,0 +1,197 @@
+//! Files dropped on Explorer and single-file downloads (#25).
+//!
+//! Dropped folders go through the folder import (one job each); dropped
+//! files become one upload intention each, checked for name collisions
+//! before anything is queued. The command returns once everything is queued;
+//! the driver's background steps upload and confirm. A download writes a
+//! verified copy into the destination folder and never replaces a file
+//! already there.
+use super::{LiveVault, UPLOAD_LIMIT, VaultError};
+use crate::cache::{Conflict, ExportOutcome};
+use crate::folders::ImportService;
+use crate::live_session::LiveSession;
+use gramvault_catalog::{
+    CatalogError,
+    outbox::{DataPlan, Intention},
+};
+use gramvault_domain::{
+    BlobId, LogicalName, NodeId, OperationId, VersionId,
+    commands::{Action, Command},
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// Upper bound for the items of one drop.
+pub const MAX_DROPPED: usize = 1000;
+
+/// Why a dropped path was not queued; shown next to its name.
+fn skipped(path: &Path, reason: &str) -> Value {
+    json!({
+        "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
+        "reason": reason,
+    })
+}
+
+impl LiveVault {
+    /// Uploads dropped files and folders below `parent` (the root by default).
+    pub async fn import_paths(
+        &self,
+        paths: &[PathBuf],
+        parent: Option<NodeId>,
+    ) -> Result<Value, VaultError> {
+        let parent = parent.unwrap_or(self.seed.root_id);
+        let uploads = self.uploads()?;
+        let importer = ImportService::new(self.handle(), uploads.clone());
+        let (mut files, mut folders) = (0_u64, 0_u64);
+        let mut skipped_items = Vec::new();
+        for path in paths.iter().take(MAX_DROPPED) {
+            let metadata = match std::fs::symlink_metadata(path) {
+                Ok(metadata) if !crate::transfers::is_link(&metadata) => metadata,
+                Ok(_) => {
+                    skipped_items.push(skipped(path, "link"));
+                    continue;
+                }
+                Err(_) => {
+                    skipped_items.push(skipped(path, "unreadable"));
+                    continue;
+                }
+            };
+            if metadata.is_file() && metadata.len() > UPLOAD_LIMIT {
+                skipped_items.push(skipped(path, "too_large"));
+                continue;
+            }
+            if metadata.is_dir() {
+                match importer.import_folder(path, parent).await {
+                    Ok(_) => folders += 1,
+                    Err(error) => skipped_items.push(skipped(path, &error.to_string())),
+                }
+                continue;
+            }
+            let Some(name) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| LogicalName::new(name).ok())
+            else {
+                skipped_items.push(skipped(path, "invalid_name"));
+                continue;
+            };
+            let command = Command {
+                operation_id: OperationId::new_random(),
+                vault_id: self.vault(),
+                action: Action::CreateFile {
+                    node_id: NodeId::new_random(),
+                    parent_id: parent,
+                    name,
+                    version_id: VersionId::new_random(),
+                    blob_id: BlobId::new_random(),
+                },
+            };
+            // A name already used in the folder is reported, never replaced.
+            if let Err(error) = self.handle().validate(command.clone()).await {
+                let reason = match error {
+                    CatalogError::Domain(gramvault_domain::DomainError::NameConflict {
+                        ..
+                    }) => "name_taken".to_owned(),
+                    other => other.to_string(),
+                };
+                skipped_items.push(skipped(path, &reason));
+                continue;
+            }
+            match uploads
+                .submit(Intention::new(
+                    command,
+                    DataPlan::Upload {
+                        source: path.clone(),
+                    },
+                ))
+                .await
+            {
+                Ok(_) => files += 1,
+                Err(crate::transfers::UploadError::Staging(
+                    crate::transfers::StagingError::Budget,
+                )) => {
+                    skipped_items.push(skipped(path, "no_space"));
+                }
+                Err(error) => skipped_items.push(skipped(path, &error.to_string())),
+            }
+        }
+        if paths.len() > MAX_DROPPED {
+            skipped_items.push(json!({ "name": null, "reason": "too_many_items" }));
+        }
+        // Queued only: background steps upload and confirm, so the window
+        // stays usable during a long upload.
+        Ok(json!({
+            "queued": true,
+            "files": files,
+            "folders": folders,
+            "skipped": skipped_items,
+        }))
+    }
+
+    /// Downloads the current version of a file, verifies it and writes it
+    /// into `destination`; an existing file with the same name is kept and
+    /// the copy gets a numbered name.
+    pub async fn download_file(
+        &self,
+        live: &mut LiveSession,
+        node: NodeId,
+        destination: &Path,
+    ) -> Result<Value, VaultError> {
+        if !destination.is_absolute() || !destination.is_dir() {
+            return Err(CatalogError::InvalidOptions.into());
+        }
+        let downloads = self.downloads()?;
+        let outcome = {
+            let docs = self.queue_documents(live).await?;
+            downloads
+                .export_node(node, destination, Conflict::Rename, &docs)
+                .await?
+        };
+        let path = match outcome {
+            ExportOutcome::Written(path) | ExportOutcome::Skipped(path) => path,
+        };
+        Ok(json!({
+            "saved": path.to_string_lossy(),
+            "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
+        }))
+    }
+
+    /// Bounds TDLib's own file cache to `max_bytes`. Nothing is deleted while
+    /// a transfer runs, and files younger than an hour are kept by TDLib.
+    pub async fn trim_tdlib_cache(
+        &self,
+        live: &mut LiveSession,
+        max_bytes: u64,
+    ) -> Result<Value, VaultError> {
+        let busy = live.transfer_progress().is_some();
+        let docs = self.documents(live).await?;
+        let outcome = docs
+            .limit_tdlib_cache(max_bytes, busy)
+            .await
+            .map_err(VaultError::Remote)?;
+        Ok(match outcome {
+            crate::transfers::TdCacheLimit::Applied { size_bytes } => {
+                json!({ "applied": true, "tdlib_bytes": size_bytes })
+            }
+            crate::transfers::TdCacheLimit::Deferred => json!({ "applied": false }),
+        })
+    }
+
+    /// Disk used by GramVault's verified cache and by TDLib's own files.
+    pub async fn cache_usage(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let usage = self
+            .downloads()?
+            .cache()
+            .usage()
+            .map_err(|_| VaultError::Io)?;
+        let tdlib = {
+            let docs = self.documents(live).await?;
+            docs.tdlib_cache_bytes().await.map_err(VaultError::Remote)?
+        };
+        Ok(json!({
+            "gramvault_bytes": usage.total(),
+            "gramvault_limit": super::CACHE_BUDGET,
+            "tdlib_bytes": tdlib,
+        }))
+    }
+}

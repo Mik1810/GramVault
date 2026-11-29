@@ -1,15 +1,27 @@
+use crate::bridge::{CommandId, Submit};
 use crate::catalog::{Browser, Source, View, ViewRequest};
+use crate::live::{Inbox, InboxView, LiveCore, LiveStatus};
+use gramvault_app::driver::Command;
 use gramvault_catalog::CatalogError;
+use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Time given to the session to close the vault and TDLib when the app exits.
+pub const LIVE_SHUTDOWN: Duration = Duration::from_secs(15);
+
+fn data_root() -> Option<PathBuf> {
+    std::env::var_os("GRAMVAULT_DATA_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| gramvault_platform::paths::default_data_root().ok())
+}
 
 pub struct CatalogState(Option<Arc<Mutex<Browser>>>);
 
 impl CatalogState {
     pub fn new() -> Self {
-        let root = std::env::var_os("GRAMVAULT_DATA_ROOT")
-            .map(std::path::PathBuf::from)
-            .or_else(|| gramvault_platform::paths::default_data_root().ok());
-        Self(root.map(|root| Arc::new(Mutex::new(Browser::new(root)))))
+        Self(data_root().map(|root| Arc::new(Mutex::new(Browser::new(root)))))
     }
 }
 
@@ -55,4 +67,138 @@ pub async fn catalog_view(
     request: ViewRequest,
 ) -> Result<View, String> {
     read(&state, move |browser| browser.view(request)).await
+}
+
+/// The Telegram session of this window. The UI polls it: no event
+/// permission is needed and a missed poll loses nothing.
+pub struct LiveState {
+    pub core: LiveCore,
+    inbox: Inbox,
+}
+
+impl LiveState {
+    pub fn new() -> Self {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(PathBuf::from));
+        Self {
+            core: LiveCore::new(data_root(), exe_dir),
+            inbox: Inbox::default(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveView {
+    status: LiveStatus,
+    #[serde(flatten)]
+    inbox: InboxView,
+}
+
+fn view(state: &LiveState) -> LiveView {
+    LiveView {
+        status: state.core.status(),
+        inbox: state.inbox.take(),
+    }
+}
+
+impl LiveState {
+    /// Shell drag-and-drop events from the window (#25).
+    pub fn drag(&self, event: &tauri::DragDropEvent) {
+        match event {
+            tauri::DragDropEvent::Enter { position, .. }
+            | tauri::DragDropEvent::Over { position } => {
+                self.inbox.hovering(Some((position.x, position.y)));
+            }
+            tauri::DragDropEvent::Drop { paths, position } => self.inbox.dropped(
+                paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+                position.x,
+                position.y,
+            ),
+            tauri::DragDropEvent::Leave => self.inbox.hovering(None),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitReply {
+    accepted: Option<CommandId>,
+    busy: bool,
+    closed: bool,
+}
+
+fn paths(picked: Option<Vec<PathBuf>>) -> Vec<String> {
+    picked
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Windows' own picker for files or folders to upload; empty when cancelled.
+#[tauri::command]
+pub async fn pick_upload(window: tauri::Window, folders: bool) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new().set_parent(&window);
+        paths(if folders {
+            dialog.set_title("Cartelle da caricare").pick_folders()
+        } else {
+            dialog.set_title("File da caricare").pick_files()
+        })
+    })
+    .await
+    .map_err(|_| "Selezione interrotta.".to_owned())
+}
+
+/// Windows' own picker for one folder (download or export destination).
+#[tauri::command]
+pub async fn pick_folder(window: tauri::Window, title: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title(title)
+            .pick_folder()
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|_| "Selezione interrotta.".to_owned())
+}
+
+/// The system Downloads folder, shown as the default in Settings.
+#[tauri::command]
+pub fn default_download_dir() -> Option<String> {
+    gramvault_app::driver::downloads_dir().map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn live_start(state: tauri::State<'_, LiveState>) -> LiveView {
+    state.core.start(state.inbox.clone());
+    view(&state)
+}
+
+#[tauri::command]
+pub fn live_poll(state: tauri::State<'_, LiveState>) -> LiveView {
+    view(&state)
+}
+
+#[tauri::command]
+pub fn live_submit(
+    state: tauri::State<'_, LiveState>,
+    command: Command,
+) -> Result<SubmitReply, String> {
+    let outcome = state.core.submit(command)?;
+    Ok(SubmitReply {
+        accepted: match outcome {
+            Submit::Accepted(id) => Some(id),
+            _ => None,
+        },
+        busy: outcome == Submit::Busy,
+        closed: outcome == Submit::Closed,
+    })
 }

@@ -69,6 +69,9 @@ pub enum DownloadError {
     Corrupt,
     #[error("the file could not be opened by any application")]
     Open,
+    /// TDLib is still downloading: the same call completes later.
+    #[error("download still in progress")]
+    InProgress,
 }
 
 #[derive(Clone)]
@@ -140,6 +143,10 @@ impl DownloadService {
                     Err(CacheError::Corrupt) => failure = DownloadError::Corrupt,
                     Err(error) => return Err(error.into()),
                 },
+                Err(RemoteError::InProgress) => {
+                    discard(partial).await;
+                    return Err(DownloadError::InProgress);
+                }
                 Err(error) => {
                     discard(partial).await;
                     failure = match error {
@@ -153,7 +160,9 @@ impl DownloadService {
                             DownloadError::Denied
                         }
                         // Transient: the recorded availability is not changed.
-                        RemoteError::Budget | RemoteError::Unavailable => DownloadError::Offline,
+                        RemoteError::Budget
+                        | RemoteError::Unavailable
+                        | RemoteError::InProgress => DownloadError::Offline,
                     };
                 }
             }

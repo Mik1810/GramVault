@@ -8,6 +8,10 @@ pub struct Document {
     pub chat: ChatId,
     pub caption: String,
     pub source: DocumentSource,
+    /// File name shown in Telegram for a data document (the user's original
+    /// name), so the channel stays readable without GramVault. Control
+    /// documents keep their own names.
+    pub name: Option<String>,
 }
 
 pub enum DocumentSource {
@@ -41,6 +45,9 @@ pub enum RemoteError {
     Budget,
     #[error("remote request failed")]
     Unavailable,
+    /// A download TDLib keeps running; ask again later (non-waiting mode).
+    #[error("transfer still in progress")]
+    InProgress,
 }
 
 pub trait RemoteBackend: Send + Sync {
@@ -85,6 +92,7 @@ impl<T: RemoteBackend> EventTransport for T {
             chat: event.chat,
             caption: event.caption,
             source: DocumentSource::Control(event.bytes),
+            name: None,
         })
     }
 }

@@ -217,6 +217,7 @@ impl Rig {
                 chat: self.chat(),
                 caption,
                 source: DocumentSource::Control(bytes),
+                name: None,
             })
             .await
     }
@@ -364,6 +365,7 @@ async fn file_scenario(cut: Cut) -> Vec<Vec<Vec<Value>>> {
                 chat: rig.chat(),
                 caption: "fixture data".into(),
                 source: DocumentSource::StagedFile(staging),
+                name: None,
             })
             .await,
     );

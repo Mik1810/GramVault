@@ -19,6 +19,7 @@ fn missing_root_and_unlisted_sources_do_not_create_a_catalog() {
             folder: None,
             prefix: None,
             cursor: None,
+            trash: false,
         }),
         Err(CatalogError::NotFound)
     ));
@@ -93,6 +94,7 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         folder,
         prefix,
         cursor,
+        trash: false,
     };
     let first = browser.view(request(None, None, None)).unwrap();
     assert_eq!(first.path[0].id, root);
@@ -128,6 +130,56 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         browser.view(request(None, None, first.next)),
         Err(CatalogError::StaleCursor)
     ));
+    // The trash view ignores the folder and lists only trashed nodes.
+    let trash = browser
+        .view(ViewRequest {
+            trash: true,
+            ..request(Some(docs), None, None)
+        })
+        .unwrap();
+    assert_eq!(
+        trash.path.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [root]
+    );
+    assert!(trash.entries.is_empty());
+    // Mark the folder as trashed the way the catalog tests do: it leaves the
+    // folder listing and appears in the trash view, wherever it was.
+    let raw = rusqlite::Connection::open(paths.catalog.join("catalog.sqlite3")).unwrap();
+    // Same definition as the catalog connection: the schema triggers use it.
+    raw.create_scalar_function(
+        "gv_name_key",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let text: String = ctx.get(0)?;
+            LogicalName::new(text)
+                .map(|name| name.key().as_str().to_owned())
+                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
+        },
+    )
+    .unwrap();
+    raw.execute(
+        "UPDATE nodes SET deleted_at='2026-11-28' WHERE node_id=?1",
+        [docs.as_bytes()],
+    )
+    .unwrap();
+    let trash = browser
+        .view(ViewRequest {
+            trash: true,
+            ..request(None, None, None)
+        })
+        .unwrap();
+    assert_eq!(
+        trash
+            .entries
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [docs]
+    );
+    let active = browser.view(request(None, None, None)).unwrap();
+    assert!(active.entries.iter().all(|entry| entry.id != docs));
     drop(browser);
     writer.close().unwrap();
 }

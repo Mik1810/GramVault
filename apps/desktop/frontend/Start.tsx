@@ -1,0 +1,174 @@
+import { invoke } from '@tauri-apps/api/core';
+import { Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { Source } from './CatalogExplorer';
+import { labels, type Live } from './live';
+
+const prompts: Record<string, { label: string; type: string; hint: string }> = {
+  Phone: { label: 'Numero di telefono', type: 'tel', hint: 'Formato internazionale, per esempio +39…, senza spazi.' },
+  Code: { label: 'Codice di accesso', type: 'text', hint: 'Il codice che Telegram ti ha appena inviato.' },
+  Password: { label: 'Password della verifica in due passaggi', type: 'password', hint: 'La password cloud di Telegram, se l’hai impostata.' },
+  EmailAddress: { label: 'Indirizzo email', type: 'email', hint: 'Telegram chiede un’email di accesso.' },
+  EmailCode: { label: 'Codice ricevuto per email', type: 'text', hint: 'Il codice inviato all’indirizzo indicato.' },
+};
+
+const deliveries: Record<string, string> = {
+  Telegram: 'nell’app Telegram su un altro dispositivo', Sms: 'via SMS', Call: 'con una chiamata',
+  FlashCall: 'con una chiamata breve', MissedCall: 'con una chiamata persa', Fragment: 'tramite Fragment',
+};
+
+type ChannelRow = { chat_id: number; title: string };
+type Adopt = { chat_id: number; genesis_hash: string | null };
+
+function Card({ children }: { children: React.ReactNode }) {
+  return <main className="catalog-launcher"><section className="catalog-card start-card">
+    <p className="section-label">GramVault</p>
+    {children}
+  </section></main>;
+}
+
+function Waiting({ text }: { text: string }) {
+  return <p className="waiting" role="status"><Loader2 aria-hidden="true" />{text}</p>;
+}
+
+/**
+ * From launch to an open vault with as few questions as possible: the
+ * session starts by itself, sign-in asks one value at a time, the saved
+ * channel is reopened without asking, otherwise the user picks a channel.
+ */
+export function Start({ live, ready, offline, pick = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean }) {
+  const { status, results, notice } = live;
+  const snapshot = status?.snapshot ?? null;
+  const [answer, setAnswer] = useState('');
+  const [picked, setPicked] = useState<number | null>(null);
+  const started = useRef(false);
+  // Changing channel: never reopen the saved one on its own.
+  const autoOpened = useRef(pick);
+  const listed = useRef(false);
+
+  // Start the Telegram session once when the window opens.
+  useEffect(() => {
+    if (!started.current && status && !status.running && !status.problem) {
+      started.current = true;
+      live.start();
+    }
+  }, [status, live]);
+
+  const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
+  const busy = snapshot?.busy ?? null;
+  const lastStart = results.find((item) => item.command === 'start' || item.command === 'adopt_vault');
+  const adopt = lastStart?.ok && lastStart.command === 'start'
+    ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
+  const channels = (results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[] } | undefined)?.channels ?? null;
+
+  // While changing channel the vault still open does not count until a new pick.
+  const vaultOpen = !!snapshot?.vault_open && (!pick || picked !== null);
+
+  // Reopen the saved channel on its own; list channels when there is none.
+  useEffect(() => {
+    if (!signedIn || busy || vaultOpen) return;
+    if (snapshot?.saved_selection && !autoOpened.current) {
+      autoOpened.current = true;
+      void live.send({ command: 'start' });
+    } else if ((pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
+      listed.current = true;
+      void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+    }
+  }, [signedIn, busy, vaultOpen, snapshot, live, pick, lastStart]);
+
+  // The vault is open: hand over to Explorer with its catalog.
+  const vault = vaultOpen ? snapshot?.selection?.vault_id ?? null : null;
+  useEffect(() => {
+    if (!vault) return;
+    let active = true;
+    void invoke<Source[]>('catalog_sources').then((list) => {
+      const source = list.find((item) => item.vault === vault);
+      if (active && source) ready(source);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [vault, ready]);
+
+  function submitAnswer(event: FormEvent) {
+    event.preventDefault();
+    if (!snapshot) return;
+    void live.send({ command: 'answer', generation: snapshot.generation, value: answer }).then((queued) => { if (queued) setAnswer(''); });
+  }
+
+  function choose(chat: number) {
+    setPicked(chat);
+    void live.send({ command: 'start', chat_id: chat });
+  }
+
+  function showChannels() {
+    listed.current = true;
+    void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+  }
+
+  const offlineLink = <button className="link-button" onClick={offline}>Sfoglia i cataloghi senza connessione</button>;
+
+  if (!status || (!status.running && !status.problem)) return <Card><h1>Avvio</h1><Waiting text="Avvio di GramVault…" /></Card>;
+
+  if (!status.running) return <Card>
+    <h1>Telegram non è partito</h1>
+    <p role="alert">{status.problem}</p>
+    <div className="actions"><button className="action primary" onClick={live.start}>Riprova</button></div>
+    {offlineLink}
+  </Card>;
+
+  if (!snapshot) return <Card><h1>Connessione</h1><Waiting text="Connessione a Telegram…" />{offlineLink}</Card>;
+
+  const prompt = prompts[snapshot.state];
+  if (prompt) return <Card>
+    <h1>Accedi a Telegram</h1>
+    <p>Serve solo la prima volta: la sessione resta salvata su questo PC, protetta per il tuo utente Windows.</p>
+    <form className="telegram-form" onSubmit={submitAnswer}>
+      <label>{prompt.label}
+        <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
+          onChange={(event) => setAnswer(event.target.value)} disabled={!!busy} autoFocus />
+      </label>
+      <p className="hint">{snapshot.state === 'Code' && snapshot.code_delivery ? `Codice inviato ${deliveries[snapshot.code_delivery] ?? snapshot.code_delivery}.` : prompt.hint}</p>
+      <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>Continua</button></div>
+    </form>
+    {notice && <p role="alert">{notice}</p>}
+    {lastStart?.error && <p role="alert">{lastStart.error}</p>}
+  </Card>;
+
+  if (!signedIn) return <Card>
+    <h1>Connessione</h1>
+    {snapshot.state === 'Closed' ? <p>La sessione Telegram è chiusa.</p>
+      : prompts[snapshot.state] === undefined && !['Parameters', 'Ready'].includes(snapshot.state)
+        ? <p>Telegram chiede un passaggio che GramVault non gestisce. Completalo da un’app Telegram ufficiale, poi riavvia GramVault.</p>
+        : <Waiting text="Connessione a Telegram…" />}
+    {offlineLink}
+  </Card>;
+
+  if (busy || vault) return <Card>
+    <h1>Apertura del vault</h1>
+    <Waiting text={busy === 'start' ? 'Ricerca del vault nel canale e apertura del catalogo…' : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />
+  </Card>;
+
+  if (adopt) return <Card>
+    <h1>Ricostruire il catalogo?</h1>
+    <p>Su questo PC non c’è ancora il catalogo di questo vault. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
+    <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso vault.</p>
+    <div className="actions">
+      <button className="action primary" disabled={!adopt.genesis_hash}
+        onClick={() => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash })}>Ricostruisci</button>
+      <button className="action" onClick={showChannels}>Scegli un altro canale</button>
+    </div>
+  </Card>;
+
+  return <Card>
+    <h1>Scegli il canale</h1>
+    <p>Il canale privato Telegram che contiene il tuo vault GramVault.</p>
+    {lastStart && !lastStart.ok && <p role="alert">Non sono riuscito ad aprire il canale: {lastStart.error}</p>}
+    {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
+    {notice && <p role="alert">{notice}</p>}
+    {channels === null ? <Waiting text="Caricamento dei canali…" />
+      : channels.length === 0 ? <p>Nessun canale trovato su questo account.</p>
+        : <ul className="channel-list">{channels.map((channel) => <li key={channel.chat_id}>
+          <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
+        </li>)}</ul>}
+    {offlineLink}
+  </Card>;
+}

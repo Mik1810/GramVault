@@ -1,6 +1,5 @@
 use super::*;
-use gramvault_catalog::{Catalog, CatalogOptions, VaultSeed};
-use gramvault_domain::VaultPolicy;
+use gramvault_catalog::{Catalog, CatalogOptions};
 use gramvault_telegram::documents;
 use std::path::PathBuf;
 
@@ -144,26 +143,13 @@ impl Publication {
         let vault = VaultId::from(draft.bootstrap.vault_id);
         let result = match handle.vault(vault).await {
             Ok(record) => validate_local(&record, selection, &draft),
-            Err(CatalogError::NotFound) => {
-                let bootstrap = &draft.bootstrap;
-                let policy = VaultPolicy::new(
-                    bootstrap.policy.max_depth.get() as u16,
-                    bootstrap.policy.max_name_utf8_bytes.get() as u16,
-                )
-                .map_err(CatalogError::from)?;
-                handle
-                    .create_local_vault(VaultSeed {
-                        vault_id: vault,
-                        account_id: selection.account_id,
-                        chat_id: selection.chat_id,
-                        root_id: bootstrap.root_node_id.into(),
-                        writer_id: bootstrap.writer_id.into(),
-                        genesis_hash: draft.genesis_hash.into(),
-                        policy,
-                    })
+            Err(CatalogError::NotFound) => match seed_of(selection, &draft) {
+                Ok(seed) => handle
+                    .create_local_vault(seed)
                     .await
-                    .map_err(BootstrapError::from)
-            }
+                    .map_err(BootstrapError::from),
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error.into()),
         };
         let closed = tokio::task::spawn_blocking(move || catalog.close())

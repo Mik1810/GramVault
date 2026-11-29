@@ -1,23 +1,55 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, Folder } from './demo';
-import { Explorer } from './Explorer';
+import { EditBar, TrashBar } from './EditBar';
+import { Explorer, folderAt } from './Explorer';
+import { downloadCommand, editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
-type Query = { folder: string | null; prefix: string; cursor: string | null };
+type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean };
 
 type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
-export function CatalogExplorer({ source, switchArchive }: { source: Source; switchArchive: () => void }) {
-  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null });
+export function CatalogExplorer({ source, switchArchive, settings, live }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live }) {
+  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, select] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const generation = live?.catalogGeneration;
+  const loaded = useRef(generation);
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  // Read by the drop handler, which outlives a single render.
+  const target = useRef<{ folder: string | null; editable: boolean }>({ folder: null, editable: false });
+  const send = live?.send;
+  const onDrop = live?.onDrop;
+
+  // Files dropped from Windows go to the folder under the pointer, or to the
+  // folder shown; the target is fixed at the moment of the drop.
+  useEffect(() => {
+    if (!onDrop || !send) return;
+    onDrop((drop) => {
+      const { folder, editable: canDrop } = target.current;
+      if (!canDrop || !folder) {
+        setDropNotice('Per caricare file serve il vault aperto con Telegram connesso.');
+        window.setTimeout(() => setDropNotice(null), 5000);
+        return;
+      }
+      void send({ command: 'import_paths', paths: drop.paths, parent: folderAt(drop.x, drop.y) ?? folder });
+    });
+    return () => onDrop(null);
+  }, [onDrop, send]);
+
+  // A confirmed edit changed the catalog: reload the current folder.
+  useEffect(() => {
+    if (generation === undefined || generation === loaded.current) return;
+    loaded.current = generation;
+    setRequest((previous) => ({ ...previous, cursor: null }));
+  }, [generation]);
 
   useEffect(() => {
     let active = true;
@@ -46,7 +78,7 @@ export function CatalogExplorer({ source, switchArchive }: { source: Source; swi
 
   function navigate(id: string) {
     setCollapsed(new Set());
-    load({ folder: id, prefix: '', cursor: null });
+    load({ folder: id, prefix: '', cursor: null, trash: false });
   }
 
   function toggle(id: string) {
@@ -60,12 +92,18 @@ export function CatalogExplorer({ source, switchArchive }: { source: Source; swi
 
   function first() { load({ ...request, cursor: null }); }
 
+  function openTrash() {
+    setCollapsed(new Set());
+    load({ folder: null, prefix: '', cursor: null, trash: true });
+  }
+
   if (!view) return <main className="catalog-launcher"><section className="catalog-card">
     <h1>Archivio locale</h1>
     {error ? <p role="alert">{error}</p> : <p role="status">Apertura del catalogo in sola lettura…</p>}
     <div className="actions">
       {error && <button className="action" onClick={first}>Ricarica</button>}
-      <button className="action" onClick={switchArchive}>Cambia archivio</button>
+      {switchArchive && <button className="action" onClick={switchArchive}>Cambia archivio</button>}
+      {settings && <button className="action" onClick={settings}>Impostazioni</button>}
     </div>
   </section></main>;
 
@@ -75,13 +113,28 @@ export function CatalogExplorer({ source, switchArchive }: { source: Source; swi
   for (const folder of view.path.slice(1)) {
     if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
   }
-  if (!request.prefix.trim()) {
+  // Trashed folders cannot be opened, so they never become tree branches.
+  if (!request.prefix.trim() && !request.trash) {
     branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
   }
 
-  return <Explorer live path={view.path} shown={shown} selectedId={selectedId} select={select}
+  const canEdit = editable(live, source.vault);
+  const selectedEntry = shown.find((entry) => entry.id === selectedId);
+  target.current = { folder: request.trash || request.prefix.trim() ? null : view.path.at(-1)!.id, editable: canEdit };
+  const hover = live?.hover;
+  const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
+  const editor = !canEdit || !live ? undefined : request.trash
+    ? <TrashBar live={live} selected={selectedEntry} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} />;
+  return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
+    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? 'Connesso · modifiche sul canale' : undefined)}
+    activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
+    moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
+    download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
+    dropTarget={dropTarget}
+    editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
-    switchArchive={switchArchive} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}
+    switchArchive={switchArchive} settings={settings} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}
     first={request.cursor && !loading && !error ? first : undefined} reload={first} loading={loading} error={error} />;
 }

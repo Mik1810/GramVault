@@ -1,0 +1,321 @@
+import { invoke } from '@tauri-apps/api/core';
+import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { Entry, Folder } from './demo';
+import { downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
+
+type Kind = 'folder' | 'rename';
+
+const fields: Record<Kind, { label: string; placeholder: string; submit: string }> = {
+  folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
+  rename: { label: 'Nuovo nome', placeholder: '', submit: 'Rinomina' },
+};
+
+const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
+
+function typing(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+}
+
+const reasons: Record<string, string> = {
+  too_large: 'troppo grande: Telegram accetta file fino a 2000 MB',
+  no_space: 'spazio su disco insufficiente per prepararlo',
+  name_taken: 'esiste già un elemento con questo nome',
+  link: 'è un collegamento, non un file',
+  unreadable: 'non leggibile',
+  invalid_name: 'nome non valido',
+  too_many_items: 'troppi elementi in una volta',
+};
+
+type Skipped = { name: string | null; reason: string };
+
+/** One line for the outcome of the last command, in the user's words. */
+function outcome(item: Finished): string {
+  const title = labels[item.command] ?? item.command;
+  if (!item.ok) return `${title} non riuscito: ${item.error ?? 'errore sconosciuto'}`;
+  const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
+  switch (item.command) {
+    case 'download_file': return `Scaricato: ${result.saved ?? result.name ?? 'file'}`;
+    case 'open_file': return 'Copia aperta con l’app predefinita';
+    case 'import_paths': {
+      const parts = [];
+      if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
+      if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
+      const skipped = (result.skipped ?? []).map((item) => `${item.name ?? 'Elemento'}: ${reasons[item.reason] ?? item.reason}`);
+      if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
+      return `In coda: ${parts.join(' e ')}. Il caricamento continua in sottofondo, puoi continuare a usare GramVault.${skipped.length ? ` Saltati: ${skipped.join(' · ')}` : ''}`;
+    }
+    case 'background_drain': {
+      const drained = result as { all_confirmed?: boolean; failed?: number };
+      if (drained.all_confirmed) return 'Tutte le modifiche sono confermate sul canale.';
+      return drained.failed ? `Coda completata: ${drained.failed === 1 ? 'un’operazione non è riuscita' : `${drained.failed} operazioni non sono riuscite`}, vedi sopra.` : `${title}: completato`;
+    }
+    case 'create_folder': case 'rename': case 'move': case 'trash': case 'restore':
+      return `${title}: in coda, confermata sul canale a breve`;
+    default: return `${title}: confermato sul canale`;
+  }
+}
+
+const mega = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+
+function megabytes(bytes: number) {
+  return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;
+}
+
+function remaining(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return `circa ${Math.max(1, Math.round(seconds))} s`;
+  if (seconds < 3600) return `circa ${Math.round(seconds / 60)} min`;
+  return `circa ${mega.format(seconds / 3600)} h`;
+}
+
+/**
+ * One continuous bar per command. Only the direction that matters to the
+ * user is shown (an upload's verification read is hidden), and between two
+ * reports the last value stays on screen instead of flickering.
+ */
+function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string }) {
+  const wanted = busy === 'download_file' || busy === 'open_file' || busy === 'export_vault' ? 'download' : 'upload';
+  const sticky = useRef<{ busy: string; transfer: Transfer | null; samples: { at: number; done: number }[] }>({ busy, transfer: null, samples: [] });
+  if (sticky.current.busy !== busy) sticky.current = { busy, transfer: null, samples: [] };
+  const now = performance.now();
+  const fresh = transfer && transfer.direction === wanted ? transfer : null;
+  if (fresh) {
+    const list = sticky.current.samples;
+    if (list.length && fresh.done < list[list.length - 1].done) list.length = 0;
+    list.push({ at: now, done: fresh.done });
+    while (list.length > 2 && now - list[0].at > 8000) list.shift();
+    sticky.current.transfer = fresh;
+  }
+  const shown = sticky.current.transfer;
+  const first = sticky.current.samples[0];
+  const rate = fresh && first && now - first.at > 1000 ? (fresh.done - first.done) / ((now - first.at) / 1000) : 0;
+  const percent = shown && shown.total > 0 ? Math.min(100, Math.floor((shown.done / shown.total) * 100)) : null;
+  const finishing = shown !== null && !fresh;
+  const eta = fresh && rate > 0 ? remaining((fresh.total - fresh.done) / rate) : '';
+  const title = wanted === 'upload' ? 'Caricamento' : busy === 'open_file' ? 'Apertura' : 'Download';
+  return <div className="progress">
+    <div className="progress-head">
+      <strong>{title}</strong>
+      <span>{percent !== null ? `${finishing ? 100 : percent}%` : ''}</span>
+    </div>
+    <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
+      <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${finishing ? 100 : percent}%` }} />
+    </div>
+    <p className="hint">{!shown ? (wanted === 'upload' ? 'Preparazione del file…' : 'Avvio del download…')
+      : finishing ? `${megabytes(shown.total)} trasferiti · conferma su Telegram…`
+        : `${megabytes(shown.done)} di ${megabytes(shown.total)}${rate > 0 ? ` · ${megabytes(rate)}/s` : ''}${eta ? ` · ${eta}` : ''}`}</p>
+  </div>;
+}
+type Failure = { name: string | null; kind: string; reason: string | null };
+
+const failureKinds: Record<string, string> = {
+  upload: 'Caricamento', create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento',
+  trash: 'Cestino', restore: 'Ripristino', new_version: 'Nuova versione',
+};
+
+const failureReasons: Record<string, string> = {
+  name_taken: 'nella cartella esiste già un elemento con questo nome',
+  missing: 'l’elemento o la cartella di destinazione non esiste più',
+  not_folder: 'la destinazione non è una cartella',
+  changed: 'l’elemento è stato modificato nel frattempo',
+  cycle: 'una cartella non può finire dentro se stessa',
+  too_deep: 'si supererebbe la profondità massima delle cartelle',
+  read_only: 'il vault è in sola lettura',
+  in_trash: 'la cartella di destinazione è nel cestino',
+  not_in_trash: 'l’elemento non è nel cestino',
+  has_children: 'la cartella contiene ancora elementi',
+  folder_changed: 'la cartella di destinazione è cambiata',
+  permissions: 'permessi del canale insufficienti',
+  disk_budget: 'spazio su disco insufficiente',
+  source_changed: 'il file è cambiato mentre veniva preparato',
+  invalid_data: 'dati non validi',
+  network: 'errore di rete ripetuto',
+  rate_limited: 'Telegram ha limitato le richieste',
+};
+
+/** Queued operations that failed: kept on screen until closed. */
+function Failures({ live }: { live: Live }) {
+  const report = live.results.find((item) => item.command === 'queue_failed');
+  const [dismissed, setDismissed] = useState<Finished | null>(null);
+  if (!report || report === dismissed) return null;
+  const failed = ((report.result ?? {}) as { failed?: Failure[] }).failed ?? [];
+  if (!failed.length) return null;
+  return <div className="toast failed" role="alert">
+    <div className="failure-list">
+      <strong>{failed.length === 1 ? 'Un’operazione non è riuscita' : `${failed.length} operazioni non sono riuscite`}</strong>
+      <ul>{failed.slice(0, 4).map((item, index) => <li key={index}>
+        {failureKinds[item.kind] ?? item.kind} di «{item.name ?? 'elemento'}»: {failureReasons[item.reason ?? ''] ?? item.reason ?? 'motivo sconosciuto'}
+      </li>)}</ul>
+      {failed.length > 4 && <p className="hint">e altre {failed.length - 4}.</p>}
+    </div>
+    <button className="link-button" onClick={() => setDismissed(report)}>Chiudi</button>
+  </div>;
+}
+
+/** Offline notice, pending work and the last outcome, as a small toast. */
+function MainToast({ live }: { live: Live }) {
+  const busy = live.status?.snapshot?.busy ?? null;
+  const task = live.status?.snapshot?.task ?? null;
+  const pending = live.status?.snapshot?.pending_operations ?? 0;
+  const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
+  const last = live.results.find((item) => edits.has(item.command));
+  const [hidden, setHidden] = useState<Finished | null>(null);
+  // A failed background step must not hide behind the queue message.
+  const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
+  const message = offline(live) ? 'Telegram non è raggiungibile: le modifiche riprendono quando torna la connessione.'
+    : queueFailed ? `La coda non avanza: ${last?.error ?? 'errore sconosciuto'}. GramVault riprova da solo.`
+    : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
+      : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs === 1 ? '1 modifica' : `${pending + jobs} modifiche`} in coda: GramVault le conferma sul canale in sottofondo.`
+        : last && last !== hidden ? outcome(last) : null);
+  const transfer = live.status?.transfer ?? null;
+  // A success notice leaves by itself after 5 s, fading out downwards.
+  // Failures and skipped items stay until closed.
+  const skipped = ((last?.result ?? {}) as { skipped?: unknown[] }).skipped?.length ?? 0;
+  const fades = !!last && last.ok && !skipped && !busy && !task && !live.notice && message === outcome(last);
+  const [fading, setFading] = useState<Finished | null>(null);
+  useEffect(() => {
+    if (!fades || !last) return;
+    const fade = window.setTimeout(() => setFading(last), 5000);
+    const hide = window.setTimeout(() => setHidden(last), 5400);
+    return () => { window.clearTimeout(fade); window.clearTimeout(hide); };
+  }, [fades, last]);
+  if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
+    <Progress transfer={transfer} busy={busy} />
+  </div>;
+  // A download or open runs in the background: its bar, commands stay usable.
+  if (!busy && task && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
+    <Progress transfer={transfer} busy={task} />
+  </div>;
+  // Queued uploads run in the background: same bar, no command in front.
+  if (!busy && !offline(live) && !live.notice && pending > 0 && transfer?.direction === 'upload') {
+    return <div className="toast" role="status" aria-live="polite"><Progress transfer={transfer} busy="background" /></div>;
+  }
+  if (!message) return null;
+  const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
+  return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}`} role="status" aria-live="polite">
+    <span>{message}</span>
+    {!busy && last && message === outcome(last) && <button className="link-button" onClick={() => setHidden(last)}>Chiudi</button>}
+  </div>;
+}
+
+/** Notices stacked at the bottom right: failures above, progress below. */
+function Status({ live }: { live: Live }) {
+  return <div className="toasts">
+    <Failures live={live} />
+    <MainToast live={live} />
+  </div>;
+}
+/**
+ * Explorer commands on the open vault. The target folder or file is captured
+ * when the command is sent, so navigating afterwards never changes it. Edits
+ * are queued and confirmed on the channel in the background.
+ */
+export function EditBar({ live, folder, selected }: { live: Live; folder: Folder; selected: Entry | undefined }) {
+  const [kind, setKind] = useState<Kind | null>(null);
+  const [value, setValue] = useState('');
+  const [confirmTrash, setConfirmTrash] = useState<string | null>(null);
+  // Offline counts as busy for edits: nothing would be confirmed.
+  const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
+
+  function open(next: Kind) {
+    setKind((current) => current === next ? null : next);
+    setConfirmTrash(null);
+    setValue(next === 'rename' && selected ? selected.name : '');
+  }
+
+  function command(): Command | null {
+    const text = value.trim();
+    if (!text) return null;
+    switch (kind) {
+      case 'folder': return { command: 'create_folder', parent: folder.id, name: text };
+      case 'rename': return selected ? { command: 'rename', node: selected.id, name: text } : null;
+      default: return null;
+    }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const next = command();
+    if (next) void live.send(next).then((queued) => { if (queued) { setKind(null); setValue(''); } });
+  }
+
+  /** Windows' picker; the target folder is the one shown when it opened. */
+  async function upload(folders: boolean) {
+    const parent = folder.id;
+    setKind(null);
+    const paths = await invoke<string[]>('pick_upload', { folders }).catch(() => []);
+    if (paths.length) void live.send({ command: 'import_paths', paths, parent });
+  }
+
+  async function exportAll() {
+    setKind(null);
+    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero vault' }).catch(() => null);
+    if (destination) void live.send({ command: 'export_vault', destination });
+  }
+
+  function trash() {
+    if (!selected) return;
+    if (confirmTrash !== selected.id) { setConfirmTrash(selected.id); setKind(null); return; }
+    setConfirmTrash(null);
+    void live.send({ command: 'trash', node: selected.id });
+  }
+
+  // F2 renames and Canc trashes the selected entry, outside text fields.
+  useEffect(() => {
+    function key(event: KeyboardEvent) {
+      if (event.key === 'Escape') { setKind(null); setConfirmTrash(null); return; }
+      if (busy || !selected || typing(event.target)) return;
+      if (event.key === 'F2') { event.preventDefault(); open('rename'); }
+      else if (event.key === 'Delete') { event.preventDefault(); trash(); }
+    }
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+
+  const field = kind ? fields[kind] : null;
+  const file = selected?.kind === 'file' ? selected : undefined;
+  const confirming = !!selected && confirmTrash === selected.id;
+  return <>
+    <div className="commands" aria-label="Comandi">
+      <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
+      <button className="command" disabled={!!busy} onClick={() => void upload(false)} title="Oppure trascina i file nella finestra"><Upload aria-hidden="true" />Carica file</button>
+      <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />Carica cartella</button>
+      <span className="separator" />
+      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(downloadCommand(file.id))}><Download aria-hidden="true" />Scarica</button>
+      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
+      <span className="separator" />
+      <button className="command" disabled={!!busy || !selected} aria-pressed={kind === 'rename'} onClick={() => open('rename')}><PencilLine aria-hidden="true" />Rinomina</button>
+      <button className={`command${confirming ? ' danger' : ''}`} disabled={!!busy || !selected} onClick={trash}>
+        <Trash2 aria-hidden="true" />{confirming ? 'Conferma eliminazione' : 'Elimina'}
+      </button>
+      <span className="separator" />
+      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta tutto</button>
+    </div>
+    {field && <form className="flyout" onSubmit={submit}>
+      <label>{field.label}
+        <input value={value} onChange={(event) => setValue(event.target.value)} placeholder={field.placeholder} spellCheck={false} maxLength={1024} autoFocus />
+      </label>
+      {kind === 'folder' && <p className="hint">Dentro «{folder.name}».</p>}
+      <div className="actions">
+        <button className="action primary" disabled={!!busy || !value.trim()}>{field.submit}</button>
+        <button type="button" className="action" onClick={() => setKind(null)}>Annulla</button>
+      </div>
+    </form>}
+    <Status live={live} />
+  </>;
+}
+
+/** Trash view: restores the selected entry to its original folder and name. */
+export function TrashBar({ live, selected }: { live: Live; selected: Entry | undefined }) {
+  const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
+  return <>
+    <div className="commands" aria-label="Comandi del cestino">
+      <button className="command" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}
+        title="Rimette l’elemento nella cartella e con il nome originali; non sovrascrive mai.">
+        <RotateCcw aria-hidden="true" />Ripristina
+      </button>
+    </div>
+    <Status live={live} />
+  </>;
+}

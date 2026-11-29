@@ -1,0 +1,1049 @@
+//! Session driver for interactive frontends (#23): one ordered loop owns the
+//! TDLib session and the open vault, takes typed commands from a bounded
+//! queue and publishes a redacted state snapshot after every change.
+//!
+//! The loop keeps consuming TDLib updates while it waits for a command, so a
+//! quiet UI never stalls the session. Secrets typed by the user (phone, code,
+//! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
+//! an outcome or a log line.
+use crate::live_session::{LiveError, LiveSession};
+use crate::vault::LiveVault;
+use gramvault_domain::NodeId;
+use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+/// Upper bound for the copies re-checked by one reconciliation.
+pub const MAX_COPY_CHECKS: u64 = 10_000;
+/// Upper bound for one page of the channel list.
+pub const MAX_CHANNEL_PAGE: usize = 1000;
+/// How often an idle driver republishes a changed snapshot.
+const REFRESH: Duration = Duration::from_secs(1);
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Answers the current authentication challenge. The kind of answer
+    /// (phone, code, password, email) is taken from the challenge itself, so
+    /// a stale form can never send a code as a password.
+    Answer {
+        generation: u64,
+        value: String,
+    },
+    /// One step from a channel to an open vault: finds the vault from the
+    /// channel's bootstrap, saves the choice and opens the local catalog.
+    /// Without `chat_id` the channel saved in the profile is used. When this
+    /// PC has no catalog yet, the result asks for an explicit adoption.
+    Start {
+        #[serde(default)]
+        chat_id: Option<i64>,
+    },
+    ListChannels {
+        #[serde(default)]
+        offset: usize,
+        #[serde(default = "default_page")]
+        limit: usize,
+    },
+    SelectChannel {
+        chat_id: i64,
+        vault_id: Uuid,
+    },
+    OpenVault,
+    AdoptVault {
+        confirm_chat_id: i64,
+        genesis_hash: String,
+    },
+    VaultStatus,
+    DrainUploads,
+    /// Imports a local folder below `parent` (the vault root by default).
+    ImportFolder {
+        source: PathBuf,
+        #[serde(default)]
+        parent: Option<NodeId>,
+    },
+    /// Uploads files and folders dropped on Explorer below `parent`.
+    ImportPaths {
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        parent: Option<NodeId>,
+    },
+    /// Saves a verified copy of a file; without `destination` it goes to the
+    /// user's Downloads folder.
+    DownloadFile {
+        node: NodeId,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+    },
+    /// Disk used by GramVault's cache and by TDLib's own files.
+    CacheUsage,
+    /// Deletes TDLib's copies of files already verified or copied (files used
+    /// in the last hour are kept). GramVault's own cache is untouched.
+    FreeSpace,
+    /// Creates an empty folder below `parent` (the vault root by default).
+    CreateFolder {
+        #[serde(default)]
+        parent: Option<NodeId>,
+        name: String,
+    },
+    Rename {
+        node: NodeId,
+        name: String,
+    },
+    /// Moves a node below another folder of the vault.
+    Move {
+        node: NodeId,
+        parent: NodeId,
+    },
+    /// Moves a file, or a folder with its contents, to the trash.
+    Trash {
+        node: NodeId,
+    },
+    /// Restores a trashed node to its original folder and name.
+    Restore {
+        node: NodeId,
+    },
+    /// Downloads and verifies a file, then opens a separate copy with the
+    /// application associated by the system.
+    OpenFile {
+        node: NodeId,
+    },
+    ExportVault {
+        destination: PathBuf,
+    },
+    CreateCheckpoint,
+    VerifyRestore,
+    Reconcile {
+        #[serde(default = "default_copy_checks")]
+        copy_checks: u64,
+    },
+    /// Closes TDLib and keeps the session.
+    Close,
+    /// Logs out and removes the protected session key.
+    Logout,
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print an answer, a title or a path.
+        write!(f, "Command({})", self.label())
+    }
+}
+
+fn default_page() -> usize {
+    200
+}
+
+fn default_copy_checks() -> u64 {
+    20
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CommandError {
+    #[error("Pagina dei canali fuori limite (1–1000).")]
+    Page,
+    #[error("Selezione del canale non valida.")]
+    Channel,
+    #[error("Usa un percorso assoluto.")]
+    RelativePath,
+    #[error("Controlli delle copie fuori limite.")]
+    CopyChecks,
+    #[error("La conferma deve indicare il canale e l'hash di genesi.")]
+    Confirmation,
+    #[error("Lo stato è cambiato: aggiorna la richiesta.")]
+    StaleChallenge,
+    #[error("Telegram non chiede un dato in questo momento.")]
+    NotAsked,
+    #[error("Questo passaggio va completato su un altro dispositivo Telegram.")]
+    Unsupported,
+    #[error("Il valore inserito è vuoto o troppo lungo.")]
+    Value,
+    #[error("Nessun vault aperto: aprilo o prendilo in carico.")]
+    NoVault,
+    #[error("Il nome è vuoto o troppo lungo.")]
+    Name,
+    #[error("Una cartella non può essere spostata dentro se stessa.")]
+    MoveIntoItself,
+    #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
+    Offline,
+    #[error("Trascina da 1 a 1000 elementi alla volta.")]
+    DroppedItems,
+    #[error("Cartella Download non trovata: indica dove salvare.")]
+    NoDownloads,
+    #[error("Nessun canale salvato: scegline uno.")]
+    NoSavedChannel,
+    #[error("In questo canale non c'è un vault GramVault.")]
+    NoVaultInChannel,
+    #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
+    ManyVaults,
+    #[error("Interrotto: è stato aperto un altro vault.")]
+    VaultChanged,
+}
+
+impl Command {
+    /// Short, non-sensitive name for status lines and progress.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Answer { .. } => "answer",
+            Self::Start { .. } => "start",
+            Self::ListChannels { .. } => "list_channels",
+            Self::SelectChannel { .. } => "select_channel",
+            Self::OpenVault => "open_vault",
+            Self::AdoptVault { .. } => "adopt_vault",
+            Self::VaultStatus => "vault_status",
+            Self::DrainUploads => "drain_uploads",
+            Self::ImportFolder { .. } => "import_folder",
+            Self::ImportPaths { .. } => "import_paths",
+            Self::CacheUsage => "cache_usage",
+            Self::FreeSpace => "free_space",
+            Self::DownloadFile { .. } => "download_file",
+            Self::CreateFolder { .. } => "create_folder",
+            Self::Rename { .. } => "rename",
+            Self::Move { .. } => "move",
+            Self::Trash { .. } => "trash",
+            Self::Restore { .. } => "restore",
+            Self::OpenFile { .. } => "open_file",
+            Self::ExportVault { .. } => "export_vault",
+            Self::CreateCheckpoint => "create_checkpoint",
+            Self::VerifyRestore => "verify_restore",
+            Self::Reconcile { .. } => "reconcile",
+            Self::Close => "close",
+            Self::Logout => "logout",
+        }
+    }
+
+    /// Checks done before a command is queued; nothing remote happens here.
+    pub fn validate(&self) -> Result<(), CommandError> {
+        match self {
+            Self::Answer { value, .. } if value.trim().is_empty() || value.len() > 256 => {
+                Err(CommandError::Value)
+            }
+            Self::ListChannels { limit, .. } if *limit == 0 || *limit > MAX_CHANNEL_PAGE => {
+                Err(CommandError::Page)
+            }
+            Self::Start {
+                chat_id: Some(chat_id),
+            } if *chat_id >= 0 => Err(CommandError::Channel),
+            Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
+                Err(CommandError::Channel)
+            }
+            Self::AdoptVault {
+                confirm_chat_id,
+                genesis_hash,
+            } if *confirm_chat_id >= 0 || genesis_hash.trim().is_empty() => {
+                Err(CommandError::Confirmation)
+            }
+            Self::ImportFolder { source: path, .. } | Self::ExportVault { destination: path }
+                if !path.is_absolute() =>
+            {
+                Err(CommandError::RelativePath)
+            }
+            Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
+                Err(CommandError::CopyChecks)
+            }
+            Self::Move { node, parent } if node == parent => Err(CommandError::MoveIntoItself),
+            Self::ImportPaths { paths, .. }
+                if paths.is_empty() || paths.len() > crate::vault::MAX_DROPPED =>
+            {
+                Err(CommandError::DroppedItems)
+            }
+            Self::ImportPaths { paths, .. } if paths.iter().any(|path| !path.is_absolute()) => {
+                Err(CommandError::RelativePath)
+            }
+            Self::DownloadFile {
+                destination: Some(path),
+                ..
+            } if !path.is_absolute() => Err(CommandError::RelativePath),
+            Self::CreateFolder { name, .. } | Self::Rename { name, .. }
+                if name.trim().is_empty() || name.len() > 1024 =>
+            {
+                Err(CommandError::Name)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Commands that talk to Telegram. Status, close and logout stay available
+    /// offline; logout is completed by TDLib when the network returns.
+    pub fn needs_connection(&self) -> bool {
+        !matches!(
+            self,
+            Self::Answer { .. } | Self::VaultStatus | Self::Close | Self::Logout
+        )
+    }
+
+    /// Commands that change the channel or the catalog; the explorer reloads
+    /// its view after they finish.
+    pub fn changes_catalog(&self) -> bool {
+        matches!(
+            self,
+            Self::Start { .. }
+                | Self::OpenVault
+                | Self::AdoptVault { .. }
+                | Self::DrainUploads
+                | Self::ImportFolder { .. }
+                | Self::ImportPaths { .. }
+                | Self::CreateFolder { .. }
+                | Self::Rename { .. }
+                | Self::Move { .. }
+                | Self::Trash { .. }
+                | Self::Restore { .. }
+                | Self::CreateCheckpoint
+                | Self::Reconcile { .. }
+        )
+    }
+}
+
+/// TDLib has no usable connection: requests would only wait.
+pub fn offline(connection: crate::session::Connection) -> bool {
+    use crate::session::Connection;
+    matches!(
+        connection,
+        Connection::WaitingForNetwork | Connection::Connecting
+    )
+}
+
+/// Maps an answer onto the challenge it was typed for.
+pub fn auth_input(
+    current: Challenge,
+    generation: u64,
+    value: String,
+) -> Result<AuthInput, CommandError> {
+    if generation != current.generation {
+        return Err(CommandError::StaleChallenge);
+    }
+    let value = value.trim().to_owned();
+    Ok(match current.kind {
+        AuthKind::Phone => AuthInput::Phone(value),
+        AuthKind::Code => AuthInput::Code(value),
+        AuthKind::Password => AuthInput::Password(value),
+        AuthKind::EmailAddress => AuthInput::EmailAddress(value),
+        AuthKind::EmailCode => AuthInput::EmailCode(value),
+        AuthKind::OtherDeviceConfirmation
+        | AuthKind::PremiumPurchase
+        | AuthKind::Registration
+        | AuthKind::Unsupported => return Err(CommandError::Unsupported),
+        _ => return Err(CommandError::NotAsked),
+    })
+}
+
+/// What the frontend shows. It holds no secret, no channel title and no path.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    /// Authentication state, e.g. `Phone`, `Code`, `Ready`, `Closed`.
+    pub state: String,
+    pub generation: u64,
+    pub code_delivery: Option<String>,
+    pub account_verified: bool,
+    pub selection: Option<SelectedChannel>,
+    /// The channel saved in the profile, offered as the default choice.
+    pub saved_selection: Option<SelectedChannel>,
+    pub write_authorized: bool,
+    pub vault_open: bool,
+    /// Label of the command being executed, if any.
+    pub busy: Option<&'static str>,
+    /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
+    pub connection: String,
+    /// Local intentions not yet confirmed on the channel (open vault only).
+    /// They are not part of the confirmed catalog until their event lands.
+    pub pending_operations: Option<u64>,
+    /// Trash or restore jobs interrupted before the end (open vault only).
+    pub interrupted_jobs: Option<u64>,
+    /// Label of a download or open running in the background, if any: other
+    /// commands are accepted meanwhile.
+    pub task: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SelectedChannel {
+    pub chat_id: i64,
+    pub vault_id: Uuid,
+}
+
+impl Snapshot {
+    fn of(
+        live: &LiveSession,
+        challenge: Challenge,
+        vault_open: bool,
+        busy: Option<&'static str>,
+        work: Work,
+        task: Option<&'static str>,
+    ) -> Self {
+        let session = live.session();
+        let channel = |selection: crate::session::Selection| SelectedChannel {
+            chat_id: selection.chat_id,
+            vault_id: selection.vault_id,
+        };
+        Self {
+            state: format!("{:?}", challenge.kind),
+            generation: challenge.generation,
+            code_delivery: session
+                .auth()
+                .code_delivery()
+                .map(|delivery| format!("{delivery:?}")),
+            account_verified: session.account_id().is_some(),
+            selection: session.selected_channel().map(channel),
+            saved_selection: live.saved_selection().map(channel),
+            write_authorized: session.destination().is_ok(),
+            vault_open,
+            busy,
+            connection: format!("{:?}", session.connection()),
+            pending_operations: work.operations,
+            interrupted_jobs: work.jobs,
+            task,
+        }
+    }
+
+    /// The final state published when the loop has ended.
+    pub fn closed() -> Self {
+        Self {
+            state: "Closed".into(),
+            generation: 0,
+            code_delivery: None,
+            account_verified: false,
+            selection: None,
+            saved_selection: None,
+            write_authorized: false,
+            vault_open: false,
+            busy: None,
+            connection: "Unknown".into(),
+            pending_operations: None,
+            interrupted_jobs: None,
+            task: None,
+        }
+    }
+}
+
+/// Receives the driver's output, in order.
+pub trait DriverSink<I> {
+    fn state(&mut self, snapshot: &Snapshot);
+    /// The command `id` finished. `Ok` carries a report without secrets.
+    fn finished(&mut self, id: I, label: &'static str, outcome: Result<Value, String>);
+    /// The open catalog changed (after `finished`): views must reload.
+    fn catalog_changed(&mut self) {}
+    /// Work started by the driver itself (completing pending uploads).
+    fn background(&mut self, _label: &'static str, _outcome: Result<Value, String>) {}
+}
+
+/// Work left in the open vault: queued operations and interrupted jobs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    operations: Option<u64>,
+    jobs: Option<u64>,
+}
+
+impl Work {
+    async fn of(vault: Option<&LiveVault>) -> Self {
+        let Some(open) = vault else {
+            return Self::default();
+        };
+        Self {
+            operations: open.pending_operations().await.ok(),
+            jobs: open
+                .resumable_jobs()
+                .await
+                .ok()
+                .map(|jobs| jobs.len() as u64),
+        }
+    }
+
+    /// Total for the background decision; `None` without an open vault.
+    pub(crate) fn total(self) -> Option<u64> {
+        match (self.operations, self.jobs) {
+            (None, None) => None,
+            (operations, jobs) => Some(operations.unwrap_or(0) + jobs.unwrap_or(0)),
+        }
+    }
+}
+
+/// TDLib's own files are temporary sources: while idle the driver keeps them
+/// below this size (files used in the last hour are always kept).
+pub const TDLIB_CACHE_TARGET: u64 = 256 * 1024 * 1024;
+/// How often an idle driver applies that limit.
+const TRIM_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Label of the report listing queued operations that failed.
+pub const QUEUE_FAILED: &str = "queue_failed";
+
+/// Pause of the queue after the session revoked the write authority.
+const STOP_PAUSE: Duration = Duration::from_secs(2);
+
+/// Label of the automatic completion of pending operations.
+pub const BACKGROUND_DRAIN: &str = "background_drain";
+/// First wait between automatic attempts; doubled after each failure.
+const BACKGROUND_INTERVAL: Duration = Duration::from_secs(60);
+const BACKGROUND_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// When the driver completes pending operations on its own: vault open,
+/// something pending, a usable connection, and the backoff elapsed. A
+/// failure doubles the wait so a broken channel is not hammered.
+#[derive(Debug, Default)]
+pub(crate) struct Background {
+    last: Option<Instant>,
+    failures: u32,
+}
+
+impl Background {
+    /// No wait while steps succeed; after a failure one minute, doubling up
+    /// to fifteen.
+    pub(crate) fn wait(&self) -> Duration {
+        match self.failures {
+            0 => Duration::ZERO,
+            failures => BACKGROUND_INTERVAL
+                .saturating_mul(1 << (failures - 1).min(8))
+                .min(BACKGROUND_MAX),
+        }
+    }
+
+    pub(crate) fn due(
+        &self,
+        pending: Option<u64>,
+        connection: crate::session::Connection,
+        now: Instant,
+    ) -> bool {
+        pending.is_some_and(|count| count > 0)
+            && !offline(connection)
+            && self
+                .last
+                .is_none_or(|last| now.saturating_duration_since(last) >= self.wait())
+    }
+
+    pub(crate) fn record(&mut self, at: Instant, ok: bool) {
+        self.last = Some(at);
+        self.failures = if ok { 0 } else { self.failures + 1 };
+    }
+}
+
+/// How the session should end once the loop returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Close,
+    Logout,
+    /// TDLib closed by itself (e.g. the session was terminated elsewhere).
+    Closed,
+}
+
+fn error_text(error: impl fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Runs the session until a `Close`/`Logout` command, the end of the queue
+/// or TDLib closing. The open vault is closed before returning, so the caller
+/// only has to close or log out the session according to [`Exit`].
+pub async fn run<I>(
+    live: &mut LiveSession,
+    data_root: &Path,
+    commands: &mut mpsc::Receiver<(I, Command)>,
+    sink: &mut dyn DriverSink<I>,
+) -> Result<Exit, LiveError> {
+    let mut vault: Option<LiveVault> = None;
+    let exit = drive(live, data_root, commands, sink, &mut vault).await;
+    if let Some(open) = vault.take()
+        && let Err(error) = open.close(live).await
+    {
+        tracing::warn!(event = "vault_close_failed", error = %error);
+    }
+    exit
+}
+
+async fn drive<I>(
+    live: &mut LiveSession,
+    data_root: &Path,
+    commands: &mut mpsc::Receiver<(I, Command)>,
+    sink: &mut dyn DriverSink<I>,
+    vault: &mut Option<LiveVault>,
+) -> Result<Exit, LiveError> {
+    let mut last = None::<Snapshot>;
+    let mut work = Work::default();
+    let mut background = Background::default();
+    // First housekeeping shortly after start, then every TRIM_EVERY.
+    let mut trimmed = Instant::now()
+        .checked_sub(TRIM_EVERY - Duration::from_secs(30))
+        .unwrap_or_else(Instant::now);
+    let mut step_wait = Duration::from_secs(1);
+    let mut watched = std::collections::BTreeSet::new();
+    let mut failed_in_batch = 0_usize;
+    let mut reads: Vec<Read<I>> = Vec::new();
+    loop {
+        let challenge = live.advance().await?;
+        // A revoked authority (connection change, permissions) pauses the
+        // queue briefly: the next step re-verifies before writing. It is not
+        // a failure, so it never feeds the backoff; revocations are frequent
+        // (every connection change) and would otherwise starve the queue.
+        while let Some(effect) = live.take_effect() {
+            if effect == crate::session::SessionEffect::StopJobs {
+                step_wait = STOP_PAUSE;
+            }
+        }
+        let task = reads.first().map(|read| read.label);
+        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work, task);
+        if last.as_ref() != Some(&snapshot) {
+            sink.state(&snapshot);
+            last = Some(snapshot);
+        }
+        if matches!(
+            challenge.kind,
+            AuthKind::Closed | AuthKind::Closing | AuthKind::LoggingOut
+        ) {
+            return Ok(Exit::Closed);
+        }
+        // A short wait lets the snapshot follow changes that arrive without a
+        // command (connection, authority revoked, session closed elsewhere).
+        // With work queued the next step comes as soon as it is worth it.
+        let tick = if !reads.is_empty() {
+            READ_POLL
+        } else if work.total().unwrap_or(0) > 0 {
+            step_wait.min(REFRESH)
+        } else {
+            REFRESH
+        };
+        let next = tokio::time::timeout(tick, commands.recv());
+        let Ok(next) = live.wait_for_input(next).await? else {
+            advance_reads(live, vault.as_ref(), &mut reads, sink).await;
+            let now = Instant::now();
+            if let Some(open) = vault.as_ref()
+                && background.due(work.total(), live.session().connection(), now)
+            {
+                // One bounded step, then back to the commands: the window
+                // stays usable while a large upload runs in TDLib.
+                let before = work.total().unwrap_or(0);
+                watched.extend(open.queued_ids().await);
+                match open.step(live).await {
+                    Ok(report) => {
+                        background.record(Instant::now(), true);
+                        step_wait = report.wait;
+                        work = Work::of(Some(open)).await;
+                        if report.completed > 0 {
+                            sink.catalog_changed();
+                        }
+                        // Report each failed operation once, with its name.
+                        let ids: Vec<_> = watched.iter().copied().collect();
+                        let (settled, failed) = open.settled(&ids).await;
+                        for id in settled {
+                            watched.remove(&id);
+                        }
+                        if !failed.is_empty() {
+                            failed_in_batch += failed.len();
+                            sink.background(QUEUE_FAILED, Ok(json!({ "failed": failed })));
+                        }
+                        if before > 0 && work.total() == Some(0) {
+                            sink.background(
+                                BACKGROUND_DRAIN,
+                                Ok(json!({
+                                    "all_confirmed": failed_in_batch == 0,
+                                    "failed": failed_in_batch,
+                                })),
+                            );
+                            failed_in_batch = 0;
+                        }
+                    }
+                    // Our own sends still in flight can make the history look
+                    // incomplete for a moment: retry soon, without backoff.
+                    Err(crate::vault::VaultError::Bootstrap(
+                        crate::live_session::BootstrapError::IncompleteHistory
+                        | crate::live_session::BootstrapError::HistoryChanged,
+                    )) => step_wait = Duration::from_secs(2),
+                    Err(error) => {
+                        background.record(Instant::now(), false);
+                        sink.background(BACKGROUND_DRAIN, Err(error_text(error)));
+                    }
+                }
+            } else if let Some(open) = vault.as_ref()
+                && now.saturating_duration_since(trimmed) >= TRIM_EVERY
+                && !offline(live.session().connection())
+                && live.transfer_progress().is_none()
+            {
+                // Quiet housekeeping: the result is not shown to the user.
+                trimmed = now;
+                open.clean_staging().await;
+                if let Err(error) = open.trim_tdlib_cache(live, TDLIB_CACHE_TARGET).await {
+                    tracing::warn!(event = "tdlib_cache_trim_failed", error = %error);
+                }
+            }
+            continue;
+        };
+        let Some((id, command)) = next else {
+            return Ok(Exit::Close);
+        };
+        let label = command.label();
+        if let Err(error) = command.validate() {
+            sink.finished(id, label, Err(error.to_string()));
+            continue;
+        }
+        // Offline, nothing is queued: an edit would only wait for the network
+        // while the UI showed it as done.
+        if command.needs_connection() && offline(live.session().connection()) {
+            sink.finished(id, label, Err(CommandError::Offline.to_string()));
+            continue;
+        }
+        match command {
+            Command::Close => {
+                sink.finished(id, label, Ok(Value::Null));
+                return Ok(Exit::Close);
+            }
+            Command::Logout => {
+                sink.finished(id, label, Ok(Value::Null));
+                return Ok(Exit::Logout);
+            }
+            Command::DownloadFile { node, destination } => {
+                let Some(destination) = destination.or_else(downloads_dir) else {
+                    sink.finished(id, label, Err(CommandError::NoDownloads.to_string()));
+                    continue;
+                };
+                let read = Read {
+                    id,
+                    label,
+                    job: Job::Download { node, destination },
+                };
+                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
+                    reads.push(read);
+                }
+            }
+            Command::OpenFile { node } => {
+                let read = Read {
+                    id,
+                    label,
+                    job: Job::Open { node },
+                };
+                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
+                    reads.push(read);
+                }
+            }
+            Command::ExportVault { destination } => {
+                let read = Read {
+                    id,
+                    label,
+                    job: Job::Export {
+                        destination,
+                        root: None,
+                    },
+                };
+                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
+                    reads.push(read);
+                }
+            }
+            command => {
+                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), work, task);
+                sink.state(&busy);
+                last = Some(busy);
+                // Reads belong to the open vault: a vault change ends them.
+                if matches!(
+                    command,
+                    Command::Start { .. }
+                        | Command::SelectChannel { .. }
+                        | Command::OpenVault
+                        | Command::AdoptVault { .. }
+                ) {
+                    for read in reads.drain(..) {
+                        sink.finished(
+                            read.id,
+                            read.label,
+                            Err(CommandError::VaultChanged.to_string()),
+                        );
+                    }
+                }
+                let changes = command.changes_catalog();
+                let outcome = execute(live, data_root, vault, challenge, command).await;
+                if let Some(open) = vault.as_ref() {
+                    open.in_background();
+                }
+                let changed = changes && outcome.is_ok();
+                work = Work::of(vault.as_ref()).await;
+                sink.finished(id, label, outcome);
+                if changed {
+                    sink.catalog_changed();
+                }
+            }
+        }
+    }
+}
+
+async fn execute(
+    live: &mut LiveSession,
+    data_root: &Path,
+    vault: &mut Option<LiveVault>,
+    challenge: Challenge,
+    command: Command,
+) -> Result<Value, String> {
+    match command {
+        Command::Answer { generation, value } => {
+            let input = auth_input(challenge, generation, value).map_err(error_text)?;
+            live.answer(challenge, input).await.map_err(error_text)?;
+            Ok(Value::Null)
+        }
+        Command::ListChannels { offset, limit } => {
+            live.load_more_channels().await.map_err(error_text)?;
+            let channels = live
+                .channel_page(offset, limit)
+                .map_err(error_text)?
+                .into_iter()
+                .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
+                .collect::<Vec<_>>();
+            Ok(json!({"channels": channels, "complete": live.channels_complete()}))
+        }
+        Command::SelectChannel { chat_id, vault_id } => {
+            if let Some(open) = vault.take() {
+                open.close(live).await.map_err(error_text)?;
+            }
+            live.select_channel(chat_id, vault_id)
+                .await
+                .map_err(error_text)?;
+            Ok(Value::Null)
+        }
+        Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
+        Command::OpenVault | Command::AdoptVault { .. } => {
+            if let Some(open) = vault.take() {
+                open.close(live).await.map_err(error_text)?;
+            }
+            let (opened, mut report) = match command {
+                Command::AdoptVault {
+                    confirm_chat_id,
+                    genesis_hash,
+                } => LiveVault::adopt(live, data_root, confirm_chat_id, genesis_hash.trim())
+                    .await
+                    .map(|(opened, report)| (opened, json!({"restore": report}))),
+                _ => LiveVault::open(live, data_root)
+                    .await
+                    .map(|opened| (opened, json!({}))),
+            }
+            .map_err(error_text)?;
+            let status = opened.status(live).await.map_err(error_text);
+            *vault = Some(opened);
+            report["vault"] = status?;
+            Ok(report)
+        }
+        command => {
+            let open = vault
+                .as_ref()
+                .ok_or_else(|| CommandError::NoVault.to_string())?;
+            match command {
+                Command::VaultStatus => open.status(live).await,
+                Command::DrainUploads => open.drain_uploads(live).await,
+                Command::ImportFolder { source, parent } => {
+                    open.import_folder(live, &source, parent).await
+                }
+                Command::CreateFolder { parent, name } => open.create_folder(parent, &name).await,
+                Command::Rename { node, name } => open.rename(node, &name).await,
+                Command::Move { node, parent } => open.move_node(node, parent).await,
+                Command::Trash { node } => open.trash(node).await,
+                Command::Restore { node } => open.restore_node(node).await,
+                Command::CacheUsage => open.cache_usage(live).await,
+                Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {
+                    Ok(_) => open.cache_usage(live).await,
+                    Err(error) => Err(error),
+                },
+                Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
+                Command::CreateCheckpoint => open.checkpoint(live).await,
+                Command::VerifyRestore => open.verify_restore(live).await,
+                Command::Reconcile { copy_checks } => open.reconcile(live, copy_checks).await,
+                _ => return Err(CommandError::NotAsked.to_string()),
+            }
+            .map_err(error_text)
+        }
+    }
+}
+
+/// How often a download or export running in the background is looked at.
+const READ_POLL: Duration = Duration::from_millis(500);
+
+/// A download, open or export waiting for TDLib to finish fetching files.
+struct Read<I> {
+    id: I,
+    label: &'static str,
+    job: Job,
+}
+
+enum Job {
+    Download {
+        node: NodeId,
+        destination: PathBuf,
+    },
+    Open {
+        node: NodeId,
+    },
+    /// `root` is the export folder once the first pass created it.
+    Export {
+        destination: PathBuf,
+        root: Option<PathBuf>,
+    },
+}
+
+/// Tries the read once. `Some` while TDLib is still fetching; otherwise
+/// the outcome has been reported and the read is over.
+async fn advance_read<I>(
+    live: &mut LiveSession,
+    vault: Option<&LiveVault>,
+    mut read: Read<I>,
+    sink: &mut dyn DriverSink<I>,
+) -> Option<Read<I>> {
+    let outcome = match vault {
+        None => Err(CommandError::NoVault.to_string()),
+        Some(open) => {
+            let result = match &mut read.job {
+                Job::Download { node, destination } => {
+                    open.download_file(live, *node, destination).await
+                }
+                Job::Open { node } => open.open_file(live, *node).await,
+                Job::Export { destination, root } => {
+                    match open.export_step(live, destination, root.as_deref()).await {
+                        Ok(crate::vault::ExportStep::Running(folder)) => {
+                            *root = Some(folder);
+                            return Some(read);
+                        }
+                        Ok(crate::vault::ExportStep::Done(report)) => Ok(report),
+                        Err(error) => Err(error),
+                    }
+                }
+            };
+            match result {
+                Err(crate::vault::VaultError::Download(
+                    crate::transfers::DownloadError::InProgress,
+                )) => return Some(read),
+                result => result.map_err(error_text),
+            }
+        }
+    };
+    sink.finished(read.id, read.label, outcome);
+    None
+}
+
+async fn advance_reads<I>(
+    live: &mut LiveSession,
+    vault: Option<&LiveVault>,
+    reads: &mut Vec<Read<I>>,
+    sink: &mut dyn DriverSink<I>,
+) {
+    for read in std::mem::take(reads) {
+        if let Some(read) = advance_read(live, vault, read, sink).await {
+            reads.push(read);
+        }
+    }
+}
+
+/// The user's Downloads folder, where a single download goes by default.
+pub fn downloads_dir() -> Option<PathBuf> {
+    directories::UserDirs::new()?
+        .download_dir()
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+}
+
+/// Upper bound for the history pages read to find a channel's bootstrap.
+const DISCOVERY_PAGES: usize = 100;
+
+/// Reads the channel without saving the choice and returns the only vault
+/// announced by a bootstrap caption. The bootstrap itself is validated later,
+/// when the vault is opened.
+async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<Uuid, String> {
+    live.select_probe_channel(chat_id, Uuid::new_v4())
+        .await
+        .map_err(error_text)?;
+    let mut found = std::collections::BTreeSet::new();
+    let mut before = 0;
+    for _ in 0..DISCOVERY_PAGES {
+        let page = live.inspect_bootstrap(before).await.map_err(error_text)?;
+        found.extend(
+            page.candidates
+                .iter()
+                .filter_map(|candidate| candidate.vault_id),
+        );
+        if page.no_earlier_messages_returned {
+            break;
+        }
+        before = page.next_before_message_id;
+    }
+    vault_choice(&found)
+}
+
+/// Exactly one vault per channel can be started without asking.
+pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<Uuid, String> {
+    let mut ids = found.iter();
+    match (ids.next(), ids.next()) {
+        (Some(id), None) => Ok(*id),
+        (None, _) => Err(CommandError::NoVaultInChannel.to_string()),
+        (Some(_), Some(_)) => Err(CommandError::ManyVaults.to_string()),
+    }
+}
+
+/// How long a start waits for TDLib to finish connecting after sign-in.
+const CONNECT_WAIT: Duration = Duration::from_secs(60);
+
+/// Channel requests need a ready connection; right after launch TDLib is
+/// often still connecting or updating, so wait instead of failing.
+async fn connected(live: &mut LiveSession) -> Result<(), String> {
+    let started = Instant::now();
+    while live.session().connection() != crate::session::Connection::Ready {
+        if started.elapsed() > CONNECT_WAIT {
+            return Err(CommandError::Offline.to_string());
+        }
+        live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
+            .await
+            .map_err(error_text)?;
+    }
+    Ok(())
+}
+
+async fn start(
+    live: &mut LiveSession,
+    data_root: &Path,
+    vault: &mut Option<LiveVault>,
+    chat_id: Option<i64>,
+) -> Result<Value, String> {
+    connected(live).await?;
+    if let Some(open) = vault.take() {
+        open.close(live).await.map_err(error_text)?;
+    }
+    let (chat, vault_id) = match chat_id {
+        Some(chat) => (chat, discover_vault(live, chat).await?),
+        None => live
+            .saved_selection()
+            .map(|selection| (selection.chat_id, selection.vault_id))
+            .ok_or_else(|| CommandError::NoSavedChannel.to_string())?,
+    };
+    live.select_channel(chat, vault_id)
+        .await
+        .map_err(error_text)?;
+    match LiveVault::open(live, data_root).await {
+        Ok(opened) => {
+            let status = opened.status(live).await.map_err(error_text);
+            *vault = Some(opened);
+            Ok(json!({ "opened": true, "vault": status? }))
+        }
+        // No catalog on this PC: adopting rebuilds it from the channel and
+        // stays an explicit step, confirmed with the bootstrap's genesis.
+        Err(crate::vault::VaultError::Bootstrap(
+            crate::live_session::BootstrapError::NoLocalCatalog,
+        )) => {
+            let report = live.check_bootstrap(data_root).await.map_err(error_text)?;
+            Ok(json!({
+                "opened": false,
+                "needs_adopt": {
+                    "chat_id": chat,
+                    "genesis_hash": report.genesis_hash.map(|hash| hash.to_string()),
+                },
+            }))
+        }
+        Err(error) => Err(error_text(error)),
+    }
+}
+
+/// Observation sink for interactive frontends. The driver takes session and
+/// channel state from the ordered update queue; nothing about an update
+/// (payload, title, account) is written to disk here.
+pub struct QuietSink;
+
+impl gramvault_telegram::updates::ObservationSink for QuietSink {
+    fn commit(
+        &mut self,
+        _observation: &gramvault_telegram::updates::Observation,
+    ) -> Result<(), gramvault_telegram::requests::Error> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

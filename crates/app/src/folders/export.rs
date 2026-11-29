@@ -38,6 +38,9 @@ pub enum Outcome {
     /// The destination could not be written (name, path length, permission).
     WriteFailed,
     Cancelled,
+    /// Not written yet: TDLib is still fetching this file or an earlier one.
+    /// Only an export run without waiting records it; a resume retries it.
+    Pending,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +66,26 @@ pub struct ExportSummary {
     pub failed: u64,
     pub cancelled: u64,
     pub renamed: u64,
+    #[serde(default)]
+    pub pending: u64,
+}
+
+impl ExportSummary {
+    fn count(&mut self, entry: &ManifestEntry) {
+        match entry.outcome {
+            Outcome::Ok => self.ok += 1,
+            Outcome::Cancelled => self.cancelled += 1,
+            Outcome::Pending => self.pending += 1,
+            _ => self.failed += 1,
+        }
+        if entry.original_name.is_some() {
+            self.renamed += 1;
+        }
+    }
+
+    fn complete(&self) -> bool {
+        self.failed == 0 && self.cancelled == 0 && self.pending == 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +147,7 @@ fn outcome(error: &DownloadError) -> Outcome {
         DownloadError::NoCopy => Outcome::Missing,
         DownloadError::Denied => Outcome::Denied,
         DownloadError::Offline => Outcome::Offline,
+        DownloadError::InProgress => Outcome::Pending,
         DownloadError::Corrupt | DownloadError::Cache(CacheError::Corrupt) => Outcome::HashFailed,
         _ => Outcome::WriteFailed,
     }
@@ -155,14 +179,7 @@ impl ManifestWriter {
     }
 
     fn push(&mut self, entry: &ManifestEntry) -> Result<(), ExportError> {
-        match entry.outcome {
-            Outcome::Ok => self.summary.ok += 1,
-            Outcome::Cancelled => self.summary.cancelled += 1,
-            _ => self.summary.failed += 1,
-        }
-        if entry.original_name.is_some() {
-            self.summary.renamed += 1;
-        }
+        self.summary.count(entry);
         if !self.first {
             self.file.write_all(b",")?;
         }
@@ -172,7 +189,7 @@ impl ManifestWriter {
     }
 
     fn finish(mut self, target: &Path) -> Result<(ExportSummary, bool), ExportError> {
-        let complete = self.summary.failed == 0 && self.summary.cancelled == 0;
+        let complete = self.summary.complete();
         write!(
             self.file,
             "],\"summary\":{},\"complete\":{}}}",
@@ -208,13 +225,22 @@ async fn write_blob(
     parent: &Path,
     name: &str,
     cancel: Option<&CancelToken>,
+    waiting: &mut bool,
 ) -> Outcome {
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Outcome::Cancelled;
     }
+    // One file at a time in TDLib: after one still downloading, the rest wait.
+    if *waiting {
+        return Outcome::Pending;
+    }
     let lease = match downloads.fetch_blob(blob, transport).await {
         Ok(lease) => lease,
-        Err(error) => return outcome(&error),
+        Err(error) => {
+            let outcome = outcome(&error);
+            *waiting = outcome == Outcome::Pending;
+            return outcome;
+        }
     };
     let Ok(name) = LogicalName::new(name) else {
         return Outcome::WriteFailed;
@@ -322,6 +348,7 @@ pub async fn export_folder_with(
         },
     )?;
     // Only directories need a path for their children.
+    let mut waiting = false;
     let mut dirs: HashMap<NodeId, (PathBuf, String, bool)> = HashMap::new();
     dirs.insert(root.node_id, (export_root.clone(), String::new(), true));
     while let Some(entry) = read(lines.next())? {
@@ -344,7 +371,16 @@ pub async fn export_folder_with(
             }
         } else {
             let blob = entry.blob_id.ok_or(ExportError::Io)?;
-            write_blob(downloads, transport, blob, &parent_abs, &effective, cancel).await
+            write_blob(
+                downloads,
+                transport,
+                blob,
+                &parent_abs,
+                &effective,
+                cancel,
+                &mut waiting,
+            )
+            .await
         };
         if entry.directory {
             dirs.insert(
@@ -385,6 +421,7 @@ pub async fn export_folder_with(
                         &parent_abs,
                         &name,
                         cancel,
+                        &mut waiting,
                     )
                     .await
                 } else {
@@ -479,12 +516,18 @@ pub async fn resume_export(
         return Err(ExportError::InvalidDestination);
     }
     let mut manifest = read_manifest(root)?;
+    let mut waiting = false;
+    let mut changed = false;
     for entry in manifest.entries.iter_mut() {
         if entry.outcome == Outcome::Ok {
             continue;
         }
+        if waiting && entry.outcome == Outcome::Pending {
+            continue;
+        }
         let path = entry_path(root, &entry.path)?;
         let parent = path.parent().ok_or(ExportError::Manifest)?;
+        let before = entry.outcome;
         entry.outcome = if entry_ok(entry, &path) {
             // Written by a run interrupted before its manifest was saved.
             Outcome::Ok
@@ -501,23 +544,35 @@ pub async fn resume_export(
                 .and_then(|n| n.to_str())
                 .ok_or(ExportError::Manifest)?;
             let blob = entry.blob_id.ok_or(ExportError::Manifest)?;
-            write_blob(downloads, transport, blob, parent, name, cancel).await
+            write_blob(
+                downloads,
+                transport,
+                blob,
+                parent,
+                name,
+                cancel,
+                &mut waiting,
+            )
+            .await
         };
+        changed |= entry.outcome != before;
     }
     let mut summary = ExportSummary::default();
     for entry in &manifest.entries {
-        match entry.outcome {
-            Outcome::Ok => summary.ok += 1,
-            Outcome::Cancelled => summary.cancelled += 1,
-            _ => summary.failed += 1,
-        }
-        if entry.original_name.is_some() {
-            summary.renamed += 1;
-        }
+        summary.count(entry);
     }
-    manifest.complete = summary.failed == 0 && summary.cancelled == 0;
+    manifest.complete = summary.complete();
     manifest.summary = summary;
     let target = root.join(MANIFEST);
+    // A pass that only found the same download still running rewrites nothing.
+    if !changed {
+        return Ok(ExportReport {
+            root: root.to_path_buf(),
+            manifest: target,
+            summary,
+            complete: manifest.complete,
+        });
+    }
     let mut temp = tempfile::Builder::new()
         .prefix(".gramvault-manifest-")
         .tempfile_in(root)?;

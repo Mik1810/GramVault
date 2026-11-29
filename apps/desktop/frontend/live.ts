@@ -1,0 +1,133 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export type Channel = { chat_id: number; vault_id: string };
+export type Snapshot = {
+  state: string; generation: number; code_delivery: string | null; account_verified: boolean;
+  selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
+  vault_open: boolean; busy: string | null;
+  connection: string; pending_operations: number | null; interrupted_jobs: number | null;
+  /** A download or open running in the background; other commands stay available. */
+  task: string | null;
+};
+export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
+export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean; transfer: Transfer | null };
+export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
+export type Command = { command: string; [field: string]: unknown };
+/** Files dropped from the system shell; x and y are physical pixels. */
+export type Dropped = { paths: string[]; x: number; y: number };
+type LiveView = { status: Status; finished: Finished[]; catalogGeneration: number; drops: Dropped[]; hover: [number, number] | null };
+type Reply = { accepted: number | null; busy: boolean; closed: boolean };
+
+export const labels: Record<string, string> = {
+  answer: 'Accesso', list_channels: 'Elenco canali', select_channel: 'Scelta canale', open_vault: 'Apertura vault',
+  adopt_vault: 'Presa in carico', vault_status: 'Stato del vault', drain_uploads: 'Completamento upload',
+  import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica restore',
+  reconcile: 'Riconciliazione', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura del vault',
+  create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino',
+  restore: 'Ripristino', open_file: 'Apertura', background_drain: 'Completamento automatico', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
+};
+
+export type Live = {
+  status: Status | null;
+  results: Finished[];
+  /** Grows every time the open catalog changed; views reload on change. */
+  catalogGeneration: number;
+  notice: string | null;
+  start: () => void;
+  /** Resolves true when the command was queued. */
+  send: (command: Command) => Promise<boolean>;
+  /** Where files from the system hover, in CSS pixels; null when none. */
+  hover: { x: number; y: number } | null;
+  /** Registers the receiver of dropped files (one at a time). */
+  onDrop: (handler: ((drop: Dropped) => void) | null) => void;
+};
+
+function message(reason: unknown, fallback: string) {
+  return typeof reason === 'string' ? reason : fallback;
+}
+
+/** One poller for the whole window: the session belongs to the app, not to a view. */
+export function useLive(): Live {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [results, setResults] = useState<Finished[]>([]);
+  const [catalogGeneration, setGeneration] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const seen = useRef(false);
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const dropHandler = useRef<((drop: Dropped) => void) | null>(null);
+
+  const absorb = useCallback((view: LiveView) => {
+    setStatus(view.status);
+    if (view.finished.length > 0) setResults((previous) => [...view.finished.slice().reverse(), ...previous].slice(0, 12));
+    setGeneration(view.catalogGeneration);
+    // The shell reports physical pixels; the page works in CSS pixels.
+    const scale = window.devicePixelRatio || 1;
+    setHover(view.hover ? { x: view.hover[0] / scale, y: view.hover[1] / scale } : null);
+    for (const drop of view.drops) dropHandler.current?.({ paths: drop.paths, x: drop.x / scale, y: drop.y / scale });
+    seen.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    const poll = () => void invoke<LiveView>('live_poll').then((view) => { if (active) absorb(view); }, () => undefined);
+    poll();
+    const timer = window.setInterval(poll, 250);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [absorb]);
+
+  const start = useCallback(() => {
+    setNotice(null);
+    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason, 'Avvio non riuscito.')));
+  }, [absorb]);
+
+  const send = useCallback(async (command: Command) => {
+    setNotice(null);
+    try {
+      const reply = await invoke<Reply>('live_submit', { command });
+      if (reply.busy) setNotice('GramVault sta ancora lavorando: riprova tra poco.');
+      else if (reply.closed) setNotice('La sessione Telegram non è attiva.');
+      return reply.accepted !== null;
+    } catch (reason) {
+      setNotice(message(reason, 'Richiesta non valida.'));
+      return false;
+    }
+  }, []);
+
+  const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
+
+  return { status, results, catalogGeneration, notice, start, send, hover, onDrop };
+}
+
+const DOWNLOAD_DIR = 'gramvault.downloadDir';
+
+/** Folder chosen in Settings for downloads; null means the system Downloads. */
+export function downloadDir(): string | null {
+  try { return window.localStorage.getItem(DOWNLOAD_DIR) || null; } catch { return null; }
+}
+
+export function setDownloadDir(path: string | null) {
+  try {
+    if (path) window.localStorage.setItem(DOWNLOAD_DIR, path);
+    else window.localStorage.removeItem(DOWNLOAD_DIR);
+  } catch { /* settings stay at the default */ }
+}
+
+/** The download command, with the folder chosen in Settings if any. */
+export function downloadCommand(node: string): Command {
+  const destination = downloadDir();
+  return destination ? { command: 'download_file', node, destination } : { command: 'download_file', node };
+}
+
+/** TDLib has no usable connection: edits are refused until it returns. */
+export function offline(live: Live | undefined): boolean {
+  const connection = live?.status?.snapshot?.connection;
+  return connection === 'WaitingForNetwork' || connection === 'Connecting';
+}
+
+/** True when this vault is open in the session and can be edited now. */
+export function editable(live: Live | undefined, vault: string): boolean {
+  const snapshot = live?.status?.snapshot;
+  return !!snapshot?.vault_open && snapshot.selection?.vault_id === vault;
+}

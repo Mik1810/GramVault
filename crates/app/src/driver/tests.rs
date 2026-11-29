@@ -1,0 +1,342 @@
+use super::*;
+use std::time::Instant;
+
+fn parse(text: &str) -> Command {
+    serde_json::from_str(text).unwrap()
+}
+
+fn challenge(kind: AuthKind) -> Challenge {
+    Challenge {
+        generation: 7,
+        kind,
+    }
+}
+
+#[test]
+fn commands_parse_with_defaults_and_unknown_fields_are_refused() {
+    assert!(matches!(
+        parse(r#"{"command":"list_channels"}"#),
+        Command::ListChannels {
+            offset: 0,
+            limit: 200
+        }
+    ));
+    assert!(matches!(
+        parse(r#"{"command":"reconcile"}"#),
+        Command::Reconcile { copy_checks: 20 }
+    ));
+    // serde ignores extra fields on unit variants of an internally tagged
+    // enum; variants with data refuse them.
+    assert!(
+        serde_json::from_str::<Command>(r#"{"command":"reconcile","copy_checks":1,"extra":1}"#)
+            .is_err()
+    );
+    assert!(serde_json::from_str::<Command>(r#"{"command":"delete_everything"}"#).is_err());
+}
+
+#[test]
+fn validation_refuses_bad_input_before_any_request() {
+    let refused = [
+        (
+            r#"{"command":"answer","generation":1,"value":"   "}"#,
+            CommandError::Value,
+        ),
+        (
+            r#"{"command":"list_channels","limit":0}"#,
+            CommandError::Page,
+        ),
+        (
+            r#"{"command":"list_channels","limit":1001}"#,
+            CommandError::Page,
+        ),
+        (
+            r#"{"command":"select_channel","chat_id":5,"vault_id":"17a6db3c-0000-4000-8000-000000000001"}"#,
+            CommandError::Channel,
+        ),
+        (
+            r#"{"command":"select_channel","chat_id":-5,"vault_id":"00000000-0000-0000-0000-000000000000"}"#,
+            CommandError::Channel,
+        ),
+        (
+            r#"{"command":"adopt_vault","confirm_chat_id":-5,"genesis_hash":" "}"#,
+            CommandError::Confirmation,
+        ),
+        (
+            r#"{"command":"import_folder","source":"relative/dir"}"#,
+            CommandError::RelativePath,
+        ),
+        (
+            r#"{"command":"export_vault","destination":"out"}"#,
+            CommandError::RelativePath,
+        ),
+        (
+            r#"{"command":"reconcile","copy_checks":10001}"#,
+            CommandError::CopyChecks,
+        ),
+    ];
+    for (text, expected) in refused {
+        assert_eq!(parse(text).validate(), Err(expected), "{text}");
+    }
+    let absolute = if cfg!(windows) { r"C:\\in" } else { "/in" };
+    let accepted = [
+        r#"{"command":"answer","generation":1,"value":"+390000000000"}"#.to_owned(),
+        r#"{"command":"select_channel","chat_id":-5,"vault_id":"17a6db3c-0000-4000-8000-000000000001"}"#.to_owned(),
+        format!(r#"{{"command":"import_folder","source":"{absolute}"}}"#),
+        r#"{"command":"logout"}"#.to_owned(),
+    ];
+    for text in accepted {
+        assert_eq!(parse(&text).validate(), Ok(()), "{text}");
+    }
+}
+
+#[test]
+fn answers_follow_the_current_challenge_and_stale_forms_are_refused() {
+    let value = || "  12345 ".to_owned();
+    assert!(matches!(
+        auth_input(challenge(AuthKind::Code), 7, value()),
+        Ok(AuthInput::Code(code)) if code == "12345"
+    ));
+    assert!(matches!(
+        auth_input(challenge(AuthKind::Password), 7, value()),
+        Ok(AuthInput::Password(_))
+    ));
+    assert!(matches!(
+        auth_input(challenge(AuthKind::Phone), 7, value()),
+        Ok(AuthInput::Phone(_))
+    ));
+    assert_eq!(
+        auth_input(challenge(AuthKind::Code), 6, value()).err(),
+        Some(CommandError::StaleChallenge)
+    );
+    assert_eq!(
+        auth_input(challenge(AuthKind::Ready), 7, value()).err(),
+        Some(CommandError::NotAsked)
+    );
+    assert_eq!(
+        auth_input(challenge(AuthKind::OtherDeviceConfirmation), 7, value()).err(),
+        Some(CommandError::Unsupported)
+    );
+}
+
+#[test]
+fn debug_and_snapshots_never_carry_the_typed_value() {
+    let secret = "+391234567890";
+    let command = parse(&format!(
+        r#"{{"command":"answer","generation":1,"value":"{secret}"}}"#
+    ));
+    assert!(!format!("{command:?}").contains(secret));
+    assert_eq!(format!("{command:?}"), "Command(answer)");
+    let closed = serde_json::to_string(&Snapshot::closed()).unwrap();
+    assert!(closed.contains(r#""state":"Closed""#));
+    assert!(!closed.contains("title"));
+}
+
+#[test]
+fn explorer_edits_carry_node_ids_and_refuse_bad_names_or_ids() {
+    let node = "8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b";
+    let command = parse(&format!(
+        r#"{{"command":"rename","node":"{node}","name":"Tesi.pdf"}}"#
+    ));
+    assert!(matches!(&command, Command::Rename { node: id, .. } if id.to_string() == node));
+    assert_eq!(command.validate(), Ok(()));
+    assert!(command.changes_catalog());
+    assert_eq!(
+        parse(&format!(
+            r#"{{"command":"rename","node":"{node}","name":"  "}}"#
+        ))
+        .validate(),
+        Err(CommandError::Name)
+    );
+    assert!(matches!(
+        parse(r#"{"command":"create_folder","name":"Nuova"}"#),
+        Command::CreateFolder { parent: None, .. }
+    ));
+    assert!(matches!(
+        parse(&format!(
+            r#"{{"command":"import_folder","source":"/in","parent":"{node}"}}"#
+        )),
+        Command::ImportFolder {
+            parent: Some(_),
+            ..
+        }
+    ));
+    let other = "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b";
+    let moved = parse(&format!(
+        r#"{{"command":"move","node":"{node}","parent":"{other}"}}"#
+    ));
+    assert_eq!(moved.validate(), Ok(()));
+    assert!(moved.changes_catalog());
+    assert_eq!(
+        parse(&format!(
+            r#"{{"command":"move","node":"{node}","parent":"{node}"}}"#
+        ))
+        .validate(),
+        Err(CommandError::MoveIntoItself)
+    );
+    for refused in [
+        r#"{"command":"trash","node":"not-a-uuid"}"#,
+        r#"{"command":"trash","node":"00000000-0000-0000-0000-000000000000"}"#,
+        r#"{"command":"restore"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Command>(refused).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn offline_only_status_close_and_logout_stay_available() {
+    use crate::session::Connection;
+    assert!(offline(Connection::WaitingForNetwork));
+    assert!(offline(Connection::Connecting));
+    assert!(!offline(Connection::Ready));
+    assert!(!offline(Connection::Updating));
+    for local in [
+        r#"{"command":"vault_status"}"#,
+        r#"{"command":"close"}"#,
+        r#"{"command":"logout"}"#,
+    ] {
+        assert!(!parse(local).needs_connection(), "{local}");
+    }
+    for remote in [
+        r#"{"command":"create_folder","name":"A"}"#,
+        r#"{"command":"open_vault"}"#,
+        r#"{"command":"export_vault","destination":"/out"}"#,
+        r#"{"command":"open_file","node":"8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b"}"#,
+    ] {
+        assert!(parse(remote).needs_connection(), "{remote}");
+    }
+    let snapshot = serde_json::to_value(Snapshot::closed()).unwrap();
+    assert_eq!(snapshot["connection"], "Unknown");
+    assert!(snapshot["pending_operations"].is_null());
+}
+
+#[test]
+fn pending_work_is_completed_in_background_with_backoff() {
+    use crate::session::Connection;
+    let start = Instant::now();
+    let mut background = Background::default();
+    // Nothing pending, no vault or offline: no automatic sends.
+    assert!(!background.due(None, Connection::Ready, start));
+    assert!(!background.due(Some(0), Connection::Ready, start));
+    assert!(!background.due(Some(3), Connection::WaitingForNetwork, start));
+    assert!(background.due(Some(3), Connection::Ready, start));
+    // Successful steps follow each other without waiting.
+    background.record(start, true);
+    assert_eq!(background.wait(), Duration::ZERO);
+    assert!(background.due(Some(3), Connection::Ready, start));
+    // After a failure: one minute, then doubling up to the maximum.
+    background.record(start, false);
+    assert_eq!(background.wait(), BACKGROUND_INTERVAL);
+    assert!(!background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL / 2));
+    assert!(background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL));
+    background.record(start, false);
+    assert_eq!(background.wait(), BACKGROUND_INTERVAL * 2);
+    for _ in 0..20 {
+        background.record(start, false);
+    }
+    assert_eq!(background.wait(), BACKGROUND_MAX);
+    background.record(start, true);
+    assert_eq!(background.wait(), Duration::ZERO);
+}
+#[test]
+fn background_work_counts_operations_and_interrupted_jobs() {
+    assert_eq!(Work::default().total(), None);
+    let work = |operations, jobs| Work { operations, jobs };
+    assert_eq!(work(Some(0), Some(0)).total(), Some(0));
+    assert_eq!(work(Some(2), Some(1)).total(), Some(3));
+    // A failed count does not hide the other kind of work.
+    assert_eq!(work(None, Some(1)).total(), Some(1));
+    assert_eq!(work(Some(4), None).total(), Some(4));
+}
+
+#[test]
+fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
+    assert!(matches!(
+        parse(r#"{"command":"start"}"#),
+        Command::Start { chat_id: None }
+    ));
+    let chosen = parse(r#"{"command":"start","chat_id":-1001234}"#);
+    assert_eq!(chosen.validate(), Ok(()));
+    assert!(chosen.changes_catalog() && chosen.needs_connection());
+    assert_eq!(
+        parse(r#"{"command":"start","chat_id":5}"#).validate(),
+        Err(CommandError::Channel)
+    );
+    let mut found = std::collections::BTreeSet::new();
+    assert_eq!(
+        vault_choice(&found),
+        Err(CommandError::NoVaultInChannel.to_string())
+    );
+    let first = Uuid::new_v4();
+    found.insert(first);
+    assert_eq!(vault_choice(&found), Ok(first));
+    found.insert(Uuid::new_v4());
+    assert_eq!(
+        vault_choice(&found),
+        Err(CommandError::ManyVaults.to_string())
+    );
+}
+
+#[test]
+fn dropped_paths_and_downloads_are_checked_before_queueing() {
+    let absolute = if cfg!(windows) {
+        r"C:\\in\\a.txt"
+    } else {
+        "/in/a.txt"
+    };
+    let dropped = parse(&format!(
+        r#"{{"command":"import_paths","paths":["{absolute}"]}}"#
+    ));
+    assert_eq!(dropped.validate(), Ok(()));
+    assert!(dropped.changes_catalog() && dropped.needs_connection());
+    assert_eq!(
+        parse(r#"{"command":"import_paths","paths":[]}"#).validate(),
+        Err(CommandError::DroppedItems)
+    );
+    assert_eq!(
+        parse(r#"{"command":"import_paths","paths":["rel/a.txt"]}"#).validate(),
+        Err(CommandError::RelativePath)
+    );
+    let node = "8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b";
+    let download = parse(&format!(r#"{{"command":"download_file","node":"{node}"}}"#));
+    assert_eq!(download.validate(), Ok(()));
+    // A download never changes the tree.
+    assert!(!download.changes_catalog() && download.needs_connection());
+    assert_eq!(
+        parse(&format!(
+            r#"{{"command":"download_file","node":"{node}","destination":"out"}}"#
+        ))
+        .validate(),
+        Err(CommandError::RelativePath)
+    );
+}
+
+#[test]
+fn cache_commands_never_change_the_tree() {
+    for text in [
+        r#"{"command":"cache_usage"}"#,
+        r#"{"command":"free_space"}"#,
+    ] {
+        let command = parse(text);
+        assert_eq!(command.validate(), Ok(()));
+        assert!(
+            !command.changes_catalog() && command.needs_connection(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn only_writing_commands_invalidate_the_explorer() {
+    assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
+    assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());
+    assert!(!parse(r#"{"command":"vault_status"}"#).changes_catalog());
+    assert!(!parse(r#"{"command":"verify_restore"}"#).changes_catalog());
+    // Opening downloads into the cache but never changes the tree.
+    assert!(
+        !parse(r#"{"command":"open_file","node":"8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b"}"#)
+            .changes_catalog()
+    );
+}

@@ -1,7 +1,10 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
+import { Advanced } from './Advanced';
+import { Start } from './Start';
+import { useLive } from './live';
 import { folderEntries, folderPath } from './demo';
 
 const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
@@ -44,45 +47,57 @@ function DemoExplorer({ switchArchive }: { switchArchive?: () => void }) {
     expanded={expanded} switchArchive={switchArchive} />;
 }
 
-function CatalogLauncher() {
+/** Read-only catalogs on this PC, for browsing without Telegram. */
+function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void; demo: () => void; back: () => void }) {
   const [sources, setSources] = useState<Source[] | null>(null);
-  const [choice, setChoice] = useState<Source | 'demo' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [scan, setScan] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void invoke<Source[]>('catalog_sources').then((list) => {
-      if (!active) return;
-      setSources(list);
-      if (list.length === 1) setChoice((previous) => previous ?? list[0]);
-    }, (reason: unknown) => {
-      if (active) setError(typeof reason === 'string' ? reason : 'Impossibile trovare i cataloghi locali.');
-    });
+    void invoke<Source[]>('catalog_sources').then((list) => { if (active) setSources(list); },
+      (reason: unknown) => { if (active) setError(typeof reason === 'string' ? reason : 'Impossibile trovare i cataloghi locali.'); });
     return () => { active = false; };
-  }, [scan]);
-
-  if (choice === 'demo') return <DemoExplorer switchArchive={() => setChoice(null)} />;
-  if (choice) return <CatalogExplorer key={`${choice.account}:${choice.vault}`} source={choice} switchArchive={() => setChoice(null)} />;
+  }, []);
 
   return <main className="catalog-launcher">
     <section className="catalog-card">
       <p className="section-label">GramVault</p>
-      <h1>Archivio locale</h1>
+      <h1>Senza connessione</h1>
+      <p>Puoi sfogliare i cataloghi salvati su questo PC in sola lettura. Per modificare o scaricare serve Telegram.</p>
       {error ? <p role="alert">{error}</p> : sources === null ? <p role="status">Ricerca dei cataloghi locali…</p>
-        : sources.length === 0 ? <p>Nessun catalogo locale trovato. Puoi esplorare l’interfaccia con l’archivio dimostrativo.</p>
-        : <><p>Scegli un catalogo da aprire in sola lettura.</p>
-          <ul>{sources.map((source) => <li key={`${source.account}:${source.vault}`}>
-            <button className="action" onClick={() => setChoice(source)}>Account {source.account} · {source.vault}</button>
-          </li>)}</ul></>}
+        : sources.length === 0 ? <p>Nessun catalogo su questo PC.</p>
+        : <ul>{sources.map((source) => <li key={`${source.account}:${source.vault}`}>
+          <button className="action" onClick={() => open(source)}>Vault {source.vault.slice(0, 8)}</button>
+        </li>)}</ul>}
       <div className="actions">
-        <button className="action" onClick={() => setChoice('demo')}>Apri demo</button>
-        {(sources !== null || error) && <button className="action" onClick={() => { setSources(null); setError(null); setScan((value) => value + 1); }}>Cerca di nuovo</button>}
+        <button className="action primary" onClick={back}>Torna a Telegram</button>
+        <button className="action" onClick={demo}>Apri l’archivio dimostrativo</button>
       </div>
     </section>
   </main>;
 }
 
+type Screen = { kind: 'start'; pick: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
+  | { kind: 'offline' } | { kind: 'demo' };
+
+function CatalogLauncher() {
+  const live = useLive();
+  const [screen, setScreen] = useState<Screen>({ kind: 'start', pick: false });
+  const ready = useCallback((source: Source) => setScreen({ kind: 'explorer', source }), []);
+
+  switch (screen.kind) {
+    case 'demo': return <DemoExplorer switchArchive={() => setScreen({ kind: 'offline' })} />;
+    case 'offline': return <OfflineLauncher open={(source) => setScreen({ kind: 'explorer', source })}
+      demo={() => setScreen({ kind: 'demo' })} back={() => setScreen({ kind: 'start', pick: false })} />;
+    case 'advanced': return <Advanced live={live}
+      back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
+      changeChannel={() => setScreen({ kind: 'start', pick: true })} />;
+    case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
+      settings={() => setScreen({ kind: 'advanced', source: screen.source })} />;
+    case 'start': return <Start key={String(screen.pick)} live={live} ready={ready} pick={screen.pick}
+      offline={() => setScreen({ kind: 'offline' })} />;
+  }
+}
 export function App() {
   return isTauri() ? <CatalogLauncher /> : <DemoExplorer />;
 }

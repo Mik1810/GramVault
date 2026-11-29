@@ -29,6 +29,8 @@ Per produrre gli EXE Windows da WSL usare scripts/build-windows-from-wsl.sh con 
 4. Con autorizzazione al merge, usare expected head e metodo merge. Se main è avanzato in modo incompatibile, prima integrare main in dev e validare il risultato.
 5. Verificare la CI del merge su main. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
 
+Il bundle TDLib compilato vive nella cache di GitHub Actions, una per branch: dev legge anche quella di main, main non legge quella di dev. GitHub elimina le cache non usate da 7 giorni, e senza cache lo smoke nativo ricompila TDLib da sorgente (circa 70 minuti invece di 3). Per evitarlo lo smoke nativo gira anche in automatico su main ogni lunedì e giovedì: ripristinare la cache conta come uso e la mantiene. GitHub disattiva i run programmati dopo 60 giorni senza attività nel repository; in quel caso va riattivato dalla scheda Actions.
+
 Questa è la procedura di lavoro, non una branch protection amministrativa: non sono state modificate regole server o permessi dell'account. I workflow filtrano i percorsi: una modifica solo documentale può non avere run core/native. Le skill non generano autorizzazioni aggiuntive per operazioni esterne.
 
 ## Skill del repository

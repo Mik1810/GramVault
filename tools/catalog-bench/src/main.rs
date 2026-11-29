@@ -4,6 +4,9 @@
 //! no network, no Telegram, no rendering.
 //!
 //!     cargo run --release -p gramvault-catalog-bench -- <nodes> [seed] [dir]
+//!     cargo run --release -p gramvault-catalog-bench -- replay [events] [cadence]
+//!     cargo run --release -p gramvault-catalog-bench -- stage [MiB] [dir]
+mod stage;
 use gramvault_catalog::{
     Catalog, CatalogHandle, CatalogOptions, FileMetadata, VaultSeed,
     queries::{children::ChildrenQuery, search::SearchQuery},
@@ -288,6 +291,9 @@ pub async fn run(nodes: u64, seed: u64, dir: &Path, runs: usize) {
     );
     target.close().unwrap();
     catalog.close().unwrap();
+    if let Some(kib) = stage::peak_rss_kib() {
+        println!("RSS di picco del processo: {:.1} MiB.", kib as f64 / 1024.0);
+    }
 }
 
 /// Replays `events` signed directory events through the reducer and measures
@@ -397,12 +403,40 @@ pub async fn run_replay(events: u64, cadence: u64, dir: &Path) -> Vec<(u64, u64)
         );
     }
     catalog.close().unwrap();
+    if let Some(kib) = stage::peak_rss_kib() {
+        println!(
+            "
+RSS di picco del processo: {:.1} MiB.",
+            kib as f64 / 1024.0
+        );
+    }
     sizes
 }
 
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("stage") {
+        args.next();
+        let mib: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(1024);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = args
+            .next()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().to_owned());
+        if !dir.is_absolute() {
+            eprintln!("the directory must be absolute");
+            std::process::exit(2);
+        }
+        let report = stage::run_stage(mib.max(1), &dir);
+        println!(
+            "- Totale: {} MiB preparati in {:.2} s e riverificati in {:.2} s.",
+            report.bytes >> 20,
+            report.prepare.as_secs_f64(),
+            report.verify.as_secs_f64()
+        );
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("replay") {
         args.next();
         let events: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(10_000);
@@ -426,6 +460,24 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_file_is_staged_and_verified_with_the_real_stager() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = stage::run_stage(4, dir.path());
+        assert_eq!(report.bytes, 4 << 20);
+        assert!(report.prepare > Duration::ZERO && report.verify > Duration::ZERO);
+        // The staging folder holds exactly the published copy.
+        let staged: Vec<_> = std::fs::read_dir(dir.path().join("staging"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].ends_with(".ready"));
+        if cfg!(target_os = "linux") {
+            assert!(stage::peak_rss_kib().is_some_and(|kib| kib > 0));
+        }
+    }
 
     #[tokio::test]
     async fn a_small_dataset_is_deterministic_and_measurable() {

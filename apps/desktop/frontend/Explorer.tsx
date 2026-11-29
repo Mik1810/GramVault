@@ -1,14 +1,15 @@
 import {
-  ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Box, CheckCircle2, ChevronDown, ChevronRight,
-  Clock3, Download, File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus,
-  History, Search, Share2, Trash2, Upload, X,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
+  File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
+  Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 
-function size(bytes: FileEntry['bytes']): string {
+export function size(bytes: FileEntry['bytes']): string {
   if (bytes === null) return '—';
   const count = BigInt(bytes);
   for (const [unit, divisor] of [['EB', 10n ** 18n], ['PB', 10n ** 15n], ['TB', 10n ** 12n], ['GB', 10n ** 9n], ['MB', 10n ** 6n], ['KB', 10n ** 3n]] as const) {
@@ -19,14 +20,20 @@ function size(bytes: FileEntry['bytes']): string {
 
 function EntryIcon({ entry }: { entry: Entry }) {
   if (entry.kind === 'folder') return <FolderIcon className="entry-icon folder-icon" aria-hidden="true" />;
-  const ext = entry.name.split('.').at(-1);
-  if (ext === 'zip') return <FileArchive className="entry-icon archive-icon" aria-hidden="true" />;
+  const ext = entry.name.split('.').at(-1)?.toLowerCase();
+  if (ext === 'zip' || ext === '7z' || ext === 'rar') return <FileArchive className="entry-icon archive-icon" aria-hidden="true" />;
   return <FileText className={`entry-icon ${ext === 'pdf' ? 'pdf-icon' : ''}`} aria-hidden="true" />;
+}
+
+function kindLabel(entry: Entry) {
+  if (entry.kind === 'folder') return 'Cartella di file';
+  const ext = entry.name.includes('.') ? entry.name.split('.').at(-1)!.toUpperCase() : '';
+  return ext ? `File ${ext}` : 'File';
 }
 
 function FileStatus({ status }: { status: FileEntry['status'] }) {
   const labels = {
-    verified: 'Verificato', pending: 'In attesa', available: 'Disponibile',
+    verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
     unknown: 'Da verificare', inaccessible: 'Inaccessibile', missing: 'Mancante',
   };
   const positive = status === 'verified' || status === 'available';
@@ -34,9 +41,75 @@ function FileStatus({ status }: { status: FileEntry['status'] }) {
   return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{labels[status]}</span>;
 }
 
+type Move = (node: string, parent: string) => void;
+
+/** The folder (by `data-folder-id`) under a point in CSS pixels, if any. */
+export function folderAt(x: number, y: number): string | null {
+  const element = document.elementFromPoint(x, y);
+  return element instanceof Element ? element.closest<HTMLElement>('[data-folder-id]')?.dataset.folderId ?? null : null;
+}
+
+type Drag = { id: string; name: string; x: number; y: number; moving: boolean; over: string | null };
+
+/**
+ * Moving entries with the mouse. HTML5 drag-and-drop is unavailable while the
+ * window accepts files from the system shell, so pointer events are used:
+ * press on a row, move a few pixels, release over a folder.
+ */
+function usePointerDrag(moveTo: Move | undefined) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragged = useRef(false);
+
+  useEffect(() => {
+    if (!drag) return;
+    function move(event: PointerEvent) {
+      setDrag((current) => {
+        if (!current) return current;
+        const moving = current.moving || Math.hypot(event.clientX - current.x, event.clientY - current.y) > 6;
+        return { ...current, moving, x: moving ? event.clientX : current.x, y: moving ? event.clientY : current.y, over: moving ? folderAt(event.clientX, event.clientY) : null };
+      });
+    }
+    function up(event: PointerEvent) {
+      setDrag((current) => {
+        if (current?.moving && moveTo) {
+          dragged.current = true;
+          const target = folderAt(event.clientX, event.clientY);
+          if (target && target !== current.id) moveTo(current.id, target);
+        }
+        return null;
+      });
+    }
+    function cancel(event: KeyboardEvent) { if (event.key === 'Escape') setDrag(null); }
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('keydown', cancel);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('keydown', cancel);
+    };
+  }, [drag, moveTo]);
+
+  function start(event: ReactPointerEvent, entry: Entry) {
+    if (!moveTo || event.button !== 0) return;
+    dragged.current = false;
+    setDrag({ id: entry.id, name: entry.name, x: event.clientX, y: event.clientY, moving: false, over: null });
+  }
+
+  /** True once after a drag ended, so the trailing click does not select. */
+  function consumeClick() {
+    const was = dragged.current;
+    dragged.current = false;
+    return was;
+  }
+
+  return { drag: drag?.moving ? drag : null, start, consumeClick };
+}
+
 type TreeProps = {
   folder: Folder;
   active: string;
+  highlight: string | null;
   expanded: ReadonlySet<string>;
   navigate: (id: string) => void;
   toggle: (id: string) => void;
@@ -49,14 +122,14 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   const ExpandIcon = isOpen ? ChevronDown : ChevronRight;
   return (
     <li>
-      <div className="tree-row" data-active={tree.active === folder.id}>
+      <div className="tree-row" data-active={tree.active === folder.id} data-drop={tree.highlight === folder.id}>
         {branches.length > 0 ? (
           <button className="tree-toggle" aria-label={`${isOpen ? 'Comprimi' : 'Espandi'} ${folder.name}`} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
             <ExpandIcon aria-hidden="true" />
           </button>
         ) : <span className="tree-spacer" />}
-        <button className="tree-location" aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
-          <EntryIcon entry={folder} /><span>{folder.name}</span>
+        <button className="tree-location" data-folder-id={folder.id} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
+          {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folder.name}</span>
         </button>
       </div>
       {branches.length > 0 && isOpen && <ul>{branches.map((branch) => <FolderBranch key={branch.id} folder={branch} {...tree} />)}</ul>}
@@ -64,31 +137,31 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   );
 }
 
-function Details({ file, clear, locate }: { file: FileEntry | undefined; clear: () => void; locate?: () => void }) {
+function Details({ entry, clear, locate, download }: { entry: Entry | undefined; clear: () => void; locate?: () => void; download?: (id: string) => void }) {
   return (
-    <aside className="details" aria-label="Dettagli del file">
-      {file ? <>
+    <aside className="details" aria-label="Dettagli">
+      {entry ? <>
         <div className="detail-top">
-          <EntryIcon entry={file} />
-          <button className="icon-button" aria-label="Deseleziona file" onClick={clear}><X aria-hidden="true" /></button>
+          <EntryIcon entry={entry} />
+          <button className="icon-button" aria-label="Deseleziona" onClick={clear}><X aria-hidden="true" /></button>
         </div>
-        <h2>{file.name}</h2>
+        <h2>{entry.name}</h2>
         <dl>
-          <div><dt>Dimensione</dt><dd>{size(file.bytes)}</dd></div>
-          {'version' in file ? <div><dt>Versione</dt><dd>{file.version}</dd></div> : <>
-            <div><dt>Revisione</dt><dd>{file.revision}</dd></div>
-            <div><dt>Versione corrente</dt><dd title={file.versionId ?? undefined}>{file.versionId?.slice(0, 8) ?? '—'}</dd></div>
+          <div><dt>Tipo</dt><dd>{kindLabel(entry)}</dd></div>
+          {entry.kind === 'file' && <>
+            <div><dt>Dimensione</dt><dd>{size(entry.bytes)}</dd></div>
+            {'version' in entry ? <div><dt>Versione</dt><dd>{entry.version}</dd></div> : <div><dt>Revisione</dt><dd>{entry.revision}</dd></div>}
+            <div><dt>{'version' in entry ? 'Integrità' : 'Copia'}</dt><dd><FileStatus status={entry.status} /></dd></div>
           </>}
-          <div><dt>{'version' in file ? 'Integrità' : 'Disponibilità'}</dt><dd><FileStatus status={file.status} /></dd></div>
         </dl>
-        {locate && <button className="action download" onClick={locate}><FolderOpen aria-hidden="true" />Vai alla cartella</button>}
-        <button className="action download" disabled><Download aria-hidden="true" />Scarica</button>
-      </> : <div className="detail-empty"><File aria-hidden="true" /><h2>Nessun file selezionato</h2><p>Seleziona un file per vederne i dettagli.</p></div>}
+        {locate && <button className="action wide" onClick={locate}><FolderOpen aria-hidden="true" />Vai alla cartella</button>}
+        {entry.kind === 'file' && <button className="action wide" disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />Scarica</button>}
+      </> : <div className="detail-empty"><File aria-hidden="true" /><p>Seleziona un elemento per vederne i dettagli.</p></div>}
     </aside>
   );
 }
 
-type ExplorerProps = Omit<TreeProps, 'active' | 'folder'> & {
+type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   path: readonly Folder[];
   shown: readonly Entry[];
   selectedId: string | null;
@@ -104,83 +177,147 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder'> & {
   reload?: () => void;
   loading?: boolean;
   error?: string | null;
+  /** Command bar when the vault can be edited; otherwise disabled demo commands. */
+  editor?: ReactNode;
+  /** Status line shown at the bottom of the navigation pane. */
+  mode?: string;
+  openTrash?: () => void;
+  /** In the trash, rows (folders too) are selected instead of opened. */
+  trashView?: boolean;
+  /** Double click or Enter on a file. */
+  activate?: (id: string) => void;
+  /** Saves a verified copy of a file. */
+  download?: (id: string) => void;
+  /** Moves an entry into a folder (by dragging). */
+  moveTo?: Move;
+  /** Files from the system are being dragged over this folder. */
+  dropTarget?: string | null;
+  settings?: () => void;
 };
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
-  const selected = shown.find((entry): entry is FileEntry => entry.id === selectedId && entry.kind === 'file');
   const navigate = tree.navigate;
+  const picked = shown.find((entry) => entry.id === selectedId);
+  const [details, setDetails] = useState(false);
+  const { drag, start, consumeClick } = usePointerDrag(trashView ? undefined : moveTo);
+  const highlight = drag?.over ?? dropTarget ?? null;
+
+  // Back and forward follow the folders visited in this window.
+  const history = useRef<{ back: string[]; forward: string[]; last: string | null; jump: boolean }>({ back: [], forward: [], last: null, jump: false });
+  useEffect(() => {
+    const h = history.current;
+    if (trashView || h.last === current.id) return;
+    if (h.last !== null && !h.jump) { h.back.push(h.last); h.forward = []; }
+    h.jump = false;
+    h.last = current.id;
+  }, [current.id, trashView]);
+  function go(direction: 'back' | 'forward') {
+    const h = history.current;
+    const target = (direction === 'back' ? h.back : h.forward).pop();
+    if (!target) return;
+    if (h.last) (direction === 'back' ? h.forward : h.back).push(h.last);
+    h.jump = true;
+    navigate(target);
+  }
+
+  function open(entry: Entry) {
+    if (trashView) return;
+    if (entry.kind === 'folder') navigate(entry.id);
+    else activate?.(entry.id);
+  }
+
   const searchLabel = live ? 'Cerca nell’archivio' : `Cerca in ${current.name}`;
   const SortIcon = ascending ? ArrowUp : ArrowDown;
   return (
-    <div className="app-shell">
+    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`}>
+      <header className="addressbar">
+        <button className="icon-button" aria-label="Indietro" disabled={!history.current.back.length} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Avanti" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
+        <nav className="breadcrumbs" aria-label="Percorso">
+          {trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
+            {index > 0 && <ChevronRight aria-hidden="true" />}
+            {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
+              : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
+          </span>)}
+        </nav>
+        <label className="search">
+          <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} maxLength={live ? 250 : undefined} onChange={(event) => search(event.target.value)} />
+          <Search aria-hidden="true" />
+        </label>
+      </header>
+
+      <div className="commandbar">
+        {editor ?? <div className="commands" aria-label="Comandi">
+          <button className="command" disabled><FolderPlus aria-hidden="true" />Nuova cartella</button>
+          <button className="command" disabled><Upload aria-hidden="true" />Carica</button>
+          <span className="separator" />
+          <button className="command" disabled><Download aria-hidden="true" />Scarica</button>
+          <button className="command" disabled><Trash2 aria-hidden="true" />Elimina</button>
+          <button className="command" disabled><Share2 aria-hidden="true" />Esporta</button>
+        </div>}
+        <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />Dettagli</button>
+      </div>
+
       <aside className="sidebar">
-        <div className="brand"><Box aria-hidden="true" /><strong>GramVault</strong></div>
-        <div className="section-label">Archivio personale</div>
-        <nav className="sections" aria-label="Sezioni">
-          <button aria-current="page" onClick={() => navigate(root.id)}><FolderIcon aria-hidden="true" />Esplora file</button>
-          <button disabled><ArrowUpDown aria-hidden="true" />Trasferimenti</button>
-          <button disabled><History aria-hidden="true" />Ripristino</button>
-        </nav>
         <nav className="folder-nav" aria-label="Cartelle">
-          <ul><FolderBranch folder={root} active={current.id} {...tree} /></ul>
-          <button className="trash" disabled><Trash2 aria-hidden="true" />Cestino</button>
+          <ul><FolderBranch folder={root} active={trashView ? '' : current.id} highlight={highlight} {...tree} /></ul>
+          <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
-        <div className="demo-indicator"><span /> {live ? 'Catalogo locale · sola lettura' : 'Archivio dimostrativo'}</div>
-        {switchArchive && <button className="switch-archive" onClick={switchArchive}>Cambia archivio</button>}
+        <div className="sidebar-footer">
+          <div className="mode-indicator"><span /> {mode ?? (live ? 'Sola lettura' : 'Archivio dimostrativo')}</div>
+          {settings && <button className="nav-button" onClick={settings}><Settings aria-hidden="true" />Impostazioni</button>}
+          {switchArchive && <button className="nav-button" onClick={switchArchive}>Cambia archivio</button>}
+        </div>
       </aside>
 
-      <main className="workspace" aria-label="Esplora file">
-        <header className="topbar">
-          <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId} onClick={() => current.parentId && navigate(current.parentId)}><ArrowLeft aria-hidden="true" /></button>
-          <nav className="breadcrumbs" aria-label="Percorso">
-            {path.map((folder, index) => <span key={folder.id}>
-              {index > 0 && <ChevronRight aria-hidden="true" />}
-              {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1> : <button onClick={() => navigate(folder.id)}>{folder.name}</button>}
-            </span>)}
-          </nav>
-          <label className="search">
-            <Search aria-hidden="true" />
-            <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} maxLength={live ? 250 : undefined} onChange={(event) => search(event.target.value)} />
-          </label>
-        </header>
-
-        <div className="content">
-          <section className="file-pane" aria-label="Contenuto cartella">
-            <div className="actions" aria-label="Azioni sui file">
-              <button className="action primary" disabled><Upload aria-hidden="true" />Importa</button>
-              <button className="action" disabled><FolderPlus aria-hidden="true" />Nuova cartella</button>
-              <button className="action" disabled><Share2 aria-hidden="true" />Esporta</button>
-            </div>
-            <div className="table-frame" aria-busy={loading || undefined}>
-              <table>
-                <thead><tr>
-                  <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
-                  <th scope="col">Dimensione</th>{!live && <th scope="col">Modificato</th>}<th scope="col">{live ? 'Disponibilità' : 'Stato'}</th>
-                </tr></thead>
-                <tbody>
-                  {shown.map((entry) => <tr key={entry.id} data-selected={entry.id === selected?.id}>
-                    <td><button className="entry-name" aria-pressed={entry.kind === 'file' ? entry.id === selected?.id : undefined} onClick={() => entry.kind === 'folder' ? navigate(entry.id) : select(entry.id)}>
-                      <EntryIcon entry={entry} /><span>{entry.name}</span>
-                    </button></td>
-                    <td>{entry.kind === 'file' ? size(entry.bytes) : '—'}</td>
-                    {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : '—'}</td>}
-                    <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : '—'}</td>
-                  </tr>)}
-                </tbody>
-              </table>
-              {loading ? <p className="table-empty" role="status">Lettura del catalogo…</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>Ricarica</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? 'Nessun risultato' : 'Questa cartella è vuota'}</p></div>}
-            </div>
-          </section>
-          <Details file={selected} clear={() => select(null)} locate={live && query.trim() && selected ? () => navigate(selected.parentId) : undefined} />
+      <main className="file-pane" aria-label="Contenuto cartella" data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
+        <div className="table-frame" aria-busy={loading || undefined}>
+          <table>
+            <thead><tr>
+              <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
+              {!live && <th scope="col">Ultima modifica</th>}
+              <th scope="col">Tipo</th>
+              <th scope="col" className="numeric">Dimensione</th>
+              <th scope="col">{live ? 'Copia' : 'Stato'}</th>
+            </tr></thead>
+            <tbody>
+              {shown.map((entry) => <tr key={entry.id} data-selected={entry.id === selectedId} data-drop={entry.kind === 'folder' && highlight === entry.id}
+                data-dragging={drag?.id === entry.id}>
+                <td><button className="entry-name" aria-pressed={entry.id === selectedId}
+                  data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
+                  title={trashView ? undefined : 'Doppio click o Invio per aprire'}
+                  onPointerDown={(event) => start(event, entry)}
+                  onClick={() => { if (!consumeClick()) select(entry.id); }} onDoubleClick={() => open(entry)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); open(entry); } }}>
+                  <EntryIcon entry={entry} /><span>{entry.name}</span>
+                </button></td>
+                {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}
+                <td className="muted">{kindLabel(entry)}</td>
+                <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
+                <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
+              </tr>)}
+            </tbody>
+          </table>
+          {loading ? <p className="table-empty" role="status">Lettura del catalogo…</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>Ricarica</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? 'Nessun risultato' : trashView ? 'Il cestino è vuoto' : 'Questa cartella è vuota'}</p>{editor && !trashView && !query.trim() && <p className="hint">Trascina qui file o cartelle per caricarli sul canale.</p>}</div>}
         </div>
-        <footer className="statusbar">
-          <span aria-live="polite">{!loading && !error && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{selected && ' · 1 selezionato'}</>}</span>
-          {first && <button onClick={first}>Prima pagina</button>}
-          {next && <button onClick={next}>Pagina successiva <ChevronRight aria-hidden="true" /></button>}
-        </footer>
       </main>
+
+      {details && <Details entry={picked} clear={() => select(null)} download={download}
+        locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
+
+      <footer className="statusbar">
+        <span aria-live="polite">{!loading && !error && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{picked && ' · 1 elemento selezionato'}</>}</span>
+        {first && <button onClick={first}>Prima pagina</button>}
+        {next && <button onClick={next}>Pagina successiva <ChevronRight aria-hidden="true" /></button>}
+      </footer>
+
+      {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
+        {drag.over && drag.over !== drag.id ? 'Sposta in' : 'Sposta'} · {drag.name}
+      </div>}
     </div>
   );
 }
