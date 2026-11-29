@@ -8,7 +8,9 @@
 use crate::{
     bootstrap::BootstrapError,
     cache::{BlobCache, CacheConfig, CacheError},
-    folders::{ExportError, ImportError, ImportService, export_folder, verify_export},
+    folders::{
+        ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
+    },
     live_session::{LiveError, LiveSession},
     recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore},
     session::{Connection, SessionError},
@@ -116,6 +118,15 @@ fn precondition_cause(error: &gramvault_domain::DomainError) -> &'static str {
         } => "has_children",
         _ => "folder_changed",
     }
+}
+
+/// Outcome of one export pass.
+#[derive(Debug)]
+pub enum ExportStep {
+    /// Files are still downloading: resume this export folder later.
+    Running(PathBuf),
+    /// Finished and verified against the manifest.
+    Done(Value),
 }
 
 /// Outcome of one background step.
@@ -777,22 +788,46 @@ impl LiveVault {
         live: &mut LiveSession,
         destination: &Path,
     ) -> Result<Value, VaultError> {
+        match self.export_step(live, destination, None).await? {
+            ExportStep::Done(report) => Ok(report),
+            ExportStep::Running(_) => Err(VaultError::Pending),
+        }
+    }
+
+    /// One pass of an export. Without `resume` it creates the export folder
+    /// inside `destination`; with it, it continues that folder. In background
+    /// mode a file still downloading in TDLib ends the pass with `Running`
+    /// and the folder to resume; the caller asks again later.
+    pub async fn export_step(
+        &self,
+        live: &mut LiveSession,
+        destination: &Path,
+        resume: Option<&Path>,
+    ) -> Result<ExportStep, VaultError> {
         let downloads = self.downloads()?;
         let report = {
-            let docs = self.documents(live).await?;
-            export_folder(
-                &downloads,
-                &self.handle(),
-                self.vault(),
-                None,
-                destination,
-                &docs,
-                None,
-            )
-            .await?
+            let docs = self.queue_documents(live).await?;
+            match resume {
+                Some(root) => resume_export(&downloads, root, &docs, None).await?,
+                None => {
+                    export_folder(
+                        &downloads,
+                        &self.handle(),
+                        self.vault(),
+                        None,
+                        destination,
+                        &docs,
+                        None,
+                    )
+                    .await?
+                }
+            }
         };
+        if report.summary.pending > 0 {
+            return Ok(ExportStep::Running(report.root));
+        }
         let verify = verify_export(&report.root)?;
-        Ok(json!({
+        Ok(ExportStep::Done(json!({
             "complete": report.complete,
             "ok": report.summary.ok,
             "failed": report.summary.failed,
@@ -800,7 +835,7 @@ impl LiveVault {
             "verified": verify.verified,
             "mismatched": verify.mismatched.len(),
             "incomplete": verify.incomplete.len(),
-        }))
+        })))
     }
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {

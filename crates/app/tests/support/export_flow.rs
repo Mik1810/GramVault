@@ -169,6 +169,88 @@ async fn resume_never_overwrites_a_file_that_appeared_meanwhile() {
     );
 }
 
+/// TDLib without waiting: the first request for each document only starts
+/// the download, the next one finds it complete.
+struct Started<'a> {
+    fake: &'a Fake,
+    started: std::sync::Mutex<std::collections::BTreeSet<i64>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl gramvault_app::transfers::DownloadTransport for Started<'_> {
+    async fn download(
+        &self,
+        locator: RemoteLocator,
+        bytes: u64,
+        staging: PathBuf,
+    ) -> Result<(), RemoteError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self
+            .started
+            .lock()
+            .unwrap()
+            .insert(locator.message_id.get())
+        {
+            return Err(RemoteError::InProgress);
+        }
+        self.fake.download(locator, bytes, staging).await
+    }
+}
+
+#[tokio::test]
+async fn an_export_without_waiting_fetches_one_file_at_a_time_and_completes_on_resume() {
+    use gramvault_app::folders::resume_export;
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let sub = put_dir(&rig, docs, "sub").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    put_file(&rig, sub, "b.bin", &[3; 200]).await;
+    let service = downloads(&rig);
+    let out = rig.path("pending-out");
+    fs::create_dir(&out).unwrap();
+    let transport = Started {
+        fake: &rig.fake,
+        started: Default::default(),
+        calls: Default::default(),
+    };
+    let first = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &transport,
+        None,
+    )
+    .await
+    .unwrap();
+    // Folders are written; only the first file was started in TDLib.
+    assert!(first.root.join("sub").is_dir());
+    assert_eq!((first.summary.pending, first.summary.failed), (2, 0));
+    assert!(!first.complete);
+    assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let mut passes = 0;
+    let done = loop {
+        passes += 1;
+        assert!(passes < 10, "the export never completed");
+        let report = resume_export(&service, &first.root, &transport, None)
+            .await
+            .unwrap();
+        if report.summary.pending == 0 {
+            break report;
+        }
+    };
+    assert!(done.complete);
+    assert_eq!(done.root, first.root);
+    assert_eq!(fs::read(first.root.join("a.txt")).unwrap(), b"alpha\n");
+    assert_eq!(
+        fs::read(first.root.join("sub/b.bin")).unwrap(),
+        vec![3; 200]
+    );
+    let verified = verify_export(&first.root).unwrap();
+    assert!(verified.incomplete.is_empty() && verified.mismatched.is_empty());
+}
+
 struct Halt;
 impl gramvault_app::transfers::Clock for Halt {
     fn now_ms(&self) -> i64 {

@@ -180,7 +180,7 @@ pub enum CommandError {
     NoVaultInChannel,
     #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
     ManyVaults,
-    #[error("Download interrotto: è stato aperto un altro vault.")]
+    #[error("Interrotto: è stato aperto un altro vault.")]
     VaultChanged,
 }
 
@@ -697,8 +697,7 @@ async fn drive<I>(
                 let read = Read {
                     id,
                     label,
-                    node,
-                    destination: Some(destination),
+                    job: Job::Download { node, destination },
                 };
                 if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
                     reads.push(read);
@@ -708,8 +707,20 @@ async fn drive<I>(
                 let read = Read {
                     id,
                     label,
-                    node,
-                    destination: None,
+                    job: Job::Open { node },
+                };
+                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
+                    reads.push(read);
+                }
+            }
+            Command::ExportVault { destination } => {
+                let read = Read {
+                    id,
+                    label,
+                    job: Job::Export {
+                        destination,
+                        root: None,
+                    },
                 };
                 if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
                     reads.push(read);
@@ -826,7 +837,6 @@ async fn execute(
                     Err(error) => Err(error),
                 },
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
-                Command::ExportVault { destination } => open.export(live, &destination).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::VerifyRestore => open.verify_restore(live).await,
                 Command::Reconcile { copy_checks } => open.reconcile(live, copy_checks).await,
@@ -837,16 +847,29 @@ async fn execute(
     }
 }
 
-/// How often a download running in the background is looked at.
+/// How often a download or export running in the background is looked at.
 const READ_POLL: Duration = Duration::from_millis(500);
 
-/// A download or open waiting for TDLib to finish fetching the file.
+/// A download, open or export waiting for TDLib to finish fetching files.
 struct Read<I> {
     id: I,
     label: &'static str,
-    node: NodeId,
-    /// Target folder of a download; `None` opens the file.
-    destination: Option<PathBuf>,
+    job: Job,
+}
+
+enum Job {
+    Download {
+        node: NodeId,
+        destination: PathBuf,
+    },
+    Open {
+        node: NodeId,
+    },
+    /// `root` is the export folder once the first pass created it.
+    Export {
+        destination: PathBuf,
+        root: Option<PathBuf>,
+    },
 }
 
 /// Tries the read once. `Some` while TDLib is still fetching; otherwise
@@ -854,15 +877,27 @@ struct Read<I> {
 async fn advance_read<I>(
     live: &mut LiveSession,
     vault: Option<&LiveVault>,
-    read: Read<I>,
+    mut read: Read<I>,
     sink: &mut dyn DriverSink<I>,
 ) -> Option<Read<I>> {
     let outcome = match vault {
         None => Err(CommandError::NoVault.to_string()),
         Some(open) => {
-            let result = match &read.destination {
-                Some(destination) => open.download_file(live, read.node, destination).await,
-                None => open.open_file(live, read.node).await,
+            let result = match &mut read.job {
+                Job::Download { node, destination } => {
+                    open.download_file(live, *node, destination).await
+                }
+                Job::Open { node } => open.open_file(live, *node).await,
+                Job::Export { destination, root } => {
+                    match open.export_step(live, destination, root.as_deref()).await {
+                        Ok(crate::vault::ExportStep::Running(folder)) => {
+                            *root = Some(folder);
+                            return Some(read);
+                        }
+                        Ok(crate::vault::ExportStep::Done(report)) => Ok(report),
+                        Err(error) => Err(error),
+                    }
+                }
             };
             match result {
                 Err(crate::vault::VaultError::Download(
