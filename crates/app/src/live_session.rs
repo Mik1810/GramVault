@@ -236,6 +236,23 @@ impl LiveSession {
         }
     }
 
+    /// Tells TDLib whether the system has a network: without it TDLib waits
+    /// for the network at once instead of retrying for tens of seconds, and
+    /// with it back it reconnects at once instead of waiting for its timers.
+    pub async fn set_network(&mut self, available: bool) -> Result<(), LiveError> {
+        let kind = if available {
+            "networkTypeOther"
+        } else {
+            "networkTypeNone"
+        };
+        let request = Request::new(serde_json::json!({
+            "@type": "setNetworkType",
+            "type": { "@type": kind },
+        }))?;
+        self.perform(request).await?;
+        Ok(())
+    }
+
     pub async fn poll_update(&mut self, timeout: Duration) -> Result<(), LiveError> {
         let update = tokio::time::timeout(timeout, self.updates.recv())
             .await

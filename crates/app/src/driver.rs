@@ -573,8 +573,15 @@ async fn drive<I>(
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
+    let mut network = NetworkWatch::default();
     loop {
         let challenge = live.advance().await?;
+        if let Some(available) =
+            network.change(Instant::now(), gramvault_platform::network::internet())
+            && let Err(error) = live.set_network(available).await
+        {
+            tracing::warn!(event = "set_network_failed", error = %error);
+        }
         // A revoked authority (connection change, permissions) pauses the
         // queue briefly: the next step re-verifies before writing. It is not
         // a failure, so it never feeds the backoff; revocations are frequent
@@ -863,6 +870,45 @@ async fn execute(
                 _ => return Err(CommandError::NotAsked.to_string()),
             }
             .map_err(error_text)
+        }
+    }
+}
+
+/// Forwards the system's Internet access to TDLib, which does not watch the
+/// network itself. Only changes seen while running are forwarded: a network
+/// where Windows never reports Internet access (a blocked connectivity probe)
+/// is never declared missing, so TDLib keeps trying there as before.
+#[derive(Debug, Default)]
+pub(crate) struct NetworkWatch {
+    last: Option<gramvault_platform::network::Internet>,
+    checked: Option<Instant>,
+}
+
+/// How often the system connectivity is read.
+const NETWORK_CHECK: Duration = Duration::from_secs(1);
+
+impl NetworkWatch {
+    /// `Some(available)` when TDLib must be told; `reading` is the system's
+    /// answer, `None` when it cannot tell.
+    pub(crate) fn change(
+        &mut self,
+        now: Instant,
+        reading: Option<gramvault_platform::network::Internet>,
+    ) -> Option<bool> {
+        use gramvault_platform::network::Internet;
+        if self
+            .checked
+            .is_some_and(|at| now.saturating_duration_since(at) < NETWORK_CHECK)
+        {
+            return None;
+        }
+        self.checked = Some(now);
+        let reading = reading?;
+        let previous = self.last.replace(reading);
+        match (previous, reading) {
+            (Some(Internet::Available), Internet::Missing) => Some(false),
+            (Some(Internet::Missing), Internet::Available) => Some(true),
+            _ => None,
         }
     }
 }

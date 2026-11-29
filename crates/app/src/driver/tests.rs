@@ -340,3 +340,29 @@ fn only_writing_commands_invalidate_the_explorer() {
             .changes_catalog()
     );
 }
+
+#[test]
+fn only_network_changes_seen_while_running_reach_tdlib() {
+    use gramvault_platform::network::Internet::{Available, Missing};
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let mut watch = NetworkWatch::default();
+    // The first reading only sets the baseline, whatever it is.
+    assert_eq!(watch.change(at(0), Some(Missing)), None);
+    // Back online: TDLib reconnects at once.
+    assert_eq!(watch.change(at(1), Some(Available)), Some(true));
+    assert_eq!(watch.change(at(2), Some(Available)), None);
+    // Readings closer than a second apart are not taken.
+    assert_eq!(watch.change(at(2), Some(Missing)), None);
+    // Lost: TDLib waits for the network.
+    assert_eq!(watch.change(at(3), Some(Missing)), Some(false));
+    // An unknown reading changes nothing and keeps the last state.
+    assert_eq!(watch.change(at(4), None), None);
+    assert_eq!(watch.change(at(5), Some(Available)), Some(true));
+    // A network where Windows never reports Internet access is never
+    // declared missing.
+    let mut blocked = NetworkWatch::default();
+    for second in 0..5 {
+        assert_eq!(blocked.change(at(second), Some(Missing)), None);
+    }
+}
