@@ -474,10 +474,15 @@ pub(crate) struct Background {
 }
 
 impl Background {
+    /// No wait while steps succeed; after a failure one minute, doubling up
+    /// to fifteen.
     pub(crate) fn wait(&self) -> Duration {
-        BACKGROUND_INTERVAL
-            .saturating_mul(1 << self.failures.min(8))
-            .min(BACKGROUND_MAX)
+        match self.failures {
+            0 => Duration::ZERO,
+            failures => BACKGROUND_INTERVAL
+                .saturating_mul(1 << (failures - 1).min(8))
+                .min(BACKGROUND_MAX),
+        }
     }
 
     pub(crate) fn due(
@@ -542,6 +547,7 @@ async fn drive<I>(
     let mut work = Work::default();
     let mut background = Background::default();
     let mut trimmed = Instant::now();
+    let mut step_wait = Duration::from_secs(1);
     loop {
         let challenge = live.advance().await?;
         // Lost permissions or a logout stop background work: the next
@@ -564,32 +570,43 @@ async fn drive<I>(
         }
         // A short wait lets the snapshot follow changes that arrive without a
         // command (connection, authority revoked, session closed elsewhere).
-        let next = tokio::time::timeout(REFRESH, commands.recv());
+        // With work queued the next step comes as soon as it is worth it.
+        let tick = if work.total().unwrap_or(0) > 0 {
+            step_wait.min(REFRESH)
+        } else {
+            REFRESH
+        };
+        let next = tokio::time::timeout(tick, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
             let now = Instant::now();
             if let Some(open) = vault.as_ref()
                 && background.due(work.total(), live.session().connection(), now)
             {
-                let busy = Snapshot::of(live, challenge, true, Some(BACKGROUND_DRAIN), work);
-                sink.state(&busy);
-                last = Some(busy);
-                // Interrupted jobs first (their items are adopted, never
-                // submitted twice), then whatever is still queued.
-                let outcome = async {
-                    let jobs = open.resume_jobs(live).await?;
-                    let drained = open.drain_uploads(live).await?;
-                    Ok::<_, crate::vault::VaultError>(
-                        json!({ "jobs": jobs["jobs"], "vault": drained }),
-                    )
-                }
-                .await
-                .map_err(error_text);
-                let ok = outcome.is_ok();
-                background.record(Instant::now(), ok);
-                work = Work::of(Some(open)).await;
-                sink.background(BACKGROUND_DRAIN, outcome);
-                if ok {
-                    sink.catalog_changed();
+                // One bounded step, then back to the commands: the window
+                // stays usable while a large upload runs in TDLib.
+                let before = work.total().unwrap_or(0);
+                match open.step(live).await {
+                    Ok(report) => {
+                        background.record(Instant::now(), true);
+                        step_wait = report.wait;
+                        work = Work::of(Some(open)).await;
+                        if report.completed > 0 {
+                            sink.catalog_changed();
+                        }
+                        if before > 0 && work.total() == Some(0) {
+                            sink.background(BACKGROUND_DRAIN, Ok(json!({ "all_confirmed": true })));
+                        }
+                    }
+                    // Our own sends still in flight can make the history look
+                    // incomplete for a moment: retry soon, without backoff.
+                    Err(crate::vault::VaultError::Bootstrap(
+                        crate::live_session::BootstrapError::IncompleteHistory
+                        | crate::live_session::BootstrapError::HistoryChanged,
+                    )) => step_wait = Duration::from_secs(2),
+                    Err(error) => {
+                        background.record(Instant::now(), false);
+                        sink.background(BACKGROUND_DRAIN, Err(error_text(error)));
+                    }
                 }
             } else if let Some(open) = vault.as_ref()
                 && now.saturating_duration_since(trimmed) >= TRIM_EVERY
@@ -708,22 +725,18 @@ async fn execute(
                 Command::ImportFolder { source, parent } => {
                     open.import_folder(live, &source, parent).await
                 }
-                Command::CreateFolder { parent, name } => {
-                    open.create_folder(live, parent, &name).await
-                }
-                Command::Rename { node, name } => open.rename(live, node, &name).await,
-                Command::Move { node, parent } => open.move_node(live, node, parent).await,
-                Command::Trash { node } => open.trash(live, node).await,
-                Command::Restore { node } => open.restore_node(live, node).await,
+                Command::CreateFolder { parent, name } => open.create_folder(parent, &name).await,
+                Command::Rename { node, name } => open.rename(node, &name).await,
+                Command::Move { node, parent } => open.move_node(node, parent).await,
+                Command::Trash { node } => open.trash(node).await,
+                Command::Restore { node } => open.restore_node(node).await,
                 Command::OpenFile { node } => open.open_file(live, node).await,
                 Command::CacheUsage => open.cache_usage(live).await,
                 Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {
                     Ok(_) => open.cache_usage(live).await,
                     Err(error) => Err(error),
                 },
-                Command::ImportPaths { paths, parent } => {
-                    open.import_paths(live, &paths, parent).await
-                }
+                Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
                 Command::DownloadFile { node, destination } => {
                     let Some(destination) = destination.or_else(downloads_dir) else {
                         return Err(CommandError::NoDownloads.to_string());

@@ -91,6 +91,17 @@ pub enum VaultError {
     NoCheckpoint,
 }
 
+/// Outcome of one background step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepReport {
+    /// Operations and interrupted jobs still to complete.
+    pub pending: u64,
+    /// Operations completed by this step.
+    pub completed: u64,
+    /// When the next step is worth running.
+    pub wait: Duration,
+}
+
 pub struct LiveVault {
     catalog: Catalog,
     paths: AppPaths,
@@ -470,6 +481,49 @@ impl LiveVault {
             live.wait_for_input(tokio::time::sleep(Duration::from_millis(wait as u64)))
                 .await?;
         }
+    }
+
+    /// One bounded piece of background work, so the caller can handle other
+    /// commands in between: every interrupted trash or restore job advances
+    /// by one item, then one scheduler round dispatches what is ready.
+    /// Uploads keep running in TDLib between steps.
+    pub async fn step(&self, live: &mut LiveSession) -> Result<StepReport, VaultError> {
+        let runner = crate::usecases::JobRunner::new(self.handle(), self.vault());
+        for job in self.resumable_jobs().await? {
+            runner.advance(job).await?;
+        }
+        let round_started = Instant::now();
+        let (next, stats) = {
+            let docs = self.documents(live).await?;
+            let mut scheduler = Scheduler::new(
+                self.uploads()?,
+                self.handle(),
+                &docs,
+                Arc::new(SystemClock),
+                Limits::default(),
+                RetryPolicy::default(),
+            );
+            scheduler.rebuild().await?;
+            scheduler.run_until_idle(now_ms()).await?;
+            (scheduler.next_wake(), scheduler.stats())
+        };
+        let pending = self.pending_operations().await? + self.resumable_jobs().await?.len() as u64;
+        self.trace(
+            live,
+            "step",
+            json!({
+                "round_ms": round_started.elapsed().as_millis() as u64,
+                "dispatched": stats.dispatched,
+                "completed": stats.completed,
+                "pending": pending,
+            }),
+        );
+        let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));
+        Ok(StepReport {
+            pending,
+            completed: stats.completed,
+            wait: Duration::from_millis(wait as u64),
+        })
     }
 
     /// Exports the whole vault into a new folder inside `destination` and

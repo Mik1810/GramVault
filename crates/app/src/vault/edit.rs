@@ -1,8 +1,9 @@
 //! Explorer edits on the real channel (#25): new folder, rename, trash and
 //! restore. Each one records a metadata intention through the core use cases
-//! (validated now and again before the event is frozen), then the upload
-//! queue is drained so the event is confirmed before the command finishes.
-//! Directory trash and restore are jobs driven one item at a time.
+//! (validated now and again before the event is frozen) and returns: the
+//! background steps of the driver confirm it on the channel, so a long
+//! upload ahead in the queue never blocks the window. Directory trash and
+//! restore are jobs advanced one item per step.
 use super::{DRAIN_LIMIT, LiveVault, VaultError};
 use crate::live_session::LiveSession;
 use crate::operations::OperationService;
@@ -27,10 +28,10 @@ impl LiveVault {
         FileOps::new(self.handle(), self.vault())
     }
 
-    /// Head after an edit, so the UI can show that the event was confirmed.
+    /// The edit is recorded and queued; background steps confirm it on the
+    /// channel, so a long upload ahead of it never blocks the window.
     async fn edited(&self, extra: Value) -> Result<Value, VaultError> {
-        let record = self.handle().vault(self.vault()).await?;
-        let mut report = json!({ "head_seq": record.head_seq });
+        let mut report = json!({ "queued": true, "pending": self.pending_operations().await? });
         if let (Some(report), Value::Object(extra)) = (report.as_object_mut(), extra) {
             report.extend(extra);
         }
@@ -40,7 +41,6 @@ impl LiveVault {
     /// Creates an empty folder below `parent` (the vault root by default).
     pub async fn create_folder(
         &self,
-        live: &mut LiveSession,
         parent: Option<NodeId>,
         text: &str,
     ) -> Result<Value, VaultError> {
@@ -59,59 +59,37 @@ impl LiveVault {
         OperationService::new(self.handle())
             .submit(Intention::new(command, DataPlan::None))
             .await?;
-        self.drain(live).await?;
         self.edited(json!({ "node": node })).await
     }
 
-    pub async fn rename(
-        &self,
-        live: &mut LiveSession,
-        node: NodeId,
-        text: &str,
-    ) -> Result<Value, VaultError> {
+    pub async fn rename(&self, node: NodeId, text: &str) -> Result<Value, VaultError> {
         self.ops().rename(node, name(text)?).await?;
-        self.drain(live).await?;
         self.edited(json!({})).await
     }
 
     /// Moves a node below `parent`. Cycles, depth and name collisions are
     /// checked by the catalog before anything is queued.
-    pub async fn move_node(
-        &self,
-        live: &mut LiveSession,
-        node: NodeId,
-        parent: NodeId,
-    ) -> Result<Value, VaultError> {
+    pub async fn move_node(&self, node: NodeId, parent: NodeId) -> Result<Value, VaultError> {
         self.ops().move_to(node, parent).await?;
-        self.drain(live).await?;
         self.edited(json!({})).await
     }
 
-    pub async fn trash(&self, live: &mut LiveSession, node: NodeId) -> Result<Value, VaultError> {
+    pub async fn trash(&self, node: NodeId) -> Result<Value, VaultError> {
         let started = self.ops().trash(node).await?;
-        self.finish(live, started).await
+        self.finish(started).await
     }
 
     /// Restores to the original folder and name; a collision is reported.
-    pub async fn restore_node(
-        &self,
-        live: &mut LiveSession,
-        node: NodeId,
-    ) -> Result<Value, VaultError> {
+    pub async fn restore_node(&self, node: NodeId) -> Result<Value, VaultError> {
         let started = self.ops().restore(node, RestoreTarget::default()).await?;
-        self.finish(live, started).await
+        self.finish(started).await
     }
 
-    async fn finish(&self, live: &mut LiveSession, started: Started) -> Result<Value, VaultError> {
+    /// A folder becomes a job that background steps advance item by item.
+    async fn finish(&self, started: Started) -> Result<Value, VaultError> {
         match started {
-            Started::Operation(_) => {
-                self.drain(live).await?;
-                self.edited(json!({ "job": Value::Null })).await
-            }
-            Started::Job(job) => {
-                let outcome = self.run_job(live, job.job_id).await?;
-                self.edited(outcome).await
-            }
+            Started::Operation(_) => self.edited(json!({ "job": Value::Null })).await,
+            Started::Job(job) => self.edited(json!({ "job": job.job_id })).await,
         }
     }
 

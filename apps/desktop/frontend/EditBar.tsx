@@ -43,8 +43,11 @@ function outcome(item: Finished): string {
       if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
       const skipped = (result.skipped ?? []).map((item) => `${item.name ?? 'Elemento'}: ${reasons[item.reason] ?? item.reason}`);
       if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
-      return `Caricati sul canale: ${parts.join(' e ')}${skipped.length ? `. Saltati: ${skipped.join(' · ')}` : ''}`;
+      return `In coda: ${parts.join(' e ')}. Il caricamento continua in sottofondo, puoi continuare a usare GramVault.${skipped.length ? ` Saltati: ${skipped.join(' · ')}` : ''}`;
     }
+    case 'background_drain': return (result as { all_confirmed?: boolean }).all_confirmed ? 'Tutte le modifiche sono confermate sul canale.' : `${title}: completato`;
+    case 'create_folder': case 'rename': case 'move': case 'trash': case 'restore':
+      return `${title}: in coda, confermata sul canale a breve`;
     default: return `${title}: confermato sul canale`;
   }
 }
@@ -109,12 +112,16 @@ function Status({ live }: { live: Live }) {
   const [hidden, setHidden] = useState<Finished | null>(null);
   const message = offline(live) ? 'Telegram non è raggiungibile: le modifiche riprendono quando torna la connessione.'
     : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
-      : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs} modifiche in attesa di conferma: GramVault le completa da solo.`
+      : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs === 1 ? '1 modifica' : `${pending + jobs} modifiche`} in coda: GramVault le conferma sul canale in sottofondo.`
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
   if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
   </div>;
+  // Queued uploads run in the background: same bar, no command in front.
+  if (!busy && !offline(live) && !live.notice && pending > 0 && transfer?.direction === 'upload') {
+    return <div className="toast" role="status" aria-live="polite"><Progress transfer={transfer} busy="background" /></div>;
+  }
   if (!message) return null;
   const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
   return <div className={`toast${failed ? ' failed' : ''}`} role="status" aria-live="polite">
@@ -125,8 +132,8 @@ function Status({ live }: { live: Live }) {
 
 /**
  * Explorer commands on the open vault. The target folder or file is captured
- * when the command is sent, so navigating afterwards never changes it. Each
- * command finishes only after its event is confirmed on the channel.
+ * when the command is sent, so navigating afterwards never changes it. Edits
+ * are queued and confirmed on the channel in the background.
  */
 export function EditBar({ live, folder, selected }: { live: Live; folder: Folder; selected: Entry | undefined }) {
   const [kind, setKind] = useState<Kind | null>(null);

@@ -2,8 +2,8 @@
 //!
 //! Dropped folders go through the folder import (one job each); dropped
 //! files become one upload intention each, checked for name collisions
-//! before anything is queued. The queue is drained once at the end, so the
-//! command finishes when Telegram confirmed every event. A download writes a
+//! before anything is queued. The command returns once everything is queued;
+//! the driver's background steps upload and confirm. A download writes a
 //! verified copy into the destination folder and never replaces a file
 //! already there.
 use super::{LiveVault, UPLOAD_LIMIT, VaultError};
@@ -36,7 +36,6 @@ impl LiveVault {
     /// Uploads dropped files and folders below `parent` (the root by default).
     pub async fn import_paths(
         &self,
-        live: &mut LiveSession,
         paths: &[PathBuf],
         parent: Option<NodeId>,
     ) -> Result<Value, VaultError> {
@@ -119,18 +118,13 @@ impl LiveVault {
         if paths.len() > MAX_DROPPED {
             skipped_items.push(json!({ "name": null, "reason": "too_many_items" }));
         }
-        let rounds = if files + folders > 0 {
-            self.drain(live).await?
-        } else {
-            0
-        };
-        let record = self.handle().vault(self.vault()).await?;
+        // Queued only: background steps upload and confirm, so the window
+        // stays usable during a long upload.
         Ok(json!({
+            "queued": true,
             "files": files,
             "folders": folders,
             "skipped": skipped_items,
-            "drain_rounds": rounds,
-            "head_seq": record.head_seq,
         }))
     }
 

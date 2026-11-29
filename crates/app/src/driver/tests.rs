@@ -222,18 +222,24 @@ fn pending_work_is_completed_in_background_with_backoff() {
     assert!(!background.due(Some(0), Connection::Ready, start));
     assert!(!background.due(Some(3), Connection::WaitingForNetwork, start));
     assert!(background.due(Some(3), Connection::Ready, start));
+    // Successful steps follow each other without waiting.
+    background.record(start, true);
+    assert_eq!(background.wait(), Duration::ZERO);
+    assert!(background.due(Some(3), Connection::Ready, start));
+    // After a failure: one minute, then doubling up to the maximum.
+    background.record(start, false);
+    assert_eq!(background.wait(), BACKGROUND_INTERVAL);
+    assert!(!background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL / 2));
+    assert!(background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL));
     background.record(start, false);
     assert_eq!(background.wait(), BACKGROUND_INTERVAL * 2);
-    assert!(!background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL));
-    assert!(background.due(Some(3), Connection::Ready, start + BACKGROUND_INTERVAL * 2));
     for _ in 0..20 {
         background.record(start, false);
     }
     assert_eq!(background.wait(), BACKGROUND_MAX);
     background.record(start, true);
-    assert_eq!(background.wait(), BACKGROUND_INTERVAL);
+    assert_eq!(background.wait(), Duration::ZERO);
 }
-
 #[test]
 fn background_work_counts_operations_and_interrupted_jobs() {
     assert_eq!(Work::default().total(), None);
