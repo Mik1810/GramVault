@@ -130,6 +130,8 @@ impl Committer {
         let result = transport.send_event(document).await;
         let (change, step) = match result {
             SendOutcome::Confirmed(remote) => {
+                // Recovery test: event confirmed on Telegram, not yet in SQLite.
+                crate::debug_marks::failpoint("event_confirmed");
                 return self
                     .confirm(ConfirmedEvent {
                         remote,
