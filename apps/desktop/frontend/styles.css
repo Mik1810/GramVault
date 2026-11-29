@@ -178,6 +178,10 @@ tbody tr[data-dragging='true'] { opacity: .5; }
   border-radius: 6px; box-shadow: 0 8px 24px #00000080;
 }
 .toast.failed { border-left-color: var(--danger); }
+.toast.fading { animation: toast-out 400ms ease-in forwards; }
+@keyframes toast-out { to { opacity: 0; transform: translateY(16px); } }
+@media (prefers-reduced-motion: reduce) { .toast.fading { animation-name: toast-fade; } }
+@keyframes toast-fade { to { opacity: 0; } }
 .toasts { position: fixed; right: 16px; bottom: 36px; z-index: 6; display: grid; justify-items: end; gap: 8px; }
 .toasts:empty { display: none; }
 .toasts .toast { position: static; }

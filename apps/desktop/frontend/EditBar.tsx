@@ -169,6 +169,17 @@ function MainToast({ live }: { live: Live }) {
       : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs === 1 ? '1 modifica' : `${pending + jobs} modifiche`} in coda: GramVault le conferma sul canale in sottofondo.`
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
+  // A success notice leaves by itself after 5 s, fading out downwards.
+  // Failures and skipped items stay until closed.
+  const skipped = ((last?.result ?? {}) as { skipped?: unknown[] }).skipped?.length ?? 0;
+  const fades = !!last && last.ok && !skipped && !busy && !task && !live.notice && message === outcome(last);
+  const [fading, setFading] = useState<Finished | null>(null);
+  useEffect(() => {
+    if (!fades || !last) return;
+    const fade = window.setTimeout(() => setFading(last), 5000);
+    const hide = window.setTimeout(() => setHidden(last), 5400);
+    return () => { window.clearTimeout(fade); window.clearTimeout(hide); };
+  }, [fades, last]);
   if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
   </div>;
@@ -182,7 +193,7 @@ function MainToast({ live }: { live: Live }) {
   }
   if (!message) return null;
   const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
-  return <div className={`toast${failed ? ' failed' : ''}`} role="status" aria-live="polite">
+  return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}`} role="status" aria-live="polite">
     <span>{message}</span>
     {!busy && last && message === outcome(last) && <button className="link-button" onClick={() => setHidden(last)}>Chiudi</button>}
   </div>;
