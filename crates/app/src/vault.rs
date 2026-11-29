@@ -37,6 +37,8 @@ use std::{
 };
 
 mod edit;
+mod transfer;
+pub use transfer::MAX_DROPPED;
 
 /// Staging budget for one vault: enough for the test folders, bounded.
 const STAGING_BUDGET: u64 = 1 << 30;

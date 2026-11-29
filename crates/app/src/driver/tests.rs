@@ -274,6 +274,40 @@ fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
 }
 
 #[test]
+fn dropped_paths_and_downloads_are_checked_before_queueing() {
+    let absolute = if cfg!(windows) {
+        r"C:\\in\\a.txt"
+    } else {
+        "/in/a.txt"
+    };
+    let dropped = parse(&format!(
+        r#"{{"command":"import_paths","paths":["{absolute}"]}}"#
+    ));
+    assert_eq!(dropped.validate(), Ok(()));
+    assert!(dropped.changes_catalog() && dropped.needs_connection());
+    assert_eq!(
+        parse(r#"{"command":"import_paths","paths":[]}"#).validate(),
+        Err(CommandError::DroppedItems)
+    );
+    assert_eq!(
+        parse(r#"{"command":"import_paths","paths":["rel/a.txt"]}"#).validate(),
+        Err(CommandError::RelativePath)
+    );
+    let node = "8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b";
+    let download = parse(&format!(r#"{{"command":"download_file","node":"{node}"}}"#));
+    assert_eq!(download.validate(), Ok(()));
+    // A download never changes the tree.
+    assert!(!download.changes_catalog() && download.needs_connection());
+    assert_eq!(
+        parse(&format!(
+            r#"{{"command":"download_file","node":"{node}","destination":"out"}}"#
+        ))
+        .validate(),
+        Err(CommandError::RelativePath)
+    );
+}
+
+#[test]
 fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());

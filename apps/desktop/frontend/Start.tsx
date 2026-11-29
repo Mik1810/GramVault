@@ -70,11 +70,11 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     if (snapshot?.saved_selection && !autoOpened.current) {
       autoOpened.current = true;
       void live.send({ command: 'start' });
-    } else if ((pick || !snapshot?.saved_selection) && !listed.current) {
+    } else if ((pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
       listed.current = true;
       void live.send({ command: 'list_channels', offset: 0, limit: 200 });
     }
-  }, [signedIn, busy, vaultOpen, snapshot, live, pick]);
+  }, [signedIn, busy, vaultOpen, snapshot, live, pick, lastStart]);
 
   // The vault is open: hand over to Explorer with its catalog.
   const vault = vaultOpen ? snapshot?.selection?.vault_id ?? null : null;
@@ -161,7 +161,8 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
   return <Card>
     <h1>Scegli il canale</h1>
     <p>Il canale privato Telegram che contiene il tuo vault GramVault.</p>
-    {lastStart && !lastStart.ok && <p role="alert">{lastStart.error}</p>}
+    {lastStart && !lastStart.ok && <p role="alert">Non sono riuscito ad aprire il canale: {lastStart.error}</p>}
+    {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
     {notice && <p role="alert">{notice}</p>}
     {channels === null ? <Waiting text="Caricamento dei canali…" />
       : channels.length === 0 ? <p>Nessun canale trovato su questo account.</p>

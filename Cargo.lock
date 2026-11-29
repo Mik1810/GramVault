@@ -1229,6 +1229,7 @@ dependencies = [
 name = "gramvault-app"
 version = "0.1.0"
 dependencies = [
+ "directories",
  "fs2",
  "getrandom 0.4.3",
  "gramvault-catalog",

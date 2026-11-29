@@ -11,14 +11,17 @@ export type Snapshot = {
 export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean };
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
 export type Command = { command: string; [field: string]: unknown };
-type LiveView = { status: Status; finished: Finished[]; catalogGeneration: number };
+/** Files dropped from the system shell; x and y are physical pixels. */
+export type Dropped = { paths: string[]; x: number; y: number };
+type LiveView = { status: Status; finished: Finished[]; catalogGeneration: number; drops: Dropped[]; hover: [number, number] | null };
 type Reply = { accepted: number | null; busy: boolean; closed: boolean };
 
 export const labels: Record<string, string> = {
   answer: 'Accesso', list_channels: 'Elenco canali', select_channel: 'Scelta canale', open_vault: 'Apertura vault',
   adopt_vault: 'Presa in carico', vault_status: 'Stato del vault', drain_uploads: 'Completamento upload',
   import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica restore',
-  reconcile: 'Riconciliazione', create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino',
+  reconcile: 'Riconciliazione', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura del vault',
+  create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino',
   restore: 'Ripristino', open_file: 'Apertura', background_drain: 'Completamento automatico', close: 'Chiusura', logout: 'Uscita',
 };
 
@@ -31,6 +34,10 @@ export type Live = {
   start: () => void;
   /** Resolves true when the command was queued. */
   send: (command: Command) => Promise<boolean>;
+  /** Where files from the system hover, in CSS pixels; null when none. */
+  hover: { x: number; y: number } | null;
+  /** Registers the receiver of dropped files (one at a time). */
+  onDrop: (handler: ((drop: Dropped) => void) | null) => void;
 };
 
 function message(reason: unknown, fallback: string) {
@@ -44,11 +51,17 @@ export function useLive(): Live {
   const [catalogGeneration, setGeneration] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const seen = useRef(false);
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const dropHandler = useRef<((drop: Dropped) => void) | null>(null);
 
   const absorb = useCallback((view: LiveView) => {
     setStatus(view.status);
     if (view.finished.length > 0) setResults((previous) => [...view.finished.slice().reverse(), ...previous].slice(0, 12));
     setGeneration(view.catalogGeneration);
+    // The shell reports physical pixels; the page works in CSS pixels.
+    const scale = window.devicePixelRatio || 1;
+    setHover(view.hover ? { x: view.hover[0] / scale, y: view.hover[1] / scale } : null);
+    for (const drop of view.drops) dropHandler.current?.({ paths: drop.paths, x: drop.x / scale, y: drop.y / scale });
     seen.current = true;
   }, []);
 
@@ -57,7 +70,7 @@ export function useLive(): Live {
     let active = true;
     const poll = () => void invoke<LiveView>('live_poll').then((view) => { if (active) absorb(view); }, () => undefined);
     poll();
-    const timer = window.setInterval(poll, 500);
+    const timer = window.setInterval(poll, 250);
     return () => { active = false; window.clearInterval(timer); };
   }, [absorb]);
 
@@ -79,7 +92,9 @@ export function useLive(): Live {
     }
   }, []);
 
-  return { status, results, catalogGeneration, notice, start, send };
+  const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
+
+  return { status, results, catalogGeneration, notice, start, send, hover, onDrop };
 }
 
 /** TDLib has no usable connection: edits are refused until it returns. */

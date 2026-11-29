@@ -115,13 +115,22 @@ fn the_inbox_hands_each_result_over_once_and_stays_bounded() {
         });
     }
     inbox.invalidated();
-    let (finished, generation) = inbox.take();
-    assert_eq!(finished.len(), INBOX);
-    assert_eq!(finished[0].id, CommandId(6));
-    assert_eq!(generation, 1);
-    let (again, generation) = inbox.take();
-    assert!(again.is_empty());
-    assert_eq!(generation, 1);
+    inbox.hovering(Some((10.0, 20.0)));
+    for index in 0..10 {
+        inbox.dropped(vec![format!("C:\\in\\{index}.txt")], 1.0, 2.0);
+    }
+    inbox.dropped(Vec::new(), 0.0, 0.0);
+    let view = inbox.take();
+    assert_eq!(view.finished.len(), INBOX);
+    assert_eq!(view.finished[0].id, CommandId(6));
+    assert_eq!(view.catalog_generation, 1);
+    // Only the latest drops are kept, an empty drop only ends the hover.
+    assert_eq!(view.drops.len(), 8);
+    assert_eq!(view.drops[0].paths, ["C:\\in\\2.txt"]);
+    assert_eq!(view.hover, None);
+    let again = inbox.take();
+    assert!(again.finished.is_empty() && again.drops.is_empty());
+    assert_eq!(again.catalog_generation, 1);
 }
 
 #[derive(Default, Clone)]

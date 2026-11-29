@@ -160,13 +160,58 @@ pub struct Inbox(Arc<Mutex<InboxState>>);
 struct InboxState {
     finished: std::collections::VecDeque<Finished>,
     catalog_generation: u64,
+    drops: std::collections::VecDeque<Dropped>,
+    hover: Option<(f64, f64)>,
+}
+
+/// Files dropped on the window by the system shell, with the drop point in
+/// physical pixels; the UI maps the point to the folder under it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Dropped {
+    pub paths: Vec<String>,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// What one poll hands to the UI.
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxView {
+    pub finished: Vec<Finished>,
+    pub catalog_generation: u64,
+    pub drops: Vec<Dropped>,
+    /// Files are being dragged over the window at this point.
+    pub hover: Option<(f64, f64)>,
 }
 
 impl Inbox {
-    /// Takes the finished commands not yet seen and the catalog generation.
-    pub fn take(&self) -> (Vec<Finished>, u64) {
+    /// Takes finished commands and drops not yet seen; generation and hover
+    /// are current values.
+    pub fn take(&self) -> InboxView {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        (state.finished.drain(..).collect(), state.catalog_generation)
+        InboxView {
+            finished: state.finished.drain(..).collect(),
+            catalog_generation: state.catalog_generation,
+            drops: state.drops.drain(..).collect(),
+            hover: state.hover,
+        }
+    }
+
+    /// Records a drop from the shell; only the latest few are kept.
+    pub fn dropped(&self, paths: Vec<String>, x: f64, y: f64) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.hover = None;
+        if paths.is_empty() {
+            return;
+        }
+        if state.drops.len() == 8 {
+            state.drops.pop_front();
+        }
+        state.drops.push_back(Dropped { paths, x, y });
+    }
+
+    pub fn hovering(&self, point: Option<(f64, f64)>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).hover = point;
     }
 }
 

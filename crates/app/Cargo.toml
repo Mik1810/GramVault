@@ -22,6 +22,7 @@ tempfile.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 fs2.workspace = true
+directories.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

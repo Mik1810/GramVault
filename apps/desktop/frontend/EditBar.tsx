@@ -1,47 +1,66 @@
-import { ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
+import { Download, ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { labels, offline, type Command, type Live } from './live';
+import { labels, offline, type Command, type Finished, type Live } from './live';
 
-type Kind = 'import' | 'folder' | 'rename' | 'export';
+type Kind = 'upload' | 'folder' | 'rename' | 'export';
 
-const fields: Record<Kind, { label: string; placeholder: string; submit: string }> = {
-  import: { label: 'Cartella da importare qui (percorso completo)', placeholder: 'C:\\Users\\…\\Documenti', submit: 'Importa' },
+const fields: Record<Kind, { label: string; placeholder: string; submit: string; hint?: string }> = {
+  upload: {
+    label: 'Percorso di una cartella da caricare', placeholder: 'C:\\Users\\…\\Documenti', submit: 'Carica',
+    hint: 'Più semplice: trascina file o cartelle da Esplora file direttamente in questa finestra.',
+  },
   folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
   rename: { label: 'Nuovo nome', placeholder: '', submit: 'Rinomina' },
-  export: { label: 'Cartella in cui esportare l’intero vault (percorso completo)', placeholder: 'D:\\Backup', submit: 'Esporta' },
+  export: { label: 'Cartella in cui esportare l’intero vault', placeholder: 'D:\\Backup', submit: 'Esporta' },
 };
 
-const edits = new Set(['import_folder', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
+const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
 
 function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 }
 
+/** One line for the outcome of the last command, in the user's words. */
+function outcome(item: Finished): string {
+  const title = labels[item.command] ?? item.command;
+  if (!item.ok) return `${title} non riuscito: ${item.error ?? 'errore sconosciuto'}`;
+  const result = (item.result ?? {}) as { name?: string; files?: number; folders?: number; skipped?: unknown[] };
+  switch (item.command) {
+    case 'download_file': return `Salvato in Download: ${result.name ?? 'file'}`;
+    case 'open_file': return 'Copia aperta con l’app predefinita';
+    case 'import_paths': {
+      const parts = [];
+      if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
+      if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
+      const skipped = result.skipped?.length ?? 0;
+      return `Caricati sul canale: ${parts.join(' e ') || 'niente'}${skipped ? ` · ${skipped} saltati (nome già presente o non leggibili)` : ''}`;
+    }
+    default: return `${title}: confermato sul canale`;
+  }
+}
+
+/** Offline notice, pending work and the last outcome, as a small toast. */
 function Status({ live }: { live: Live }) {
   const busy = live.status?.snapshot?.busy ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   const last = live.results.find((item) => edits.has(item.command));
-  return <>
-    {offline(live) && <p className="offline-banner" role="alert">Telegram non è raggiungibile. Le modifiche sono sospese finché la connessione non torna; la vista mostra il catalogo confermato.</p>}
-    {(pending > 0 || jobs > 0) && !busy && <div className="pending-banner">
-      <span>
-        {pending > 0 && <>{pending === 1 ? '1 modifica locale' : `${pending} modifiche locali`} in attesa di conferma sul canale; non fanno ancora parte del catalogo mostrato. </>}
-        {jobs > 0 && <>{jobs === 1 ? '1 cestino o ripristino di cartella' : `${jobs} cestini o ripristini di cartelle`} da riprendere. </>}
-        GramVault li completa da solo appena può.
-      </span>
-      <button className="action" disabled={offline(live)} onClick={() => void live.send({ command: 'drain_uploads' })}>Completa ora</button>
-    </div>}
-    <p className="edit-status" role="status" aria-live="polite">
-    {busy ? `In corso: ${labels[busy] ?? busy}… Le modifiche compaiono quando Telegram le conferma.`
-      : live.notice ?? (last ? `${labels[last.command] ?? last.command}: ${last.ok ? (last.command === 'open_file' ? 'copia aperta' : 'confermato sul canale') : last.error ?? 'non riuscito'}` : '')}
-    </p>
-  </>;
+  const [hidden, setHidden] = useState<Finished | null>(null);
+  const message = offline(live) ? 'Telegram non è raggiungibile: le modifiche riprendono quando torna la connessione.'
+    : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
+      : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs} modifiche in attesa di conferma: GramVault le completa da solo.`
+        : last && last !== hidden ? outcome(last) : null);
+  if (!message) return null;
+  const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
+  return <div className={`toast${failed ? ' failed' : ''}`} role="status" aria-live="polite">
+    <span>{message}</span>
+    {!busy && last && message === outcome(last) && <button className="link-button" onClick={() => setHidden(last)}>Chiudi</button>}
+  </div>;
 }
 
 /**
- * Explorer actions on the open vault. The target folder or file is captured
+ * Explorer commands on the open vault. The target folder or file is captured
  * when the command is sent, so navigating afterwards never changes it. Each
  * command finishes only after its event is confirmed on the channel.
  */
@@ -53,7 +72,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
 
   function open(next: Kind) {
-    setKind(next);
+    setKind((current) => current === next ? null : next);
     setConfirmTrash(null);
     setValue(next === 'rename' && selected ? selected.name : '');
   }
@@ -62,7 +81,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     const text = value.trim();
     if (!text) return null;
     switch (kind) {
-      case 'import': return { command: 'import_folder', source: text, parent: folder.id };
+      case 'upload': return { command: 'import_paths', paths: [text], parent: folder.id };
       case 'folder': return { command: 'create_folder', parent: folder.id, name: text };
       case 'rename': return selected ? { command: 'rename', node: selected.id, name: text } : null;
       case 'export': return { command: 'export_vault', destination: text };
@@ -86,6 +105,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   // F2 renames and Canc trashes the selected entry, outside text fields.
   useEffect(() => {
     function key(event: KeyboardEvent) {
+      if (event.key === 'Escape') { setKind(null); setConfirmTrash(null); return; }
       if (busy || !selected || typing(event.target)) return;
       if (event.key === 'F2') { event.preventDefault(); open('rename'); }
       else if (event.key === 'Delete') { event.preventDefault(); trash(); }
@@ -95,41 +115,48 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   });
 
   const field = kind ? fields[kind] : null;
-  return <div className="edit-bar">
-    <div className="actions" aria-label="Azioni sui file">
-      <button className="action primary" disabled={!!busy} onClick={() => open('import')}><Upload aria-hidden="true" />Importa</button>
-      <button className="action" disabled={!!busy} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
-      <button className="action" disabled={!!busy || !selected} onClick={() => open('rename')}><PencilLine aria-hidden="true" />Rinomina</button>
-      <button className={confirmTrash && confirmTrash === selected?.id ? 'action danger' : 'action'} disabled={!!busy || !selected} onClick={trash}>
-        <Trash2 aria-hidden="true" />{confirmTrash && confirmTrash === selected?.id ? 'Conferma cestino' : 'Cestino'}
+  const file = selected?.kind === 'file' ? selected : undefined;
+  const confirming = !!selected && confirmTrash === selected.id;
+  return <>
+    <div className="commands" aria-label="Comandi">
+      <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
+      <button className="command" disabled={!!busy} aria-pressed={kind === 'upload'} onClick={() => open('upload')}><Upload aria-hidden="true" />Carica</button>
+      <span className="separator" />
+      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'download_file', node: file.id })}><Download aria-hidden="true" />Scarica</button>
+      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
+      <span className="separator" />
+      <button className="command" disabled={!!busy || !selected} aria-pressed={kind === 'rename'} onClick={() => open('rename')}><PencilLine aria-hidden="true" />Rinomina</button>
+      <button className={`command${confirming ? ' danger' : ''}`} disabled={!!busy || !selected} onClick={trash}>
+        <Trash2 aria-hidden="true" />{confirming ? 'Conferma eliminazione' : 'Elimina'}
       </button>
-      <button className="action" disabled={!!busy || selected?.kind !== 'file'} onClick={() => selected && void live.send({ command: 'open_file', node: selected.id })}><ExternalLink aria-hidden="true" />Apri</button>
-      <button className="action" disabled={!!busy} onClick={() => open('export')}><Share2 aria-hidden="true" />Esporta</button>
+      <span className="separator" />
+      <button className="command" disabled={!!busy} aria-pressed={kind === 'export'} onClick={() => open('export')}><Share2 aria-hidden="true" />Esporta tutto</button>
     </div>
-    {field && <form className="edit-form" onSubmit={submit}>
+    {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}
         <input value={value} onChange={(event) => setValue(event.target.value)} placeholder={field.placeholder} spellCheck={false} maxLength={1024} autoFocus />
       </label>
+      {field.hint && <p className="hint">{field.hint}</p>}
+      {kind === 'folder' && <p className="hint">Dentro «{folder.name}».</p>}
       <div className="actions">
         <button className="action primary" disabled={!!busy || !value.trim()}>{field.submit}</button>
         <button type="button" className="action" onClick={() => setKind(null)}>Annulla</button>
       </div>
-      {kind === 'import' && <p className="hint">Verrà creata una cartella dentro «{folder.name}».</p>}
     </form>}
     <Status live={live} />
-  </div>;
+  </>;
 }
 
-/** Trash view: restores the selected node to its original folder and name. */
+/** Trash view: restores the selected entry to its original folder and name. */
 export function TrashBar({ live, selected }: { live: Live; selected: Entry | undefined }) {
   const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
-  return <div className="edit-bar">
-    <div className="actions" aria-label="Azioni sul cestino">
-      <button className="action primary" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}>
+  return <>
+    <div className="commands" aria-label="Comandi del cestino">
+      <button className="command" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}
+        title="Rimette l’elemento nella cartella e con il nome originali; non sovrascrive mai.">
         <RotateCcw aria-hidden="true" />Ripristina
       </button>
     </div>
-    <p className="hint">Il ripristino rimette l’elemento nella cartella e con il nome originali. Se lì c’è già un elemento con lo stesso nome, l’operazione viene rifiutata senza sovrascrivere.</p>
     <Status live={live} />
-  </div>;
+  </>;
 }

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
-import { Explorer } from './Explorer';
+import { Explorer, folderAt } from './Explorer';
 import { editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
@@ -22,6 +22,27 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  // Read by the drop handler, which outlives a single render.
+  const target = useRef<{ folder: string | null; editable: boolean }>({ folder: null, editable: false });
+  const send = live?.send;
+  const onDrop = live?.onDrop;
+
+  // Files dropped from Windows go to the folder under the pointer, or to the
+  // folder shown; the target is fixed at the moment of the drop.
+  useEffect(() => {
+    if (!onDrop || !send) return;
+    onDrop((drop) => {
+      const { folder, editable: canDrop } = target.current;
+      if (!canDrop || !folder) {
+        setDropNotice('Per caricare file serve il vault aperto con Telegram connesso.');
+        window.setTimeout(() => setDropNotice(null), 5000);
+        return;
+      }
+      void send({ command: 'import_paths', paths: drop.paths, parent: folderAt(drop.x, drop.y) ?? folder });
+    });
+    return () => onDrop(null);
+  }, [onDrop, send]);
 
   // A confirmed edit changed the catalog: reload the current folder.
   useEffect(() => {
@@ -99,13 +120,18 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
 
   const canEdit = editable(live, source.vault);
   const selectedEntry = shown.find((entry) => entry.id === selectedId);
+  target.current = { folder: request.trash || request.prefix.trim() ? null : view.path.at(-1)!.id, editable: canEdit };
+  const hover = live?.hover;
+  const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
   const editor = !canEdit || !live ? undefined : request.trash
     ? <TrashBar live={live} selected={selectedEntry} />
     : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
-    mode={request.trash ? 'Cestino' : canEdit ? 'Vault aperto · modifiche sul canale' : undefined}
+    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? 'Connesso · modifiche sul canale' : undefined)}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
     moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
+    download={canEdit && live ? (id) => void live.send({ command: 'download_file', node: id }) : undefined}
+    dropTarget={dropTarget}
     editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}

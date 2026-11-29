@@ -23,7 +23,7 @@ uuid.workspace = true
 tauri = { version = "=2.12.5", optional = true, default-features = false, features = ["wry", "compression", "common-controls-v6"] }
 
 [build-dependencies]
-tauri-build = { version = "=2.7.4", optional = true }
+tauri-build = { version = "=2.7.4", optional = true , features = [] }
 
 [dev-dependencies]
 gramvault-protocol.workspace = true

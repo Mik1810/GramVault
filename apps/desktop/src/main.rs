@@ -22,6 +22,11 @@ fn main() -> tauri::Result<()> {
     let app = tauri::Builder::default()
         .manage(ipc::CatalogState::new())
         .manage(ipc::LiveState::new())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag) = event {
+                window.state::<ipc::LiveState>().drag(drag);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             ipc::catalog_sources,
             ipc::catalog_view,

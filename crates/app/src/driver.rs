@@ -66,6 +66,19 @@ pub enum Command {
         #[serde(default)]
         parent: Option<NodeId>,
     },
+    /// Uploads files and folders dropped on Explorer below `parent`.
+    ImportPaths {
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        parent: Option<NodeId>,
+    },
+    /// Saves a verified copy of a file; without `destination` it goes to the
+    /// user's Downloads folder.
+    DownloadFile {
+        node: NodeId,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+    },
     /// Creates an empty folder below `parent` (the vault root by default).
     CreateFolder {
         #[serde(default)]
@@ -152,6 +165,10 @@ pub enum CommandError {
     MoveIntoItself,
     #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
     Offline,
+    #[error("Trascina da 1 a 1000 elementi alla volta.")]
+    DroppedItems,
+    #[error("Cartella Download non trovata: indica dove salvare.")]
+    NoDownloads,
     #[error("Nessun canale salvato: scegline uno.")]
     NoSavedChannel,
     #[error("In questo canale non c'è un vault GramVault.")]
@@ -173,6 +190,8 @@ impl Command {
             Self::VaultStatus => "vault_status",
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
+            Self::ImportPaths { .. } => "import_paths",
+            Self::DownloadFile { .. } => "download_file",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
             Self::Move { .. } => "move",
@@ -218,6 +237,18 @@ impl Command {
                 Err(CommandError::CopyChecks)
             }
             Self::Move { node, parent } if node == parent => Err(CommandError::MoveIntoItself),
+            Self::ImportPaths { paths, .. }
+                if paths.is_empty() || paths.len() > crate::vault::MAX_DROPPED =>
+            {
+                Err(CommandError::DroppedItems)
+            }
+            Self::ImportPaths { paths, .. } if paths.iter().any(|path| !path.is_absolute()) => {
+                Err(CommandError::RelativePath)
+            }
+            Self::DownloadFile {
+                destination: Some(path),
+                ..
+            } if !path.is_absolute() => Err(CommandError::RelativePath),
             Self::CreateFolder { name, .. } | Self::Rename { name, .. }
                 if name.trim().is_empty() || name.len() > 1024 =>
             {
@@ -246,6 +277,7 @@ impl Command {
                 | Self::AdoptVault { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
+                | Self::ImportPaths { .. }
                 | Self::CreateFolder { .. }
                 | Self::Rename { .. }
                 | Self::Move { .. }
@@ -660,6 +692,15 @@ async fn execute(
                 Command::Trash { node } => open.trash(live, node).await,
                 Command::Restore { node } => open.restore_node(live, node).await,
                 Command::OpenFile { node } => open.open_file(live, node).await,
+                Command::ImportPaths { paths, parent } => {
+                    open.import_paths(live, &paths, parent).await
+                }
+                Command::DownloadFile { node, destination } => {
+                    let Some(destination) = destination.or_else(downloads_dir) else {
+                        return Err(CommandError::NoDownloads.to_string());
+                    };
+                    open.download_file(live, node, &destination).await
+                }
                 Command::ExportVault { destination } => open.export(live, &destination).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::VerifyRestore => open.verify_restore(live).await,
@@ -669,6 +710,14 @@ async fn execute(
             .map_err(error_text)
         }
     }
+}
+
+/// The user's Downloads folder, where a single download goes by default.
+fn downloads_dir() -> Option<PathBuf> {
+    directories::UserDirs::new()?
+        .download_dir()
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
 }
 
 /// Upper bound for the history pages read to find a channel's bootstrap.
@@ -708,12 +757,31 @@ pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<U
     }
 }
 
+/// How long a start waits for TDLib to finish connecting after sign-in.
+const CONNECT_WAIT: Duration = Duration::from_secs(60);
+
+/// Channel requests need a ready connection; right after launch TDLib is
+/// often still connecting or updating, so wait instead of failing.
+async fn connected(live: &mut LiveSession) -> Result<(), String> {
+    let started = Instant::now();
+    while live.session().connection() != crate::session::Connection::Ready {
+        if started.elapsed() > CONNECT_WAIT {
+            return Err(CommandError::Offline.to_string());
+        }
+        live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
+            .await
+            .map_err(error_text)?;
+    }
+    Ok(())
+}
+
 async fn start(
     live: &mut LiveSession,
     data_root: &Path,
     vault: &mut Option<LiveVault>,
     chat_id: Option<i64>,
 ) -> Result<Value, String> {
+    connected(live).await?;
     if let Some(open) = vault.take() {
         open.close(live).await.map_err(error_text)?;
     }

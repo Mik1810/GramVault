@@ -1,6 +1,6 @@
 use crate::bridge::{CommandId, Submit};
 use crate::catalog::{Browser, Source, View, ViewRequest};
-use crate::live::{Finished, Inbox, LiveCore, LiveStatus};
+use crate::live::{Inbox, InboxView, LiveCore, LiveStatus};
 use gramvault_app::driver::Command;
 use gramvault_catalog::CatalogError;
 use serde::Serialize;
@@ -92,16 +92,36 @@ impl LiveState {
 #[serde(rename_all = "camelCase")]
 pub struct LiveView {
     status: LiveStatus,
-    finished: Vec<Finished>,
-    catalog_generation: u64,
+    #[serde(flatten)]
+    inbox: InboxView,
 }
 
 fn view(state: &LiveState) -> LiveView {
-    let (finished, catalog_generation) = state.inbox.take();
     LiveView {
         status: state.core.status(),
-        finished,
-        catalog_generation,
+        inbox: state.inbox.take(),
+    }
+}
+
+impl LiveState {
+    /// Shell drag-and-drop events from the window (#25).
+    pub fn drag(&self, event: &tauri::DragDropEvent) {
+        match event {
+            tauri::DragDropEvent::Enter { position, .. }
+            | tauri::DragDropEvent::Over { position } => {
+                self.inbox.hovering(Some((position.x, position.y)));
+            }
+            tauri::DragDropEvent::Drop { paths, position } => self.inbox.dropped(
+                paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+                position.x,
+                position.y,
+            ),
+            tauri::DragDropEvent::Leave => self.inbox.hovering(None),
+            _ => {}
+        }
     }
 }
 
