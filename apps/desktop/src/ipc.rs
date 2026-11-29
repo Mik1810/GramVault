@@ -133,6 +133,12 @@ pub struct SubmitReply {
     closed: bool,
 }
 
+/// The system Downloads folder, shown as the default in Settings.
+#[tauri::command]
+pub fn default_download_dir() -> Option<String> {
+    gramvault_app::driver::downloads_dir().map(|path| path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn live_start(state: tauri::State<'_, LiveState>) -> LiveView {
     state.core.start(state.inbox.clone());

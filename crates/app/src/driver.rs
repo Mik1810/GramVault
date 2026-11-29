@@ -713,7 +713,7 @@ async fn execute(
 }
 
 /// The user's Downloads folder, where a single download goes by default.
-fn downloads_dir() -> Option<PathBuf> {
+pub fn downloads_dir() -> Option<PathBuf> {
     directories::UserDirs::new()?
         .download_dir()
         .filter(|path| path.is_absolute())

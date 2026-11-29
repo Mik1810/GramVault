@@ -240,6 +240,9 @@ pub struct LiveStatus {
     /// Why the session cannot start or why it stopped.
     pub problem: Option<String>,
     pub new_profile: bool,
+    /// Bytes moving to or from Telegram right now, updated by the session
+    /// itself so it advances while a long command runs.
+    pub transfer: Option<gramvault_app::transfer_progress::TransferProgress>,
 }
 
 struct Running {
@@ -311,6 +314,7 @@ async fn session(
     config: LiveConfig,
     mut commands: tokio::sync::mpsc::Receiver<(CommandId, Command)>,
     sink: &mut dyn DriverSink<CommandId>,
+    status: Arc<Mutex<LiveStatus>>,
 ) -> Result<(), String> {
     let credentials = gramvault_platform::credentials::read_file(&config.env_file)
         .map_err(|error| format!("Credenziali API non utilizzabili: {error}"))?;
@@ -323,6 +327,9 @@ async fn session(
     )
     .await
     .map_err(|error| format!("Avvio di Telegram non riuscito: {error}"))?;
+    live.set_progress_hook(Some(Box::new(move |progress| {
+        status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
+    })));
     let exit = driver::run(&mut live, &config.data_root, &mut commands, sink).await;
     let closed = match exit {
         Ok(Exit::Logout) => live.logout().await,
@@ -395,9 +402,11 @@ impl LiveCore {
             snapshot: None,
             problem: None,
             new_profile: config.new_profile,
+            transfer: None,
         };
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
         emit.state(&starting);
+        let progress = self.status.clone();
         let mut sink = ThreadSink {
             emit,
             status: self.status.clone(),
@@ -409,8 +418,11 @@ impl LiveCore {
                     .enable_all()
                     .build()
                     .map_err(|_| "Impossibile avviare il runtime della sessione.".to_owned())
-                    .and_then(|runtime| runtime.block_on(session(config, receiver, &mut sink)));
+                    .and_then(|runtime| {
+                        runtime.block_on(session(config, receiver, &mut sink, progress))
+                    });
                 sink.update(|status| {
+                    status.transfer = None;
                     status.running = false;
                     status.snapshot = Some(Snapshot::closed());
                     status.problem = result.err();

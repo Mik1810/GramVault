@@ -1,50 +1,89 @@
-import { useState } from 'react';
-import { labels, offline, type Finished, type Live } from './live';
+import { invoke } from '@tauri-apps/api/core';
+import { ArrowLeft, Download, LogOut, Repeat, Wrench } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { downloadDir, labels, offline, setDownloadDir, type Live } from './live';
 
-/** Maintenance tools kept out of the everyday flow, each with one line on what it does. */
+/** Maintenance tools, each with one line on what it does. */
 const tools: { command: string; extra?: Record<string, unknown>; title: string; text: string }[] = [
-  { command: 'vault_status', title: 'Stato del vault', text: 'Mostra head, file, copie verificate e operazioni in attesa. Non invia nulla.' },
-  { command: 'drain_uploads', title: 'Completa gli invii', text: 'Termina subito le modifiche rimaste in attesa. Di solito lo fa GramVault da solo.' },
-  { command: 'create_checkpoint', title: 'Crea un checkpoint', text: 'Salva sul canale un’istantanea del catalogo: un ripristino futuro sarà più rapido.' },
-  { command: 'verify_restore', title: 'Verifica il ripristino', text: 'Ricostruisce il catalogo in una cartella di prova e controlla che coincida. Non invia nulla.' },
-  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'Controlla il canale', text: 'Confronta catalogo e canale: invii incerti, copie mancanti, permessi.' },
+  { command: 'vault_status', title: 'Stato del vault', text: 'File, copie verificate e operazioni in attesa. Non invia nulla.' },
+  { command: 'drain_uploads', title: 'Completa gli invii', text: 'Termina subito le modifiche in attesa; di solito avviene da solo.' },
+  { command: 'create_checkpoint', title: 'Crea un checkpoint', text: 'Istantanea del catalogo sul canale: ripristini futuri più rapidi.' },
+  { command: 'verify_restore', title: 'Verifica il ripristino', text: 'Ricostruisce il catalogo in prova e lo confronta. Non invia nulla.' },
+  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'Controlla il canale', text: 'Invii incerti, copie mancanti, permessi.' },
 ];
-
-function Result({ item }: { item: Finished }) {
-  return <li className={item.ok ? 'result ok' : 'result failed'}>
-    <strong>{labels[item.command] ?? item.command}: {item.ok ? 'completato' : 'non riuscito'}</strong>
-    {item.error && <p role="alert">{item.error}</p>}
-    {item.ok && item.result !== null && <details><summary>Dettagli</summary><pre>{JSON.stringify(item.result, null, 2)}</pre></details>}
-  </li>;
-}
 
 export function Advanced({ live, back, changeChannel }: { live: Live; back: () => void; changeChannel: () => void }) {
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [systemDir, setSystemDir] = useState<string | null>(null);
+  const [folder, setFolder] = useState(() => downloadDir() ?? '');
+  const [saved, setSaved] = useState(false);
   const snapshot = live.status?.snapshot ?? null;
   const busy = snapshot?.busy ?? (offline(live) ? 'offline' : null);
   const open = !!snapshot?.vault_open;
-  const shown = live.results.filter((item) => tools.some((tool) => tool.command === item.command));
-  return <main className="catalog-launcher"><section className="catalog-card telegram-card">
-    <p className="section-label">GramVault</p>
-    <h1>Impostazioni avanzate</h1>
-    <p>{snapshot?.write_authorized ? 'Connesso a Telegram, scrittura sul canale autorizzata.' : snapshot ? 'Connesso a Telegram.' : 'Telegram non è connesso.'}</p>
-    {busy && busy !== 'offline' && <p role="status">In corso: {labels[busy] ?? busy}…</p>}
+  const last = live.results.find((item) => tools.some((tool) => tool.command === item.command));
 
-    <ul className="tool-list">{tools.map((tool) => <li key={tool.command}>
-      <div><strong>{tool.title}</strong><p className="hint">{tool.text}</p></div>
-      <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>Esegui</button>
-    </li>)}</ul>
+  useEffect(() => {
+    void invoke<string | null>('default_download_dir').then(setSystemDir, () => setSystemDir(null));
+  }, []);
 
-    <h2>Account e canale</h2>
-    <div className="actions">
-      <button className="action" disabled={!!busy} onClick={changeChannel}>Cambia canale</button>
-      {confirmLogout
-        ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}>Conferma: esci ed elimina la sessione da questo PC</button>
-        : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}>Esci da Telegram</button>}
+  function saveFolder(path: string) {
+    const value = path.trim();
+    setDownloadDir(value || null);
+    setFolder(value);
+    setSaved(true);
+    window.setTimeout(() => setSaved(false), 2500);
+  }
+
+  const custom = folder.trim();
+  const invalid = custom !== '' && !/^([a-zA-Z]:\\|\\\\)/.test(custom);
+
+  return <div className="settings">
+    <header className="settings-header">
+      <button className="icon-button" aria-label="Torna a Esplora file" onClick={back}><ArrowLeft aria-hidden="true" /></button>
+      <h1>Impostazioni</h1>
+      <span className="settings-state">{snapshot?.write_authorized ? 'Connesso a Telegram' : snapshot ? 'Connesso, scrittura non autorizzata' : 'Telegram non connesso'}</span>
+    </header>
+
+    <div className="settings-grid">
+      <div className="settings-column">
+        <section className="settings-card">
+          <h2><Download aria-hidden="true" />Download</h2>
+          <p className="hint">Dove salvare i file scaricati. Vuoto: la cartella Download di Windows{systemDir ? ` (${systemDir})` : ''}.</p>
+          <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (!invalid) saveFolder(folder); }}>
+            <input aria-label="Cartella dei download" value={folder} placeholder={systemDir ?? 'C:\\Users\\…\\Downloads'} spellCheck={false}
+              onChange={(event) => { setFolder(event.target.value); setSaved(false); }} />
+            <button className="action primary" disabled={invalid}>Salva</button>
+          </form>
+          <div className="settings-row">
+            <span className={invalid ? 'error' : 'hint'}>{invalid ? 'Serve un percorso completo, per esempio D:\\Scaricati.' : saved ? 'Salvato.' : custom ? 'Cartella personalizzata.' : 'Cartella predefinita.'}</span>
+            {custom && <button className="link-button" onClick={() => saveFolder('')}>Usa la predefinita</button>}
+          </div>
+        </section>
+
+        <section className="settings-card">
+          <h2><Repeat aria-hidden="true" />Account e canale</h2>
+          <div className="actions">
+            <button className="action" disabled={!!busy} onClick={changeChannel}>Cambia canale</button>
+            {confirmLogout
+              ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}><LogOut aria-hidden="true" />Conferma uscita</button>
+              : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}><LogOut aria-hidden="true" />Esci da Telegram</button>}
+          </div>
+          <p className="hint">{confirmLogout ? 'L’uscita elimina la sessione da questo PC: al prossimo avvio servirà di nuovo il login.' : 'La sessione resta salvata su questo PC, protetta per il tuo utente Windows.'}</p>
+        </section>
+      </div>
+
+      <section className="settings-card">
+        <h2><Wrench aria-hidden="true" />Manutenzione</h2>
+        <ul className="tool-list">{tools.map((tool) => <li key={tool.command}>
+          <div><strong>{tool.title}</strong><p className="hint">{tool.text}</p></div>
+          <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>Esegui</button>
+        </li>)}</ul>
+      </section>
     </div>
 
-    {live.notice && <p role="alert">{live.notice}</p>}
-    {shown.length > 0 && <ul className="results">{shown.map((item, index) => <Result key={`${item.id}-${index}`} item={item} />)}</ul>}
-    <div className="actions"><button className="action primary" onClick={back}>Torna a Esplora file</button></div>
-  </section></main>;
+    {(busy && busy !== 'offline') || live.notice || last ? <div className={`toast${last && !last.ok && !busy ? ' failed' : ''}`} role="status" aria-live="polite">
+      <span>{busy && busy !== 'offline' ? `${labels[busy] ?? busy} in corso…` : live.notice ?? (last ? `${labels[last.command] ?? last.command}: ${last.ok ? 'completato' : last.error}` : '')}</span>
+      {!busy && last?.ok && last.result !== null && <details><summary>Dettagli</summary><pre>{JSON.stringify(last.result, null, 2)}</pre></details>}
+    </div> : null}
+  </div>;
 }

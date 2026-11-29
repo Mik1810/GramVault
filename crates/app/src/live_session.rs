@@ -43,12 +43,14 @@ pub struct LiveSession {
     credentials: Credentials,
     initialized_generation: Option<u64>,
     effects: VecDeque<SessionEffect>,
+    transfers: crate::transfer_progress::Transfers,
 }
 
 fn consume(
     session: &mut Session,
     directory: &mut ChannelDirectory,
     effects: &mut VecDeque<SessionEffect>,
+    transfers: &mut crate::transfer_progress::Transfers,
     update: Observation,
 ) -> Result<(), LiveError> {
     if matches!(
@@ -60,6 +62,7 @@ fn consume(
     // One ordered consumer handles auth, permission changes, then directory state.
     let effect = session.observe(update.payload())?;
     directory.observe(update.payload())?;
+    transfers.observe(update.payload());
     if effect != SessionEffect::None && !effects.contains(&effect) {
         effects.push_back(effect);
     }
@@ -86,6 +89,7 @@ impl LiveSession {
             credentials,
             initialized_generation: None,
             effects: VecDeque::new(),
+            transfers: Default::default(),
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -115,6 +119,16 @@ impl LiveSession {
     pub(crate) fn note_bootstrap_message(&mut self, message_id: i64) {
         self.session.note_bootstrap_message(message_id);
     }
+    /// Receives every change of the transfer progress, even while a long
+    /// command holds the caller (`None` when nothing is moving).
+    pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {
+        self.transfers.set_hook(hook);
+    }
+
+    pub fn transfer_progress(&self) -> Option<crate::transfer_progress::TransferProgress> {
+        self.transfers.current()
+    }
+
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()
     }
@@ -125,6 +139,7 @@ impl LiveSession {
                     &mut self.session,
                     &mut self.directory,
                     &mut self.effects,
+                    &mut self.transfers,
                     update,
                 )?;
             }
@@ -162,6 +177,7 @@ impl LiveSession {
             session,
             directory,
             effects,
+            transfers,
             ..
         } = self;
         let response = client
@@ -175,7 +191,7 @@ impl LiveSession {
                 update=updates.recv()=> {
                     let update = update.ok_or(Error::Closed)?;
                     observe(update.payload());
-                    consume(session,directory,effects,update)?;
+                    consume(session,directory,effects,transfers,update)?;
                 },
             }
         };
@@ -184,7 +200,7 @@ impl LiveSession {
         for _ in 0..updates.len() {
             if let Ok(update) = updates.try_recv() {
                 observe(update.payload());
-                consume(session, directory, effects, update)?;
+                consume(session, directory, effects, transfers, update)?;
             }
         }
         Ok(result?)
@@ -199,6 +215,7 @@ impl LiveSession {
             &mut self.session,
             &mut self.directory,
             &mut self.effects,
+            &mut self.transfers,
             update,
         )
     }
@@ -210,7 +227,7 @@ impl LiveSession {
         loop {
             tokio::select! {
                 answer=&mut input=>return Ok(answer),
-                update=self.updates.recv()=>consume(&mut self.session,&mut self.directory,&mut self.effects,update.ok_or(Error::Closed)?)?,
+                update=self.updates.recv()=>consume(&mut self.session,&mut self.directory,&mut self.effects,&mut self.transfers,update.ok_or(Error::Closed)?)?,
             }
         }
     }
@@ -424,7 +441,7 @@ impl LiveSession {
             tokio::select! {
                 result=&mut close=>break result,
                 update=self.updates.recv()=>{
-                    if let Some(update)=update{consume(&mut self.session,&mut self.directory,&mut self.effects,update)?;}
+                    if let Some(update)=update{consume(&mut self.session,&mut self.directory,&mut self.effects,&mut self.transfers,update)?;}
                     else{break close.await}
                 }
             }
@@ -435,6 +452,7 @@ impl LiveSession {
                     &mut self.session,
                     &mut self.directory,
                     &mut self.effects,
+                    &mut self.transfers,
                     update,
                 )?;
             }

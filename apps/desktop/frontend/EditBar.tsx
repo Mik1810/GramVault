@@ -1,7 +1,7 @@
 import { Download, ExternalLink, FolderPlus, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { labels, offline, type Command, type Finished, type Live } from './live';
+import { downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
 
 type Kind = 'upload' | 'folder' | 'rename' | 'export';
 
@@ -27,7 +27,7 @@ function outcome(item: Finished): string {
   if (!item.ok) return `${title} non riuscito: ${item.error ?? 'errore sconosciuto'}`;
   const result = (item.result ?? {}) as { name?: string; files?: number; folders?: number; skipped?: unknown[] };
   switch (item.command) {
-    case 'download_file': return `Salvato in Download: ${result.name ?? 'file'}`;
+    case 'download_file': return `Scaricato: ${(result as { saved?: string }).saved ?? result.name ?? 'file'}`;
     case 'open_file': return 'Copia aperta con l’app predefinita';
     case 'import_paths': {
       const parts = [];
@@ -38,6 +38,47 @@ function outcome(item: Finished): string {
     }
     default: return `${title}: confermato sul canale`;
   }
+}
+
+const mega = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+
+function megabytes(bytes: number) {
+  return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;
+}
+
+function remaining(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return `circa ${Math.max(1, Math.round(seconds))} s`;
+  if (seconds < 3600) return `circa ${Math.round(seconds / 60)} min`;
+  return `circa ${mega.format(seconds / 3600)} h`;
+}
+
+/** Bar, percentage and time left from the bytes reported by the session. */
+function Progress({ transfer, label }: { transfer: Transfer | null; label: string }) {
+  const samples = useRef<{ at: number; done: number }[]>([]);
+  const now = performance.now();
+  if (transfer) {
+    const list = samples.current;
+    if (list.length && transfer.done < list[list.length - 1].done) list.length = 0;
+    list.push({ at: now, done: transfer.done });
+    while (list.length > 2 && now - list[0].at > 8000) list.shift();
+  } else samples.current = [];
+  const first = samples.current[0];
+  const rate = transfer && first && now - first.at > 1000 ? (transfer.done - first.done) / ((now - first.at) / 1000) : 0;
+  const percent = transfer && transfer.total > 0 ? Math.min(100, Math.floor((transfer.done / transfer.total) * 100)) : null;
+  const eta = transfer && rate > 0 ? remaining((transfer.total - transfer.done) / rate) : '';
+  return <div className="progress">
+    <div className="progress-head">
+      <strong>{transfer ? (transfer.direction === 'upload' ? 'Caricamento' : 'Download') : label}</strong>
+      <span>{percent !== null ? `${percent}%` : ''}</span>
+    </div>
+    <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
+      <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${percent}%` }} />
+    </div>
+    <p className="hint">{transfer && transfer.total > 0
+      ? `${megabytes(transfer.done)} di ${megabytes(transfer.total)}${rate > 0 ? ` · ${megabytes(rate)}/s` : ''}${eta ? ` · ${eta}` : ''}`
+      : 'Preparazione e controllo dei file…'}</p>
+  </div>;
 }
 
 /** Offline notice, pending work and the last outcome, as a small toast. */
@@ -51,6 +92,10 @@ function Status({ live }: { live: Live }) {
     : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
       : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs} modifiche in attesa di conferma: GramVault le completa da solo.`
         : last && last !== hidden ? outcome(last) : null);
+  const transfer = live.status?.transfer ?? null;
+  if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
+    <Progress transfer={transfer} label={labels[busy] ?? busy} />
+  </div>;
   if (!message) return null;
   const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
   return <div className={`toast${failed ? ' failed' : ''}`} role="status" aria-live="polite">
@@ -122,7 +167,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
       <button className="command" disabled={!!busy} aria-pressed={kind === 'upload'} onClick={() => open('upload')}><Upload aria-hidden="true" />Carica</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'download_file', node: file.id })}><Download aria-hidden="true" />Scarica</button>
+      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(downloadCommand(file.id))}><Download aria-hidden="true" />Scarica</button>
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
       <button className="command" disabled={!!busy || !selected} aria-pressed={kind === 'rename'} onClick={() => open('rename')}><PencilLine aria-hidden="true" />Rinomina</button>

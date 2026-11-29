@@ -8,7 +8,8 @@ export type Snapshot = {
   vault_open: boolean; busy: string | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
 };
-export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean };
+export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
+export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean; transfer: Transfer | null };
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
 export type Command = { command: string; [field: string]: unknown };
 /** Files dropped from the system shell; x and y are physical pixels. */
@@ -95,6 +96,26 @@ export function useLive(): Live {
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
   return { status, results, catalogGeneration, notice, start, send, hover, onDrop };
+}
+
+const DOWNLOAD_DIR = 'gramvault.downloadDir';
+
+/** Folder chosen in Settings for downloads; null means the system Downloads. */
+export function downloadDir(): string | null {
+  try { return window.localStorage.getItem(DOWNLOAD_DIR) || null; } catch { return null; }
+}
+
+export function setDownloadDir(path: string | null) {
+  try {
+    if (path) window.localStorage.setItem(DOWNLOAD_DIR, path);
+    else window.localStorage.removeItem(DOWNLOAD_DIR);
+  } catch { /* settings stay at the default */ }
+}
+
+/** The download command, with the folder chosen in Settings if any. */
+export function downloadCommand(node: string): Command {
+  const destination = downloadDir();
+  return destination ? { command: 'download_file', node, destination } : { command: 'download_file', node };
 }
 
 /** TDLib has no usable connection: edits are refused until it returns. */
