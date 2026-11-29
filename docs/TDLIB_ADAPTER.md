@@ -29,3 +29,7 @@ Solo l'osservazione di Closed permette lo scaricamento DLL. Su errore o deadline
 In WSL: `bash scripts/dev-wsl.sh test --workspace`, `clippy --workspace --all-targets -- -D warnings` e `check --workspace --all-targets --target x86_64-pc-windows-msvc`.
 
 Su runner Windows, `scripts/Test-TdLib.ps1` esegue sia lo smoke ABI originale sia `gramvault-tdlib-smoke --adapter ABSOLUTE_DLL_PATH`. La seconda modalità carica l'adattatore reale, legge la versione con risposta tipizzata, drena gli aggiornamenti e richiede Closed. Nessuna credenziale o login necessario. Il successo dei test con transport simulato non dimostra il successo di questo test DLL reale.
+
+## Nome dei documenti dati
+
+Telegram mostra il nome del file locale inviato. Prima di inviare un documento dati, l'adattatore espone gli stessi byte dello staging con il nome originale del file, in `staging/<operazione>.named/<nome>`: hard link quando il file system lo consente, copia altrimenti. I nomi non validi su Windows passano da `windows_safe`, la stessa conversione dell'export. La cartella viene rimossa insieme alla copia `.ready` quando l'operazione è confermata, non prima, perché TDLib può leggere il file durante l'upload. Didascalia, dimensione e verifica del documento non cambiano, quindi il formato del vault resta lo stesso e i documenti già pubblicati con nome `<operazione>.ready` restano validi. Così il canale resta leggibile anche senza GramVault. Con la futura cifratura il nome andrà deciso di nuovo, perché rivela il contenuto.

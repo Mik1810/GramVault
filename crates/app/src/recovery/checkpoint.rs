@@ -226,6 +226,7 @@ async fn create_in(
                 chat,
                 caption: caption.clone(),
                 source: DocumentSource::StagedFile(path),
+                name: None,
             })
             .await;
         let remote = match confirmed(backend, outcome, chat, &caption, size).await {
@@ -271,6 +272,7 @@ async fn create_in(
             chat,
             caption: caption.clone(),
             source: DocumentSource::Control(root.bytes.clone()),
+            name: None,
         })
         .await;
     let root_size = root.bytes.len() as u64;

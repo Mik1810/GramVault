@@ -13,6 +13,7 @@ async fn put_file(rig: &Rig, parent: NodeId, name: &str, bytes: &[u8]) -> (NodeI
             chat: rig.chat(),
             caption: format!("fixture {name}"),
             source: DocumentSource::Control(bytes.to_vec()),
+            name: None,
         })
         .await
     else {

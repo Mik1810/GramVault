@@ -131,9 +131,18 @@ impl<'a> TdDocuments<'a> {
                 if path != self.staging.join(format!("{operation_id}.ready")) {
                     return rejected(FailureCode::InvalidData);
                 }
-                match fs::symlink_metadata(&path) {
-                    Ok(meta) if meta.is_file() && !is_link(&meta) => (path, meta.len()),
+                let size = match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() && !is_link(&meta) => meta.len(),
                     _ => return rejected(FailureCode::InvalidData),
+                };
+                // Telegram shows the local file name: send the same bytes under
+                // the user's name so the channel stays readable without GramVault.
+                match document.name.as_deref() {
+                    Some(name) => match named_copy(&self.staging, operation_id, &path, name) {
+                        Ok(named) => (named, size),
+                        Err(_) => return rejected(FailureCode::InvalidData),
+                    },
+                    None => (path, size),
                 }
             }
             (
@@ -587,6 +596,39 @@ impl RemoteBackend for TdDocuments<'_> {
 
 /// TDLib's file is only a temporary source: copy it without following links
 /// into a file that must not exist yet.
+/// Folder holding the data document under its original name; removed with
+/// the staged copy when the operation completes.
+pub(crate) fn named_dir(staging: &Path, operation: impl std::fmt::Display) -> PathBuf {
+    staging.join(format!("{operation}.named"))
+}
+
+/// Exposes the staged bytes under the original name, inside the staging
+/// directory: a hard link when the file system allows it, a copy otherwise.
+/// A retry replaces what a previous attempt left.
+fn named_copy(
+    staging: &Path,
+    operation: impl std::fmt::Display,
+    staged: &Path,
+    name: &str,
+) -> std::io::Result<PathBuf> {
+    let dir = named_dir(staging, operation);
+    fs::create_dir_all(&dir)?;
+    let target = dir.join(crate::folders::paths::windows_safe(name));
+    if target.parent() != Some(dir.as_path()) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() && !is_link(&meta) => fs::remove_file(&target)?,
+        Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if fs::hard_link(staged, &target).is_err() {
+        fs::copy(staged, &target)?;
+    }
+    Ok(target)
+}
+
 fn copy_new(source: &Path, target: &Path) -> std::io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if !metadata.is_file() || is_link(&metadata) {
@@ -809,6 +851,40 @@ pub(crate) async fn download_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_is_sent_under_its_original_name_and_cleaned_with_the_staged_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let source = dir.path().join("relazione.pdf");
+        std::fs::write(&source, b"%PDF bytes").unwrap();
+        let stager = super::super::Stager::new(staging.clone(), 1 << 20, 0, 1 << 20).unwrap();
+        let operation = gramvault_domain::OperationId::new_random();
+        let staged = stager.prepare(operation, &source).unwrap();
+        let root = staging.canonicalize().unwrap();
+
+        // A Windows-invalid character is mapped, the bytes are the staged ones.
+        let named = named_copy(&root, operation, &staged.path, "relazione: v2.pdf").unwrap();
+        assert_eq!(named, named_dir(&root, operation).join("relazione_ v2.pdf"));
+        assert_eq!(std::fs::read(&named).unwrap(), b"%PDF bytes");
+        // A retry replaces the previous name instead of failing.
+        assert_eq!(
+            named_copy(&root, operation, &staged.path, "relazione: v2.pdf").unwrap(),
+            named
+        );
+        // A name can never leave the operation's folder.
+        let escaped = named_copy(&root, operation, &staged.path, "..").unwrap();
+        assert_eq!(
+            escaped.parent(),
+            Some(named_dir(&root, operation).as_path())
+        );
+
+        stager.remove_completed(operation, &staged.path).unwrap();
+        assert!(!named_dir(&root, operation).exists());
+        assert!(!staged.path.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"%PDF bytes");
+    }
 
     #[test]
     fn history_messages_become_observations_only_when_confirmed_in_our_chat() {

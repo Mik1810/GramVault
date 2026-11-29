@@ -8,6 +8,10 @@ pub struct Document {
     pub chat: ChatId,
     pub caption: String,
     pub source: DocumentSource,
+    /// File name shown in Telegram for a data document (the user's original
+    /// name), so the channel stays readable without GramVault. Control
+    /// documents keep their own names.
+    pub name: Option<String>,
 }
 
 pub enum DocumentSource {
@@ -85,6 +89,7 @@ impl<T: RemoteBackend> EventTransport for T {
             chat: event.chat,
             caption: event.caption,
             source: DocumentSource::Control(event.bytes),
+            name: None,
         })
     }
 }
