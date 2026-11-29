@@ -308,6 +308,21 @@ fn dropped_paths_and_downloads_are_checked_before_queueing() {
 }
 
 #[test]
+fn cache_commands_never_change_the_tree() {
+    for text in [
+        r#"{"command":"cache_usage"}"#,
+        r#"{"command":"free_space"}"#,
+    ] {
+        let command = parse(text);
+        assert_eq!(command.validate(), Ok(()));
+        assert!(
+            !command.changes_catalog() && command.needs_connection(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"create_checkpoint"}"#).changes_catalog());
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());

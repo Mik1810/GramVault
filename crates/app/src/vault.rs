@@ -46,8 +46,9 @@ pub const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
 /// Staging holds staged copies until each upload is confirmed: room for two
 /// files at the upload limit. Free disk space is checked separately.
 const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
-const CACHE_BUDGET: u64 = 1 << 30;
-/// Upper bound for one drain of the upload queue.
+pub(crate) const CACHE_BUDGET: u64 = 1 << 30;
+/// A drain gives up after this long without any byte moving: a large file
+/// on a slow line may take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
 /// Upper bound for waiting for the connection and re-verifying authority.
 const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
@@ -80,6 +81,8 @@ pub enum VaultError {
     Ops(#[from] crate::usecases::OpsError),
     #[error(transparent)]
     Download(#[from] crate::transfers::DownloadError),
+    #[error("Telegram request failed: {0:?}")]
+    Remote(crate::remote::RemoteError),
     #[error("local vault files are not usable")]
     Io,
     #[error("uploads are still pending after the drain limit; run the same command again")]
@@ -387,7 +390,8 @@ impl LiveVault {
     /// Between rounds the session borrow ends, so updates keep flowing while
     /// waiting for a retry.
     async fn drain(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
-        let started = Instant::now();
+        let mut started = Instant::now();
+        let mut moved = live.transfer_progress();
         let mut rounds = 0;
         loop {
             rounds += 1;
@@ -454,6 +458,11 @@ impl LiveVault {
             if pending == 0 {
                 return Ok(rounds);
             }
+            let progress = live.transfer_progress();
+            if progress.is_some() && progress != moved {
+                started = Instant::now();
+            }
+            moved = progress;
             if started.elapsed() > DRAIN_LIMIT {
                 return Err(VaultError::Pending);
             }

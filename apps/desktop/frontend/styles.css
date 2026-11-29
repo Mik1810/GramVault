@@ -204,6 +204,10 @@ tbody tr[data-dragging='true'] { opacity: .5; }
 .inline-form input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .error { color: var(--danger); font-size: 12px; }
+.usage { display: grid; gap: 6px; margin: 0; }
+.usage > div { display: flex; justify-content: space-between; gap: 10px; }
+.usage dt { color: var(--muted); }
+.usage dd { margin: 0; }
 .settings .tool-list li { padding: 8px 10px; }
 
 /* ---------- Controls shared by every screen ---------- */

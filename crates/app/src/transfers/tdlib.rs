@@ -573,6 +573,10 @@ impl RemoteBackend for TdDocuments<'_> {
         if let Some(held) = held {
             held.restore();
         }
+        // The verified bytes now live in GramVault's cache: drop TDLib's copy.
+        if result.is_ok() {
+            release_tdlib_copy(state.live, file_id).await;
+        }
         result
     }
 
@@ -751,7 +755,29 @@ async fn verify_remote(
     if let Some(held) = held {
         held.restore();
     }
+    // The hash matched: the copy read back for the check is not needed.
+    if result.is_ok() {
+        release_tdlib_copy(live, file).await;
+    }
     result
+}
+
+/// Deletes TDLib's local copy of a file after its bytes were verified or
+/// copied. Only a copy inside TDLib's own files directory is deleted, never
+/// a staged copy or a user file; a failure only leaves the copy to the cache
+/// limit.
+async fn release_tdlib_copy(live: &mut LiveSession, file: i32) {
+    let Ok(response) = query(live, json!({"@type":"getFile","file_id":file})).await else {
+        return;
+    };
+    let inside = response.payload()["local"]["path"]
+        .as_str()
+        .and_then(|path| fs::canonicalize(path).ok())
+        .zip(live.files_directory().canonicalize().ok())
+        .is_some_and(|(path, root)| path.starts_with(root));
+    if inside {
+        let _ = query(live, documents::delete_file(file)).await;
+    }
 }
 
 /// Our staging copy, moved aside while TDLib fetches the remote document.
@@ -808,6 +834,9 @@ async fn hold_upload_copy(
     }))
 }
 
+/// A download is abandoned after this long without new bytes.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
+
 pub(crate) async fn download_cached(
     live: &mut LiveSession,
     file: i32,
@@ -815,7 +844,9 @@ pub(crate) async fn download_cached(
     limit: u64,
 ) -> Result<PathBuf, RemoteError> {
     query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":limit,"synchronous":false})).await?;
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // Large files take minutes: give up only when nothing arrives for a while.
+    let mut deadline = Instant::now() + DOWNLOAD_STALL;
+    let mut downloaded = 0_u64;
     loop {
         let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
         let data = response.payload();
@@ -838,6 +869,11 @@ pub(crate) async fn download_cached(
                 return Err(RemoteError::Unavailable);
             }
             return Ok(path);
+        }
+        let now_downloaded = data["local"]["downloaded_size"].as_u64().unwrap_or(0);
+        if now_downloaded > downloaded {
+            downloaded = now_downloaded;
+            deadline = Instant::now() + DOWNLOAD_STALL;
         }
         if Instant::now() >= deadline {
             return Err(RemoteError::Unavailable);

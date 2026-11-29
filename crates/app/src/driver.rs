@@ -79,6 +79,11 @@ pub enum Command {
         #[serde(default)]
         destination: Option<PathBuf>,
     },
+    /// Disk used by GramVault's cache and by TDLib's own files.
+    CacheUsage,
+    /// Deletes TDLib's copies of files already verified or copied (files used
+    /// in the last hour are kept). GramVault's own cache is untouched.
+    FreeSpace,
     /// Creates an empty folder below `parent` (the vault root by default).
     CreateFolder {
         #[serde(default)]
@@ -191,6 +196,8 @@ impl Command {
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
+            Self::CacheUsage => "cache_usage",
+            Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
@@ -445,6 +452,12 @@ impl Work {
     }
 }
 
+/// TDLib's own files are temporary sources: while idle the driver keeps them
+/// below this size (files used in the last hour are always kept).
+pub const TDLIB_CACHE_TARGET: u64 = 256 * 1024 * 1024;
+/// How often an idle driver applies that limit.
+const TRIM_EVERY: Duration = Duration::from_secs(10 * 60);
+
 /// Label of the automatic completion of pending operations.
 pub const BACKGROUND_DRAIN: &str = "background_drain";
 /// First wait between automatic attempts; doubled after each failure.
@@ -528,6 +541,7 @@ async fn drive<I>(
     let mut last = None::<Snapshot>;
     let mut work = Work::default();
     let mut background = Background::default();
+    let mut trimmed = Instant::now();
     loop {
         let challenge = live.advance().await?;
         // Lost permissions or a logout stop background work: the next
@@ -576,6 +590,16 @@ async fn drive<I>(
                 sink.background(BACKGROUND_DRAIN, outcome);
                 if ok {
                     sink.catalog_changed();
+                }
+            } else if let Some(open) = vault.as_ref()
+                && now.saturating_duration_since(trimmed) >= TRIM_EVERY
+                && !offline(live.session().connection())
+                && live.transfer_progress().is_none()
+            {
+                // Quiet housekeeping: the result is not shown to the user.
+                trimmed = now;
+                if let Err(error) = open.trim_tdlib_cache(live, TDLIB_CACHE_TARGET).await {
+                    tracing::warn!(event = "tdlib_cache_trim_failed", error = %error);
                 }
             }
             continue;
@@ -692,6 +716,11 @@ async fn execute(
                 Command::Trash { node } => open.trash(live, node).await,
                 Command::Restore { node } => open.restore_node(live, node).await,
                 Command::OpenFile { node } => open.open_file(live, node).await,
+                Command::CacheUsage => open.cache_usage(live).await,
+                Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {
+                    Ok(_) => open.cache_usage(live).await,
+                    Err(error) => Err(error),
+                },
                 Command::ImportPaths { paths, parent } => {
                     open.import_paths(live, &paths, parent).await
                 }

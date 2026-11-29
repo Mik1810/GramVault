@@ -1,7 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, Download, LogOut, Repeat, Wrench } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Wrench } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { downloadDir, labels, offline, setDownloadDir, type Live } from './live';
+
+const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+
+function size(value: number) {
+  if (value >= 1e9) return `${bytes.format(value / 1e9)} GB`;
+  if (value >= 1e6) return `${bytes.format(value / 1e6)} MB`;
+  return `${bytes.format(value / 1e3)} KB`;
+}
 
 /** Maintenance tools, each with one line on what it does. */
 const tools: { command: string; extra?: Record<string, unknown>; title: string; text: string }[] = [
@@ -25,6 +33,18 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
   useEffect(() => {
     void invoke<string | null>('default_download_dir').then(setSystemDir, () => setSystemDir(null));
   }, []);
+
+  // Disk usage is read once when the page opens with the vault open.
+  const asked = useRef(false);
+  const send = live.send;
+  useEffect(() => {
+    if (open && !busy && !asked.current) {
+      asked.current = true;
+      void send({ command: 'cache_usage' });
+    }
+  }, [open, busy, send]);
+  const usageResult = live.results.find((item) => item.ok && (item.command === 'cache_usage' || item.command === 'free_space'));
+  const usage = usageResult?.result as { gramvault_bytes?: number; gramvault_limit?: number; tdlib_bytes?: number | null } | undefined;
 
   function saveFolder(path: string) {
     const value = path.trim();
@@ -57,6 +77,18 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
           <div className="settings-row">
             <span className={invalid ? 'error' : 'hint'}>{invalid ? 'Serve un percorso completo, per esempio D:\\Scaricati.' : saved ? 'Salvato.' : custom ? 'Cartella personalizzata.' : 'Cartella predefinita.'}</span>
             {custom && <button className="link-button" onClick={() => saveFolder('')}>Usa la predefinita</button>}
+          </div>
+        </section>
+
+        <section className="settings-card">
+          <h2><HardDrive aria-hidden="true" />Spazio su disco</h2>
+          <dl className="usage">
+            <div><dt>Cache di GramVault</dt><dd>{usage ? `${size(usage.gramvault_bytes ?? 0)} su ${size(usage.gramvault_limit ?? 0)}` : '—'}</dd></div>
+            <div><dt>Copie temporanee di Telegram</dt><dd>{usage ? (usage.tdlib_bytes == null ? 'n/d' : size(usage.tdlib_bytes)) : '—'}</dd></div>
+          </dl>
+          <div className="settings-row">
+            <span className="hint">Le copie di Telegram si possono sempre cancellare: i file restano sul canale.</span>
+            <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>Libera spazio</button>
           </div>
         </section>
 

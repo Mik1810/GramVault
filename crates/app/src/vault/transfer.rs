@@ -161,4 +161,43 @@ impl LiveVault {
             "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
         }))
     }
+
+    /// Bounds TDLib's own file cache to `max_bytes`. Nothing is deleted while
+    /// a transfer runs, and files younger than an hour are kept by TDLib.
+    pub async fn trim_tdlib_cache(
+        &self,
+        live: &mut LiveSession,
+        max_bytes: u64,
+    ) -> Result<Value, VaultError> {
+        let busy = live.transfer_progress().is_some();
+        let docs = self.documents(live).await?;
+        let outcome = docs
+            .limit_tdlib_cache(max_bytes, busy)
+            .await
+            .map_err(VaultError::Remote)?;
+        Ok(match outcome {
+            crate::transfers::TdCacheLimit::Applied { size_bytes } => {
+                json!({ "applied": true, "tdlib_bytes": size_bytes })
+            }
+            crate::transfers::TdCacheLimit::Deferred => json!({ "applied": false }),
+        })
+    }
+
+    /// Disk used by GramVault's verified cache and by TDLib's own files.
+    pub async fn cache_usage(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let usage = self
+            .downloads()?
+            .cache()
+            .usage()
+            .map_err(|_| VaultError::Io)?;
+        let tdlib = {
+            let docs = self.documents(live).await?;
+            docs.tdlib_cache_bytes().await.map_err(VaultError::Remote)?
+        };
+        Ok(json!({
+            "gramvault_bytes": usage.total(),
+            "gramvault_limit": super::CACHE_BUDGET,
+            "tdlib_bytes": tdlib,
+        }))
+    }
 }
