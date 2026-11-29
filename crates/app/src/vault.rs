@@ -327,6 +327,7 @@ impl LiveVault {
             let targeted =
                 self.bootstrap_message.get().is_some() && !live.session().full_scan_required();
             self.trace(live, "reauthorize", json!({ "targeted": targeted }));
+            let started = Instant::now();
             if live.session().selected_channel().is_none() {
                 live.select_channel(self.seed.chat_id, self.seed.vault_id.as_uuid())
                     .await?;
@@ -348,6 +349,11 @@ impl LiveVault {
                 return Err(BootstrapError::CatalogMismatch.into());
             }
             self.reauthorized.set(self.reauthorized.get() + 1);
+            self.trace(
+                live,
+                "reauthorized",
+                json!({ "targeted": targeted, "ms": started.elapsed().as_millis() as u64 }),
+            );
         }
         Ok(TdDocuments::for_seed(
             live,
