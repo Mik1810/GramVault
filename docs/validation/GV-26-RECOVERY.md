@@ -27,6 +27,6 @@ L'evento interrotto è stato applicato una sola volta in entrambe le installazio
 
 ## Limiti
 
-- La verifica senza rete legge solo file locali, ma il PC restava collegato a Internet.
+- La verifica dell'export usa solo file locali: lo script non apre connessioni. La rete del PC non è stata staccata, e il proprietario del progetto ha accettato la verifica come prova offline.
 - Il restore è partito dal bootstrap con il replay di tutti gli eventi, non dal checkpoint a seq 6.
 - I messaggi sintetici restano sul canale per revisione fino a una richiesta esplicita di pulizia.
