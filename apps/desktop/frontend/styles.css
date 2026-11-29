@@ -178,6 +178,11 @@ tbody tr[data-dragging='true'] { opacity: .5; }
   border-radius: 6px; box-shadow: 0 8px 24px #00000080;
 }
 .toast.failed { border-left-color: var(--danger); }
+.toasts { position: fixed; right: 16px; bottom: 36px; z-index: 6; display: grid; justify-items: end; gap: 8px; }
+.toasts:empty { display: none; }
+.toasts .toast { position: static; }
+.failure-list { display: grid; gap: 4px; }
+.failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }
 .toast summary { color: var(--accent); }
 .toast pre { max-height: 180px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 11px; }

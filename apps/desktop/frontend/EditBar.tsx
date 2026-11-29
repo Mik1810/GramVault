@@ -45,7 +45,11 @@ function outcome(item: Finished): string {
       if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
       return `In coda: ${parts.join(' e ')}. Il caricamento continua in sottofondo, puoi continuare a usare GramVault.${skipped.length ? ` Saltati: ${skipped.join(' · ')}` : ''}`;
     }
-    case 'background_drain': return (result as { all_confirmed?: boolean }).all_confirmed ? 'Tutte le modifiche sono confermate sul canale.' : `${title}: completato`;
+    case 'background_drain': {
+      const drained = result as { all_confirmed?: boolean; failed?: number };
+      if (drained.all_confirmed) return 'Tutte le modifiche sono confermate sul canale.';
+      return drained.failed ? `Coda completata: ${drained.failed === 1 ? 'un’operazione non è riuscita' : `${drained.failed} operazioni non sono riuscite`}, vedi sopra.` : `${title}: completato`;
+    }
     case 'create_folder': case 'rename': case 'move': case 'trash': case 'restore':
       return `${title}: in coda, confermata sul canale a breve`;
     default: return `${title}: confermato sul canale`;
@@ -103,8 +107,44 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
         : `${megabytes(shown.done)} di ${megabytes(shown.total)}${rate > 0 ? ` · ${megabytes(rate)}/s` : ''}${eta ? ` · ${eta}` : ''}`}</p>
   </div>;
 }
+type Failure = { name: string | null; kind: string; reason: string | null };
+
+const failureKinds: Record<string, string> = {
+  upload: 'Caricamento', create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento',
+  trash: 'Cestino', restore: 'Ripristino', new_version: 'Nuova versione',
+};
+
+const failureReasons: Record<string, string> = {
+  precondition: 'la cartella è cambiata: per esempio esiste già un elemento con lo stesso nome',
+  permissions: 'permessi del canale insufficienti',
+  disk_budget: 'spazio su disco insufficiente',
+  source_changed: 'il file è cambiato mentre veniva preparato',
+  invalid_data: 'dati non validi',
+  network: 'errore di rete ripetuto',
+  rate_limited: 'Telegram ha limitato le richieste',
+};
+
+/** Queued operations that failed: kept on screen until closed. */
+function Failures({ live }: { live: Live }) {
+  const report = live.results.find((item) => item.command === 'queue_failed');
+  const [dismissed, setDismissed] = useState<Finished | null>(null);
+  if (!report || report === dismissed) return null;
+  const failed = ((report.result ?? {}) as { failed?: Failure[] }).failed ?? [];
+  if (!failed.length) return null;
+  return <div className="toast failed" role="alert">
+    <div className="failure-list">
+      <strong>{failed.length === 1 ? 'Un’operazione non è riuscita' : `${failed.length} operazioni non sono riuscite`}</strong>
+      <ul>{failed.slice(0, 4).map((item, index) => <li key={index}>
+        {failureKinds[item.kind] ?? item.kind} di «{item.name ?? 'elemento'}»: {failureReasons[item.reason ?? ''] ?? item.reason ?? 'motivo sconosciuto'}
+      </li>)}</ul>
+      {failed.length > 4 && <p className="hint">e altre {failed.length - 4}.</p>}
+    </div>
+    <button className="link-button" onClick={() => setDismissed(report)}>Chiudi</button>
+  </div>;
+}
+
 /** Offline notice, pending work and the last outcome, as a small toast. */
-function Status({ live }: { live: Live }) {
+function MainToast({ live }: { live: Live }) {
   const busy = live.status?.snapshot?.busy ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
@@ -133,6 +173,13 @@ function Status({ live }: { live: Live }) {
   </div>;
 }
 
+/** Notices stacked at the bottom right: failures above, progress below. */
+function Status({ live }: { live: Live }) {
+  return <div className="toasts">
+    <Failures live={live} />
+    <MainToast live={live} />
+  </div>;
+}
 /**
  * Explorer commands on the open vault. The target folder or file is captured
  * when the command is sent, so navigating afterwards never changes it. Edits

@@ -458,6 +458,9 @@ pub const TDLIB_CACHE_TARGET: u64 = 256 * 1024 * 1024;
 /// How often an idle driver applies that limit.
 const TRIM_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// Label of the report listing queued operations that failed.
+pub const QUEUE_FAILED: &str = "queue_failed";
+
 /// Pause of the queue after the session revoked the write authority.
 const STOP_PAUSE: Duration = Duration::from_secs(2);
 
@@ -554,6 +557,8 @@ async fn drive<I>(
         .checked_sub(TRIM_EVERY - Duration::from_secs(30))
         .unwrap_or_else(Instant::now);
     let mut step_wait = Duration::from_secs(1);
+    let mut watched = std::collections::BTreeSet::new();
+    let mut failed_in_batch = 0_usize;
     loop {
         let challenge = live.advance().await?;
         // A revoked authority (connection change, permissions) pauses the
@@ -593,6 +598,7 @@ async fn drive<I>(
                 // One bounded step, then back to the commands: the window
                 // stays usable while a large upload runs in TDLib.
                 let before = work.total().unwrap_or(0);
+                watched.extend(open.queued_ids().await);
                 match open.step(live).await {
                     Ok(report) => {
                         background.record(Instant::now(), true);
@@ -601,8 +607,25 @@ async fn drive<I>(
                         if report.completed > 0 {
                             sink.catalog_changed();
                         }
+                        // Report each failed operation once, with its name.
+                        let ids: Vec<_> = watched.iter().copied().collect();
+                        let (settled, failed) = open.settled(&ids).await;
+                        for id in settled {
+                            watched.remove(&id);
+                        }
+                        if !failed.is_empty() {
+                            failed_in_batch += failed.len();
+                            sink.background(QUEUE_FAILED, Ok(json!({ "failed": failed })));
+                        }
                         if before > 0 && work.total() == Some(0) {
-                            sink.background(BACKGROUND_DRAIN, Ok(json!({ "all_confirmed": true })));
+                            sink.background(
+                                BACKGROUND_DRAIN,
+                                Ok(json!({
+                                    "all_confirmed": failed_in_batch == 0,
+                                    "failed": failed_in_batch,
+                                })),
+                            );
+                            failed_in_batch = 0;
                         }
                     }
                     // Our own sends still in flight can make the history look

@@ -289,6 +289,83 @@ impl LiveVault {
             .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
     }
 
+    /// Operations still waiting in the queue (first 200), to watch for
+    /// failures between background steps.
+    pub async fn queued_ids(&self) -> Vec<gramvault_domain::OperationId> {
+        self.handle()
+            .pending_operations(self.vault(), None, 200)
+            .await
+            .map(|page| {
+                page.items
+                    .into_iter()
+                    .map(|item| item.operation_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Splits watched operations into finished ones and, among them, those
+    /// that failed, with the item name and the failure code for the user.
+    pub async fn settled(
+        &self,
+        ids: &[gramvault_domain::OperationId],
+    ) -> (Vec<gramvault_domain::OperationId>, Vec<Value>) {
+        use gramvault_catalog::outbox::OperationState;
+        use gramvault_domain::commands::Action;
+        let (mut done, mut failed) = (Vec::new(), Vec::new());
+        for id in ids {
+            let Ok(op) = self.handle().operation(self.vault(), *id).await else {
+                continue;
+            };
+            if !matches!(
+                op.state,
+                OperationState::Complete | OperationState::Failed | OperationState::Cancelled
+            ) {
+                continue;
+            }
+            done.push(*id);
+            if op.state != OperationState::Failed {
+                continue;
+            }
+            let (name, node) = match &op.intention.command.action {
+                Action::CreateFile { name, .. } | Action::CreateDirectory { name, .. } => {
+                    (Some(name.as_str().to_owned()), None)
+                }
+                Action::Rename { node_id, .. }
+                | Action::Move { node_id, .. }
+                | Action::Trash { node_id, .. }
+                | Action::Restore { node_id, .. }
+                | Action::AddFileVersion { node_id, .. } => (None, Some(*node_id)),
+            };
+            let name = match (name, node) {
+                (Some(name), _) => Some(name),
+                (None, Some(node)) => self
+                    .handle()
+                    .node(self.vault(), node)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.name)
+                    .map(|name| name.as_str().to_owned()),
+                _ => None,
+            };
+            failed.push(json!({
+                "name": name,
+                "kind": match &op.intention.command.action {
+                    Action::CreateFile { .. } => "upload",
+                    Action::CreateDirectory { .. } => "create_folder",
+                    Action::Rename { .. } => "rename",
+                    Action::Move { .. } => "move",
+                    Action::Trash { .. } => "trash",
+                    Action::Restore { .. } => "restore",
+                    Action::AddFileVersion { .. } => "new_version",
+                },
+                "reason": op.failure.map(|code| code.as_str()),
+            }));
+        }
+        (done, failed)
+    }
+
     /// States of the operations still pending (first page), for the trace.
     async fn pending_states(&self) -> Value {
         let Ok(page) = self
