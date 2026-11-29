@@ -115,7 +115,17 @@ const failureKinds: Record<string, string> = {
 };
 
 const failureReasons: Record<string, string> = {
-  precondition: 'la cartella è cambiata: per esempio esiste già un elemento con lo stesso nome',
+  name_taken: 'nella cartella esiste già un elemento con questo nome',
+  missing: 'l’elemento o la cartella di destinazione non esiste più',
+  not_folder: 'la destinazione non è una cartella',
+  changed: 'l’elemento è stato modificato nel frattempo',
+  cycle: 'una cartella non può finire dentro se stessa',
+  too_deep: 'si supererebbe la profondità massima delle cartelle',
+  read_only: 'il vault è in sola lettura',
+  in_trash: 'la cartella di destinazione è nel cestino',
+  not_in_trash: 'l’elemento non è nel cestino',
+  has_children: 'la cartella contiene ancora elementi',
+  folder_changed: 'la cartella di destinazione è cambiata',
   permissions: 'permessi del canale insufficienti',
   disk_budget: 'spazio su disco insufficiente',
   source_changed: 'il file è cambiato mentre veniva preparato',

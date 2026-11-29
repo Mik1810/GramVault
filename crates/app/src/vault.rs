@@ -91,6 +91,33 @@ pub enum VaultError {
     NoCheckpoint,
 }
 
+/// The exact cause of a precondition failure, for the user.
+fn precondition_cause(error: &gramvault_domain::DomainError) -> &'static str {
+    use gramvault_domain::{DomainError, errors::ConflictReason};
+    match error {
+        DomainError::NameConflict { .. } => "name_taken",
+        DomainError::MissingNode { .. } | DomainError::MissingParent { .. } => "missing",
+        DomainError::ParentNotDirectory { .. } => "not_folder",
+        DomainError::RevisionMismatch { .. } => "changed",
+        DomainError::Cycle { .. } => "cycle",
+        DomainError::TooDeep { .. } => "too_deep",
+        DomainError::ReadOnly { .. } => "read_only",
+        DomainError::Conflict {
+            reason: ConflictReason::TrashedNode,
+            ..
+        } => "in_trash",
+        DomainError::Conflict {
+            reason: ConflictReason::NotTrashed,
+            ..
+        } => "not_in_trash",
+        DomainError::Conflict {
+            reason: ConflictReason::ActiveChildren,
+            ..
+        } => "has_children",
+        _ => "folder_changed",
+    }
+}
+
 /// Outcome of one background step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport {
@@ -349,7 +376,19 @@ impl LiveVault {
                     .map(|name| name.as_str().to_owned()),
                 _ => None,
             };
+            // A precondition failure is checked again now to name its cause;
+            // if the cause is gone, only "the folder changed" is certain.
+            let reason = match op.failure {
+                Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
+                    match self.handle().validate(op.intention.command.clone()).await {
+                        Err(CatalogError::Domain(error)) => precondition_cause(&error),
+                        _ => "folder_changed",
+                    }
+                }
+                code => code.map_or("unknown", |code| code.as_str()),
+            };
             failed.push(json!({
+                "reason": reason,
                 "name": name,
                 "kind": match &op.intention.command.action {
                     Action::CreateFile { .. } => "upload",
@@ -360,7 +399,6 @@ impl LiveVault {
                     Action::Restore { .. } => "restore",
                     Action::AddFileVersion { .. } => "new_version",
                 },
-                "reason": op.failure.map(|code| code.as_str()),
             }));
         }
         (done, failed)
@@ -934,4 +972,31 @@ fn now_ms() -> i64 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::precondition_cause;
+    use gramvault_domain::{DomainError, NodeId, errors::ConflictReason};
+
+    #[test]
+    fn precondition_failures_name_their_exact_cause() {
+        let node = NodeId::new_random();
+        assert_eq!(
+            precondition_cause(&DomainError::MissingParent { parent: node }),
+            "missing"
+        );
+        assert_eq!(precondition_cause(&DomainError::Cycle { node }), "cycle");
+        assert_eq!(
+            precondition_cause(&DomainError::Conflict {
+                node: Some(node),
+                reason: ConflictReason::TrashedNode
+            }),
+            "in_trash"
+        );
+        assert_eq!(
+            precondition_cause(&DomainError::RemoteUnavailable),
+            "folder_changed"
+        );
+    }
 }
