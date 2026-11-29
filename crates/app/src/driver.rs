@@ -180,6 +180,10 @@ pub enum CommandError {
     NoVaultInChannel,
     #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
     ManyVaults,
+    #[error(
+        "Telegram è raggiungibile ma sta ancora sincronizzando gli aggiornamenti: riprova tra poco."
+    )]
+    StillSyncing,
     #[error("Interrotto: è stato aperto un altro vault.")]
     VaultChanged,
 }
@@ -969,22 +973,37 @@ pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<U
     }
 }
 
-/// How long a start waits for TDLib to finish connecting after sign-in.
+/// How long a start waits without any network before giving up.
 const CONNECT_WAIT: Duration = Duration::from_secs(60);
+/// How long a start waits while TDLib connects or catches up with updates,
+/// which after a long pause or many busy channels can take minutes.
+const SYNC_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// Channel requests need a ready connection; right after launch TDLib is
 /// often still connecting or updating, so wait instead of failing.
 async fn connected(live: &mut LiveSession) -> Result<(), String> {
     let started = Instant::now();
-    while live.session().connection() != crate::session::Connection::Ready {
-        if started.elapsed() > CONNECT_WAIT {
-            return Err(CommandError::Offline.to_string());
+    let mut no_network = None::<Instant>;
+    loop {
+        let connection = live.session().connection();
+        if connection == crate::session::Connection::Ready {
+            return Ok(());
+        }
+        // Only a lasting lack of network is reported as offline.
+        if connection == crate::session::Connection::WaitingForNetwork {
+            if no_network.get_or_insert_with(Instant::now).elapsed() > CONNECT_WAIT {
+                return Err(CommandError::Offline.to_string());
+            }
+        } else {
+            no_network = None;
+        }
+        if started.elapsed() > SYNC_WAIT {
+            return Err(CommandError::StillSyncing.to_string());
         }
         live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
             .await
             .map_err(error_text)?;
     }
-    Ok(())
 }
 
 async fn start(
