@@ -20,9 +20,6 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
   const [error, setError] = useState<string | null>(null);
   const [selectedId, select] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  // Renames queued but not yet confirmed: shown at once, like Explorer,
-  // until the catalog has the new name or the queue reports a failure.
-  const [renamed, setRenamed] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
@@ -63,13 +60,6 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
         if (!active) return;
         const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
         setView({ ...result, entries });
-        setRenamed((previous) => {
-          const confirmed = [...previous].filter(([id, name]) => entries.some((entry) => entry.id === id && entry.name === name));
-          if (!confirmed.length) return previous;
-          const next = new Map(previous);
-          for (const [id] of confirmed) next.delete(id);
-          return next;
-        });
         setLoading(false);
       }, (reason: unknown) => {
         if (!active) return;
@@ -80,17 +70,6 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     return () => { active = false; window.clearTimeout(timer); };
   }, [request, source]);
 
-  // A failed rename shows the confirmed name again; a lost answer gives up after a minute.
-  const latest = live?.results[0];
-  useEffect(() => {
-    if (!latest || latest.ok && latest.command !== 'queue_failed') return;
-    if (latest.command === 'queue_failed' || latest.command === 'rename' || latest.command === 'background_drain') setRenamed(new Map());
-  }, [latest]);
-  useEffect(() => {
-    if (!renamed.size) return;
-    const timer = window.setTimeout(() => setRenamed(new Map()), 60_000);
-    return () => window.clearTimeout(timer);
-  }, [renamed]);
 
   function load(next: Query) {
     select(null);
@@ -130,7 +109,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     </div>
   </section></main>;
 
-  const shown = loading || error ? [] : view.entries.map((entry) => renamed.has(entry.id) ? { ...entry, name: renamed.get(entry.id)! } : entry);
+  const shown = loading || error ? [] : view.entries;
   const expanded = new Set(view.path.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id));
   const branches = new Map<string, Folder[]>();
   for (const folder of view.path.slice(1)) {
@@ -156,15 +135,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
     dropTarget={dropTarget}
     renaming={canEdit && !request.trash ? renaming : null}
-    pending={renamed}
-    rename={(node, name) => {
-      setRenaming(null);
-      if (!live || !name) return;
-      setRenamed((previous) => new Map(previous).set(node, name));
-      void live.send({ command: 'rename', node, name }).then((queued) => {
-        if (!queued) setRenamed((previous) => { const next = new Map(previous); next.delete(node); return next; });
-      });
-    }}
+    rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}

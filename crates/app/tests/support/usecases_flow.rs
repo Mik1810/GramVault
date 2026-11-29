@@ -294,3 +294,54 @@ async fn an_external_change_pauses_the_job_without_skipping_items() {
     assert!(node(&rig, late).await.trashed);
     assert!(node(&rig, folder_id).await.trashed);
 }
+
+#[tokio::test]
+async fn overlapping_unconfirmed_edits_are_refused_until_the_first_is_confirmed() {
+    let rig = Rig::new().await;
+    let docs = folder(&rig, rig.seed.root_id, "Docs").await;
+    let a = file(&rig, docs, "a.txt").await;
+    let b = file(&rig, docs, "b.txt").await;
+    let name = |text: &str| LogicalName::new(text).unwrap();
+    ops(&rig).rename(a, name("first.txt")).await.unwrap();
+    // A second edit of the same node waits for the first confirmation.
+    assert!(matches!(
+        ops(&rig).rename(a, name("second.txt")).await,
+        Err(OpsError::Unconfirmed)
+    ));
+    assert!(matches!(
+        ops(&rig).trash(a).await,
+        Err(OpsError::Unconfirmed)
+    ));
+    // Another node cannot take the name a waiting edit is about to use,
+    // whatever its case.
+    assert!(matches!(
+        ops(&rig).rename(b, name("FIRST.TXT")).await,
+        Err(OpsError::NameReserved)
+    ));
+    assert!(matches!(
+        ops(&rig).name_free(docs, &name("first.txt")).await,
+        Err(OpsError::NameReserved)
+    ));
+    // A different name in the same folder is fine.
+    ops(&rig).rename(b, name("other.txt")).await.unwrap();
+    settle(&rig).await;
+    let renamed: Node = rig
+        .catalog
+        .handle()
+        .node(rig.seed.vault_id, a)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renamed.name.unwrap().as_str(), "first.txt");
+    // Once confirmed, the next edit of the same node is accepted.
+    ops(&rig).rename(a, name("second.txt")).await.unwrap();
+    settle(&rig).await;
+    let renamed: Node = rig
+        .catalog
+        .handle()
+        .node(rig.seed.vault_id, a)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renamed.name.unwrap().as_str(), "second.txt");
+}

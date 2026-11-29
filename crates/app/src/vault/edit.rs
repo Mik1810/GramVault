@@ -45,13 +45,16 @@ impl LiveVault {
         text: &str,
     ) -> Result<Value, VaultError> {
         let node = NodeId::new_random();
+        let parent = parent.unwrap_or(self.seed.root_id);
+        let text = name(text)?;
+        self.ops().name_free(parent, &text).await?;
         let command = Command {
             operation_id: OperationId::new_random(),
             vault_id: self.vault(),
             action: Action::CreateDirectory {
                 node_id: node,
-                parent_id: parent.unwrap_or(self.seed.root_id),
-                name: name(text)?,
+                parent_id: parent,
+                name: text,
             },
         };
         // Name collisions are reported before anything is queued.
