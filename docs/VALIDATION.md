@@ -25,7 +25,7 @@ In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo
 | GV-19 | Scansione della history e replay | WSL, CI | Passato offline |
 | GV-20 | Checkpoint e restore | WSL, CI | Passato offline |
 | GV-21 | Riconciliazione e report | WSL, CI | Passato offline |
-| GV-22 | Ponte core/GUI, sessione Telegram e azioni nel runtime desktop | WSL, CI Desktop prototype | Passato offline; finestra non provata sulla sessione reale |
+| GV-22 | Ponte core/GUI, sessione Telegram e azioni nel runtime desktop | WSL, CI Desktop prototype, finestra Windows sulla sessione reale | Avvio, caricamento sotto 2 GB, barra di avanzamento, download e Impostazioni provati il 29/11; rinomina, spostamento e cestino non ancora provati dalla finestra |
 | Vault reale | Upload, export, checkpoint, restore e riconciliazione con la CLI Windows | Canale privato dedicato | Passato, 4 difetti corretti ([LIVE_VAULT](validation/LIVE_VAULT.md)) |
 | GV-26 | Misure del catalogo (fino a 1 milione di nodi), replay, staging di file grandi, restore | WSL2, build release | Registrate, vedi GV-26 |
 
