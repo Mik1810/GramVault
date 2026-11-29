@@ -21,20 +21,33 @@ function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 }
 
+const reasons: Record<string, string> = {
+  too_large: 'troppo grande: Telegram accetta file fino a 2000 MB',
+  no_space: 'spazio su disco insufficiente per prepararlo',
+  name_taken: 'esiste già un elemento con questo nome',
+  link: 'è un collegamento, non un file',
+  unreadable: 'non leggibile',
+  invalid_name: 'nome non valido',
+  too_many_items: 'troppi elementi in una volta',
+};
+
+type Skipped = { name: string | null; reason: string };
+
 /** One line for the outcome of the last command, in the user's words. */
 function outcome(item: Finished): string {
   const title = labels[item.command] ?? item.command;
   if (!item.ok) return `${title} non riuscito: ${item.error ?? 'errore sconosciuto'}`;
-  const result = (item.result ?? {}) as { name?: string; files?: number; folders?: number; skipped?: unknown[] };
+  const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
-    case 'download_file': return `Scaricato: ${(result as { saved?: string }).saved ?? result.name ?? 'file'}`;
+    case 'download_file': return `Scaricato: ${result.saved ?? result.name ?? 'file'}`;
     case 'open_file': return 'Copia aperta con l’app predefinita';
     case 'import_paths': {
       const parts = [];
       if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
       if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
-      const skipped = result.skipped?.length ?? 0;
-      return `Caricati sul canale: ${parts.join(' e ') || 'niente'}${skipped ? ` · ${skipped} saltati (nome già presente o non leggibili)` : ''}`;
+      const skipped = (result.skipped ?? []).map((item) => `${item.name ?? 'Elemento'}: ${reasons[item.reason] ?? item.reason}`);
+      if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
+      return `Caricati sul canale: ${parts.join(' e ')}${skipped.length ? `. Saltati: ${skipped.join(' · ')}` : ''}`;
     }
     default: return `${title}: confermato sul canale`;
   }
@@ -53,34 +66,44 @@ function remaining(seconds: number) {
   return `circa ${mega.format(seconds / 3600)} h`;
 }
 
-/** Bar, percentage and time left from the bytes reported by the session. */
-function Progress({ transfer, label }: { transfer: Transfer | null; label: string }) {
-  const samples = useRef<{ at: number; done: number }[]>([]);
+/**
+ * One continuous bar per command. Only the direction that matters to the
+ * user is shown (an upload's verification read is hidden), and between two
+ * reports the last value stays on screen instead of flickering.
+ */
+function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string }) {
+  const wanted = busy === 'download_file' || busy === 'open_file' || busy === 'export_vault' ? 'download' : 'upload';
+  const sticky = useRef<{ busy: string; transfer: Transfer | null; samples: { at: number; done: number }[] }>({ busy, transfer: null, samples: [] });
+  if (sticky.current.busy !== busy) sticky.current = { busy, transfer: null, samples: [] };
   const now = performance.now();
-  if (transfer) {
-    const list = samples.current;
-    if (list.length && transfer.done < list[list.length - 1].done) list.length = 0;
-    list.push({ at: now, done: transfer.done });
+  const fresh = transfer && transfer.direction === wanted ? transfer : null;
+  if (fresh) {
+    const list = sticky.current.samples;
+    if (list.length && fresh.done < list[list.length - 1].done) list.length = 0;
+    list.push({ at: now, done: fresh.done });
     while (list.length > 2 && now - list[0].at > 8000) list.shift();
-  } else samples.current = [];
-  const first = samples.current[0];
-  const rate = transfer && first && now - first.at > 1000 ? (transfer.done - first.done) / ((now - first.at) / 1000) : 0;
-  const percent = transfer && transfer.total > 0 ? Math.min(100, Math.floor((transfer.done / transfer.total) * 100)) : null;
-  const eta = transfer && rate > 0 ? remaining((transfer.total - transfer.done) / rate) : '';
+    sticky.current.transfer = fresh;
+  }
+  const shown = sticky.current.transfer;
+  const first = sticky.current.samples[0];
+  const rate = fresh && first && now - first.at > 1000 ? (fresh.done - first.done) / ((now - first.at) / 1000) : 0;
+  const percent = shown && shown.total > 0 ? Math.min(100, Math.floor((shown.done / shown.total) * 100)) : null;
+  const finishing = shown !== null && !fresh;
+  const eta = fresh && rate > 0 ? remaining((fresh.total - fresh.done) / rate) : '';
+  const title = wanted === 'upload' ? 'Caricamento' : busy === 'open_file' ? 'Apertura' : 'Download';
   return <div className="progress">
     <div className="progress-head">
-      <strong>{transfer ? (transfer.direction === 'upload' ? 'Caricamento' : 'Download') : label}</strong>
-      <span>{percent !== null ? `${percent}%` : ''}</span>
+      <strong>{title}</strong>
+      <span>{percent !== null ? `${finishing ? 100 : percent}%` : ''}</span>
     </div>
     <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
-      <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${percent}%` }} />
+      <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${finishing ? 100 : percent}%` }} />
     </div>
-    <p className="hint">{transfer && transfer.total > 0
-      ? `${megabytes(transfer.done)} di ${megabytes(transfer.total)}${rate > 0 ? ` · ${megabytes(rate)}/s` : ''}${eta ? ` · ${eta}` : ''}`
-      : 'Preparazione e controllo dei file…'}</p>
+    <p className="hint">{!shown ? (wanted === 'upload' ? 'Preparazione del file…' : 'Avvio del download…')
+      : finishing ? `${megabytes(shown.total)} trasferiti · conferma su Telegram…`
+        : `${megabytes(shown.done)} di ${megabytes(shown.total)}${rate > 0 ? ` · ${megabytes(rate)}/s` : ''}${eta ? ` · ${eta}` : ''}`}</p>
   </div>;
 }
-
 /** Offline notice, pending work and the last outcome, as a small toast. */
 function Status({ live }: { live: Live }) {
   const busy = live.status?.snapshot?.busy ?? null;
@@ -94,7 +117,7 @@ function Status({ live }: { live: Live }) {
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
   if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
-    <Progress transfer={transfer} label={labels[busy] ?? busy} />
+    <Progress transfer={transfer} busy={busy} />
   </div>;
   if (!message) return null;
   const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);

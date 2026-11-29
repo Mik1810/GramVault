@@ -31,6 +31,10 @@ struct FileState {
 
 pub type ProgressHook = Box<dyn FnMut(Option<TransferProgress>) + Send>;
 
+/// Control documents (events, bootstrap, checkpoint roots) are a few KiB;
+/// below this size a file is not shown, so the bar follows the user's files.
+pub const MIN_SHOWN: u64 = 64 * 1024;
+
 #[derive(Default)]
 pub struct Transfers {
     files: BTreeMap<i64, FileState>,
@@ -96,13 +100,10 @@ impl Transfers {
     /// Uploads win over downloads: the verification read after an upload is
     /// part of the same operation and should not replace its bar.
     fn summary(&self) -> Option<TransferProgress> {
-        let direction = if self
-            .files
-            .values()
-            .any(|file| file.direction == Direction::Upload)
-        {
+        let shown = || self.files.values().filter(|file| file.total >= MIN_SHOWN);
+        let direction = if shown().any(|file| file.direction == Direction::Upload) {
             Direction::Upload
-        } else if self.files.is_empty() {
+        } else if shown().next().is_none() {
             return None;
         } else {
             Direction::Download
@@ -116,7 +117,7 @@ impl Transfers {
         for file in self
             .files
             .values()
-            .filter(|file| file.direction == direction)
+            .filter(|file| file.direction == direction && file.total >= MIN_SHOWN)
         {
             progress.done += file.done.min(file.total.max(file.done));
             progress.total += file.total.max(file.done);
@@ -147,20 +148,20 @@ mod tests {
             sink.lock().unwrap().push(progress)
         })));
         transfers.observe(&json!({"@type":"updateNewMessage"}));
-        transfers.observe(&upload(1, 100, 1000, true));
-        transfers.observe(&upload(2, 0, 3000, true));
-        transfers.observe(&upload(2, 0, 3000, true));
+        transfers.observe(&upload(1, 100_000, 1_000_000, true));
+        transfers.observe(&upload(2, 0, 3_000_000, true));
+        transfers.observe(&upload(2, 0, 3_000_000, true));
         assert_eq!(
             transfers.current(),
             Some(TransferProgress {
                 direction: Direction::Upload,
-                done: 100,
-                total: 4000,
+                done: 100_000,
+                total: 4_000_000,
                 files: 2
             })
         );
-        transfers.observe(&upload(1, 1000, 1000, false));
-        transfers.observe(&upload(2, 3000, 3000, false));
+        transfers.observe(&upload(1, 1_000_000, 1_000_000, false));
+        transfers.observe(&upload(2, 3_000_000, 3_000_000, false));
         assert_eq!(transfers.current(), None);
         // The repeated update did not notify twice; the end is reported.
         assert_eq!(seen.lock().unwrap().len(), 4);
@@ -168,22 +169,34 @@ mod tests {
     }
 
     #[test]
+    fn control_documents_never_reach_the_bar() {
+        let mut transfers = Transfers::default();
+        transfers.observe(&upload(5, 100, 1_800, true));
+        assert_eq!(transfers.current(), None);
+        transfers.observe(&upload(6, 1_000, 2_000_000, true));
+        assert_eq!(
+            transfers.current().map(|p| (p.total, p.files)),
+            Some((2_000_000, 1))
+        );
+    }
+
+    #[test]
     fn downloads_show_only_when_nothing_is_uploading() {
         let mut transfers = Transfers::default();
-        let download = json!({"@type":"updateFile","file":{"id":9,"size":0,"expected_size":500,
-            "local":{"is_downloading_active":true,"downloaded_size":200},
+        let download = json!({"@type":"updateFile","file":{"id":9,"size":0,"expected_size":500_000,
+            "local":{"is_downloading_active":true,"downloaded_size":200_000},
             "remote":{"is_uploading_active":false,"uploaded_size":0}}});
         transfers.observe(&download);
         assert_eq!(
             transfers.current(),
             Some(TransferProgress {
                 direction: Direction::Download,
-                done: 200,
-                total: 500,
+                done: 200_000,
+                total: 500_000,
                 files: 1
             })
         );
-        transfers.observe(&upload(1, 10, 100, true));
+        transfers.observe(&upload(1, 10_000, 100_000, true));
         assert_eq!(
             transfers.current().map(|p| p.direction),
             Some(Direction::Upload)

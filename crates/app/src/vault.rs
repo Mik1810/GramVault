@@ -41,8 +41,11 @@ mod transfer;
 pub use transfer::MAX_DROPPED;
 
 /// Staging budget for one vault: enough for the test folders, bounded.
-const STAGING_BUDGET: u64 = 1 << 30;
-const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
+/// Largest document Telegram accepts from a regular account.
+pub const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
+/// Staging holds staged copies until each upload is confirmed: room for two
+/// files at the upload limit. Free disk space is checked separately.
+const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
 const CACHE_BUDGET: u64 = 1 << 30;
 /// Upper bound for one drain of the upload queue.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);

@@ -6,7 +6,7 @@
 //! command finishes when Telegram confirmed every event. A download writes a
 //! verified copy into the destination folder and never replaces a file
 //! already there.
-use super::{LiveVault, VaultError};
+use super::{LiveVault, UPLOAD_LIMIT, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
@@ -57,6 +57,10 @@ impl LiveVault {
                     continue;
                 }
             };
+            if metadata.is_file() && metadata.len() > UPLOAD_LIMIT {
+                skipped_items.push(skipped(path, "too_large"));
+                continue;
+            }
             if metadata.is_dir() {
                 match importer.import_folder(path, parent).await {
                     Ok(_) => folders += 1,
@@ -85,7 +89,13 @@ impl LiveVault {
             };
             // A name already used in the folder is reported, never replaced.
             if let Err(error) = self.handle().validate(command.clone()).await {
-                skipped_items.push(skipped(path, &error.to_string()));
+                let reason = match error {
+                    CatalogError::Domain(gramvault_domain::DomainError::NameConflict {
+                        ..
+                    }) => "name_taken".to_owned(),
+                    other => other.to_string(),
+                };
+                skipped_items.push(skipped(path, &reason));
                 continue;
             }
             match uploads
@@ -98,6 +108,11 @@ impl LiveVault {
                 .await
             {
                 Ok(_) => files += 1,
+                Err(crate::transfers::UploadError::Staging(
+                    crate::transfers::StagingError::Budget,
+                )) => {
+                    skipped_items.push(skipped(path, "no_space"));
+                }
                 Err(error) => skipped_items.push(skipped(path, &error.to_string())),
             }
         }
