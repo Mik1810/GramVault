@@ -109,6 +109,24 @@ impl LiveVault {
             .collect())
     }
 
+    /// Closes import jobs whose items are all settled. An import job is
+    /// completed by whoever finishes its last upload: the CLI import, the
+    /// background queue or a resumed drain. Until then it guards its folder
+    /// from moves, so a job left running would block edits forever.
+    /// Returns how many jobs were closed.
+    pub async fn settle_imports(&self) -> Result<u64, VaultError> {
+        let importer = crate::folders::ImportService::new(self.handle(), self.uploads()?);
+        let mut closed = 0;
+        for job in self.handle().active_jobs(self.vault()).await? {
+            if job.kind == gramvault_catalog::jobs::JobKind::Import
+                && importer.summary(job.job_id).await?.pending == 0
+            {
+                closed += 1;
+            }
+        }
+        Ok(closed)
+    }
+
     /// Resumes every interrupted trash or restore job; each item operation
     /// adopts what was submitted before the interruption, never twice.
     pub async fn resume_jobs(&self, live: &mut LiveSession) -> Result<Value, VaultError> {

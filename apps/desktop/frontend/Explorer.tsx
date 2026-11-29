@@ -193,9 +193,44 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   /** Files from the system are being dragged over this folder. */
   dropTarget?: string | null;
   settings?: () => void;
+  /** Entry whose name is being edited in its row. */
+  renaming?: string | null;
+  /** Ends the edit: the new name, or null when cancelled or unchanged. */
+  rename?: (id: string, name: string | null) => void;
 };
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, ...tree }: ExplorerProps) {
+/**
+ * In-place rename as in Windows Explorer: the name is selected without its
+ * extension; Enter or leaving the field confirms, Esc cancels.
+ */
+function RenameField({ name, folder, done }: { name: string; folder: boolean; done: (name: string | null) => void }) {
+  const [value, setValue] = useState(name);
+  const field = useRef<HTMLInputElement>(null);
+  const ended = useRef(false);
+  useEffect(() => {
+    const input = field.current;
+    if (!input) return;
+    input.focus();
+    const dot = name.lastIndexOf('.');
+    input.setSelectionRange(0, !folder && dot > 0 ? dot : name.length);
+  }, [name, folder]);
+  function finish(next: string | null) {
+    if (ended.current) return;
+    ended.current = true;
+    const text = next?.trim() ?? '';
+    done(text && text !== name ? text : null);
+  }
+  return <input ref={field} className="rename-field" aria-label="Nuovo nome" value={value} maxLength={1024} spellCheck={false}
+    onChange={(event) => setValue(event.target.value)}
+    onKeyDown={(event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') { event.preventDefault(); finish(value); }
+      else if (event.key === 'Escape') { event.preventDefault(); finish(null); }
+    }}
+    onBlur={() => finish(value)} />;
+}
+
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
@@ -285,7 +320,13 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
               <th scope="col">{live ? 'Copia' : 'Stato'}</th>
             </tr></thead>
             <tbody>
-              {shown.map((entry) => <tr key={entry.id} data-selected={entry.id === selectedId} data-drop={entry.kind === 'folder' && highlight === entry.id}
+              {shown.map((entry) => entry.id === renaming && rename ? <tr key={entry.id} data-selected>
+                <td><div className="entry-name editing"><EntryIcon entry={entry} /><RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name) => rename(entry.id, name)} /></div></td>
+                {!live && <td />}
+                <td className="muted">{kindLabel(entry)}</td>
+                <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
+                <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
+              </tr> : <tr key={entry.id} data-selected={entry.id === selectedId} data-drop={entry.kind === 'folder' && highlight === entry.id}
                 data-dragging={drag?.id === entry.id}>
                 <td><button className="entry-name" aria-pressed={entry.id === selectedId}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}

@@ -23,7 +23,9 @@ use std::time::SystemTime;
 pub enum OpsError {
     #[error(transparent)]
     Catalog(#[from] CatalogError),
-    #[error("a trash or restore job in progress owns this part of the tree")]
+    #[error(
+        "un'operazione in corso (caricamento di una cartella, cestino o ripristino) sta ancora usando questa parte dell'archivio: riprova quando è finita"
+    )]
     Leased { job: JobId },
     #[error("the node does not exist")]
     MissingNode,

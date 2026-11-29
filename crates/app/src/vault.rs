@@ -218,14 +218,17 @@ impl LiveVault {
         // A copy put aside by a verification interrupted at exit goes back.
         crate::transfers::restore_holds(&paths.staging);
         let catalog = open_live(live, &paths).await?;
-        Ok(Self {
+        let vault = Self {
             catalog,
             paths,
             seed,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
-        })
+        };
+        // Import jobs finished by an earlier run but never closed.
+        vault.settle_imports().await?;
+        Ok(vault)
     }
 
     /// Adopts the selected vault on this installation and rebuilds its
@@ -761,6 +764,7 @@ impl LiveVault {
             (scheduler.next_wake(), scheduler.stats())
         };
         let pending = self.pending_operations().await? + self.resumable_jobs().await?.len() as u64;
+        self.settle_imports().await?;
         let cleaned = self.clean_staging().await;
         self.trace(
             live,

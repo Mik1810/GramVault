@@ -4,11 +4,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
 
-type Kind = 'folder' | 'rename';
+type Kind = 'folder';
 
 const fields: Record<Kind, { label: string; placeholder: string; submit: string }> = {
   folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
-  rename: { label: 'Nuovo nome', placeholder: '', submit: 'Rinomina' },
 };
 
 const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
@@ -211,7 +210,7 @@ function Status({ live }: { live: Live }) {
  * when the command is sent, so navigating afterwards never changes it. Edits
  * are queued and confirmed on the channel in the background.
  */
-export function EditBar({ live, folder, selected }: { live: Live; folder: Folder; selected: Entry | undefined }) {
+export function EditBar({ live, folder, selected, rename }: { live: Live; folder: Folder; selected: Entry | undefined; rename: (id: string) => void }) {
   const [kind, setKind] = useState<Kind | null>(null);
   const [value, setValue] = useState('');
   const [confirmTrash, setConfirmTrash] = useState<string | null>(null);
@@ -221,7 +220,15 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
   function open(next: Kind) {
     setKind((current) => current === next ? null : next);
     setConfirmTrash(null);
-    setValue(next === 'rename' && selected ? selected.name : '');
+    setValue('');
+  }
+
+  /** Like Explorer: the name becomes editable in its row. */
+  function startRename() {
+    if (!selected) return;
+    setKind(null);
+    setConfirmTrash(null);
+    rename(selected.id);
   }
 
   function command(): Command | null {
@@ -229,7 +236,6 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     if (!text) return null;
     switch (kind) {
       case 'folder': return { command: 'create_folder', parent: folder.id, name: text };
-      case 'rename': return selected ? { command: 'rename', node: selected.id, name: text } : null;
       default: return null;
     }
   }
@@ -266,7 +272,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     function key(event: KeyboardEvent) {
       if (event.key === 'Escape') { setKind(null); setConfirmTrash(null); return; }
       if (busy || !selected || typing(event.target)) return;
-      if (event.key === 'F2') { event.preventDefault(); open('rename'); }
+      if (event.key === 'F2') { event.preventDefault(); startRename(); }
       else if (event.key === 'Delete') { event.preventDefault(); trash(); }
     }
     window.addEventListener('keydown', key);
@@ -285,7 +291,7 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(downloadCommand(file.id))}><Download aria-hidden="true" />Scarica</button>
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !selected} aria-pressed={kind === 'rename'} onClick={() => open('rename')}><PencilLine aria-hidden="true" />Rinomina</button>
+      <button className="command" disabled={!!busy || !selected} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
       <button className={`command${confirming ? ' danger' : ''}`} disabled={!!busy || !selected} onClick={trash}>
         <Trash2 aria-hidden="true" />{confirming ? 'Conferma eliminazione' : 'Elimina'}
       </button>
