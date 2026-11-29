@@ -1,6 +1,6 @@
 # Validazione
 
-Riepilogo delle verifiche eseguite fino all'head `dev` del 28 novembre 2026. I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
+Riepilogo delle verifiche eseguite fino all'head `dev` del 29 novembre 2026. I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
 
 ## Come si esegue
 
