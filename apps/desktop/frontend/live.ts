@@ -126,6 +126,17 @@ export function offline(live: Live | undefined): boolean {
   return connection === 'WaitingForNetwork' || connection === 'Connecting';
 }
 
+/** The connection as the user sees it, from TDLib's state. */
+export function connectionLabel(live: Live | undefined): string {
+  switch (live?.status?.snapshot?.connection) {
+    case 'Ready': return 'Connesso';
+    case 'Updating': return 'Sincronizzazione…';
+    case 'Connecting': return 'Connessione in corso…';
+    case 'WaitingForNetwork': return 'Rete assente';
+    default: return 'Connessione…';
+  }
+}
+
 /** True when this vault is open in the session and can be edited now. */
 export function editable(live: Live | undefined, vault: string): boolean {
   const snapshot = live?.status?.snapshot;

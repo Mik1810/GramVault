@@ -181,6 +181,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   editor?: ReactNode;
   /** Status line shown at the bottom of the navigation pane. */
   mode?: string;
+  /** TDLib connection state, which colours the status dot. */
+  connection?: string;
   openTrash?: () => void;
   /** In the trash, rows (folders too) are selected instead of opened. */
   trashView?: boolean;
@@ -230,7 +232,7 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     onBlur={() => finish(value)} />;
 }
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
@@ -303,7 +305,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
           <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
         <div className="sidebar-footer">
-          <div className="mode-indicator"><span /> {mode ?? (live ? 'Sola lettura' : 'Archivio dimostrativo')}</div>
+          <div className="mode-indicator" data-connection={connection}><span /> {mode ?? (live ? 'Sola lettura' : 'Archivio dimostrativo')}</div>
           {settings && <button className="nav-button" onClick={settings}><Settings aria-hidden="true" />Impostazioni</button>}
           {switchArchive && <button className="nav-button" onClick={switchArchive}>Cambia archivio</button>}
         </div>

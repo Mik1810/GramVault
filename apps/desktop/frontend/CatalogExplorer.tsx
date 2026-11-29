@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
 import { Explorer, folderAt } from './Explorer';
-import { downloadCommand, editable, type Live } from './live';
+import { connectionLabel, downloadCommand, editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
@@ -129,7 +129,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     ? <TrashBar live={live} selected={selectedEntry} />
     : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} rename={setRenaming} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
-    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? 'Connesso · modifiche sul canale' : undefined)}
+    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? connectionLabel(live) : undefined)}
+    connection={canEdit && !request.trash ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
     moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
