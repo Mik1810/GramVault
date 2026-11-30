@@ -74,6 +74,14 @@ pub enum Command {
     VaultStatus,
     /// Unfinished operations and the latest closed ones (local, read-only).
     Transfers,
+    /// Queues again what a failed or cancelled operation tried to do.
+    RetryOperation {
+        operation: gramvault_domain::OperationId,
+    },
+    /// Cancels an operation not yet confirmed (local; never deletes remotely).
+    CancelOperation {
+        operation: gramvault_domain::OperationId,
+    },
     DrainUploads,
     /// Imports a local folder below `parent` (the vault root by default).
     ImportFolder {
@@ -233,6 +241,8 @@ impl Command {
             Self::AdoptVault { .. } => "adopt_vault",
             Self::VaultStatus => "vault_status",
             Self::Transfers => "transfers",
+            Self::RetryOperation { .. } => "retry_operation",
+            Self::CancelOperation { .. } => "cancel_operation",
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
@@ -323,6 +333,7 @@ impl Command {
             Self::Answer { .. }
                 | Self::VaultStatus
                 | Self::Transfers
+                | Self::CancelOperation { .. }
                 | Self::Close
                 | Self::Logout
                 // These wait for the connection themselves (see `connected`):
@@ -340,6 +351,8 @@ impl Command {
         matches!(
             self,
             Self::Start { .. }
+                | Self::RetryOperation { .. }
+                | Self::CancelOperation { .. }
                 | Self::CreateArchive { .. }
                 | Self::InitializeChannel { .. }
                 | Self::OpenVault
@@ -934,6 +947,8 @@ async fn execute(
             match command {
                 Command::VaultStatus => open.status(live).await,
                 Command::Transfers => open.transfers().await,
+                Command::RetryOperation { operation } => open.retry_operation(operation).await,
+                Command::CancelOperation { operation } => open.cancel_operation(operation).await,
                 Command::DrainUploads => open.drain_uploads(live).await,
                 Command::ImportFolder { source, parent } => {
                     open.import_folder(live, &source, parent).await

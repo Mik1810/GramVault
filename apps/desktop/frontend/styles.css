@@ -120,6 +120,8 @@ h1, h2, p { margin: 0; }
 .transfer-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .transfer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-meta, .transfer-time { flex: none; color: var(--subtle); font-size: 12px; }
+.transfer-side { display: grid; justify-items: end; gap: 6px; flex: none; }
+.transfer-side .action { height: 26px; padding: 0 10px; font-size: 12px; }
 .transfer-detail { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .transfer-state { width: 14px; height: 14px; flex: none; }
 .transfer-row[data-state='done'] .transfer-state { color: var(--accent); }

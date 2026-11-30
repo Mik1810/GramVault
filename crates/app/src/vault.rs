@@ -91,6 +91,8 @@ pub enum VaultError {
     Pending,
     #[error("no complete checkpoint is recorded for this vault")]
     NoCheckpoint,
+    #[error("il file originale non è più disponibile su questo PC: caricalo di nuovo")]
+    SourceMissing,
 }
 
 /// The exact cause of a precondition failure, for the user.
@@ -515,6 +517,67 @@ impl LiveVault {
             "reason": if op.state == S::Failed { Some(self.failure_reason(op).await) } else { None },
             "at": op.created_at.as_str(),
         })
+    }
+
+    /// Cancels an operation not yet confirmed. Before its event is frozen it
+    /// is cancelled at once (a data document already sent stays tracked as an
+    /// orphan, never deleted); after, the request is recorded and the chain is
+    /// reconciled first, so the operation may still complete.
+    pub async fn cancel_operation(
+        &self,
+        id: gramvault_domain::OperationId,
+    ) -> Result<Value, VaultError> {
+        use crate::transfers::{CancelOutcome, CancelRegistry, CancelService};
+        let outcome = CancelService::new(self.handle(), self.vault(), CancelRegistry::default())
+            .cancel(id)
+            .await?;
+        Ok(json!({ "outcome": match outcome {
+            CancelOutcome::Cancelled { .. } => "cancelled",
+            CancelOutcome::PendingReconciliation => "pending_reconciliation",
+            CancelOutcome::AlreadyComplete => "already_complete",
+            CancelOutcome::AlreadyCancelled => "already_cancelled",
+            CancelOutcome::AlreadyFailed => "already_failed",
+        } }))
+    }
+
+    /// Queues again what a failed or cancelled operation tried to do, as a
+    /// new operation checked against the catalog as it is now. Closed
+    /// operations never change: history is not rewritten.
+    pub async fn retry_operation(
+        &self,
+        id: gramvault_domain::OperationId,
+    ) -> Result<Value, VaultError> {
+        use gramvault_catalog::outbox::{DataPlan, OperationState};
+        use gramvault_domain::commands::Action;
+        let op = self.handle().operation(self.vault(), id).await?;
+        if !matches!(op.state, OperationState::Failed | OperationState::Cancelled) {
+            return Err(CatalogError::InvalidTransition.into());
+        }
+        match (&op.intention.command.action, &op.intention.data) {
+            (Action::CreateFile { parent_id, .. }, DataPlan::Upload { source }) => {
+                if !source.exists() {
+                    return Err(VaultError::SourceMissing);
+                }
+                self.import_paths(std::slice::from_ref(source), Some(*parent_id))
+                    .await
+            }
+            (
+                Action::CreateDirectory {
+                    parent_id, name, ..
+                },
+                _,
+            ) => self.create_folder(Some(*parent_id), name.as_str()).await,
+            (Action::Rename { node_id, name, .. }, _) => self.rename(*node_id, name.as_str()).await,
+            (
+                Action::Move {
+                    node_id, parent_id, ..
+                },
+                _,
+            ) => self.move_node(*node_id, *parent_id).await,
+            (Action::Trash { node_id, .. }, _) => self.trash(*node_id).await,
+            (Action::Restore { node_id, .. }, _) => self.restore_node(*node_id).await,
+            _ => Err(CatalogError::InvalidTransition.into()),
+        }
     }
 
     /// The Transfers page: unfinished operations, oldest first, and the

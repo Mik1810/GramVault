@@ -34,7 +34,10 @@ const when = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit'
 /** How often the list is read again while the page is open. */
 const REFRESH_MS = 2000;
 
-function Row({ entry }: { entry: Entry }) {
+/** Stages where cancelling still undoes the operation instead of only asking for it. */
+const cancellable = new Set(['queued', 'preparing', 'uploading', 'retry']);
+
+function Row({ entry, live }: { entry: Entry; live: Live }) {
   const kind = kinds[entry.kind] ?? { label: entry.kind, Icon: Clock3 };
   const total = entry.bytes_total ?? 0;
   const percent = total > 0 && entry.bytes_done !== null ? Math.min(100, Math.floor((entry.bytes_done / total) * 100)) : null;
@@ -56,7 +59,13 @@ function Row({ entry }: { entry: Entry }) {
       </div>}
       <div className="transfer-detail"><StateIcon className={`transfer-state${!done && !failed ? ' spinning' : ''}`} aria-hidden="true" />{detail}</div>
     </div>
-    <time className="transfer-time" dateTime={entry.at}>{when.format(new Date(entry.at))}</time>
+    <div className="transfer-side">
+      <time className="transfer-time" dateTime={entry.at}>{when.format(new Date(entry.at))}</time>
+      {failed && <button className="action" onClick={() => void live.send({ command: 'retry_operation', operation: entry.id })}
+        title="Mette di nuovo in coda la stessa modifica, controllata sullo stato attuale dell’archivio">Riprova</button>}
+      {cancellable.has(entry.stage) && <button className="action" onClick={() => void live.send({ command: 'cancel_operation', operation: entry.id })}
+        title="Annulla prima della conferma sul canale; nulla viene cancellato da Telegram">Annulla</button>}
+    </div>
   </li>;
 }
 
@@ -84,12 +93,12 @@ export function Transfers({ live }: { live: Live }) {
       <h2>In corso</h2>
       {task && <p className="hint">{task === 'export_vault' ? 'Export in corso in sottofondo.' : task === 'open_file' ? 'Apertura di un file in corso.' : 'Download in corso.'}</p>}
       {listing.active.length === 0 && !task ? <p className="hint">Nessuna operazione in attesa: tutto è confermato sul canale.</p>
-        : <ul>{listing.active.map((entry) => <Row key={entry.id} entry={entry} />)}</ul>}
+        : <ul>{listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} />)}</ul>}
     </section>
     <section>
       <h2>Recenti</h2>
       {listing.recent.length === 0 ? <p className="hint">Nessuna operazione conclusa.</p>
-        : <ul>{listing.recent.map((entry) => <Row key={entry.id} entry={entry} />)}</ul>}
+        : <ul>{listing.recent.map((entry) => <Row key={entry.id} entry={entry} live={live} />)}</ul>}
     </section>
     {running === 'transfers' && <span className="sr-only">Aggiornamento</span>}
   </div>;

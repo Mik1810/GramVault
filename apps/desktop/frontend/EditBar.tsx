@@ -13,7 +13,7 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
 
 function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -37,6 +37,14 @@ function outcome(item: Finished): string {
   if (!item.ok) return `${title} non riuscito: ${item.error ?? 'errore sconosciuto'}`;
   const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
+    case 'retry_operation': return 'Di nuovo in coda: GramVault la conferma sul canale in sottofondo.';
+    case 'cancel_operation': {
+      const outcome = (item.result as { outcome?: string } | null)?.outcome;
+      return outcome === 'cancelled' ? 'Operazione annullata. Nulla è stato cancellato da Telegram.'
+        : outcome === 'pending_reconciliation' ? 'Annullamento richiesto: l’operazione era già sul canale, GramVault la verifica prima di fermarla.'
+          : outcome === 'already_complete' ? 'L’operazione era già confermata: non si può annullare.'
+            : 'L’operazione era già conclusa.';
+    }
     case 'download_file': return `Scaricato: ${result.saved ?? result.name ?? 'file'}`;
     case 'open_file': return 'Copia aperta con l’app predefinita';
     case 'import_paths': {

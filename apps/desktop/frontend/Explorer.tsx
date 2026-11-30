@@ -306,10 +306,10 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
         {archives}
         <nav className="folder-nav" aria-label="Cartelle">
           <ul><FolderBranch folder={root} active={trashView || transfers?.active ? '' : current.id} highlight={highlight} {...tree} /></ul>
-          <button className="trash" disabled={!openTrash} aria-current={trashView && !transfers?.active ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
           {transfers && <button className="trash" aria-current={transfers.active ? 'page' : undefined} onClick={transfers.open}>
             <ArrowUpDown aria-hidden="true" />Trasferimenti{transfers.count > 0 && <span className="nav-badge" aria-label={`${transfers.count} in attesa`}>{transfers.count}</span>}
           </button>}
+          <button className="trash" disabled={!openTrash} aria-current={trashView && !transfers?.active ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
         </nav>
         <div className="sidebar-footer">
           <div className="mode-indicator" data-connection={connection}><span /> {mode ?? (live ? 'Sola lettura' : 'Archivio dimostrativo')}</div>
