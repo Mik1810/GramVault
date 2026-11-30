@@ -114,9 +114,10 @@ h1, h2, p { margin: 0; }
 .tree-row:hover { background: var(--hover); }
 .tree-row[data-active='true'] { background: var(--selected); }
 .tree-row[data-drop='true'] { background: var(--selected-strong); box-shadow: inset 0 0 0 1px var(--accent); }
-.tree-toggle, .tree-spacer { display: grid; place-items: center; width: 22px; height: 32px; flex: none; color: var(--subtle); }
-.tree-toggle svg { width: 12px; height: 12px; }
-.tree-location { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 2px; text-align: left; }
+.tree-toggle, .tree-spacer { display: grid; place-items: center; width: 28px; height: 32px; flex: none; margin-right: 2px; color: var(--subtle); border-radius: 4px; }
+.tree-toggle:hover { color: var(--text); }
+.tree-toggle svg { width: 14px; height: 14px; }
+.tree-location { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 10px; text-align: left; }
 .tree-location span, .entry-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trash, .nav-button {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; margin-top: 4px; padding: 0 10px; border-radius: 4px; text-align: left;

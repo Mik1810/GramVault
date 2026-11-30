@@ -123,14 +123,13 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   return (
     <li>
       <div className="tree-row" data-active={tree.active === folder.id} data-drop={tree.highlight === folder.id}>
-        {branches.length > 0 ? (
-          <button className="tree-toggle" aria-label={`${isOpen ? 'Comprimi' : 'Espandi'} ${folder.name}`} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
-            <ExpandIcon aria-hidden="true" />
-          </button>
-        ) : <span className="tree-spacer" />}
         <button className="tree-location" data-folder-id={folder.id} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
           {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folder.name}</span>
         </button>
+        {/* Aligned with Cestino; the expand arrow sits on the right, like the archive menu's. */}
+        {branches.length > 0 && <button className="tree-toggle" aria-label={`${isOpen ? 'Comprimi' : 'Espandi'} ${folder.name}`} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
+          <ExpandIcon aria-hidden="true" />
+        </button>}
       </div>
       {branches.length > 0 && isOpen && <ul>{branches.map((branch) => <FolderBranch key={branch.id} folder={branch} {...tree} />)}</ul>}
     </li>
