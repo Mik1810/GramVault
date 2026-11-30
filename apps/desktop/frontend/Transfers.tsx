@@ -1,5 +1,6 @@
-import { ArrowRightLeft, CheckCircle2, Clock3, FilePlus2, FolderPlus, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
+import { ArrowRightLeft, CheckCircle2, Clock3, Download, FilePlus2, FolderPlus, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { cancelQueued, useDownloads, type DownloadItem } from './downloads';
 import { failureReasons, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
 
@@ -104,12 +105,53 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
 }
 
 /**
+ * A download of this session: running (with TDLib's counter), waiting in
+ * the queue, or ended. Downloads change nothing on the channel, so they are
+ * not in the catalog's operations; the window keeps them.
+ */
+function DownloadRow({ item, state, received, error, saved, at }: {
+  item: DownloadItem; state: 'running' | 'queued' | 'done' | 'failed';
+  received?: Transfer | null; error?: string | null; saved?: string | null; at?: string;
+}) {
+  const left = useTimeLeft(state === 'running' && received ? `download:${item.id}` : null, received ?? null);
+  const total = received?.total ?? item.bytes ?? 0;
+  const percent = state === 'running' && received && received.total > 0 ? Math.min(100, Math.floor((received.done / received.total) * 100)) : null;
+  const StateIcon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'queued' ? Clock3 : Loader2;
+  let detail = state === 'queued' ? 'In coda: parte quando finisce il download precedente'
+    : state === 'done' ? `Scaricato${saved ? ` in ${saved}` : ''}`
+      : state === 'failed' ? `Non riuscito: ${error ?? 'errore sconosciuto'}`
+        : 'Download e verifica';
+  if (percent !== null && received) {
+    const eta = left === null ? '' : remaining(left);
+    detail = `${detail} · ${size(received.done)} di ${size(received.total)}${eta ? ` · ${eta}` : ''}`;
+  }
+  return <li className="transfer-row" data-state={state === 'done' ? 'done' : state === 'failed' ? 'failed' : 'active'}>
+    <span className="transfer-kind" title="Download" aria-label="Download" role="img"><Download aria-hidden="true" /></span>
+    <div className="transfer-main">
+      <div className="transfer-title">
+        <span className="transfer-name" title={item.name}>{item.name}</span>
+        {total > 0 && <span className="transfer-meta">{size(total)}</span>}
+      </div>
+      {percent !== null && <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+        <div className="progress-fill" style={{ width: `${percent}%` }} />
+      </div>}
+      <div className="transfer-detail" title={saved ?? undefined}><StateIcon className={`transfer-state${state === 'running' ? ' spinning' : ''}`} aria-hidden="true" />{detail}</div>
+    </div>
+    <div className="transfer-side">
+      {at && <time className="transfer-time" dateTime={at}>{when.format(new Date(at))}</time>}
+      {state === 'queued' && <button className="action" onClick={() => cancelQueued(item.id)} title="Toglie il file dalla coda dei download">Annulla</button>}
+    </div>
+  </li>;
+}
+
+/**
  * Operations not yet confirmed on the channel and the latest closed ones,
- * read from the local catalog. Read-only for now: retry and cancel come next.
+ * read from the local catalog, with the downloads of this session.
  */
 export function Transfers({ live }: { live: Live }) {
   const running = live.status?.snapshot?.busy ?? null;
   const listing = live.lastOk.transfers?.result as Listing | undefined;
+  const queue = useDownloads();
 
   useEffect(() => {
     const read = () => { if (!live.status?.snapshot?.busy) void live.send({ command: 'transfers' }); };
@@ -128,17 +170,29 @@ export function Transfers({ live }: { live: Live }) {
   const candidates = upload ? listing.active.filter((entry) => entry.kind === 'upload' && sending.has(entry.stage)) : [];
   const owner = candidates.length === 1 ? candidates[0] : candidates.find((entry) => entry.bytes_total === upload?.total);
   const sentBy = (entry: Entry) => (owner && entry.id === owner.id ? upload : null);
+  const received = live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
+  // Opening a file or an export also runs in the background, without a row.
+  const otherTask = task && task !== 'download_file' ? task : null;
+  const activeCount = listing.active.length + (queue.current ? 1 : 0) + queue.queued.length;
+  // Catalog operations and this session's downloads, newest first.
+  const recent = [
+    ...listing.recent.map((entry) => ({ at: entry.at, row: <Row key={entry.id} entry={entry} live={live} sent={null} /> })),
+    ...queue.done.map((item) => ({ at: item.at, row: <DownloadRow key={`${item.id}:${item.at}`} item={item} state={item.ok ? 'done' : 'failed'} error={item.error} saved={item.saved} at={item.at} /> })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
   return <div className="transfers">
     <section>
       <h2>In corso</h2>
-      {task && <p className="hint">{task === 'export_vault' ? 'Export in corso in sottofondo.' : task === 'open_file' ? 'Apertura di un file in corso.' : 'Download in corso.'}</p>}
-      {listing.active.length === 0 && !task ? <p className="hint">Nessuna operazione in attesa: tutto è confermato sul canale.</p>
-        : <ul>{listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}</ul>}
+      {otherTask && <p className="hint">{otherTask === 'export_vault' ? 'Export in corso in sottofondo.' : 'Apertura di un file in corso.'}</p>}
+      {activeCount === 0 && !otherTask ? <p className="hint">Nessuna operazione in attesa: tutto è confermato sul canale.</p>
+        : <ul>
+          {queue.current && <DownloadRow item={queue.current} state="running" received={received} />}
+          {queue.queued.map((item) => <DownloadRow key={item.id} item={item} state="queued" />)}
+          {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
+        </ul>}
     </section>
     <section>
       <h2>Recenti</h2>
-      {listing.recent.length === 0 ? <p className="hint">Nessuna operazione conclusa.</p>
-        : <ul>{listing.recent.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={null} />)}</ul>}
+      {recent.length === 0 ? <p className="hint">Nessuna operazione conclusa.</p> : <ul>{recent.map((item) => item.row)}</ul>}
     </section>
     {running === 'transfers' && <span className="sr-only">Aggiornamento</span>}
   </div>;

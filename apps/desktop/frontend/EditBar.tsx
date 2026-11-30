@@ -2,7 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { blocking, downloadCommand, labels, offline, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { startDownloads } from './downloads';
+import { blocking, labels, offline, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+
+/** What the download queue keeps of a file entry. */
+export function downloadItem(entry: Entry) {
+  return { id: entry.id, name: entry.name, bytes: entry.kind === 'file' && entry.bytes !== null ? Number(entry.bytes) : null };
+}
 
 type Kind = 'folder';
 
@@ -271,10 +277,6 @@ function Status({ live }: { live: Live }) {
  * when the command is sent, so navigating afterwards never changes it. Edits
  * are queued and confirmed on the channel in the background.
  */
-/** Files still to download after the one running: one at a time, in order. */
-let downloadQueue: string[] = [];
-let downloadSeen: Finished | null = null;
-
 export function EditBar({ live, folder, selected, many = [], rename }: { live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void }) {
   // Commands act on the whole selection; rename and open need exactly one.
   const targets = many.length ? many : selected ? [selected] : [];
@@ -336,21 +338,8 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
   /** Several files download one after the other, each verified. */
   function download() {
     if (!files.length) return;
-    const [first, ...rest] = files.map((entry) => entry.id);
-    downloadQueue = rest;
-    downloadSeen = live.results.find((item) => item.command === 'download_file') ?? null;
-    void live.send(downloadCommand(first));
+    startDownloads(live, files.map(downloadItem));
   }
-
-  // The next queued download starts when the previous one has finished.
-  const lastDownload = live.results.find((item) => item.command === 'download_file') ?? null;
-  useEffect(() => {
-    if (!lastDownload || lastDownload === downloadSeen || !downloadQueue.length) return;
-    downloadSeen = lastDownload;
-    const [next, ...rest] = downloadQueue;
-    downloadQueue = rest;
-    void live.send(downloadCommand(next));
-  }, [lastDownload, live]);
 
   // F2 renames and Canc trashes the selection, outside text fields.
   useEffect(() => {

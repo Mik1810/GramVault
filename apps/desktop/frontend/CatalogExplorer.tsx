@@ -4,7 +4,9 @@ import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
 import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
-import { connectionLabel, downloadCommand, editable, type Live } from './live';
+import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from './downloads';
+import { downloadItem } from './EditBar';
+import { connectionLabel, editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
@@ -36,6 +38,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
+  useDownloadQueue(live);
+  useDownloads();
   // Read by the drop handler, which outlives a single render.
   const target = useRef<{ folder: string | null; editable: boolean }>({ folder: null, editable: false });
   const send = live?.send;
@@ -168,13 +172,16 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
     moveTo={canEdit && live && !request.prefix.trim() ? (nodes, parent) => void live.send({ command: 'move', nodes, parent }) : undefined}
-    download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
+    download={canEdit && live ? (id) => {
+      const entry = shown.find((item) => item.id === id);
+      if (entry) startDownloads(live, [downloadItem(entry)]);
+    } : undefined}
     dropTarget={dropTarget}
     archives={archives}
     transfers={live && canEdit ? {
       open: () => { select(null); setShowTransfers(true); },
       active: showTransfers,
-      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0),
+      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + downloadCount(),
       view: <Transfers live={live} />,
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
