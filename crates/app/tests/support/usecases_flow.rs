@@ -345,3 +345,40 @@ async fn overlapping_unconfirmed_edits_are_refused_until_the_first_is_confirmed(
         .unwrap();
     assert_eq!(renamed.name.unwrap().as_str(), "second.txt");
 }
+
+#[tokio::test]
+async fn closed_operations_are_listed_newest_first_and_pending_ones_are_not() {
+    let rig = Rig::new().await;
+    let docs = folder(&rig, rig.seed.root_id, "Docs").await;
+    let a = file(&rig, docs, "a.txt").await;
+    let b = file(&rig, docs, "b.txt").await;
+    let name = |text: &str| LogicalName::new(text).unwrap();
+    let first = ops(&rig).rename(a, name("first.txt")).await.unwrap();
+    settle(&rig).await;
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = ops(&rig).rename(b, name("second.txt")).await.unwrap();
+    settle(&rig).await;
+    let waiting = ops(&rig).rename(a, name("third.txt")).await.unwrap();
+    let recent = rig
+        .catalog
+        .handle()
+        .recent_operations(rig.seed.vault_id, 10)
+        .await
+        .unwrap();
+    let ids: Vec<_> = recent.iter().map(|item| item.operation_id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            second.intention.command.operation_id,
+            first.intention.command.operation_id
+        ]
+    );
+    assert!(!ids.contains(&waiting.intention.command.operation_id));
+    assert!(
+        rig.catalog
+            .handle()
+            .recent_operations(rig.seed.vault_id, 0)
+            .await
+            .is_err()
+    );
+}

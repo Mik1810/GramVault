@@ -414,3 +414,11 @@ fn archive_commands_are_checked_before_anything_is_sent() {
     );
     assert!(parse(r#"{"command":"create_archive","title":"x"}"#).changes_catalog());
 }
+
+#[test]
+fn the_transfer_list_is_a_local_read() {
+    let command = parse(r#"{"command":"transfers"}"#);
+    assert_eq!(command.label(), "transfers");
+    assert!(command.validate().is_ok());
+    assert!(!command.needs_connection() && !command.changes_catalog());
+}

@@ -116,7 +116,7 @@ const failureKinds: Record<string, string> = {
   trash: 'Cestino', restore: 'Ripristino', new_version: 'Nuova versione',
 };
 
-const failureReasons: Record<string, string> = {
+export const failureReasons: Record<string, string> = {
   name_taken: 'nella cartella esiste già un elemento con questo nome',
   missing: 'l’elemento o la cartella di destinazione non esiste più',
   not_folder: 'la destinazione non è una cartella',

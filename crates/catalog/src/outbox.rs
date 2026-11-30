@@ -153,6 +153,28 @@ pub(crate) fn pending(
     Ok(PendingPage { items, next })
 }
 
+/// The latest closed operations (complete, failed, cancelled), newest first.
+pub(crate) fn recent_closed(
+    conn: &Connection,
+    vault: VaultId,
+    limit: u16,
+) -> Result<Vec<OperationSummary>, CatalogError> {
+    if !(1..=1000).contains(&limit) {
+        return Err(CatalogError::InvalidOptions);
+    }
+    let mut stmt = conn.prepare_cached("SELECT operation_id,state,transition_revision FROM operations WHERE vault_id=?1 AND state IN ('complete','failed','cancelled') ORDER BY created_at DESC, operation_id DESC LIMIT ?2")?;
+    let mut rows = stmt.query(params![vault.as_bytes(), i64::from(limit)])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        items.push(OperationSummary {
+            operation_id: OperationId::from_bytes(queries::bytes16(row.get(0)?)?)?,
+            state: OperationState::parse(&row.get::<_, String>(1)?)?,
+            revision: codec::number(row.get(2)?)?,
+        });
+    }
+    Ok(items)
+}
+
 pub(crate) fn change(
     conn: &mut Connection,
     update: OperationUpdate,

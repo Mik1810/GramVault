@@ -406,7 +406,6 @@ impl LiveVault {
         ids: &[gramvault_domain::OperationId],
     ) -> (Vec<gramvault_domain::OperationId>, Vec<Value>) {
         use gramvault_catalog::outbox::OperationState;
-        use gramvault_domain::commands::Action;
         let (mut done, mut failed) = (Vec::new(), Vec::new());
         for id in ids {
             let Ok(op) = self.handle().operation(self.vault(), *id).await else {
@@ -422,54 +421,131 @@ impl LiveVault {
             if op.state != OperationState::Failed {
                 continue;
             }
-            let (name, node) = match &op.intention.command.action {
-                Action::CreateFile { name, .. } | Action::CreateDirectory { name, .. } => {
-                    (Some(name.as_str().to_owned()), None)
-                }
-                Action::Rename { node_id, .. }
-                | Action::Move { node_id, .. }
-                | Action::Trash { node_id, .. }
-                | Action::Restore { node_id, .. }
-                | Action::AddFileVersion { node_id, .. } => (None, Some(*node_id)),
-            };
-            let name = match (name, node) {
-                (Some(name), _) => Some(name),
-                (None, Some(node)) => self
-                    .handle()
-                    .node(self.vault(), node)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|node| node.name)
-                    .map(|name| name.as_str().to_owned()),
-                _ => None,
-            };
-            // A precondition failure is checked again now to name its cause;
-            // if the cause is gone, only "the folder changed" is certain.
-            let reason = match op.failure {
-                Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
-                    match self.handle().validate(op.intention.command.clone()).await {
-                        Err(CatalogError::Domain(error)) => precondition_cause(&error),
-                        _ => "folder_changed",
-                    }
-                }
-                code => code.map_or("unknown", |code| code.as_str()),
-            };
+            let (kind, name) = self.describe_target(&op).await;
             failed.push(json!({
-                "reason": reason,
+                "reason": self.failure_reason(&op).await,
                 "name": name,
-                "kind": match &op.intention.command.action {
-                    Action::CreateFile { .. } => "upload",
-                    Action::CreateDirectory { .. } => "create_folder",
-                    Action::Rename { .. } => "rename",
-                    Action::Move { .. } => "move",
-                    Action::Trash { .. } => "trash",
-                    Action::Restore { .. } => "restore",
-                    Action::AddFileVersion { .. } => "new_version",
-                },
+                "kind": kind,
             }));
         }
         (done, failed)
+    }
+
+    /// The kind of an operation and the name of the item it touches.
+    async fn describe_target(
+        &self,
+        op: &gramvault_catalog::outbox::OperationSnapshot,
+    ) -> (&'static str, Option<String>) {
+        use gramvault_domain::commands::Action;
+        let (kind, name, node) = match &op.intention.command.action {
+            Action::CreateFile { name, .. } => ("upload", Some(name.as_str().to_owned()), None),
+            Action::CreateDirectory { name, .. } => {
+                ("create_folder", Some(name.as_str().to_owned()), None)
+            }
+            Action::Rename { node_id, .. } => ("rename", None, Some(*node_id)),
+            Action::Move { node_id, .. } => ("move", None, Some(*node_id)),
+            Action::Trash { node_id, .. } => ("trash", None, Some(*node_id)),
+            Action::Restore { node_id, .. } => ("restore", None, Some(*node_id)),
+            Action::AddFileVersion { node_id, .. } => ("new_version", None, Some(*node_id)),
+        };
+        let name = match (name, node) {
+            (Some(name), _) => Some(name),
+            (None, Some(node)) => self
+                .handle()
+                .node(self.vault(), node)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|node| node.name)
+                .map(|name| name.as_str().to_owned()),
+            _ => None,
+        };
+        (kind, name)
+    }
+
+    /// Why a failed operation failed, as a stable code for the window. A
+    /// precondition is checked again now to name its exact cause; if the
+    /// cause is gone, only "the folder changed" is certain.
+    async fn failure_reason(
+        &self,
+        op: &gramvault_catalog::outbox::OperationSnapshot,
+    ) -> &'static str {
+        match op.failure {
+            Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
+                match self.handle().validate(op.intention.command.clone()).await {
+                    Err(CatalogError::Domain(error)) => precondition_cause(&error),
+                    _ => "folder_changed",
+                }
+            }
+            code => code.map_or("unknown", |code| code.as_str()),
+        }
+    }
+
+    /// One operation as the Transfers page shows it.
+    async fn transfer_entry(&self, op: &gramvault_catalog::outbox::OperationSnapshot) -> Value {
+        use gramvault_catalog::outbox::OperationState as S;
+        let (kind, name) = self.describe_target(op).await;
+        let stage = match op.state {
+            S::Queued => "queued",
+            S::Preparing => "preparing",
+            S::DataSending => "uploading",
+            S::ReadyToCommit | S::EventSending => "confirming",
+            S::DataUnknown | S::EventUnknown => "checking",
+            S::RetryWait => "retry",
+            S::Complete => "complete",
+            S::Failed => "failed",
+            S::Cancelled => "cancelled",
+        };
+        let to = match &op.intention.command.action {
+            gramvault_domain::commands::Action::Rename { name, .. } => {
+                Some(name.as_str().to_owned())
+            }
+            _ => None,
+        };
+        json!({
+            "id": op.intention.command.operation_id.to_string(),
+            "kind": kind,
+            "name": name,
+            "to": to,
+            "stage": stage,
+            "bytes_done": op.transfer.as_ref().map(|transfer| transfer.bytes_done),
+            "bytes_total": op.transfer.as_ref().and_then(|transfer| transfer.size),
+            "attempts": op.attempts,
+            "retry_in_ms": op.retry_due_ms.map(|due| (due - now_ms()).max(0)),
+            "reason": if op.state == S::Failed { Some(self.failure_reason(op).await) } else { None },
+            "at": op.created_at.as_str(),
+        })
+    }
+
+    /// The Transfers page: unfinished operations, oldest first, and the
+    /// latest closed ones, newest first. Read-only.
+    pub async fn transfers(&self) -> Result<Value, VaultError> {
+        let mut active = Vec::new();
+        for item in self
+            .handle()
+            .pending_operations(self.vault(), None, 200)
+            .await?
+            .items
+        {
+            if let Ok(op) = self
+                .handle()
+                .operation(self.vault(), item.operation_id)
+                .await
+            {
+                active.push(self.transfer_entry(&op).await);
+            }
+        }
+        let mut recent = Vec::new();
+        for item in self.handle().recent_operations(self.vault(), 30).await? {
+            if let Ok(op) = self
+                .handle()
+                .operation(self.vault(), item.operation_id)
+                .await
+            {
+                recent.push(self.transfer_entry(&op).await);
+            }
+        }
+        Ok(json!({ "active": active, "recent": recent }))
     }
 
     /// States of the operations still pending (first page), for the trace.

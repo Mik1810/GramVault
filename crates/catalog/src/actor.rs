@@ -88,6 +88,7 @@ enum Request {
     OperationChange(OperationUpdate, Reply<OperationSnapshot>),
     Progress(ProgressUpdate, Reply<()>),
     Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
+    RecentClosed(VaultId, u16, Reply<Vec<crate::outbox::OperationSummary>>),
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
@@ -204,6 +205,14 @@ impl CatalogHandle {
     ) -> Result<PendingPage, CatalogError> {
         self.call(|r| Request::Pending(vault, after, limit, r))
             .await
+    }
+    /// The latest closed operations, newest first.
+    pub async fn recent_operations(
+        &self,
+        vault: VaultId,
+        limit: u16,
+    ) -> Result<Vec<crate::outbox::OperationSummary>, CatalogError> {
+        self.call(|r| Request::RecentClosed(vault, limit, r)).await
     }
     pub async fn node_content(
         &self,
@@ -576,6 +585,9 @@ impl Catalog {
                         }
                         Request::Pending(v, a, l, r) => {
                             let _ = r.send(outbox::pending(&conn, v, a, l));
+                        }
+                        Request::RecentClosed(v, l, r) => {
+                            let _ = r.send(outbox::recent_closed(&conn, v, l));
                         }
                         Request::Apply(v, doc, r) => {
                             let _ = r.send(apply::apply(&mut conn, v, doc));

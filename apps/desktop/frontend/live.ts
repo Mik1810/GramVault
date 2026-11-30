@@ -127,7 +127,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status']);
+const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status', 'transfers']);
 
 /**
  * The command that keeps edits from starting, if any: the one running, or

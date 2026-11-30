@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
+import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
 import { connectionLabel, downloadCommand, editable, type Live } from './live';
 
@@ -20,6 +21,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [error, setError] = useState<string | null>(null);
   const [selectedId, select] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [showTransfers, setShowTransfers] = useState(false);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
@@ -72,6 +74,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
 
   function load(next: Query) {
+    setShowTransfers(false);
     select(null);
     setLoading(true);
     setError(null);
@@ -136,6 +139,12 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
     dropTarget={dropTarget}
     archives={archives}
+    transfers={live && canEdit ? {
+      open: () => { select(null); setShowTransfers(true); },
+      active: showTransfers,
+      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0),
+      view: <Transfers live={live} />,
+    } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select}

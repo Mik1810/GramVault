@@ -72,6 +72,8 @@ pub enum Command {
         genesis_hash: String,
     },
     VaultStatus,
+    /// Unfinished operations and the latest closed ones (local, read-only).
+    Transfers,
     DrainUploads,
     /// Imports a local folder below `parent` (the vault root by default).
     ImportFolder {
@@ -230,6 +232,7 @@ impl Command {
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
             Self::VaultStatus => "vault_status",
+            Self::Transfers => "transfers",
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
@@ -319,6 +322,7 @@ impl Command {
             self,
             Self::Answer { .. }
                 | Self::VaultStatus
+                | Self::Transfers
                 | Self::Close
                 | Self::Logout
                 // These wait for the connection themselves (see `connected`):
@@ -929,6 +933,7 @@ async fn execute(
                 .ok_or_else(|| CommandError::NoVault.to_string())?;
             match command {
                 Command::VaultStatus => open.status(live).await,
+                Command::Transfers => open.transfers().await,
                 Command::DrainUploads => open.drain_uploads(live).await,
                 Command::ImportFolder { source, parent } => {
                     open.import_folder(live, &source, parent).await

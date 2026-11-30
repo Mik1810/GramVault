@@ -1,5 +1,5 @@
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
   File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
@@ -180,6 +180,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   editor?: ReactNode;
   /** Status line shown at the bottom of the navigation pane. */
   mode?: string;
+  /** The Transfers page: its sidebar entry and the view shown instead of the files. */
+  transfers?: { open: () => void; active: boolean; count: number; view: ReactNode };
   /** Archive switcher shown at the top of the navigation pane. */
   archives?: ReactNode;
   /** TDLib connection state, which colours the status dot. */
@@ -233,7 +235,7 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     onBlur={() => finish(value)} />;
 }
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
@@ -276,7 +278,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
         <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
         <button className="icon-button" aria-label="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
         <nav className="breadcrumbs" aria-label="Percorso">
-          {trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
+          {transfers?.active ? <span><h1 aria-current="location">Trasferimenti</h1></span> : trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
             {index > 0 && <ChevronRight aria-hidden="true" />}
             {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
               : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
@@ -303,8 +305,11 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
       <aside className="sidebar">
         {archives}
         <nav className="folder-nav" aria-label="Cartelle">
-          <ul><FolderBranch folder={root} active={trashView ? '' : current.id} highlight={highlight} {...tree} /></ul>
-          <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
+          <ul><FolderBranch folder={root} active={trashView || transfers?.active ? '' : current.id} highlight={highlight} {...tree} /></ul>
+          <button className="trash" disabled={!openTrash} aria-current={trashView && !transfers?.active ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
+          {transfers && <button className="trash" aria-current={transfers.active ? 'page' : undefined} onClick={transfers.open}>
+            <ArrowUpDown aria-hidden="true" />Trasferimenti{transfers.count > 0 && <span className="nav-badge" aria-label={`${transfers.count} in attesa`}>{transfers.count}</span>}
+          </button>}
         </nav>
         <div className="sidebar-footer">
           <div className="mode-indicator" data-connection={connection}><span /> {mode ?? (live ? 'Sola lettura' : 'Archivio dimostrativo')}</div>
@@ -314,7 +319,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
       </aside>
 
       <main className="file-pane" aria-label="Contenuto cartella" data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
-        <div className="table-frame" aria-busy={loading || undefined}>
+        {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" aria-busy={loading || undefined}>
           <table>
             <thead><tr>
               <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
@@ -348,14 +353,14 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
             </tbody>
           </table>
           {loading ? <p className="table-empty" role="status">Lettura del catalogo…</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>Ricarica</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? 'Nessun risultato' : trashView ? 'Il cestino è vuoto' : 'Questa cartella è vuota'}</p>{editor && !trashView && !query.trim() && <p className="hint">Trascina qui file o cartelle per caricarli sul canale.</p>}</div>}
-        </div>
+        </div>}
       </main>
 
       {details && <Details entry={picked} clear={() => select(null)} download={download}
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">
-        <span aria-live="polite">{!loading && !error && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{picked && ' · 1 elemento selezionato'}</>}</span>
+        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{picked && ' · 1 elemento selezionato'}</>}</span>
         {first && <button onClick={first}>Prima pagina</button>}
         {next && <button onClick={next}>Pagina successiva <ChevronRight aria-hidden="true" /></button>}
       </footer>
