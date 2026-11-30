@@ -259,7 +259,8 @@ fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
     ));
     let chosen = parse(r#"{"command":"start","chat_id":-1001234}"#);
     assert_eq!(chosen.validate(), Ok(()));
-    assert!(chosen.changes_catalog() && chosen.needs_connection());
+    // Start waits for the connection itself instead of being refused offline.
+    assert!(chosen.changes_catalog() && !chosen.needs_connection());
     assert_eq!(
         parse(r#"{"command":"start","chat_id":5}"#).validate(),
         Err(CommandError::Channel)
@@ -339,4 +340,77 @@ fn only_writing_commands_invalidate_the_explorer() {
         !parse(r#"{"command":"open_file","node":"8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b"}"#)
             .changes_catalog()
     );
+}
+
+#[test]
+fn only_network_changes_seen_while_running_reach_tdlib() {
+    use gramvault_platform::network::Internet::{Available, Missing};
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let mut watch = NetworkWatch::default();
+    // The first reading only sets the baseline, whatever it is.
+    assert_eq!(watch.change(at(0), Some(Missing)), None);
+    // Back online: TDLib reconnects at once.
+    assert_eq!(watch.change(at(1), Some(Available)), Some(true));
+    assert_eq!(watch.change(at(2), Some(Available)), None);
+    // Readings closer than a second apart are not taken.
+    assert_eq!(watch.change(at(2), Some(Missing)), None);
+    // Lost: TDLib waits for the network.
+    assert_eq!(watch.change(at(3), Some(Missing)), Some(false));
+    // An unknown reading changes nothing and keeps the last state.
+    assert_eq!(watch.change(at(4), None), None);
+    assert_eq!(watch.change(at(5), Some(Available)), Some(true));
+    // A network where Windows never reports Internet access is never
+    // declared missing.
+    let mut blocked = NetworkWatch::default();
+    for second in 0..5 {
+        assert_eq!(blocked.change(at(second), Some(Missing)), None);
+    }
+}
+
+#[test]
+fn a_channel_is_an_archive_empty_or_occupied() {
+    use std::collections::BTreeSet;
+    let none = BTreeSet::new();
+    // Only Telegram's own creation message, or nothing at all.
+    assert_eq!(channel_state(&none, 1, 1), Ok(ChannelState::Empty));
+    assert_eq!(channel_state(&none, 0, 0), Ok(ChannelState::Empty));
+    // Any other message makes it occupied.
+    assert_eq!(channel_state(&none, 2, 1), Ok(ChannelState::Occupied));
+    assert_eq!(channel_state(&none, 1, 0), Ok(ChannelState::Occupied));
+    assert_eq!(channel_state(&none, 2, 2), Ok(ChannelState::Occupied));
+    let one = BTreeSet::from([Uuid::new_v4()]);
+    let id = *one.first().unwrap();
+    assert_eq!(channel_state(&one, 9, 1), Ok(ChannelState::Archive(id)));
+    let two = BTreeSet::from([Uuid::new_v4(), Uuid::new_v4()]);
+    assert!(channel_state(&two, 9, 1).is_err());
+}
+
+#[test]
+fn archive_commands_are_checked_before_anything_is_sent() {
+    let parse = |json: &str| serde_json::from_str::<Command>(json).unwrap();
+    assert!(
+        parse(r#"{"command":"create_archive","title":"GramVault"}"#)
+            .validate()
+            .is_ok()
+    );
+    assert_eq!(
+        parse(r#"{"command":"create_archive","title":"   "}"#).validate(),
+        Err(CommandError::ArchiveTitle)
+    );
+    let long = format!(
+        r#"{{"command":"create_archive","title":"{}"}}"#,
+        "a".repeat(129)
+    );
+    assert_eq!(parse(&long).validate(), Err(CommandError::ArchiveTitle));
+    assert_eq!(
+        parse(r#"{"command":"initialize_channel","chat_id":5}"#).validate(),
+        Err(CommandError::Channel)
+    );
+    assert!(
+        parse(r#"{"command":"initialize_channel","chat_id":-5}"#)
+            .validate()
+            .is_ok()
+    );
+    assert!(parse(r#"{"command":"create_archive","title":"x"}"#).changes_catalog());
 }

@@ -14,6 +14,8 @@ pub struct BootstrapCandidate {
 pub struct DiscoveryPage {
     pub chat_id: i64,
     pub scanned_messages: usize,
+    /// Telegram's own `messageSupergroupChatCreate` service messages.
+    pub channel_creations: usize,
     pub candidates: Vec<BootstrapCandidate>,
     pub next_before_message_id: i64,
     pub no_earlier_messages_returned: bool,
@@ -31,6 +33,7 @@ pub(crate) fn page(response: &Value, chat_id: i64, before: i64) -> Result<Discov
     let mut output = DiscoveryPage {
         chat_id,
         scanned_messages: 0,
+        channel_creations: 0,
         candidates: Vec::new(),
         next_before_message_id: before,
         no_earlier_messages_returned: false,
@@ -54,6 +57,9 @@ pub(crate) fn page(response: &Value, chat_id: i64, before: i64) -> Result<Discov
         }
         output.scanned_messages += 1;
         output.next_before_message_id = id;
+        if message["content"]["@type"] == "messageSupergroupChatCreate" {
+            output.channel_creations += 1;
+        }
         if message["content"]["@type"] != "messageDocument" {
             continue;
         }

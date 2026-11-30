@@ -333,6 +333,8 @@ impl UploadService {
         let Some(remote) = transport.find_confirmed(expected).await? else {
             return Ok(None);
         };
+        // Recovery test: event confirmed on Telegram, not yet in SQLite.
+        crate::debug_marks::failpoint("event_confirmed");
         Ok(Some(
             Committer::new(self.catalog.clone(), self.vault)
                 .confirm(ConfirmedEvent {

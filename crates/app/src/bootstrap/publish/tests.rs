@@ -61,6 +61,10 @@ struct Fake {
 }
 
 impl History for Fake {
+    async fn message(&mut self, _: MessageId) -> Result<Option<HistoryMessage>, BootstrapError> {
+        unreachable!("publication never checks a single message")
+    }
+
     async fn page(
         &mut self,
         before: Option<MessageId>,

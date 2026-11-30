@@ -22,6 +22,10 @@ use uuid::Uuid;
 pub const MAX_COPY_CHECKS: u64 = 10_000;
 /// Upper bound for one page of the channel list.
 pub const MAX_CHANNEL_PAGE: usize = 1000;
+/// Telegram's limit for a channel title, in characters.
+const MAX_TITLE: usize = 128;
+/// `loadChats` rounds of 200 chats at most for one channel list.
+const CHANNEL_LOADS: usize = 50;
 /// How often an idle driver republishes a changed snapshot.
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -42,6 +46,15 @@ pub enum Command {
     Start {
         #[serde(default)]
         chat_id: Option<i64>,
+    },
+    /// Creates a private channel owned by the account and makes it a new,
+    /// empty archive: publishes the bootstrap and opens the catalog.
+    CreateArchive {
+        title: String,
+    },
+    /// Makes an empty channel owned by the account a new archive.
+    InitializeChannel {
+        chat_id: i64,
     },
     ListChannels {
         #[serde(default)]
@@ -176,12 +189,32 @@ pub enum CommandError {
     NoDownloads,
     #[error("Nessun canale salvato: scegline uno.")]
     NoSavedChannel,
-    #[error("In questo canale non c'è un vault GramVault.")]
+    #[error(
+        "In questo canale ci sono altri messaggi e nessun archivio GramVault: scegli un canale vuoto o creane uno nuovo."
+    )]
     NoVaultInChannel,
     #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
     ManyVaults,
+    #[error(
+        "Telegram è raggiungibile ma sta ancora sincronizzando gli aggiornamenti: riprova tra poco."
+    )]
+    StillSyncing,
     #[error("Interrotto: è stato aperto un altro vault.")]
     VaultChanged,
+    #[error("Il nome dell'archivio è vuoto o troppo lungo (al massimo 128 caratteri).")]
+    ArchiveTitle,
+    #[error(
+        "In questo canale ci sono già altri messaggi: un nuovo archivio va creato in un canale vuoto."
+    )]
+    ChannelNotEmpty,
+    #[error(
+        "Questo canale contiene già un archivio GramVault: aprilo invece di crearne uno nuovo."
+    )]
+    ChannelHasArchive,
+    #[error(
+        "La pubblicazione dell'archivio non è ancora confermata da Telegram: riprova tra poco, senza nuovi invii."
+    )]
+    PublicationPending,
 }
 
 impl Command {
@@ -190,6 +223,8 @@ impl Command {
         match self {
             Self::Answer { .. } => "answer",
             Self::Start { .. } => "start",
+            Self::CreateArchive { .. } => "create_archive",
+            Self::InitializeChannel { .. } => "initialize_channel",
             Self::ListChannels { .. } => "list_channels",
             Self::SelectChannel { .. } => "select_channel",
             Self::OpenVault => "open_vault",
@@ -227,7 +262,17 @@ impl Command {
             }
             Self::Start {
                 chat_id: Some(chat_id),
-            } if *chat_id >= 0 => Err(CommandError::Channel),
+            }
+            | Self::InitializeChannel { chat_id }
+                if *chat_id >= 0 =>
+            {
+                Err(CommandError::Channel)
+            }
+            Self::CreateArchive { title }
+                if title.trim().is_empty() || title.trim().chars().count() > MAX_TITLE =>
+            {
+                Err(CommandError::ArchiveTitle)
+            }
             Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
                 Err(CommandError::Channel)
             }
@@ -272,7 +317,16 @@ impl Command {
     pub fn needs_connection(&self) -> bool {
         !matches!(
             self,
-            Self::Answer { .. } | Self::VaultStatus | Self::Close | Self::Logout
+            Self::Answer { .. }
+                | Self::VaultStatus
+                | Self::Close
+                | Self::Logout
+                // These wait for the connection themselves (see `connected`):
+                // right after launch TDLib is often still connecting.
+                | Self::Start { .. }
+                | Self::CreateArchive { .. }
+                | Self::InitializeChannel { .. }
+                | Self::ListChannels { .. }
         )
     }
 
@@ -282,6 +336,8 @@ impl Command {
         matches!(
             self,
             Self::Start { .. }
+                | Self::CreateArchive { .. }
+                | Self::InitializeChannel { .. }
                 | Self::OpenVault
                 | Self::AdoptVault { .. }
                 | Self::DrainUploads
@@ -568,8 +624,16 @@ async fn drive<I>(
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
+    let mut reauthorized_at = None::<Instant>;
+    let mut network = NetworkWatch::default();
     loop {
         let challenge = live.advance().await?;
+        if let Some(available) =
+            network.change(Instant::now(), gramvault_platform::network::internet())
+            && let Err(error) = live.set_network(available).await
+        {
+            tracing::warn!(event = "set_network_failed", error = %error);
+        }
         // A revoked authority (connection change, permissions) pauses the
         // queue briefly: the next step re-verifies before writing. It is not
         // a failure, so it never feeds the backoff; revocations are frequent
@@ -605,6 +669,21 @@ async fn drive<I>(
         let Ok(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
             let now = Instant::now();
+            // The connection is back but the write authority is not: get it
+            // back now (one bootstrap check), at most every few seconds.
+            if let Some(open) = vault.as_ref()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_err()
+                && reauthorized_at.is_none_or(|at: Instant| {
+                    now.saturating_duration_since(at) >= REAUTHORIZE_EVERY
+                })
+            {
+                reauthorized_at = Some(now);
+                if let Err(error) = open.reauthorize(live).await {
+                    tracing::warn!(event = "reauthorize_failed", error = %error);
+                }
+                continue;
+            }
             if let Some(open) = vault.as_ref()
                 && background.due(work.total(), live.session().connection(), now)
             {
@@ -734,6 +813,8 @@ async fn drive<I>(
                 if matches!(
                     command,
                     Command::Start { .. }
+                        | Command::CreateArchive { .. }
+                        | Command::InitializeChannel { .. }
                         | Command::SelectChannel { .. }
                         | Command::OpenVault
                         | Command::AdoptVault { .. }
@@ -776,14 +857,28 @@ async fn execute(
             Ok(Value::Null)
         }
         Command::ListChannels { offset, limit } => {
-            live.load_more_channels().await.map_err(error_text)?;
+            connected(live).await?;
+            // loadChats answers before all the chats it loads have arrived as
+            // updates: load until TDLib says the lists are complete, then take
+            // the updates still queued.
+            for _ in 0..CHANNEL_LOADS {
+                if live.channels_complete() {
+                    break;
+                }
+                live.load_more_channels().await.map_err(error_text)?;
+            }
+            live.observe_until(Duration::from_millis(300), |_| false)
+                .await
+                .map_err(error_text)?;
             let channels = live
                 .channel_page(offset, limit)
                 .map_err(error_text)?
                 .into_iter()
                 .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
                 .collect::<Vec<_>>();
-            Ok(json!({"channels": channels, "complete": live.channels_complete()}))
+            Ok(
+                json!({"channels": channels, "complete": live.channels_complete(), "not_owned": live.channels_not_owned()}),
+            )
         }
         Command::SelectChannel { chat_id, vault_id } => {
             if let Some(open) = vault.take() {
@@ -795,6 +890,18 @@ async fn execute(
             Ok(Value::Null)
         }
         Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
+        Command::CreateArchive { title } => {
+            connected(live).await?;
+            let chat = live
+                .create_channel(title.trim())
+                .await
+                .map_err(error_text)?;
+            initialize(live, data_root, vault, chat).await
+        }
+        Command::InitializeChannel { chat_id } => {
+            connected(live).await?;
+            initialize(live, data_root, vault, chat_id).await
+        }
         Command::OpenVault | Command::AdoptVault { .. } => {
             if let Some(open) = vault.take() {
                 open.close(live).await.map_err(error_text)?;
@@ -846,6 +953,48 @@ async fn execute(
         }
     }
 }
+
+/// Forwards the system's Internet access to TDLib, which does not watch the
+/// network itself. Only changes seen while running are forwarded: a network
+/// where Windows never reports Internet access (a blocked connectivity probe)
+/// is never declared missing, so TDLib keeps trying there as before.
+#[derive(Debug, Default)]
+pub(crate) struct NetworkWatch {
+    last: Option<gramvault_platform::network::Internet>,
+    checked: Option<Instant>,
+}
+
+/// How often the system connectivity is read.
+const NETWORK_CHECK: Duration = Duration::from_secs(1);
+
+impl NetworkWatch {
+    /// `Some(available)` when TDLib must be told; `reading` is the system's
+    /// answer, `None` when it cannot tell.
+    pub(crate) fn change(
+        &mut self,
+        now: Instant,
+        reading: Option<gramvault_platform::network::Internet>,
+    ) -> Option<bool> {
+        use gramvault_platform::network::Internet;
+        if self
+            .checked
+            .is_some_and(|at| now.saturating_duration_since(at) < NETWORK_CHECK)
+        {
+            return None;
+        }
+        self.checked = Some(now);
+        let reading = reading?;
+        let previous = self.last.replace(reading);
+        match (previous, reading) {
+            (Some(Internet::Available), Internet::Missing) => Some(false),
+            (Some(Internet::Missing), Internet::Available) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// Least time between two automatic attempts to get the write authority back.
+const REAUTHORIZE_EVERY: Duration = Duration::from_secs(5);
 
 /// How often a download or export running in the background is looked at.
 const READ_POLL: Duration = Duration::from_millis(500);
@@ -938,14 +1087,17 @@ const DISCOVERY_PAGES: usize = 100;
 /// Reads the channel without saving the choice and returns the only vault
 /// announced by a bootstrap caption. The bootstrap itself is validated later,
 /// when the vault is opened.
-async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<Uuid, String> {
+async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<ChannelState, String> {
     live.select_probe_channel(chat_id, Uuid::new_v4())
         .await
         .map_err(error_text)?;
     let mut found = std::collections::BTreeSet::new();
     let mut before = 0;
+    let (mut messages, mut creations) = (0, 0);
     for _ in 0..DISCOVERY_PAGES {
         let page = live.inspect_bootstrap(before).await.map_err(error_text)?;
+        messages += page.scanned_messages;
+        creations += page.channel_creations;
         found.extend(
             page.candidates
                 .iter()
@@ -956,7 +1108,96 @@ async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<Uuid, St
         }
         before = page.next_before_message_id;
     }
-    vault_choice(&found)
+    channel_state(&found, messages, creations)
+}
+
+/// What a channel holds for GramVault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChannelState {
+    /// Exactly one archive announced by a bootstrap caption.
+    Archive(Uuid),
+    /// Nothing but Telegram's own creation message: a new archive may go here.
+    Empty,
+    /// Other messages and no archive.
+    Occupied,
+}
+
+pub(crate) fn channel_state(
+    found: &std::collections::BTreeSet<Uuid>,
+    messages: usize,
+    creations: usize,
+) -> Result<ChannelState, String> {
+    if found.is_empty() {
+        return Ok(if messages == creations && creations <= 1 {
+            ChannelState::Empty
+        } else {
+            ChannelState::Occupied
+        });
+    }
+    vault_choice(found).map(ChannelState::Archive)
+}
+
+/// Publishes the bootstrap of a new archive in an empty channel owned by the
+/// account, then opens its catalog. A publication left unconfirmed by an
+/// earlier attempt is reconciled from the history, never sent twice.
+async fn initialize(
+    live: &mut LiveSession,
+    data_root: &Path,
+    vault: &mut Option<LiveVault>,
+    chat: i64,
+) -> Result<Value, String> {
+    if let Some(open) = vault.take() {
+        open.close(live).await.map_err(error_text)?;
+    }
+    // A retry for the same channel keeps the prospective vault of the first
+    // attempt, whose draft and send attempt are recorded locally.
+    let previous = live
+        .saved_selection()
+        .filter(|selection| selection.chat_id == chat)
+        .map(|selection| selection.vault_id);
+    let genesis = match discover_vault(live, chat).await? {
+        ChannelState::Empty => {
+            live.select_channel(chat, previous.unwrap_or_else(Uuid::new_v4))
+                .await
+                .map_err(error_text)?;
+            let draft = live
+                .prepare_bootstrap(data_root)
+                .await
+                .map_err(error_text)?;
+            draft.genesis_hash.to_string()
+        }
+        ChannelState::Archive(found) if previous == Some(found) => {
+            // Our own bootstrap is already there: finish the publication.
+            live.select_channel(chat, found).await.map_err(error_text)?;
+            let report = live.check_bootstrap(data_root).await.map_err(error_text)?;
+            report
+                .genesis_hash
+                .ok_or_else(|| CommandError::ChannelHasArchive.to_string())?
+                .to_string()
+        }
+        ChannelState::Archive(_) => return Err(CommandError::ChannelHasArchive.to_string()),
+        ChannelState::Occupied => return Err(CommandError::ChannelNotEmpty.to_string()),
+    };
+    let mut attempts = 0;
+    loop {
+        match live.publish_bootstrap(data_root, chat, &genesis).await {
+            Ok(_) => break,
+            Err(crate::live_session::BootstrapError::PublicationPending) if attempts < 10 => {
+                attempts += 1;
+                live.wait_for_input(tokio::time::sleep(Duration::from_secs(2)))
+                    .await
+                    .map_err(error_text)?;
+            }
+            Err(crate::live_session::BootstrapError::PublicationPending) => {
+                return Err(CommandError::PublicationPending.to_string());
+            }
+            Err(error) => return Err(error_text(error)),
+        }
+    }
+    let opened = LiveVault::open(live, data_root).await.map_err(error_text)?;
+    let status = opened.status(live).await.map_err(error_text);
+    *vault = Some(opened);
+    Ok(json!({ "opened": true, "created": true, "vault": status? }))
 }
 
 /// Exactly one vault per channel can be started without asking.
@@ -969,22 +1210,37 @@ pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<U
     }
 }
 
-/// How long a start waits for TDLib to finish connecting after sign-in.
+/// How long a start waits without any network before giving up.
 const CONNECT_WAIT: Duration = Duration::from_secs(60);
+/// How long a start waits while TDLib connects or catches up with updates,
+/// which after a long pause or many busy channels can take minutes.
+const SYNC_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// Channel requests need a ready connection; right after launch TDLib is
 /// often still connecting or updating, so wait instead of failing.
 async fn connected(live: &mut LiveSession) -> Result<(), String> {
     let started = Instant::now();
-    while live.session().connection() != crate::session::Connection::Ready {
-        if started.elapsed() > CONNECT_WAIT {
-            return Err(CommandError::Offline.to_string());
+    let mut no_network = None::<Instant>;
+    loop {
+        let connection = live.session().connection();
+        if connection == crate::session::Connection::Ready {
+            return Ok(());
+        }
+        // Only a lasting lack of network is reported as offline.
+        if connection == crate::session::Connection::WaitingForNetwork {
+            if no_network.get_or_insert_with(Instant::now).elapsed() > CONNECT_WAIT {
+                return Err(CommandError::Offline.to_string());
+            }
+        } else {
+            no_network = None;
+        }
+        if started.elapsed() > SYNC_WAIT {
+            return Err(CommandError::StillSyncing.to_string());
         }
         live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
             .await
             .map_err(error_text)?;
     }
-    Ok(())
 }
 
 async fn start(
@@ -998,7 +1254,14 @@ async fn start(
         open.close(live).await.map_err(error_text)?;
     }
     let (chat, vault_id) = match chat_id {
-        Some(chat) => (chat, discover_vault(live, chat).await?),
+        Some(chat) => match discover_vault(live, chat).await? {
+            ChannelState::Archive(id) => (chat, id),
+            // An empty channel may become an archive, on explicit request.
+            ChannelState::Empty => {
+                return Ok(json!({ "opened": false, "empty_channel": { "chat_id": chat } }));
+            }
+            ChannelState::Occupied => return Err(CommandError::NoVaultInChannel.to_string()),
+        },
         None => live
             .saved_selection()
             .map(|selection| (selection.chat_id, selection.vault_id))

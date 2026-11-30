@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
 import { Explorer, folderAt } from './Explorer';
-import { downloadCommand, editable, type Live } from './live';
+import { connectionLabel, downloadCommand, editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
@@ -13,12 +13,13 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
-export function CatalogExplorer({ source, switchArchive, settings, live }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live }) {
+export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, select] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
@@ -35,7 +36,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     onDrop((drop) => {
       const { folder, editable: canDrop } = target.current;
       if (!canDrop || !folder) {
-        setDropNotice('Per caricare file serve il vault aperto con Telegram connesso.');
+        setDropNotice('Per caricare file serve l’archivio aperto con Telegram connesso.');
         window.setTimeout(() => setDropNotice(null), 5000);
         return;
       }
@@ -68,6 +69,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     }, prefix && !request.cursor ? 250 : 0);
     return () => { active = false; window.clearTimeout(timer); };
   }, [request, source]);
+
 
   function load(next: Query) {
     select(null);
@@ -125,13 +127,17 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
   const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
   const editor = !canEdit || !live ? undefined : request.trash
     ? <TrashBar live={live} selected={selectedEntry} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} />;
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} rename={setRenaming} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
-    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? 'Connesso · modifiche sul canale' : undefined)}
+    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? connectionLabel(live) : undefined)}
+    connection={canEdit && !request.trash ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
     moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
     dropTarget={dropTarget}
+    archives={archives}
+    renaming={canEdit && !request.trash ? renaming : null}
+    rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}

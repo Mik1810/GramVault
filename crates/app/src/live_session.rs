@@ -119,6 +119,9 @@ impl LiveSession {
     pub(crate) fn note_bootstrap_message(&mut self, message_id: i64) {
         self.session.note_bootstrap_message(message_id);
     }
+    pub(crate) fn full_scan_done(&mut self) {
+        self.session.full_scan_done();
+    }
     /// Receives every change of the transfer progress, even while a long
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {
@@ -148,6 +151,9 @@ impl LiveSession {
     }
     pub fn saved_selection(&self) -> Option<Selection> {
         self.profile.saved_selection()
+    }
+    pub fn channels_not_owned(&self) -> usize {
+        self.directory.not_owned()
     }
     pub fn channels_complete(&self) -> bool {
         self.directory.is_complete()
@@ -204,6 +210,50 @@ impl LiveSession {
             }
         }
         Ok(result?)
+    }
+
+    /// Handles updates for at most limit, stopping at the first one for
+    /// which wanted returns true. Returns whether it arrived.
+    pub(crate) async fn observe_until(
+        &mut self,
+        limit: Duration,
+        mut wanted: impl FnMut(&serde_json::Value) -> bool + Send,
+    ) -> Result<bool, LiveError> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let Ok(update) = tokio::time::timeout_at(deadline, self.updates.recv()).await else {
+                return Ok(false);
+            };
+            let update = update.ok_or(Error::Closed)?;
+            let found = wanted(update.payload());
+            consume(
+                &mut self.session,
+                &mut self.directory,
+                &mut self.effects,
+                &mut self.transfers,
+                update,
+            )?;
+            if found {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// Tells TDLib whether the system has a network: without it TDLib waits
+    /// for the network at once instead of retrying for tens of seconds, and
+    /// with it back it reconnects at once instead of waiting for its timers.
+    pub async fn set_network(&mut self, available: bool) -> Result<(), LiveError> {
+        let kind = if available {
+            "networkTypeOther"
+        } else {
+            "networkTypeNone"
+        };
+        let request = Request::new(serde_json::json!({
+            "@type": "setNetworkType",
+            "type": { "@type": kind },
+        }))?;
+        self.perform(request).await?;
+        Ok(())
     }
 
     pub async fn poll_update(&mut self, timeout: Duration) -> Result<(), LiveError> {
@@ -398,6 +448,34 @@ impl LiveSession {
         }
         // No bootstrap authority is restored or inferred by selecting a channel.
         Ok(selection)
+    }
+
+    /// Creates a private channel owned by this account and returns its chat
+    /// id. Nothing is published in it.
+    pub async fn create_channel(&mut self, title: &str) -> Result<i64, LiveError> {
+        if self.session.account_id().is_none() {
+            return Err(SessionError::NotAuthorized.into());
+        }
+        let response = self
+            .perform(Request::new(json!({
+                "@type": "createNewSupergroupChat",
+                "title": title,
+                "is_forum": false,
+                "is_channel": true,
+                "description": "Archivio GramVault: i messaggi di questo canale sono gestiti dall'app.",
+                "location": null,
+                "message_auto_delete_time": 0,
+                "for_import": false,
+            }))?)
+            .await?;
+        let chat = response.payload();
+        if chat["@type"] != "chat" || chat["type"]["is_channel"] != true {
+            return Err(Error::InvalidEnvelope.into());
+        }
+        chat["id"]
+            .as_i64()
+            .filter(|id| *id < 0)
+            .ok_or_else(|| Error::InvalidEnvelope.into())
     }
 
     pub async fn inspect_bootstrap(

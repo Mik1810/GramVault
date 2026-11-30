@@ -1,15 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload } from 'lucide-react';
+import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
 
-type Kind = 'folder' | 'rename';
+type Kind = 'folder';
 
 const fields: Record<Kind, { label: string; placeholder: string; submit: string }> = {
   folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
-  rename: { label: 'Nuovo nome', placeholder: '', submit: 'Rinomina' },
 };
+
+/** Commands whose progress is a transfer bar. */
+const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
 const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
 
@@ -121,7 +123,7 @@ const failureReasons: Record<string, string> = {
   changed: 'l’elemento è stato modificato nel frattempo',
   cycle: 'una cartella non può finire dentro se stessa',
   too_deep: 'si supererebbe la profondità massima delle cartelle',
-  read_only: 'il vault è in sola lettura',
+  read_only: 'l’archivio è in sola lettura',
   in_trash: 'la cartella di destinazione è nel cestino',
   not_in_trash: 'l’elemento non è nel cestino',
   has_children: 'la cartella contiene ancora elementi',
@@ -149,13 +151,16 @@ function Failures({ live }: { live: Live }) {
       </li>)}</ul>
       {failed.length > 4 && <p className="hint">e altre {failed.length - 4}.</p>}
     </div>
-    <button className="link-button" onClick={() => setDismissed(report)}>Chiudi</button>
+    <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setDismissed(report)}><X aria-hidden="true" /></button>
   </div>;
 }
 
 /** Offline notice, pending work and the last outcome, as a small toast. */
 function MainToast({ live }: { live: Live }) {
-  const busy = live.status?.snapshot?.busy ?? null;
+  // Only edits and transfers are shown: reading the channel list, the cache
+  // usage or the status is too short to deserve a notice.
+  const running = live.status?.snapshot?.busy ?? null;
+  const busy = running && (edits.has(running) || transfers.has(running)) ? running : null;
   const task = live.status?.snapshot?.task ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
@@ -180,7 +185,8 @@ function MainToast({ live }: { live: Live }) {
     const hide = window.setTimeout(() => setHidden(last), 5400);
     return () => { window.clearTimeout(fade); window.clearTimeout(hide); };
   }, [fades, last]);
-  if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
+  // The bar is for transfers only.
+  if (busy && transfers.has(busy) && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
   </div>;
   // A download or open runs in the background: its bar, commands stay usable.
@@ -195,7 +201,7 @@ function MainToast({ live }: { live: Live }) {
   const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
   return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}`} role="status" aria-live="polite">
     <span>{message}</span>
-    {!busy && last && message === outcome(last) && <button className="link-button" onClick={() => setHidden(last)}>Chiudi</button>}
+    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
   </div>;
 }
 
@@ -211,17 +217,22 @@ function Status({ live }: { live: Live }) {
  * when the command is sent, so navigating afterwards never changes it. Edits
  * are queued and confirmed on the channel in the background.
  */
-export function EditBar({ live, folder, selected }: { live: Live; folder: Folder; selected: Entry | undefined }) {
+export function EditBar({ live, folder, selected, rename }: { live: Live; folder: Folder; selected: Entry | undefined; rename: (id: string) => void }) {
   const [kind, setKind] = useState<Kind | null>(null);
   const [value, setValue] = useState('');
-  const [confirmTrash, setConfirmTrash] = useState<string | null>(null);
   // Offline counts as busy for edits: nothing would be confirmed.
   const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
 
   function open(next: Kind) {
     setKind((current) => current === next ? null : next);
-    setConfirmTrash(null);
-    setValue(next === 'rename' && selected ? selected.name : '');
+    setValue('');
+  }
+
+  /** Like Explorer: the name becomes editable in its row. */
+  function startRename() {
+    if (!selected) return;
+    setKind(null);
+    rename(selected.id);
   }
 
   function command(): Command | null {
@@ -229,7 +240,6 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
     if (!text) return null;
     switch (kind) {
       case 'folder': return { command: 'create_folder', parent: folder.id, name: text };
-      case 'rename': return selected ? { command: 'rename', node: selected.id, name: text } : null;
       default: return null;
     }
   }
@@ -250,23 +260,23 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
 
   async function exportAll() {
     setKind(null);
-    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero vault' }).catch(() => null);
+    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero archivio' }).catch(() => null);
     if (destination) void live.send({ command: 'export_vault', destination });
   }
 
+  /** Straight to the trash, like Windows: Ripristina brings it back. */
   function trash() {
     if (!selected) return;
-    if (confirmTrash !== selected.id) { setConfirmTrash(selected.id); setKind(null); return; }
-    setConfirmTrash(null);
+    setKind(null);
     void live.send({ command: 'trash', node: selected.id });
   }
 
   // F2 renames and Canc trashes the selected entry, outside text fields.
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (event.key === 'Escape') { setKind(null); setConfirmTrash(null); return; }
+      if (event.key === 'Escape') { setKind(null); return; }
       if (busy || !selected || typing(event.target)) return;
-      if (event.key === 'F2') { event.preventDefault(); open('rename'); }
+      if (event.key === 'F2') { event.preventDefault(); startRename(); }
       else if (event.key === 'Delete') { event.preventDefault(); trash(); }
     }
     window.addEventListener('keydown', key);
@@ -275,7 +285,6 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
 
   const field = kind ? fields[kind] : null;
   const file = selected?.kind === 'file' ? selected : undefined;
-  const confirming = !!selected && confirmTrash === selected.id;
   return <>
     <div className="commands" aria-label="Comandi">
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
@@ -285,10 +294,8 @@ export function EditBar({ live, folder, selected }: { live: Live; folder: Folder
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(downloadCommand(file.id))}><Download aria-hidden="true" />Scarica</button>
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !selected} aria-pressed={kind === 'rename'} onClick={() => open('rename')}><PencilLine aria-hidden="true" />Rinomina</button>
-      <button className={`command${confirming ? ' danger' : ''}`} disabled={!!busy || !selected} onClick={trash}>
-        <Trash2 aria-hidden="true" />{confirming ? 'Conferma eliminazione' : 'Elimina'}
-      </button>
+      <button className="command" disabled={!!busy || !selected} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
+      <button className="command" disabled={!!busy || !selected} onClick={trash}><Trash2 aria-hidden="true" />Elimina</button>
       <span className="separator" />
       <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta tutto</button>
     </div>

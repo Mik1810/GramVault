@@ -23,7 +23,7 @@ export const labels: Record<string, string> = {
   answer: 'Accesso', list_channels: 'Elenco canali', select_channel: 'Scelta canale', open_vault: 'Apertura vault',
   adopt_vault: 'Presa in carico', vault_status: 'Stato del vault', drain_uploads: 'Completamento upload',
   import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica restore',
-  reconcile: 'Riconciliazione', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura del vault',
+  reconcile: 'Riconciliazione', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura dell’archivio', create_archive: 'Creazione dell’archivio', initialize_channel: 'Preparazione del canale',
   create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino',
   restore: 'Ripristino', open_file: 'Apertura', background_drain: 'Completamento automatico', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
 };
@@ -126,8 +126,21 @@ export function offline(live: Live | undefined): boolean {
   return connection === 'WaitingForNetwork' || connection === 'Connecting';
 }
 
+/** The connection as the user sees it, from TDLib's state. */
+export function connectionLabel(live: Live | undefined): string {
+  switch (live?.status?.snapshot?.connection) {
+    case 'Ready': return 'Connesso';
+    case 'Updating': return 'Sincronizzazione…';
+    case 'Connecting': return 'Connessione in corso…';
+    case 'WaitingForNetwork': return 'Rete assente';
+    default: return 'Connessione…';
+  }
+}
+
 /** True when this vault is open in the session and can be edited now. */
 export function editable(live: Live | undefined, vault: string): boolean {
   const snapshot = live?.status?.snapshot;
-  return !!snapshot?.vault_open && snapshot.selection?.vault_id === vault;
+  // A connection change clears the selection until the driver checks the
+  // bootstrap again; the open vault stays the saved one meanwhile.
+  return !!snapshot?.vault_open && (snapshot.selection ?? snapshot.saved_selection)?.vault_id === vault;
 }

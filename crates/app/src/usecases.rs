@@ -23,10 +23,18 @@ use std::time::SystemTime;
 pub enum OpsError {
     #[error(transparent)]
     Catalog(#[from] CatalogError),
-    #[error("a trash or restore job in progress owns this part of the tree")]
+    #[error(
+        "un'operazione in corso (caricamento di una cartella, cestino o ripristino) sta ancora usando questa parte dell'archivio: riprova quando è finita"
+    )]
     Leased { job: JobId },
     #[error("the node does not exist")]
     MissingNode,
+    #[error(
+        "una modifica precedente di questo elemento non è ancora confermata sul canale: riprova tra un momento"
+    )]
+    Unconfirmed,
+    #[error("nella cartella un'altra modifica non ancora confermata sta già usando questo nome")]
+    NameReserved,
 }
 
 impl From<gramvault_domain::DomainError> for OpsError {
@@ -122,6 +130,85 @@ impl FileOps {
         Ok(())
     }
 
+    /// Edits wait for the channel in a queue, each checked against the
+    /// confirmed catalog. Two edits of the same node, or two edits that give
+    /// the same name in the same folder, would both pass that check and the
+    /// later one would fail on the channel. Refuse it now instead: one
+    /// unconfirmed edit per node and per name in a folder.
+    async fn unconfirmed(
+        &self,
+        node: NodeId,
+        target: Option<(NodeId, &LogicalName)>,
+    ) -> Result<(), OpsError> {
+        let mut after = None;
+        loop {
+            let page = self
+                .catalog
+                .pending_operations(self.vault, after, 200)
+                .await?;
+            for item in &page.items {
+                let op = self
+                    .catalog
+                    .operation(self.vault, item.operation_id)
+                    .await?;
+                let (edited, place) = match &op.intention.command.action {
+                    Action::CreateFile {
+                        parent_id, name, ..
+                    }
+                    | Action::CreateDirectory {
+                        parent_id, name, ..
+                    } => (None, Some((*parent_id, name.clone()))),
+                    Action::Rename { node_id, name, .. } => {
+                        let parent = self
+                            .catalog
+                            .node(self.vault, *node_id)
+                            .await?
+                            .and_then(|n| n.parent_id);
+                        (Some(*node_id), parent.map(|parent| (parent, name.clone())))
+                    }
+                    Action::Move {
+                        node_id, parent_id, ..
+                    } => {
+                        let name = self
+                            .catalog
+                            .node(self.vault, *node_id)
+                            .await?
+                            .and_then(|n| n.name);
+                        (Some(*node_id), name.map(|name| (*parent_id, name)))
+                    }
+                    Action::Restore {
+                        node_id,
+                        parent_id,
+                        name,
+                        ..
+                    } => (Some(*node_id), Some((*parent_id, name.clone()))),
+                    Action::Trash { node_id, .. } | Action::AddFileVersion { node_id, .. } => {
+                        (Some(*node_id), None)
+                    }
+                };
+                if edited == Some(node) {
+                    return Err(OpsError::Unconfirmed);
+                }
+                if let (Some((parent, name)), Some((target_parent, target_name))) = (place, target)
+                    && parent == target_parent
+                    && name.key() == target_name.key()
+                {
+                    return Err(OpsError::NameReserved);
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// A new node may take `name` in `parent`: no unconfirmed edit uses it.
+    pub async fn name_free(&self, parent: NodeId, name: &LogicalName) -> Result<(), OpsError> {
+        self.unconfirmed(NodeId::new_random(), Some((parent, name)))
+            .await
+    }
+
     fn command(&self, action: Action) -> Command {
         Command {
             operation_id: OperationId::new_random(),
@@ -138,6 +225,9 @@ impl FileOps {
     ) -> Result<OperationSnapshot, OpsError> {
         let current = self.node(node).await?;
         self.guard(&[node]).await?;
+        if let Some(parent) = current.parent_id {
+            self.unconfirmed(node, Some((parent, &name))).await?;
+        }
         let action = Action::Rename {
             node_id: node,
             expected_revision: current.revision,
@@ -155,6 +245,8 @@ impl FileOps {
     ) -> Result<OperationSnapshot, OpsError> {
         let current = self.node(node).await?;
         self.guard(&[node, parent]).await?;
+        self.unconfirmed(node, current.name.as_ref().map(|name| (parent, name)))
+            .await?;
         let action = Action::Move {
             node_id: node,
             expected_revision: current.revision,
@@ -168,6 +260,7 @@ impl FileOps {
     pub async fn trash(&self, node: NodeId) -> Result<Started, OpsError> {
         let current = self.node(node).await?;
         self.guard(&[node]).await?;
+        self.unconfirmed(node, None).await?;
         if current.kind == NodeKind::File {
             let action = Action::Trash {
                 node_id: node,
@@ -216,6 +309,7 @@ impl FileOps {
             None => return Err(OpsError::MissingNode),
         };
         self.guard(&[node, parent]).await?;
+        self.unconfirmed(node, Some((parent, &name))).await?;
         let action = Action::Restore {
             node_id: node,
             expected_revision: current.revision,

@@ -1,6 +1,6 @@
 # Validazione
 
-Riepilogo delle verifiche eseguite fino all'head `dev` del 28 novembre 2026. I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
+Riepilogo delle verifiche eseguite fino all'head `dev` del 29 novembre 2026. I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
 
 ## Come si esegue
 
@@ -25,19 +25,22 @@ In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo
 | GV-19 | Scansione della history e replay | WSL, CI | Passato offline |
 | GV-20 | Checkpoint e restore | WSL, CI | Passato offline |
 | GV-21 | Riconciliazione e report | WSL, CI | Passato offline |
-| GV-22 | Ponte core/GUI, sessione Telegram e azioni nel runtime desktop | WSL, CI Desktop prototype, finestra Windows sulla sessione reale | Avvio, caricamento sotto 2 GB, barra di avanzamento, download e Impostazioni provati il 29/11; rinomina, spostamento e cestino non ancora provati dalla finestra |
+| GV-22 | Ponte core/GUI, sessione Telegram e azioni nel runtime desktop | WSL, CI Desktop prototype, finestra Windows sulla sessione reale | Avvio, caricamento sotto 2 GB, barra di avanzamento, download, Impostazioni, rinomina, spostamento, cestino e ripristino provati il 29/11 |
 | Vault reale | Upload, export, checkpoint, restore e riconciliazione con la CLI Windows | Canale privato dedicato | Passato, 4 difetti corretti ([LIVE_VAULT](validation/LIVE_VAULT.md)) |
+| Recupero reale (#26) | Interruzione dopo la conferma remota, installazione nuova, export verificato senza rete | CLI Windows, canale privato dedicato | Passato il 29/11: stessa head e stesso hash, una sola applicazione ([GV-26-RECOVERY](validation/GV-26-RECOVERY.md)) |
+| Primo avvio da una cartella dati vuota | Accesso dalla finestra, Ricostruisci, Usa come archivio, Esci da Telegram | Finestra Windows sulla sessione reale | Passato il 30/11: accesso da zero; catalogo di un archivio esistente ricostruito leggendo il canale; canale vuoto reso archivio; sessione chiusa e cancellata dal PC. Corretti: elenco del selettore non aggiornato, testi con «vault», finestra rimasta su Esplora file dopo l'uscita (correzione non ancora riprovata) |
+| Nuovo archivio dalla finestra | «Crea archivio», poi passaggio fra due archivi con «Cambia canale» | Finestra Windows sulla sessione reale | Passato il 30/11: canale privato creato e bootstrap pubblicato e verificato in circa 1 s; l'elenco mostra solo i 2 canali creati dall'account; il passaggio fra i due archivi apre il catalogo giusto |
+| Rete e riautorizzazione | Wi-Fi staccato e riattaccato con il vault aperto | Finestra Windows sulla sessione reale | Passato il 29/11: «Rete assente» subito a Wi-Fi staccato; riconnessione circa 2,5 s dopo il ritorno del Wi-Fi; permesso di scrittura ripreso in 180 ms leggendo solo il bootstrap |
 | GV-26 | Misure del catalogo (fino a 1 milione di nodi), replay, staging di file grandi, restore | WSL2, build release | Registrate, vedi GV-26 |
 
 "Passato offline" vuol dire: catalogo SQLite reale con il backend Telegram simulato e persistente, senza account né canale.
 
 ## Non ancora eseguito
 
-- Prova reale di #26 con interruzione al confine tra conferma remota e applicazione SQLite, ripartenza con dati e sessione nuovi ed export verificato offline.
 - Installazione pulita e pacchetto Windows (#28); blocchi di condivisione, nomi riservati e percorsi lunghi su Windows reale (#26).
 - Interfaccia sulla sessione reale (#24, #25); frame della UI e contributo di TDLib alla memoria (#27).
 - Costo sul canale: messaggi, richieste, attese e tempo di scaricamento per evento (#27).
-- Esito del chiarimento sui termini di Telegram (#46).
+- Decisione documentata sulla distribuzione in base ai termini pubblici di Telegram e ai dubbi registrati (#46, [analisi](TELEGRAM_TERMS.md)). Il contatto con Telegram è escluso dal criterio di completamento.
 
 ## Matrice dei guasti (#26)
 
@@ -49,7 +52,7 @@ Ogni caso della specifica e i test automatici offline che lo coprono, ripetibili
 | Crash prima del send | `catalog/src/outbox/tests.rs`: `known_data_retry_resumes_its_phase_and_cancellation_keeps_orphan_audit`; `app/tests/fake_remote.rs`: `recovery_at_each_cut_matches_uninterrupted_catalog` | Offline |
 | Crash dopo i dati | `reconcile_flow.rs`: `uncertain_sends_resolve_and_data_without_event_stays_ready`; `upload_flow.rs`: `resumes_a_published_copy_without_the_source_and_never_resends_pending_data` | Offline |
 | Conferma persa | `upload_flow.rs`: `lost_data_and_event_responses_recover_once_and_the_next_job_reuses_the_blob`; `committer/tests.rs`: `ambiguous_send_blocks_other_intents_until_the_same_bytes_are_confirmed`; `checkpoint_flow.rs`: `pending_or_uncertain_sends_are_confirmed_from_the_history` | Offline; sul canale reale l'invio in attesa è stato confermato dalla history ([LIVE_VAULT](validation/LIVE_VAULT.md)) |
-| Crash dopo la conferma | `fake_remote.rs`: `recovery_at_each_cut_matches_uninterrupted_catalog`; `outbox/tests.rs`: `crash_after_committed_transition`; `apply/tests.rs`: `commit_failure_rolls_back_projection_ledger_head_and_local_completion` | Offline; prova reale da fare |
+| Crash dopo la conferma | `fake_remote.rs`: `recovery_at_each_cut_matches_uninterrupted_catalog`; `outbox/tests.rs`: `crash_after_committed_transition`; `apply/tests.rs`: `commit_failure_rolls_back_projection_ledger_head_and_local_completion` | Offline; sul canale reale l'evento interrotto è stato applicato una volta, sia ricostruendo da zero sia riprendendo ([GV-26-RECOVERY](validation/GV-26-RECOVERY.md)) |
 | Duplicato | `fake_remote.rs`: `newest_first_history_waits_for_gap_ignores_duplicate_and_blocks_conflict`; `apply/tests.rs`: `recorded_receipt_cannot_reuse_another_events_message_id` | Offline |
 | Fork | `apply/tests.rs`: `fork_is_sticky_for_operation_id_locator_and_previous_hash_conflicts`; `checkpoint_flow.rs`: `broken_candidates_fall_back_and_never_mix_into_the_restore` | Offline |
 | Gap | `apply/tests.rs`: `gap_candidates_are_durable_and_only_apply_when_the_prefix_arrives`, `candidate_budget_keeps_gap_blocked_until_an_unbuffered_high_event_arrives`; `checkpoint_flow.rs`: `a_gap_after_the_checkpoint_stops_at_the_coherent_head` | Offline |
@@ -67,7 +70,7 @@ Ogni caso della specifica e i test automatici offline che lo coprono, ripetibili
 | Parser ostile | `protocol/src/strict.rs`: `rejects_each_violation_with_a_stable_error`, `rejects_bom_trailing_data_and_invalid_text`, `accepts_budgeted_documents` | Offline |
 | Export ostile | `domain/tests/values.rs`: `export_validation_is_separate_and_never_sanitizes_or_resolves_a_host_path`; `folders/paths.rs`: `unsafe_names_are_mapped_deterministically_without_truncation`; `export_flow.rs`: `resume_never_overwrites_a_file_that_appeared_meanwhile`. Reparse point su Windows reale non provato | Offline e CI Windows |
 
-La prova reale minima di #26 (interruzione dopo la conferma remota, ripartenza su un'installazione nuova ed export verificato offline) non è ancora eseguita.
+La prova reale minima di #26 (interruzione dopo la conferma remota, ripartenza su un'installazione nuova ed export verificato senza rete) è passata il 29 novembre: [GV-26-RECOVERY](validation/GV-26-RECOVERY.md).
 
 ## Checklist prima della release
 

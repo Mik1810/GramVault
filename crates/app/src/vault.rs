@@ -150,6 +150,9 @@ pub struct LiveVault {
     /// Queue steps, downloads and opens return while TDLib still fetches
     /// (see `in_background`); recovery and export always wait.
     background: Cell<bool>,
+    /// Bootstrap message verified when the vault was opened: a later
+    /// reauthorization checks only this message, not the whole history.
+    bootstrap_message: Cell<Option<i64>>,
 }
 
 /// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
@@ -218,14 +221,18 @@ impl LiveVault {
         // A copy put aside by a verification interrupted at exit goes back.
         crate::transfers::restore_holds(&paths.staging);
         let catalog = open_live(live, &paths).await?;
-        Ok(Self {
+        let vault = Self {
             catalog,
             paths,
             seed,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
-        })
+            bootstrap_message: Cell::new(live.session().bootstrap_message()),
+        };
+        // Import jobs finished by an earlier run but never closed.
+        vault.settle_imports().await?;
+        Ok(vault)
     }
 
     /// Adopts the selected vault on this installation and rebuilds its
@@ -250,6 +257,7 @@ impl LiveVault {
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
+            bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         let report = vault
             .restore_into(live, &vault.catalog.handle(), &[])
@@ -316,12 +324,21 @@ impl LiveVault {
                     .await?;
                 continue;
             }
-            self.trace(live, "reauthorize", json!({}));
+            let targeted =
+                self.bootstrap_message.get().is_some() && !live.session().full_scan_required();
+            self.trace(live, "reauthorize", json!({ "targeted": targeted }));
+            let started = Instant::now();
             if live.session().selected_channel().is_none() {
                 live.select_channel(self.seed.chat_id, self.seed.vault_id.as_uuid())
                     .await?;
             }
-            let seed = live.open_vault(&self.data_root).await?;
+            let seed = match self.bootstrap_message.get() {
+                Some(message) => live.reverify_vault(&self.data_root, message).await?,
+                None => live.open_vault(&self.data_root).await?,
+            };
+            if let Some(message) = live.session().bootstrap_message() {
+                self.bootstrap_message.set(Some(message));
+            }
             let same = seed.vault_id == self.seed.vault_id
                 && seed.account_id == self.seed.account_id
                 && seed.chat_id == self.seed.chat_id
@@ -332,12 +349,23 @@ impl LiveVault {
                 return Err(BootstrapError::CatalogMismatch.into());
             }
             self.reauthorized.set(self.reauthorized.get() + 1);
+            self.trace(
+                live,
+                "reauthorized",
+                json!({ "targeted": targeted, "ms": started.elapsed().as_millis() as u64 }),
+            );
         }
         Ok(TdDocuments::for_seed(
             live,
             &self.seed,
             &self.paths.staging,
         )?)
+    }
+
+    /// Gets the write authority back after a revocation (a connection change
+    /// clears it), so the next edit does not have to wait for it.
+    pub async fn reauthorize(&self, live: &mut LiveSession) -> Result<(), VaultError> {
+        self.documents(live).await.map(|_| ())
     }
 
     /// One JSON line per event in the vault log directory: counters, states
@@ -761,6 +789,7 @@ impl LiveVault {
             (scheduler.next_wake(), scheduler.stats())
         };
         let pending = self.pending_operations().await? + self.resumable_jobs().await?.len() as u64;
+        self.settle_imports().await?;
         let cleaned = self.clean_staging().await;
         self.trace(
             live,

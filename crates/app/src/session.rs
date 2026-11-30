@@ -179,6 +179,10 @@ pub struct Session {
     /// diagnostics only (no payload).
     last_revocation: Option<&'static str>,
     bootstrap_message: Option<i64>,
+    /// A channel message (the bootstrap, a deletion, a new marker) revoked
+    /// the authority since the last full history scan: only another full
+    /// scan may grant it again, a check of the known bootstrap is not enough.
+    full_scan_required: bool,
 }
 
 /// A document whose caption is a bootstrap, invalid or unknown-version marker.
@@ -213,6 +217,7 @@ impl Session {
             auth_update_failed: false,
             last_revocation: None,
             bootstrap_message: None,
+            full_scan_required: false,
         })
     }
 
@@ -229,6 +234,20 @@ impl Session {
     /// revokes the write authority.
     pub(crate) fn note_bootstrap_message(&mut self, message_id: i64) {
         self.bootstrap_message = Some(message_id);
+    }
+
+    /// The bootstrap message verified last, while the channel stays selected.
+    pub fn bootstrap_message(&self) -> Option<i64> {
+        self.bootstrap_message
+    }
+
+    /// See `full_scan_required`.
+    pub(crate) fn full_scan_required(&self) -> bool {
+        self.full_scan_required
+    }
+
+    pub(crate) fn full_scan_done(&mut self) {
+        self.full_scan_required = false;
     }
     pub fn answer(
         &mut self,
@@ -356,6 +375,7 @@ impl Session {
         }) {
             self.invalidate_bootstrap();
             self.last_revocation = Some(reason);
+            self.full_scan_required = true;
             return Ok(SessionEffect::StopJobs);
         }
         let was_ready = self.auth.is_ready();

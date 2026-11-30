@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Source } from './CatalogExplorer';
-import { labels, type Live } from './live';
+import { labels, type Finished, type Live } from './live';
 
 const prompts: Record<string, { label: string; type: string; hint: string }> = {
   Phone: { label: 'Numero di telefono', type: 'tel', hint: 'Formato internazionale, per esempio +39…, senza spazi.' },
@@ -20,6 +20,8 @@ const deliveries: Record<string, string> = {
 type ChannelRow = { chat_id: number; title: string };
 type Adopt = { chat_id: number; genesis_hash: string | null };
 
+const archiveCommands = ['start', 'adopt_vault', 'create_archive', 'initialize_channel'];
+
 function Card({ children }: { children: React.ReactNode }) {
   return <main className="catalog-launcher"><section className="catalog-card start-card">
     <p className="section-label">GramVault</p>
@@ -36,11 +38,16 @@ function Waiting({ text }: { text: string }) {
  * session starts by itself, sign-in asks one value at a time, the saved
  * channel is reopened without asking, otherwise the user picks a channel.
  */
-export function Start({ live, ready, offline, pick = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean }) {
+export function Start({ live, ready, offline, pick = false, chat }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number }) {
   const { status, results, notice } = live;
   const snapshot = status?.snapshot ?? null;
   const [answer, setAnswer] = useState('');
   const [picked, setPicked] = useState<number | null>(null);
+  // The last archive result seen when the user picked: only a newer one
+  // tells that the archive picked is the one now open.
+  const [baseline, setBaseline] = useState<Finished | undefined>(undefined);
+  const [title, setTitle] = useState('GramVault');
+  const [confirmCreate, setConfirmCreate] = useState(false);
   const started = useRef(false);
   // Changing channel: never reopen the saved one on its own.
   const autoOpened = useRef(pick);
@@ -56,13 +63,18 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
 
   const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
   const busy = snapshot?.busy ?? null;
-  const lastStart = results.find((item) => item.command === 'start' || item.command === 'adopt_vault');
+  const lastStart = results.find((item) => archiveCommands.includes(item.command));
   const adopt = lastStart?.ok && lastStart.command === 'start'
     ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
-  const channels = (results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[] } | undefined)?.channels ?? null;
+  const emptyChannel = lastStart?.ok && lastStart.command === 'start'
+    ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
+  const listing = results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
+  const channels = listing?.channels ?? null;
+  const notOwned = listing?.not_owned ?? 0;
 
-  // While changing channel the vault still open does not count until a new pick.
-  const vaultOpen = !!snapshot?.vault_open && (!pick || picked !== null);
+  // While changing channel the archive still open does not count: only the
+  // successful result of the pick does.
+  const vaultOpen = !!snapshot?.vault_open && (!pick || (picked !== null && !!lastStart?.ok && lastStart !== baseline && !busy));
 
   // Reopen the saved channel on its own; list channels when there is none.
   useEffect(() => {
@@ -70,7 +82,7 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     if (snapshot?.saved_selection && !autoOpened.current) {
       autoOpened.current = true;
       void live.send({ command: 'start' });
-    } else if ((pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
+    } else if (chat === undefined && (pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
       listed.current = true;
       void live.send({ command: 'list_channels', offset: 0, limit: 200 });
     }
@@ -88,15 +100,39 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     return () => { active = false; };
   }, [vault, ready]);
 
+  // An archive chosen in the navigation pane opens without another click.
+  const chatPicked = useRef(false);
+  useEffect(() => {
+    if (chat === undefined || chatPicked.current || !signedIn || busy) return;
+    chatPicked.current = true;
+    choose(chat);
+  });
+
   function submitAnswer(event: FormEvent) {
     event.preventDefault();
     if (!snapshot) return;
     void live.send({ command: 'answer', generation: snapshot.generation, value: answer }).then((queued) => { if (queued) setAnswer(''); });
   }
 
-  function choose(chat: number) {
+  /** Records a pick; the window waits for its result before switching. */
+  function pickArchive(chat: number) {
     setPicked(chat);
+    setBaseline(lastStart);
+  }
+
+  function choose(chat: number) {
+    pickArchive(chat);
     void live.send({ command: 'start', chat_id: chat });
+  }
+
+  function createArchive(event: FormEvent) {
+    event.preventDefault();
+    if (!title.trim()) return;
+    if (!confirmCreate) { setConfirmCreate(true); return; }
+    setConfirmCreate(false);
+    // A new archive counts as the pick while changing channel.
+    pickArchive(0);
+    void live.send({ command: 'create_archive', title: title.trim() });
   }
 
   function showChannels() {
@@ -142,15 +178,26 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     {offlineLink}
   </Card>;
 
+  // An archive picked in the navigation pane: one loading card until it is
+  // open, unless its result needs an answer (rebuild, empty channel, error).
+  const awaitingPick = picked === null || lastStart === baseline;
+  if (chat !== undefined && (awaitingPick || busy || vault || (lastStart?.ok && !adopt && !emptyChannel))) return <Card>
+    <h1>Apertura dell’archivio</h1>
+    <Waiting text="Apertura dell’archivio scelto…" />
+  </Card>;
+
   if (busy || vault) return <Card>
-    <h1>Apertura del vault</h1>
-    <Waiting text={busy === 'start' ? 'Ricerca del vault nel canale e apertura del catalogo…' : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />
+    <h1>{busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio'}</h1>
+    <Waiting text={busy === 'start' ? 'Ricerca dell’archivio nel canale e apertura del catalogo…'
+      : busy === 'create_archive' ? 'Creazione del canale privato e pubblicazione del messaggio che lo identifica…'
+        : busy === 'initialize_channel' ? 'Pubblicazione del messaggio che identifica l’archivio…'
+          : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />
   </Card>;
 
   if (adopt) return <Card>
     <h1>Ricostruire il catalogo?</h1>
-    <p>Su questo PC non c’è ancora il catalogo di questo vault. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
-    <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso vault.</p>
+    <p>Su questo PC non c’è ancora il catalogo di questo archivio. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
+    <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso archivio.</p>
     <div className="actions">
       <button className="action primary" disabled={!adopt.genesis_hash}
         onClick={() => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash })}>Ricostruisci</button>
@@ -158,14 +205,36 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     </div>
   </Card>;
 
+  if (emptyChannel) return <Card>
+    <h1>Il canale è vuoto</h1>
+    <p>Puoi usarlo come nuovo archivio. GramVault pubblica nel canale un piccolo messaggio che lo identifica come archivio; da lì in poi i messaggi del canale li gestisce l’app.</p>
+    <p className="hint">Non scrivere a mano nel canale: un messaggio estraneo non rovina l’archivio, ma rende più difficile ricostruirlo.</p>
+    <div className="actions">
+      <button className="action primary" onClick={() => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); }}>Usa come archivio</button>
+      <button className="action" onClick={showChannels}>Scegli un altro canale</button>
+    </div>
+  </Card>;
+
   return <Card>
-    <h1>Scegli il canale</h1>
-    <p>Il canale privato Telegram che contiene il tuo vault GramVault.</p>
-    {lastStart && !lastStart.ok && <p role="alert">Non sono riuscito ad aprire il canale: {lastStart.error}</p>}
+    <h1>Il tuo archivio</h1>
+    <form className="telegram-form" onSubmit={createArchive}>
+      <label>Crea un nuovo archivio
+        <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
+      </label>
+      {confirmCreate
+        ? <p className="hint">GramVault crea sul tuo account Telegram un canale privato chiamato «{title.trim()}» e ci pubblica un piccolo messaggio che lo identifica come archivio. Il canale resta tuo: puoi vederlo anche dall’app Telegram.</p>
+        : <p className="hint">Un canale privato tutto nuovo, solo per i tuoi file.</p>}
+      <div className="actions">
+        <button className="action primary" disabled={!title.trim()}>{confirmCreate ? 'Conferma e crea' : 'Crea archivio'}</button>
+        {confirmCreate && <button type="button" className="action" onClick={() => setConfirmCreate(false)}>Annulla</button>}
+      </div>
+    </form>
+    <h2 className="start-subtitle">Oppure usa un canale che hai già</h2>
+    {lastStart && !lastStart.ok && <p role="alert">{lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'}: {lastStart.error}</p>}
     {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
     {notice && <p role="alert">{notice}</p>}
     {channels === null ? <Waiting text="Caricamento dei canali…" />
-      : channels.length === 0 ? <p>Nessun canale trovato su questo account.</p>
+      : channels.length === 0 ? <p>Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario{notOwned ? ` (altri ${notOwned} esclusi)` : ''}.</p>
         : <ul className="channel-list">{channels.map((channel) => <li key={channel.chat_id}>
           <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
         </li>)}</ul>}
