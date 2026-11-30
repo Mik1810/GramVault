@@ -7,6 +7,9 @@ pub struct ChildrenQuery {
     pub limit: PageSize,
     pub visibility: Visibility,
     pub kind: KindFilter,
+    /// Order of the files; folders always come first, by name.
+    pub sort: SortKey,
+    pub descending: bool,
 }
 impl ChildrenQuery {
     pub fn new(vault_id: VaultId, parent_id: NodeId) -> Self {
@@ -16,6 +19,8 @@ impl ChildrenQuery {
             limit: PageSize::default(),
             visibility: Visibility::Active,
             kind: KindFilter::Any,
+            sort: SortKey::Name,
+            descending: false,
         }
     }
 }
@@ -33,43 +38,67 @@ pub(crate) fn list(
     if parent.kind != NodeKind::Directory {
         return Err(DomainError::ParentNotDirectory { parent: parent.id }.into());
     }
-    let page = |kind: KindFilter, limit: PageSize, after: Option<&PageCursor>| {
+    // Folders have no size, type or upload time: they are ordered by name,
+    // reversed only when the files are ordered by name too.
+    let folder_order = (
+        SortKey::Name,
+        query.sort == SortKey::Name && query.descending,
+    );
+    let file_order = (query.sort, query.descending);
+    let page = |kind: KindFilter,
+                (sort, descending): (SortKey, bool),
+                limit: PageSize,
+                after: Option<&PageCursor>| {
         let mut sql = PageSql::new(query.vault_id, query.visibility, kind);
         sql.parent(query.parent_id);
-        execute(
+        execute_sorted(
             &tx,
-            sql.finish(limit, after),
+            sql.finish_sorted(limit, after, sort, descending),
             scope.clone(),
             snapshot.clone(),
             limit,
+            sort,
         )
     };
     if query.kind != KindFilter::Any {
-        let result = page(query.kind, query.limit, cursor.as_ref())?;
+        let order = if query.kind == KindFilter::Directories {
+            folder_order
+        } else {
+            file_order
+        };
+        let result = page(query.kind, order, query.limit, cursor.as_ref())?;
         tx.commit()?;
         return Ok(result);
     }
-    // Folders first, then files, each by name as in Windows Explorer. Two
-    // ranges of the same name index: the cursor records which one it walks.
-    let result = if cursor.as_ref().is_some_and(|c| c.files) {
-        files_page(page(KindFilter::Files, query.limit, cursor.as_ref())?)
+    // Folders first, then files, as in Windows Explorer. Two ranges of the
+    // index: the cursor records which one it walks.
+    let result = if let Some(after) = cursor.as_ref().filter(|c| c.files) {
+        let after = (!after.starts_files()).then_some(after);
+        files_page(page(KindFilter::Files, file_order, query.limit, after)?)
     } else {
-        let mut folders = page(KindFilter::Directories, query.limit, cursor.as_ref())?;
+        let mut folders = page(
+            KindFilter::Directories,
+            folder_order,
+            query.limit,
+            cursor.as_ref(),
+        )?;
         if folders.next.is_none() {
             let room = usize::from(query.limit.get()) - folders.items.len();
             let one = PageSize::new(1)?;
-            if room == 0 && !page(KindFilter::Files, one, None)?.items.is_empty() {
+            if room == 0
+                && !page(KindFilter::Files, file_order, one, None)?
+                    .items
+                    .is_empty()
+            {
                 // Exactly one page of folders: the next page starts the files.
-                folders.next = Some(PageCursor {
-                    scope: scope.clone(),
-                    snapshot: snapshot.clone(),
-                    key: String::new(),
-                    id: query.parent_id,
-                    files: true,
-                });
+                folders.next = Some(PageCursor::files_start(
+                    scope.clone(),
+                    snapshot.clone(),
+                    query.parent_id,
+                ));
             } else if room > 0 {
                 let room = PageSize::new(u16::try_from(room).map_err(|_| CatalogError::Corrupt)?)?;
-                let files = files_page(page(KindFilter::Files, room, None)?);
+                let files = files_page(page(KindFilter::Files, file_order, room, None)?);
                 folders.items.extend(files.items);
                 folders.next = files.next;
             }

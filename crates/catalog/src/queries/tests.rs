@@ -164,6 +164,73 @@ fn folder_listings_show_folders_before_files_across_pages() {
 }
 
 #[test]
+fn files_sort_by_type_size_and_date_in_both_directions_across_pages() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    // name, size, upload second
+    let files = [
+        ("b.txt", 30, 3),
+        ("a.pdf", 10, 5),
+        ("c.pdf", 20, 1),
+        ("d.zip", 40, 4),
+        ("e", 5, 2),
+    ];
+    for (index, (name, size, second)) in files.into_iter().enumerate() {
+        let mut file = crate::tests::metadata(&f.seed, name);
+        file.sha256 = Hash256::from_bytes([index as u8 + 20; 32]);
+        file.size = size;
+        file.created_at =
+            gramvault_protocol::scalars::Timestamp::parse(&format!("2026-11-06T00:00:0{second}Z"))
+                .unwrap();
+        transactions::file(&mut f.conn, &file).unwrap();
+    }
+    add(&mut f, root, "Z");
+    add(&mut f, root, "A");
+    let vault = f.seed.vault_id;
+    let mut listed = |sort: SortKey, descending: bool, size: u16| {
+        let mut query = children::ChildrenQuery::new(vault, root);
+        query.sort = sort;
+        query.descending = descending;
+        query.limit = PageSize::new(size).unwrap();
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = children(&mut f, query.clone(), cursor).unwrap();
+            seen.extend(
+                page.items
+                    .iter()
+                    .map(|item| item.node.name.as_ref().unwrap().as_str().to_owned()),
+            );
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        seen
+    };
+    for size in [1, 2, 3, 10] {
+        // Folders first, by name; reversed only with the name order.
+        assert_eq!(
+            listed(SortKey::Name, true, size),
+            ["Z", "A", "e", "d.zip", "c.pdf", "b.txt", "a.pdf"]
+        );
+        // Type: no extension first, then pdf, txt, zip; same type by name.
+        assert_eq!(
+            listed(SortKey::Type, false, size),
+            ["A", "Z", "e", "a.pdf", "c.pdf", "b.txt", "d.zip"]
+        );
+        assert_eq!(
+            listed(SortKey::Size, true, size),
+            ["A", "Z", "d.zip", "b.txt", "c.pdf", "a.pdf", "e"]
+        );
+        assert_eq!(
+            listed(SortKey::Uploaded, false, size),
+            ["A", "Z", "c.pdf", "e", "b.txt", "d.zip", "a.pdf"]
+        );
+    }
+}
+
+#[test]
 fn cursors_bind_scope_filters_limit_and_snapshot_including_restart() {
     let mut f = fresh();
     let root = f.seed.root_id;

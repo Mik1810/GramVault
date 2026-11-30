@@ -18,7 +18,7 @@ mod tests;
 pub(crate) use navigation::NavigationState;
 pub use navigation::{
     CatalogPage, KindFilter, NavigationSnapshot, NodeEntry, PageCursor, PageSize,
-    RemoteAvailability, Visibility,
+    RemoteAvailability, SortKey, Visibility,
 };
 
 pub(crate) const NODE_COLUMNS: &str =

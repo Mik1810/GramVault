@@ -20,6 +20,8 @@ fn missing_root_and_unlisted_sources_do_not_create_a_catalog() {
             prefix: None,
             cursor: None,
             trash: false,
+            sort: None,
+            descending: false,
         }),
         Err(CatalogError::NotFound)
     ));
@@ -95,6 +97,8 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         prefix,
         cursor,
         trash: false,
+        sort: None,
+        descending: false,
     };
     let first = browser.view(request(None, None, None)).unwrap();
     assert_eq!(first.path[0].id, root);
@@ -156,6 +160,21 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
             LogicalName::new(text)
                 .map(|name| name.key().as_str().to_owned())
                 .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
+        },
+    )
+    .unwrap();
+    // The index for sorting by type uses it too.
+    raw.create_scalar_function(
+        "gv_extension",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let key: String = ctx.get(0)?;
+            Ok(match key.rfind('.') {
+                Some(dot) if dot > 0 => key[dot + 1..].to_owned(),
+                _ => String::new(),
+            })
         },
     )
     .unwrap();

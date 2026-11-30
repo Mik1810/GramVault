@@ -52,6 +52,8 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **Download in coda:** Scarica prende tutti i file selezionati e li scarica uno dopo l'altro. Nella pagina Trasferimenti compaiono il download in corso, quelli in coda (si possono togliere) e quelli conclusi; il contatore li include.
 - **Navigazione:** i tasti laterali del mouse e Alt+frecce vanno indietro e avanti.
 - **Liste lunghe:** l'elenco disegna solo le righe visibili e carica la pagina successiva arrivando in fondo.
+- **Ordinamento:** le cartelle vengono sempre prima dei file. Un clic su Nome, Tipo, Dimensione o «Caricato il» ordina i file per quella colonna, un secondo clic inverte. Lo calcola il catalogo, a pagine; l'ordine per tipo ha un indice dedicato (schema 10). L'albero a sinistra resta in ordine alfabetico.
+- **Icone:** i file hanno l'icona della propria estensione (Atom Material Icons, vedi [dipendenze](DEPENDENCIES.md)). L'app ha la nuova icona GramVault da `icon/`.
 
 Tutto provato dall'utente sulla sessione reale.
 

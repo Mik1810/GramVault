@@ -32,6 +32,29 @@ pub enum KindFilter {
     Files,
     Directories,
 }
+/// How the files of a folder are ordered; folders always come first, by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortKey {
+    #[default]
+    Name,
+    /// By extension, then name (index ix_nodes_children_type).
+    Type,
+    /// By size of the current version, then name.
+    Size,
+    /// By upload time of the current version, then name.
+    Uploaded,
+}
+impl SortKey {
+    /// The SQL value sorted on before the name, if any.
+    fn expression(self) -> Option<&'static str> {
+        match self {
+            Self::Name => None,
+            Self::Type => Some("gv_extension(n.name_key)"),
+            Self::Size => Some("b.size"),
+            Self::Uploaded => Some("v.created_at"),
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteAvailability {
     Available,
@@ -48,6 +71,8 @@ pub struct NodeEntry {
     pub sha256: Option<Hash256>,
     pub size: Option<u64>,
     pub availability: Option<RemoteAvailability>,
+    /// When the current version was uploaded (files only).
+    pub uploaded_at: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationSnapshot {
@@ -80,6 +105,25 @@ pub struct PageCursor {
     /// Folder listings show folders first: true once the folders are over
     /// and the cursor walks the files.
     pub(super) files: bool,
+    /// The sort value of the last row when sorting by type, size or date.
+    pub(super) value: Value,
+}
+impl PageCursor {
+    /// The cursor that starts the files of a folder listing.
+    pub(super) fn files_start(scope: Scope, snapshot: NavigationSnapshot, id: NodeId) -> Self {
+        Self {
+            scope,
+            snapshot,
+            key: String::new(),
+            id,
+            files: true,
+            value: Value::Null,
+        }
+    }
+    /// True for the cursor made by `files_start`: real name keys are never empty.
+    pub(super) fn starts_files(&self) -> bool {
+        self.files && self.key.is_empty()
+    }
 }
 #[derive(Debug, Clone)]
 pub struct CatalogPage {
@@ -148,7 +192,7 @@ impl NavigationState {
 
 // Join exactly the current version and its blob. The correlated aggregate
 // prevents multiple Telegram copies from duplicating a node in a page.
-const PROJECTION: &str = "SELECT n.node_id,n.parent_id,n.kind,n.name,n.name_key,n.revision,n.deleted_at IS NOT NULL,n.vault_id,v.version_id,b.blob_id,b.sha256,b.size,COALESCE((SELECT max(CASE r.availability WHEN 'available' THEN 4 WHEN 'unknown' THEN 3 WHEN 'inaccessible' THEN 2 ELSE 1 END) FROM remote_objects r WHERE r.vault_id=b.vault_id AND r.blob_id=b.blob_id),3) FROM nodes n LEFT JOIN versions v ON v.vault_id=n.vault_id AND v.node_id=n.node_id AND v.version_id=n.current_version_id LEFT JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id WHERE n.vault_id=?";
+const PROJECTION: &str = "SELECT n.node_id,n.parent_id,n.kind,n.name,n.name_key,n.revision,n.deleted_at IS NOT NULL,n.vault_id,v.version_id,b.blob_id,b.sha256,b.size,COALESCE((SELECT max(CASE r.availability WHEN 'available' THEN 4 WHEN 'unknown' THEN 3 WHEN 'inaccessible' THEN 2 ELSE 1 END) FROM remote_objects r WHERE r.vault_id=b.vault_id AND r.blob_id=b.blob_id),3),v.created_at FROM nodes n LEFT JOIN versions v ON v.vault_id=n.vault_id AND v.node_id=n.node_id AND v.version_id=n.current_version_id LEFT JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id WHERE n.vault_id=?";
 
 pub(super) struct PageSql {
     pub sql: String,
@@ -186,17 +230,48 @@ impl PageSql {
             }
         }
     }
-    pub fn finish(mut self, limit: PageSize, cursor: Option<&PageCursor>) -> Self {
+    pub fn finish(self, limit: PageSize, cursor: Option<&PageCursor>) -> Self {
+        self.finish_sorted(limit, cursor, SortKey::Name, false)
+    }
+    /// Orders by `sort` (then name and id, all in the same direction) and
+    /// continues after `cursor`.
+    pub fn finish_sorted(
+        mut self,
+        limit: PageSize,
+        cursor: Option<&PageCursor>,
+        sort: SortKey,
+        descending: bool,
+    ) -> Self {
+        let (op, dir) = if descending {
+            ("<", " DESC")
+        } else {
+            (">", "")
+        };
         if let Some(c) = cursor {
             // name_key is declared COLLATE BINARY in the schema. Keep the left
             // row-value operands as bare columns: wrapping them in COLLATE here
             // prevents SQLite from using the name/id range as an index seek.
-            self.sql.push_str(" AND (n.name_key,n.node_id)>(?,?)");
+            match sort.expression() {
+                Some(expression) => {
+                    self.sql.push_str(&format!(
+                        " AND ({expression},n.name_key,n.node_id){op}(?,?,?)"
+                    ));
+                    self.values.push(c.value.clone());
+                }
+                None => self
+                    .sql
+                    .push_str(&format!(" AND (n.name_key,n.node_id){op}(?,?)")),
+            }
             self.values.push(c.key.clone().into());
             self.values.push(Value::Blob(c.id.into_bytes().to_vec()));
         }
-        self.sql
-            .push_str(" ORDER BY n.name_key COLLATE BINARY,n.node_id LIMIT ?");
+        let first = sort
+            .expression()
+            .map(|expression| format!("{expression}{dir},"))
+            .unwrap_or_default();
+        self.sql.push_str(&format!(
+            " ORDER BY {first}n.name_key COLLATE BINARY{dir},n.node_id{dir} LIMIT ?"
+        ));
         self.values.push((i64::from(limit.get()) + 1).into());
         self
     }
@@ -222,6 +297,17 @@ pub(super) fn execute(
     scope: Scope,
     snapshot: NavigationSnapshot,
     limit: PageSize,
+) -> Result<CatalogPage, CatalogError> {
+    execute_sorted(conn, q, scope, snapshot, limit, SortKey::Name)
+}
+
+pub(super) fn execute_sorted(
+    conn: &Connection,
+    q: PageSql,
+    scope: Scope,
+    snapshot: NavigationSnapshot,
+    limit: PageSize,
+    sort: SortKey,
 ) -> Result<CatalogPage, CatalogError> {
     let mut stmt = conn.prepare_cached(&q.sql)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(q.values))?;
@@ -266,6 +352,7 @@ pub(super) fn execute(
         } else {
             None
         };
+        let uploaded_at: Option<String> = row.get(13)?;
         items.push(NodeEntry {
             node,
             current_version_id,
@@ -273,24 +360,35 @@ pub(super) fn execute(
             sha256,
             size,
             availability,
+            uploaded_at,
         });
     }
     let next = if items.len() > usize::from(limit.get()) {
         items.pop();
         let last = items.last().ok_or(CatalogError::Corrupt)?;
+        let key: String = last
+            .node
+            .name
+            .as_ref()
+            .ok_or(CatalogError::Corrupt)?
+            .key()
+            .as_str()
+            .into();
+        let value = match sort {
+            SortKey::Name => Value::Null,
+            SortKey::Type => Value::Text(crate::connection::extension(&key).to_owned()),
+            SortKey::Size => last
+                .size
+                .map_or(Value::Null, |size| Value::Integer(size as i64)),
+            SortKey::Uploaded => last.uploaded_at.clone().map_or(Value::Null, Value::Text),
+        };
         Some(PageCursor {
             scope,
             snapshot: snapshot.clone(),
-            key: last
-                .node
-                .name
-                .as_ref()
-                .ok_or(CatalogError::Corrupt)?
-                .key()
-                .as_str()
-                .into(),
+            key,
             id: last.node.id,
             files: false,
+            value,
         })
     } else {
         None

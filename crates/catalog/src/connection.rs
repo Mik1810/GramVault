@@ -13,7 +13,21 @@ pub(crate) fn register_functions(conn: &Connection) -> Result<(), CatalogError> 
             .map(|n| n.key().as_str().to_owned())
             .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
     })?;
+    // Extension of a name key, for sorting by type (indexed in 0010).
+    conn.create_scalar_function("gv_extension", 1, flags, |ctx| {
+        let key: String = ctx.get(0)?;
+        Ok(extension(&key).to_owned())
+    })?;
     Ok(())
+}
+
+/// The part after the last dot of a name key, or empty when there is none
+/// (a leading dot alone, as in ".env", is not an extension).
+pub(crate) fn extension(key: &str) -> &str {
+    match key.rfind('.') {
+        Some(dot) if dot > 0 => &key[dot + 1..],
+        _ => "",
+    }
 }
 pub(crate) fn open(path: &Path, busy: Duration) -> Result<Connection, CatalogError> {
     if !path.is_absolute() {

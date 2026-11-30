@@ -10,7 +10,9 @@ import { connectionLabel, editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
-type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean };
+/** Columns the file list can be ordered by; folders always come first. */
+export type SortKey = 'name' | 'type' | 'size' | 'uploaded';
+type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean; sort: SortKey; descending: boolean };
 
 type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
@@ -19,7 +21,7 @@ type View = { path: Folder[]; entries: Entry[]; next: string | null };
 const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
-  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
+  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false, sort: 'name', descending: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
   // Scrolling to the end reads the next page and adds it below.
@@ -108,7 +110,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   function navigate(id: string) {
     setCollapsed(new Set());
-    load({ folder: id, prefix: '', cursor: null, trash: false });
+    // The chosen order stays while moving between folders, as in Explorer.
+    load({ ...request, folder: id, prefix: '', cursor: null, trash: false });
   }
 
   function toggle(id: string) {
@@ -133,6 +136,11 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   function first() { load({ ...request, cursor: null }); }
 
+  /** A click on a column header orders by it; a second click reverses. */
+  function sortBy(sort: SortKey) {
+    load({ ...request, cursor: null, sort, descending: request.sort === sort ? !request.descending : false });
+  }
+
   /** The next page, appended: the selection and the rows above stay. */
   function more() {
     if (!view?.next || loadingMore) return;
@@ -143,7 +151,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   function openTrash() {
     setCollapsed(new Set());
-    load({ folder: null, prefix: '', cursor: null, trash: true });
+    load({ ...request, folder: null, prefix: '', cursor: null, trash: true });
   }
 
   if (!view) return <main className="catalog-launcher"><section className="catalog-card">
@@ -168,7 +176,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       const siblings = (known.current.get(folder.parentId) ?? []).filter((item) => item.id !== folder.id);
       known.current.set(folder.parentId, [...siblings, folder].sort((a, b) => collator.compare(a.name, b.name)));
     }
-    known.current.set(view.path.at(-1)!.id, shown.filter((entry): entry is Folder => entry.kind === 'folder'));
+    // The tree is always by name, whatever order the list uses.
+    known.current.set(view.path.at(-1)!.id, shown.filter((entry): entry is Folder => entry.kind === 'folder')
+      .sort((a, b) => collator.compare(a.name, b.name)));
     branches = known.current;
     lastTree.current = { path: view.path, branches };
   } else if (lastTree.current) {
@@ -209,6 +219,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select} selectedIds={selection.ids} selectMany={selectMany}
+    sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={view.next && !loading && !error ? more : undefined} loadingMore={loadingMore}

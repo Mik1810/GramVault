@@ -187,8 +187,13 @@ th {
   position: sticky; top: 0; z-index: 1; height: 32px; padding: 0 10px; background: var(--window);
   color: var(--muted); font-weight: 400; border-right: 1px solid var(--stroke); white-space: nowrap;
 }
+th { text-align: left; }
 th:last-child { border-right: 0; }
-th:first-child { width: 44%; padding: 0; }
+/* Sortable headers: the button fills the cell. */
+th.sortable { padding: 0; }
+th .sort:hover { background: var(--hover); }
+th .sort[data-active='true'] { color: var(--text); }
+th:first-child { width: 36%; padding: 0; }
 td { height: 32px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 td:first-child { padding: 0; }
 .numeric { text-align: right; }
