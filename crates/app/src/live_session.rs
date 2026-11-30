@@ -447,6 +447,34 @@ impl LiveSession {
         Ok(selection)
     }
 
+    /// Creates a private channel owned by this account and returns its chat
+    /// id. Nothing is published in it.
+    pub async fn create_channel(&mut self, title: &str) -> Result<i64, LiveError> {
+        if self.session.account_id().is_none() {
+            return Err(SessionError::NotAuthorized.into());
+        }
+        let response = self
+            .perform(Request::new(json!({
+                "@type": "createNewSupergroupChat",
+                "title": title,
+                "is_forum": false,
+                "is_channel": true,
+                "description": "Archivio GramVault: i messaggi di questo canale sono gestiti dall'app.",
+                "location": null,
+                "message_auto_delete_time": 0,
+                "for_import": false,
+            }))?)
+            .await?;
+        let chat = response.payload();
+        if chat["@type"] != "chat" || chat["type"]["is_channel"] != true {
+            return Err(Error::InvalidEnvelope.into());
+        }
+        chat["id"]
+            .as_i64()
+            .filter(|id| *id < 0)
+            .ok_or_else(|| Error::InvalidEnvelope.into())
+    }
+
     pub async fn inspect_bootstrap(
         &mut self,
         before_message_id: i64,

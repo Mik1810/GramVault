@@ -366,3 +366,50 @@ fn only_network_changes_seen_while_running_reach_tdlib() {
         assert_eq!(blocked.change(at(second), Some(Missing)), None);
     }
 }
+
+#[test]
+fn a_channel_is_an_archive_empty_or_occupied() {
+    use std::collections::BTreeSet;
+    let none = BTreeSet::new();
+    // Only Telegram's own creation message, or nothing at all.
+    assert_eq!(channel_state(&none, 1, 1), Ok(ChannelState::Empty));
+    assert_eq!(channel_state(&none, 0, 0), Ok(ChannelState::Empty));
+    // Any other message makes it occupied.
+    assert_eq!(channel_state(&none, 2, 1), Ok(ChannelState::Occupied));
+    assert_eq!(channel_state(&none, 1, 0), Ok(ChannelState::Occupied));
+    assert_eq!(channel_state(&none, 2, 2), Ok(ChannelState::Occupied));
+    let one = BTreeSet::from([Uuid::new_v4()]);
+    let id = *one.first().unwrap();
+    assert_eq!(channel_state(&one, 9, 1), Ok(ChannelState::Archive(id)));
+    let two = BTreeSet::from([Uuid::new_v4(), Uuid::new_v4()]);
+    assert!(channel_state(&two, 9, 1).is_err());
+}
+
+#[test]
+fn archive_commands_are_checked_before_anything_is_sent() {
+    let parse = |json: &str| serde_json::from_str::<Command>(json).unwrap();
+    assert!(
+        parse(r#"{"command":"create_archive","title":"GramVault"}"#)
+            .validate()
+            .is_ok()
+    );
+    assert_eq!(
+        parse(r#"{"command":"create_archive","title":"   "}"#).validate(),
+        Err(CommandError::ArchiveTitle)
+    );
+    let long = format!(
+        r#"{{"command":"create_archive","title":"{}"}}"#,
+        "a".repeat(129)
+    );
+    assert_eq!(parse(&long).validate(), Err(CommandError::ArchiveTitle));
+    assert_eq!(
+        parse(r#"{"command":"initialize_channel","chat_id":5}"#).validate(),
+        Err(CommandError::Channel)
+    );
+    assert!(
+        parse(r#"{"command":"initialize_channel","chat_id":-5}"#)
+            .validate()
+            .is_ok()
+    );
+    assert!(parse(r#"{"command":"create_archive","title":"x"}"#).changes_catalog());
+}

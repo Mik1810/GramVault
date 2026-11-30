@@ -20,6 +20,8 @@ const deliveries: Record<string, string> = {
 type ChannelRow = { chat_id: number; title: string };
 type Adopt = { chat_id: number; genesis_hash: string | null };
 
+const archiveCommands = ['start', 'adopt_vault', 'create_archive', 'initialize_channel'];
+
 function Card({ children }: { children: React.ReactNode }) {
   return <main className="catalog-launcher"><section className="catalog-card start-card">
     <p className="section-label">GramVault</p>
@@ -41,6 +43,8 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
   const snapshot = status?.snapshot ?? null;
   const [answer, setAnswer] = useState('');
   const [picked, setPicked] = useState<number | null>(null);
+  const [title, setTitle] = useState('GramVault');
+  const [confirmCreate, setConfirmCreate] = useState(false);
   const started = useRef(false);
   // Changing channel: never reopen the saved one on its own.
   const autoOpened = useRef(pick);
@@ -56,9 +60,11 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
 
   const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
   const busy = snapshot?.busy ?? null;
-  const lastStart = results.find((item) => item.command === 'start' || item.command === 'adopt_vault');
+  const lastStart = results.find((item) => archiveCommands.includes(item.command));
   const adopt = lastStart?.ok && lastStart.command === 'start'
     ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
+  const emptyChannel = lastStart?.ok && lastStart.command === 'start'
+    ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
   const channels = (results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[] } | undefined)?.channels ?? null;
 
   // While changing channel the vault still open does not count until a new pick.
@@ -97,6 +103,14 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
   function choose(chat: number) {
     setPicked(chat);
     void live.send({ command: 'start', chat_id: chat });
+  }
+
+  function createArchive(event: FormEvent) {
+    event.preventDefault();
+    if (!title.trim()) return;
+    if (!confirmCreate) { setConfirmCreate(true); return; }
+    setConfirmCreate(false);
+    void live.send({ command: 'create_archive', title: title.trim() });
   }
 
   function showChannels() {
@@ -143,8 +157,11 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
   </Card>;
 
   if (busy || vault) return <Card>
-    <h1>Apertura del vault</h1>
-    <Waiting text={busy === 'start' ? 'Ricerca del vault nel canale e apertura del catalogo…' : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />
+    <h1>{busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio'}</h1>
+    <Waiting text={busy === 'start' ? 'Ricerca dell’archivio nel canale e apertura del catalogo…'
+      : busy === 'create_archive' ? 'Creazione del canale privato e pubblicazione del messaggio che lo identifica…'
+        : busy === 'initialize_channel' ? 'Pubblicazione del messaggio che identifica l’archivio…'
+          : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />
   </Card>;
 
   if (adopt) return <Card>
@@ -158,10 +175,32 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     </div>
   </Card>;
 
+  if (emptyChannel) return <Card>
+    <h1>Il canale è vuoto</h1>
+    <p>Puoi usarlo come nuovo archivio. GramVault pubblica nel canale un piccolo messaggio che lo identifica come archivio; da lì in poi i messaggi del canale li gestisce l’app.</p>
+    <p className="hint">Non scrivere a mano nel canale: un messaggio estraneo non rovina l’archivio, ma rende più difficile ricostruirlo.</p>
+    <div className="actions">
+      <button className="action primary" onClick={() => void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id })}>Usa come archivio</button>
+      <button className="action" onClick={showChannels}>Scegli un altro canale</button>
+    </div>
+  </Card>;
+
   return <Card>
-    <h1>Scegli il canale</h1>
-    <p>Il canale privato Telegram che contiene il tuo vault GramVault.</p>
-    {lastStart && !lastStart.ok && <p role="alert">Non sono riuscito ad aprire il canale: {lastStart.error}</p>}
+    <h1>Il tuo archivio</h1>
+    <form className="telegram-form" onSubmit={createArchive}>
+      <label>Crea un nuovo archivio
+        <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
+      </label>
+      {confirmCreate
+        ? <p className="hint">GramVault crea sul tuo account Telegram un canale privato chiamato «{title.trim()}» e ci pubblica un piccolo messaggio che lo identifica come archivio. Il canale resta tuo: puoi vederlo anche dall’app Telegram.</p>
+        : <p className="hint">Un canale privato tutto nuovo, solo per i tuoi file.</p>}
+      <div className="actions">
+        <button className="action primary" disabled={!title.trim()}>{confirmCreate ? 'Conferma e crea' : 'Crea archivio'}</button>
+        {confirmCreate && <button type="button" className="action" onClick={() => setConfirmCreate(false)}>Annulla</button>}
+      </div>
+    </form>
+    <h2 className="start-subtitle">Oppure usa un canale che hai già</h2>
+    {lastStart && !lastStart.ok && <p role="alert">{lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'}: {lastStart.error}</p>}
     {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
     {notice && <p role="alert">{notice}</p>}
     {channels === null ? <Waiting text="Caricamento dei canali…" />

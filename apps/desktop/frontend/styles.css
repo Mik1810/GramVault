@@ -271,6 +271,7 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .waiting svg { animation: none; } }
 .telegram-form { display: grid; gap: 10px; }
+.start-subtitle { margin: 18px 0 6px; font-size: 14px; font-weight: 600; }
 .channel-list button { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
 .channel-list button[aria-pressed='true'] { border-color: var(--accent); }
 .tool-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
