@@ -93,6 +93,13 @@ function CatalogLauncher() {
     seenLogout.current = loggedOut;
     setScreen({ kind: 'start', pick: false });
   }, [loggedOut]);
+  // The session thread has ended (logout, or closed elsewhere): an open
+  // archive can no longer be edited, so go back to the start screen, which
+  // starts a new session and asks for sign-in when needed.
+  const sessionClosed = !!live.status && !live.status.running && live.status.snapshot?.state === 'Closed';
+  useEffect(() => {
+    if (sessionClosed && (screen.kind === 'explorer' || screen.kind === 'advanced')) setScreen({ kind: 'start', pick: false });
+  }, [sessionClosed, screen.kind]);
 
   switch (screen.kind) {
     case 'demo': return <DemoExplorer switchArchive={() => setScreen({ kind: 'offline' })} />;
