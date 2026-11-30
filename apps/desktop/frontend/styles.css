@@ -288,6 +288,7 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 .telegram-form { display: grid; gap: 10px; }
 .phone-label { display: grid; gap: 6px; color: var(--muted); }
 .start-note { margin-top: -6px; }
+.start-error { margin: 4px 0 0; padding: 8px 10px; border-left: 3px solid var(--danger); background: #ff6b6b14; border-radius: 4px; color: var(--text); }
 .phone-field { position: relative; display: flex; gap: 8px; }
 .phone-field > input {
   flex: 1; min-width: 0; height: 32px; padding: 0 10px; background: #ffffff0f; border: 1px solid var(--stroke); border-bottom-color: #ffffff8a;

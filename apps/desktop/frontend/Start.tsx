@@ -34,6 +34,22 @@ const prompts: Record<string, { title: string; intro: string; note?: string; lab
     label: 'Codice', type: 'text', hint: 'Controlla anche la cartella dello spam.', submit: 'Accedi',
   },
 };
+/**
+ * A refused answer, in the user's words. TDLib's description is redacted on
+ * purpose (it may echo the input), so the step and the error code decide.
+ */
+function answerProblem(state: string, error: string | null): string {
+  if (error?.includes('TDLib error 429')) return 'Troppi tentativi: aspetta qualche minuto e riprova.';
+  if (!error?.includes('TDLib error 400')) return error ? `Telegram non ha accettato la risposta: ${error}` : 'Telegram non ha accettato la risposta.';
+  switch (state) {
+    case 'Phone': return 'Numero non valido: controlla il prefisso e il numero.';
+    case 'Code': case 'EmailCode': return 'Codice non corretto o scaduto: controlla e riprova.';
+    case 'Password': return 'Password non corretta: riprova.';
+    case 'EmailAddress': return 'Indirizzo email non valido.';
+    default: return 'Telegram non ha accettato la risposta.';
+  }
+}
+
 const deliveries: Record<string, string> = {
   Telegram: 'nell’app Telegram su un altro dispositivo', Sms: 'via SMS', Call: 'con una chiamata',
   FlashCall: 'con una chiamata breve', MissedCall: 'con una chiamata persa', Fragment: 'tramite Fragment',
@@ -87,6 +103,7 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
   const busy = snapshot?.busy ?? null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
+  const lastAnswer = results.find((item) => item.command === 'answer');
   // `Scegli un altro canale` sets aside the question of this result.
   const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
   const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
@@ -203,6 +220,7 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
       <p className="hint">{prompt.hint}</p>
       <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>{prompt.submit}</button></div>
     </form>
+    {lastAnswer && !lastAnswer.ok && <p role="alert" className="start-error">{answerProblem(snapshot.state, lastAnswer.error)}</p>}
     {notice && <p role="alert">{notice}</p>}
     {lastStart?.error && <p role="alert">{lastStart.error}</p>}
   </Card>;
