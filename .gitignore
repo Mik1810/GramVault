@@ -12,3 +12,6 @@ target/
 
 # Local editor settings.
 /.vscode/
+
+# Screenshots of the first-run flow, kept local until reviewed.
+/docs/images/primo-avvio/
