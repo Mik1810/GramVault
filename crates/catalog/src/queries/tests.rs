@@ -119,6 +119,51 @@ fn children_keyset_and_unicode_search_have_no_skips_at_equal_keys() {
 }
 
 #[test]
+fn folder_listings_show_folders_before_files_across_pages() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    // Names interleave folders and files: "a.txt" < "B" < "c.txt" < "D".
+    for (index, name) in ["a.txt", "c.txt", "e.txt"].into_iter().enumerate() {
+        let mut file = crate::tests::metadata(&f.seed, name);
+        file.sha256 = Hash256::from_bytes([index as u8 + 10; 32]);
+        transactions::file(&mut f.conn, &file).unwrap();
+    }
+    add(&mut f, root, "D");
+    add(&mut f, root, "B");
+    let names = |page: &CatalogPage| {
+        page.items
+            .iter()
+            .map(|item| item.node.name.as_ref().unwrap().as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let vault = f.seed.vault_id;
+    let all = children(&mut f, children::ChildrenQuery::new(vault, root), None).unwrap();
+    assert_eq!(names(&all), ["B", "D", "a.txt", "c.txt", "e.txt"]);
+    // Pages of 2: the folders fill the first one exactly, so the second
+    // starts the files; a page of 3 mixes the last folder and a file.
+    for size in [1, 2, 3, 4] {
+        let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
+        query.limit = PageSize::new(size).unwrap();
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = children(&mut f, query.clone(), cursor).unwrap();
+            assert!(page.items.len() <= usize::from(size));
+            seen.extend(names(&page));
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(
+            seen,
+            ["B", "D", "a.txt", "c.txt", "e.txt"],
+            "page size {size}"
+        );
+    }
+}
+
+#[test]
 fn cursors_bind_scope_filters_limit_and_snapshot_including_restart() {
     let mut f = fresh();
     let root = f.seed.root_id;
@@ -295,8 +340,14 @@ fn current_version_join_has_one_row_and_metadata_availability_changes_invalidate
     add(&mut f, root, "z-folder");
     let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
     query.limit = PageSize::new(1).unwrap();
+    // Folders come first in a listing: the file is on the second page.
     let page = children(&mut f, query.clone(), None).unwrap();
-    let row = &page.items[0];
+    assert_eq!(
+        page.items[0].node.name.as_ref().unwrap().as_str(),
+        "z-folder"
+    );
+    let files = children(&mut f, query.clone(), page.next.clone()).unwrap();
+    let row = &files.items[0];
     assert_eq!(row.size, Some(999));
     assert_eq!(row.current_version_id, Some(file.version_id));
     assert_eq!(row.availability, Some(RemoteAvailability::Unknown));
@@ -307,6 +358,7 @@ fn current_version_join_has_one_row_and_metadata_availability_changes_invalidate
         children(&mut f, query.clone(), page.next),
         Err(CatalogError::StaleCursor)
     ));
+    query.kind = KindFilter::Files;
     let page = children(&mut f, query, None).unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(

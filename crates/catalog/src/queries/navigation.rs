@@ -73,10 +73,13 @@ pub(super) enum Scope {
 /// cannot be edited by callers; it is deliberately not a persisted wire token.
 #[derive(Debug, Clone)]
 pub struct PageCursor {
-    scope: Scope,
-    snapshot: NavigationSnapshot,
-    key: String,
-    id: NodeId,
+    pub(super) scope: Scope,
+    pub(super) snapshot: NavigationSnapshot,
+    pub(super) key: String,
+    pub(super) id: NodeId,
+    /// Folder listings show folders first: true once the folders are over
+    /// and the cursor walks the files.
+    pub(super) files: bool,
 }
 #[derive(Debug, Clone)]
 pub struct CatalogPage {
@@ -287,6 +290,7 @@ pub(super) fn execute(
                 .as_str()
                 .into(),
             id: last.node.id,
+            files: false,
         })
     } else {
         None
