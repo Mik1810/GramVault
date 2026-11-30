@@ -165,7 +165,7 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
     {notice && <p role="alert">{notice}</p>}
     {channels === null ? <Waiting text="Caricamento dei canali…" />
-      : channels.length === 0 ? <p>Nessun canale trovato su questo account.</p>
+      : channels.length === 0 ? <p>Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario.</p>
         : <ul className="channel-list">{channels.map((channel) => <li key={channel.chat_id}>
           <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
         </li>)}</ul>}

@@ -32,6 +32,7 @@ impl fmt::Debug for ChannelSummary {
 struct Record {
     title: String,
     is_channel: bool,
+    supergroup_id: Option<i64>,
 }
 
 #[derive(Default)]
@@ -40,6 +41,8 @@ pub struct ChannelDirectory {
     positions: HashMap<i64, [i64; 2]>,
     ordered: BTreeSet<SortKey>,
     loaded: [bool; 2],
+    /// Supergroups whose creator is this account, from `updateSupergroup`.
+    created: HashSet<i64>,
 }
 
 impl ChannelDirectory {
@@ -88,6 +91,7 @@ impl ChannelDirectory {
                     Some("chatTypePrivate" | "chatTypeBasicGroup" | "chatTypeSecret") => false,
                     _ => return Err(Error::InvalidEnvelope),
                 };
+                let supergroup_id = chat.kind["supergroup_id"].as_i64().filter(|id| *id > 0);
                 for position in &chat.positions {
                     self.position(chat.id, position)?;
                 }
@@ -96,8 +100,26 @@ impl ChannelDirectory {
                     Record {
                         title: chat.title,
                         is_channel,
+                        supergroup_id,
                     },
                 );
+            }
+            Some("updateSupergroup") => {
+                let group = &update["supergroup"];
+                let id = group["id"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::InvalidEnvelope)?;
+                let creator = group["status"]["@type"] == "chatMemberStatusCreator"
+                    && group["status"]["is_member"] == true;
+                if creator {
+                    if self.created.len() >= MAX_CHATS && !self.created.contains(&id) {
+                        return Err(Error::Backpressure);
+                    }
+                    self.created.insert(id);
+                } else {
+                    self.created.remove(&id);
+                }
             }
             Some("updateChatPosition") => {
                 let id = update["chat_id"]
@@ -150,8 +172,9 @@ impl ChannelDirectory {
         Ok(())
     }
 
-    /// Candidate channels only. Privacy/membership/posting permissions must be
-    /// freshly validated by Session before selection or sending.
+    /// Candidate channels only: channels this account created and still
+    /// belongs to. Permissions must still be freshly validated by Session
+    /// before selection or sending.
     pub fn page(&self, offset: usize, limit: usize) -> Result<Vec<ChannelSummary>, Error> {
         if limit == 0 || limit > 1000 {
             return Err(Error::InvalidRequest);
@@ -160,7 +183,12 @@ impl ChannelDirectory {
         let mut skipped = 0;
         let mut output = Vec::new();
         for (_, _, Reverse(id)) in &self.ordered {
-            let Some(chat) = self.chats.get(id).filter(|chat| chat.is_channel) else {
+            let Some(chat) = self.chats.get(id).filter(|chat| {
+                chat.is_channel
+                    && chat
+                        .supergroup_id
+                        .is_some_and(|group| self.created.contains(&group))
+            }) else {
                 continue;
             };
             if !seen.insert(*id) {
@@ -186,11 +214,25 @@ impl ChannelDirectory {
 mod tests {
     use super::*;
     fn chat(id: i64, order: &str, list: &str) -> Value {
-        json!({"@type":"updateNewChat","chat":{"id":id,"title":"private title","type":{"@type":"chatTypeSupergroup","is_channel":true},"positions":[{"list":{"@type":list},"order":order}]}})
+        json!({"@type":"updateNewChat","chat":{"id":id,"title":"private title","type":{"@type":"chatTypeSupergroup","supergroup_id":-id,"is_channel":true},"positions":[{"list":{"@type":list},"order":order}]}})
+    }
+    fn status(id: i64, status: Value) -> Value {
+        json!({"@type":"updateSupergroup","supergroup":{"id":-id,"is_channel":true,"status":status}})
+    }
+    fn owned(directory: &mut ChannelDirectory, id: i64) {
+        directory
+            .observe(&status(
+                id,
+                json!({"@type":"chatMemberStatusCreator","is_member":true}),
+            ))
+            .unwrap();
     }
     #[test]
     fn ordering_preserves_int64_precision_and_archive_candidates() {
         let mut directory = ChannelDirectory::default();
+        for id in [-10, -20, -30] {
+            owned(&mut directory, id);
+        }
         directory
             .observe(&chat(-10, "9223372036854775806", "chatListMain"))
             .unwrap();
@@ -230,5 +272,38 @@ mod tests {
         let mut bad = chat(-10, "1", "chatListMain");
         bad["chat"]["positions"][0]["order"] = json!(9007199254740992.0);
         assert!(directory.observe(&bad).is_err());
+    }
+    #[test]
+    fn only_channels_created_by_this_account_are_listed() {
+        let mut directory = ChannelDirectory::default();
+        for id in [-10, -20, -30, -40] {
+            directory.observe(&chat(id, "5", "chatListMain")).unwrap();
+        }
+        owned(&mut directory, -10);
+        directory
+            .observe(&status(-20, json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":true}})))
+            .unwrap();
+        directory
+            .observe(&status(-30, json!({"@type":"chatMemberStatusMember"})))
+            .unwrap();
+        // Created but left: not usable any more.
+        directory
+            .observe(&status(
+                -40,
+                json!({"@type":"chatMemberStatusCreator","is_member":false}),
+            ))
+            .unwrap();
+        let ids: Vec<_> = directory
+            .page(0, 10)
+            .unwrap()
+            .iter()
+            .map(|chat| chat.chat_id)
+            .collect();
+        assert_eq!(ids, vec![-10]);
+        // Ownership transferred away: the channel leaves the list.
+        directory
+            .observe(&status(-10, json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":true}})))
+            .unwrap();
+        assert!(directory.page(0, 10).unwrap().is_empty());
     }
 }
