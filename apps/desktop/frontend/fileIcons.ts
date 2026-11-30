@@ -98,7 +98,7 @@ const byExtension: Record<string, string> = {
   "pdf": "pdf",
   "pem": "key",
   "pfx": "certificate",
-  "php": "php",
+  "php": "material-php",
   "png": "png",
   "ppt": "powerpoint",
   "pptx": "powerpoint",

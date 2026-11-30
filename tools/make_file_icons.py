@@ -33,7 +33,7 @@ LANGUAGE = {"ts": "typescript", "js": "javascript", "py": "python", "md": "markd
             "php": "php", "xml": "xml", "yaml": "yaml", "yml": "yaml", "sh": "shellscript", "bat": "bat",
             "ps1": "powershell", "sql": "sql", "txt": "plaintext", "jsx": "javascriptreact",
             "tsx": "typescriptreact", "rb": "ruby", "swift": "swift", "lua": "lua", "java": "java"}
-OVERRIDES = {"py": "python", "pyw": "python", "pyi": "python", "kt": "kotlin", "kts": "kotlin"}
+OVERRIDES = {"py": "python", "pyw": "python", "pyi": "python", "kt": "kotlin", "kts": "kotlin", "php": "php"}
 
 out = frontend / "file-icons"
 out.mkdir(parents=True, exist_ok=True)

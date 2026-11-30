@@ -70,7 +70,9 @@ h1, h2, p { margin: 0; }
   background: var(--layer); border: 1px solid var(--stroke); border-bottom-color: #ffffff38; border-radius: 4px; color: var(--muted);
 }
 .search:focus-within { border-bottom: 2px solid var(--accent); }
-.search input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); }
+/* The box is the label: the field inside draws no box of its own, even when
+   focused (the generic `label input` style would add one). */
+label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; border-radius: 0; outline: none; background: transparent; color: var(--text); }
 .search input::placeholder { color: var(--subtle); }
 
 .commandbar {
