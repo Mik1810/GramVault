@@ -62,7 +62,8 @@ function Waiting({ text }: { text: string }) {
  */
 export function Start({ live, ready, offline, pick = false, chat }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number }) {
   const { status, results, notice } = live;
-  const snapshot = status?.snapshot ?? null;
+  // A stopped session (after logout, say) leaves its last state behind: ignore it.
+  const snapshot = status?.running ? status.snapshot ?? null : null;
   const [answer, setAnswer] = useState('');
   const [picked, setPicked] = useState<number | null>(null);
   // The last archive result seen when the user picked: only a newer one
@@ -86,10 +87,11 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
   const busy = snapshot?.busy ?? null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
-  const adopt = lastStart?.ok && lastStart.command === 'start'
-    ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
-  const emptyChannel = lastStart?.ok && lastStart.command === 'start'
-    ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
+  // `Scegli un altro canale` sets aside the question of this result.
+  const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
+  const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
+  const adopt = asking ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
+  const emptyChannel = asking ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
   const listing = results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
   const channels = listing?.channels ?? null;
   const notOwned = listing?.not_owned ?? 0;
@@ -121,6 +123,16 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     }, () => undefined);
     return () => { active = false; };
   }, [vault, ready]);
+
+  // Back on the window (after creating a channel in Telegram, say): the
+  // channel list is read again while it is on screen.
+  useEffect(() => {
+    const refresh = () => {
+      if (listed.current && signedIn && !busy && !vaultOpen && chat === undefined) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+    };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [signedIn, busy, vaultOpen, chat, live]);
 
   // An archive chosen in the navigation pane opens without another click.
   const chatPicked = useRef(false);
@@ -158,6 +170,7 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   }
 
   function showChannels() {
+    setSetAside(lastStart);
     listed.current = true;
     void live.send({ command: 'list_channels', offset: 0, limit: 200 });
   }
