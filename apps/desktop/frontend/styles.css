@@ -94,6 +94,19 @@ h1, h2, p { margin: 0; }
   grid-area: side; display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto;
   padding: 8px 6px 0; background: var(--pane);
 }
+.archive-switcher { position: relative; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--stroke); }
+.archive-current { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px; border-radius: 4px; text-align: left; font-weight: 600; }
+.archive-current:hover, .archive-current[aria-expanded='true'] { background: var(--hover); }
+.archive-current span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-current svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.archive-menu { position: absolute; z-index: 8; top: 38px; left: 0; right: 0; display: grid; gap: 1px; padding: 4px; background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 6px; box-shadow: 0 8px 24px #00000080; }
+.archive-menu button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 4px; text-align: left; }
+.archive-menu button:hover:not(:disabled) { background: var(--hover); }
+.archive-menu button span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-menu svg, .archive-spacer { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.archive-new { border-top: 1px solid var(--stroke); margin-top: 2px; }
+.archive-new svg { color: var(--muted); }
+.archive-menu .hint { margin: 6px 8px; }
 .folder-nav ul { margin: 0; padding: 0; list-style: none; }
 .folder-nav ul ul { margin-left: 14px; }
 .tree-row { display: flex; align-items: center; min-width: 0; height: 32px; margin: 1px 0; border-radius: 4px; }

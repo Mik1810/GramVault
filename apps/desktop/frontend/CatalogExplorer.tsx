@@ -13,7 +13,7 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
-export function CatalogExplorer({ source, switchArchive, settings, live }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live }) {
+export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
@@ -135,6 +135,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live }: { sou
     moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
     dropTarget={dropTarget}
+    archives={archives}
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select}

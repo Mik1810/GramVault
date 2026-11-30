@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useState } from 'react';
+import { ArchiveSwitcher } from './Archives';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
 import { Advanced } from './Advanced';
@@ -77,7 +78,7 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
   </main>;
 }
 
-type Screen = { kind: 'start'; pick: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
+type Screen = { kind: 'start'; pick: boolean; chat?: number } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
   | { kind: 'offline' } | { kind: 'demo' };
 
 function CatalogLauncher() {
@@ -93,8 +94,10 @@ function CatalogLauncher() {
       back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
       changeChannel={() => setScreen({ kind: 'start', pick: true })} />;
     case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
-      settings={() => setScreen({ kind: 'advanced', source: screen.source })} />;
-    case 'start': return <Start key={String(screen.pick)} live={live} ready={ready} pick={screen.pick}
+      settings={() => setScreen({ kind: 'advanced', source: screen.source })}
+      archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
+        create={() => setScreen({ kind: 'start', pick: true })} />} />;
+    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat}
       offline={() => setScreen({ kind: 'offline' })} />;
   }
 }

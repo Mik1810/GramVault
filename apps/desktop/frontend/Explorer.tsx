@@ -181,6 +181,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   editor?: ReactNode;
   /** Status line shown at the bottom of the navigation pane. */
   mode?: string;
+  /** Archive switcher shown at the top of the navigation pane. */
+  archives?: ReactNode;
   /** TDLib connection state, which colours the status dot. */
   connection?: string;
   openTrash?: () => void;
@@ -232,7 +234,7 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     onBlur={() => finish(value)} />;
 }
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, ...tree }: ExplorerProps) {
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
@@ -300,6 +302,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
       </div>
 
       <aside className="sidebar">
+        {archives}
         <nav className="folder-nav" aria-label="Cartelle">
           <ul><FolderBranch folder={root} active={trashView ? '' : current.id} highlight={highlight} {...tree} /></ul>
           <button className="trash" disabled={!openTrash} aria-current={trashView ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>

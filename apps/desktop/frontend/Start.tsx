@@ -38,7 +38,7 @@ function Waiting({ text }: { text: string }) {
  * session starts by itself, sign-in asks one value at a time, the saved
  * channel is reopened without asking, otherwise the user picks a channel.
  */
-export function Start({ live, ready, offline, pick = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean }) {
+export function Start({ live, ready, offline, pick = false, chat }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number }) {
   const { status, results, notice } = live;
   const snapshot = status?.snapshot ?? null;
   const [answer, setAnswer] = useState('');
@@ -99,6 +99,14 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     }, () => undefined);
     return () => { active = false; };
   }, [vault, ready]);
+
+  // An archive chosen in the navigation pane opens without another click.
+  const chatPicked = useRef(false);
+  useEffect(() => {
+    if (chat === undefined || chatPicked.current || !signedIn || busy) return;
+    chatPicked.current = true;
+    choose(chat);
+  });
 
   function submitAnswer(event: FormEvent) {
     event.preventDefault();
