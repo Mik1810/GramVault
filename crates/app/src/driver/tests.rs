@@ -132,6 +132,34 @@ fn debug_and_snapshots_never_carry_the_typed_value() {
 }
 
 #[test]
+fn edits_take_one_node_or_a_selection() {
+    let (a, b) = (
+        "8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b",
+        "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b",
+    );
+    let single = parse(&format!(r#"{{"command":"trash","node":"{a}"}}"#));
+    assert!(matches!(&single, Command::Trash { node: Some(_), nodes } if nodes.is_empty()));
+    let many = parse(&format!(r#"{{"command":"restore","nodes":["{a}","{b}"]}}"#));
+    assert!(matches!(&many, Command::Restore { node: None, nodes } if nodes.len() == 2));
+    assert!(many.changes_catalog());
+    // A folder cannot be moved into itself, even within a selection.
+    assert_eq!(
+        parse(&format!(
+            r#"{{"command":"move","nodes":["{a}","{b}"],"parent":"{b}"}}"#
+        ))
+        .validate(),
+        Err(CommandError::MoveIntoItself)
+    );
+    // Each node once, in order; an empty selection is refused.
+    let id = |text: &str| text.parse::<NodeId>().unwrap();
+    assert_eq!(
+        selection(Some(id(a)), vec![id(b), id(a)]).unwrap(),
+        vec![id(a), id(b)]
+    );
+    assert!(selection(None, Vec::new()).is_err());
+}
+
+#[test]
 fn explorer_edits_carry_node_ids_and_refuse_bad_names_or_ids() {
     let node = "8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b";
     let command = parse(&format!(
@@ -176,13 +204,17 @@ fn explorer_edits_carry_node_ids_and_refuse_bad_names_or_ids() {
     for refused in [
         r#"{"command":"trash","node":"not-a-uuid"}"#,
         r#"{"command":"trash","node":"00000000-0000-0000-0000-000000000000"}"#,
-        r#"{"command":"restore"}"#,
     ] {
         assert!(
             serde_json::from_str::<Command>(refused).is_err(),
             "{refused}"
         );
     }
+    // Without any node the command parses but is refused before running.
+    assert_eq!(
+        parse(r#"{"command":"restore"}"#).validate(),
+        Err(CommandError::NoSelection)
+    );
 }
 
 #[test]

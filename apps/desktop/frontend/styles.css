@@ -197,6 +197,8 @@ tbody tr:hover td { background: var(--hover); }
 tbody tr[data-selected='true'] td { background: var(--selected); }
 tbody tr[data-drop='true'] td { background: var(--selected-strong); box-shadow: inset 0 1px var(--accent), inset 0 -1px var(--accent); }
 tbody tr[data-dragging='true'] { opacity: .5; }
+/* Room for the rows not drawn (virtualized list). */
+tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; background: none; }
 .sort, .entry-name { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; text-align: left; }
 .sort svg { width: 11px; height: 11px; color: var(--subtle); }
 .entry-name:focus-visible { outline-offset: -2px; }

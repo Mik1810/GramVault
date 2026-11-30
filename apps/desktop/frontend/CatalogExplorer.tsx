@@ -18,8 +18,15 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
+  // Scrolling to the end reads the next page and adds it below.
+  const [loadingMore, setLoadingMore] = useState(false);
+  const appendNext = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedId, select] = useState<string | null>(null);
+  // The selection (Ctrl, Shift, Ctrl+A) and its focus, the entry clicked last.
+  const [selection, setSelection] = useState<{ ids: ReadonlySet<string>; focus: string | null }>(() => ({ ids: new Set(), focus: null }));
+  const selectedId = selection.focus;
+  const select = (id: string | null) => setSelection({ ids: new Set(id ? [id] : []), focus: id });
+  const selectMany = (ids: string[], focus: string | null) => setSelection({ ids: new Set(ids), focus });
   const [renaming, setRenaming] = useState<string | null>(null);
   const [showTransfers, setShowTransfers] = useState(false);
   // The folder tree of the last folder view: the trash and search views
@@ -61,15 +68,20 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     let active = true;
     const prefix = request.prefix.trim();
     const timer = window.setTimeout(() => {
+      const appending = appendNext.current;
+      appendNext.current = false;
       void invoke<WireView>('catalog_view', { request: { ...request, prefix: prefix || null, source } }).then((result) => {
         if (!active) return;
         const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
-        setView({ ...result, entries });
+        // A further page while scrolling is added below the rows loaded.
+        setView((previous) => appending && previous ? { ...result, entries: [...previous.entries, ...entries] } : { ...result, entries });
         setLoading(false);
+        setLoadingMore(false);
       }, (reason: unknown) => {
         if (!active) return;
         setError(typeof reason === 'string' ? reason : 'Impossibile leggere il catalogo locale.');
         setLoading(false);
+        setLoadingMore(false);
       });
     }, prefix && !request.cursor ? 250 : 0);
     return () => { active = false; window.clearTimeout(timer); };
@@ -99,6 +111,14 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   }
 
   function first() { load({ ...request, cursor: null }); }
+
+  /** The next page, appended: the selection and the rows above stay. */
+  function more() {
+    if (!view?.next || loadingMore) return;
+    appendNext.current = true;
+    setLoadingMore(true);
+    setRequest({ ...request, cursor: view.next });
+  }
 
   function openTrash() {
     setCollapsed(new Set());
@@ -134,18 +154,20 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   const canEdit = editable(live, source.vault);
   const selectedEntry = shown.find((entry) => entry.id === selectedId);
+  // Only entries on this page count: a selection never acts on rows unseen.
+  const selectedEntries = shown.filter((entry) => selection.ids.has(entry.id));
   target.current = { folder: request.trash || request.prefix.trim() ? null : view.path.at(-1)!.id, editable: canEdit };
   const hover = live?.hover;
   const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
-    ? <TrashBar live={live} selected={selectedEntry} empty={!loading && !error && shown.length === 0} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} rename={setRenaming} />;
+    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
-    moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
+    moveTo={canEdit && live && !request.prefix.trim() ? (nodes, parent) => void live.send({ command: 'move', nodes, parent }) : undefined}
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
     dropTarget={dropTarget}
     archives={archives}
@@ -157,9 +179,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
-    editor={editor} shown={shown} selectedId={selectedId} select={select}
+    editor={editor} shown={shown} selectedId={selectedId} select={select} selectedIds={selection.ids} selectMany={selectMany}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
-    switchArchive={switchArchive} settings={settings} next={view.next && !loading && !error ? () => load({ ...request, cursor: view.next }) : undefined}
-    first={request.cursor && !loading && !error ? first : undefined} reload={first} loading={loading} error={error} />;
+    switchArchive={switchArchive} settings={settings} more={view.next && !loading && !error ? more : undefined} loadingMore={loadingMore}
+    reload={first} loading={loading} error={error} />;
 }

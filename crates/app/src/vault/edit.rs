@@ -23,6 +23,30 @@ fn name(text: &str) -> Result<LogicalName, VaultError> {
     Ok(LogicalName::new(text).map_err(CatalogError::from)?)
 }
 
+/// Nodes one batch edit may cover.
+pub const MAX_BATCH: usize = 1000;
+
+/// An edit applied to every selected node.
+#[derive(Debug, Clone, Copy)]
+pub enum Batch {
+    Trash,
+    Restore,
+    Move(NodeId),
+}
+
+/// Stable code of why one node of a batch was not queued, for the window.
+fn batch_reason(error: &crate::usecases::OpsError) -> String {
+    use crate::usecases::OpsError;
+    match error {
+        OpsError::Leased { .. } => "leased".into(),
+        OpsError::Unconfirmed => "unconfirmed".into(),
+        OpsError::NameReserved => "name_taken".into(),
+        OpsError::MissingNode => "missing".into(),
+        OpsError::Catalog(CatalogError::Domain(error)) => super::precondition_cause(error).into(),
+        other => other.to_string(),
+    }
+}
+
 impl LiveVault {
     fn ops(&self) -> FileOps {
         FileOps::new(self.handle(), self.vault())
@@ -98,6 +122,47 @@ impl LiveVault {
     pub async fn restore_node(&self, node: NodeId) -> Result<Value, VaultError> {
         let started = self.ops().restore(node, RestoreTarget::default()).await?;
         self.finish(started).await
+    }
+
+    /// The same edit on several selected nodes. Each one is checked and
+    /// queued on its own: one that cannot be done is reported with its
+    /// reason and does not stop the others. A single node keeps the error.
+    pub async fn edit_many(&self, edit: Batch, nodes: &[NodeId]) -> Result<Value, VaultError> {
+        if let [node] = nodes {
+            return match edit {
+                Batch::Trash => self.trash(*node).await,
+                Batch::Restore => self.restore_node(*node).await,
+                Batch::Move(parent) => self.move_node(*node, parent).await,
+            };
+        }
+        if nodes.len() > MAX_BATCH {
+            return Err(VaultError::TooMany);
+        }
+        let ops = self.ops();
+        let (mut done, mut failed) = (0_u64, Vec::new());
+        for node in nodes {
+            let outcome = match edit {
+                Batch::Trash => ops.trash(*node).await.map(drop),
+                Batch::Restore => ops.restore(*node, RestoreTarget::default()).await.map(drop),
+                Batch::Move(parent) => ops.move_to(*node, parent).await.map(drop),
+            };
+            match outcome {
+                Ok(()) => done += 1,
+                Err(error) => {
+                    let name = self
+                        .handle()
+                        .node(self.vault(), *node)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|node| node.name)
+                        .map(|name| name.as_str().to_owned());
+                    failed.push(json!({ "name": name, "reason": batch_reason(&error) }));
+                }
+            }
+        }
+        self.edited(json!({ "job": Value::Null, "done": done, "failed": failed }))
+            .await
     }
 
     /// A folder becomes a job that background steps advance item by item.
