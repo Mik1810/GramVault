@@ -138,7 +138,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   /** A click on a column header orders by it; a second click reverses. */
   function sortBy(sort: SortKey) {
-    load({ ...request, cursor: null, sort, descending: request.sort === sort ? !request.descending : false });
+    // Same folder, new order: the rows stay on screen until the new page
+    // arrives and replaces them, without the empty "reading" state.
+    setRequest({ ...request, cursor: null, sort, descending: request.sort === sort ? !request.descending : false });
   }
 
   /** The next page, appended: the selection and the rows above stay. */
