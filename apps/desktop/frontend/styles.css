@@ -277,7 +277,7 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .settings { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; overflow: hidden; background: var(--window); }
 .settings-header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--chrome); border-bottom: 1px solid var(--stroke); }
 .settings-header h1 { font-size: 18px; font-weight: 600; }
-.settings-state { margin-left: auto; color: var(--subtle); font-size: 12px; }
+.settings-state { margin-left: auto; padding: 0; }
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px; min-height: 0; padding: 14px 16px; overflow: auto; }
 .settings-column { display: grid; align-content: start; gap: 12px; }
 .settings-card { display: grid; align-content: start; gap: 10px; padding: 14px; background: var(--chrome); border: 1px solid var(--stroke); border-radius: 8px; }
