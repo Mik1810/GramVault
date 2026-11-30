@@ -269,7 +269,21 @@ pub struct NodeRestore {
     pub name: WireName,
 }
 
-/// The seven v1 mutations. Precondition checks against catalog state
+/// Removal of a node in the trash from the archive: the node and its
+/// versions leave the catalog. With `delete_remote`, data documents no other
+/// version uses are also deleted from the channel; without it they stay
+/// there. A folder is purged only once it has no children.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodePurge {
+    pub node_id: WireId,
+    pub expected_revision: WireInt,
+    /// Absent in the first purge events: read as false (data kept).
+    #[serde(default)]
+    pub delete_remote: bool,
+}
+
+/// The v1 mutations. Precondition checks against catalog state
 /// (parent active, name free, cycle, depth, revision) are the reducer's.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mutation {
@@ -280,10 +294,11 @@ pub enum Mutation {
     FileVersionAdd(FileVersionAdd),
     NodeTrash(NodeTrash),
     NodeRestore(NodeRestore),
+    NodePurge(NodePurge),
 }
 
 impl Mutation {
-    pub const KINDS: [&'static str; 7] = [
+    pub const KINDS: [&'static str; 8] = [
         "dir_create",
         "file_create",
         "node_rename",
@@ -291,6 +306,7 @@ impl Mutation {
         "file_version_add",
         "node_trash",
         "node_restore",
+        "node_purge",
     ];
 
     pub fn kind(&self) -> &'static str {
@@ -302,6 +318,7 @@ impl Mutation {
             Self::FileVersionAdd(_) => "file_version_add",
             Self::NodeTrash(_) => "node_trash",
             Self::NodeRestore(_) => "node_restore",
+            Self::NodePurge(_) => "node_purge",
         }
     }
 
@@ -314,6 +331,7 @@ impl Mutation {
             Self::FileVersionAdd(m) => m.node_id,
             Self::NodeTrash(m) => m.node_id,
             Self::NodeRestore(m) => m.node_id,
+            Self::NodePurge(m) => m.node_id,
         }
     }
 
@@ -326,6 +344,7 @@ impl Mutation {
             "file_version_add" => Self::FileVersionAdd(decode(payload)?),
             "node_trash" => Self::NodeTrash(decode(payload)?),
             "node_restore" => Self::NodeRestore(decode(payload)?),
+            "node_purge" => Self::NodePurge(decode(payload)?),
             other => {
                 return Err(ProtocolError::UnknownEventKind {
                     kind: other.chars().take(64).collect(),
@@ -363,6 +382,7 @@ impl Mutation {
             Self::FileVersionAdd(m) => Some(m.expected_revision),
             Self::NodeTrash(m) => Some(m.expected_revision),
             Self::NodeRestore(m) => Some(m.expected_revision),
+            Self::NodePurge(m) => Some(m.expected_revision),
         };
         if let Some(revision) = revision {
             positive(revision, "payload.expected_revision")?;
@@ -405,6 +425,7 @@ impl Serialize for PayloadRef<'_> {
             Mutation::FileVersionAdd(m) => m.serialize(serializer),
             Mutation::NodeTrash(m) => m.serialize(serializer),
             Mutation::NodeRestore(m) => m.serialize(serializer),
+            Mutation::NodePurge(m) => m.serialize(serializer),
         }
     }
 }

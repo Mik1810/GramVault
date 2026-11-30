@@ -82,6 +82,18 @@ impl LiveVault {
         self.finish(started).await
     }
 
+    /// Removes nodes in the trash from the archive (`None`: the whole
+    /// trash); with `delete_remote`, also their data from the channel.
+    pub async fn purge(
+        &self,
+        nodes: Option<Vec<NodeId>>,
+        delete_remote: bool,
+    ) -> Result<Value, VaultError> {
+        let count = self.ops().purge(nodes, delete_remote).await?;
+        self.edited(json!({ "job": Value::Null, "purged": count }))
+            .await
+    }
+
     /// Restores to the original folder and name; a collision is reported.
     pub async fn restore_node(&self, node: NodeId) -> Result<Value, VaultError> {
         let started = self.ops().restore(node, RestoreTarget::default()).await?;

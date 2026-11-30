@@ -183,7 +183,13 @@ pub struct Session {
     /// the authority since the last full history scan: only another full
     /// scan may grant it again, a check of the known bootstrap is not enough.
     full_scan_required: bool,
+    /// Messages GramVault itself is deleting (a cancelled send, a permanent
+    /// deletion): their removal does not revoke the authority.
+    own_deletions: std::collections::BTreeSet<i64>,
 }
+
+/// Bound of `own_deletions`: older expectations are dropped first.
+const OWN_DELETIONS: usize = 1024;
 
 /// A document whose caption is a bootstrap, invalid or unknown-version marker.
 fn bootstrap_like(content: &Value) -> bool {
@@ -218,7 +224,40 @@ impl Session {
             last_revocation: None,
             bootstrap_message: None,
             full_scan_required: false,
+            own_deletions: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// Records messages GramVault is about to delete in the selected channel.
+    /// The bootstrap message is never expected: its removal always revokes.
+    pub(crate) fn expect_deletion(&mut self, message_ids: &[i64]) {
+        for id in message_ids {
+            if Some(*id) != self.bootstrap_message {
+                if self.own_deletions.len() >= OWN_DELETIONS {
+                    self.own_deletions.pop_first();
+                }
+                self.own_deletions.insert(*id);
+            }
+        }
+    }
+
+    /// True when every message of the update was deleted by GramVault itself;
+    /// those expectations are then consumed.
+    fn own_deletion(&mut self, update: &Value) -> bool {
+        let Some(ids) = update["message_ids"].as_array() else {
+            return false;
+        };
+        let ids: Option<Vec<i64>> = ids.iter().map(Value::as_i64).collect();
+        let Some(ids) = ids.filter(|ids| !ids.is_empty()) else {
+            return false;
+        };
+        if !ids.iter().all(|id| self.own_deletions.contains(id)) {
+            return false;
+        }
+        for id in ids {
+            self.own_deletions.remove(&id);
+        }
+        true
     }
 
     pub fn auth(&self) -> &AuthMachine {
@@ -346,6 +385,14 @@ impl Session {
             self.invalidate_destination();
             self.last_revocation = Some("supergroup");
             return Ok(SessionEffect::StopJobs);
+        }
+        if update["@type"] == "updateDeleteMessages"
+            && self
+                .selected_channel()
+                .is_some_and(|selection| update["chat_id"].as_i64() == Some(selection.chat_id))
+            && self.own_deletion(update)
+        {
+            return Ok(SessionEffect::None);
         }
         if let Some(reason) = self.selected_channel().and_then(|selection| {
             let chat = Some(selection.chat_id);

@@ -2,15 +2,53 @@ import { invoke } from '@tauri-apps/api/core';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Source } from './CatalogExplorer';
+import { PhoneField } from './PhoneField';
 import { labels, type Finished, type Live } from './live';
 
-const prompts: Record<string, { label: string; type: string; hint: string }> = {
-  Phone: { label: 'Numero di telefono', type: 'tel', hint: 'Formato internazionale, per esempio +39…, senza spazi.' },
-  Code: { label: 'Codice di accesso', type: 'text', hint: 'Il codice che Telegram ti ha appena inviato.' },
-  Password: { label: 'Password della verifica in due passaggi', type: 'password', hint: 'La password cloud di Telegram, se l’hai impostata.' },
-  EmailAddress: { label: 'Indirizzo email', type: 'email', hint: 'Telegram chiede un’email di accesso.' },
-  EmailCode: { label: 'Codice ricevuto per email', type: 'text', hint: 'Il codice inviato all’indirizzo indicato.' },
+/** One step of the sign-in: a title, why it is asked, the field and a hint. */
+const prompts: Record<string, { title: string; intro: string; note?: string; label: string; type: string; hint: string; submit: string }> = {
+  Phone: {
+    title: 'Accedi con Telegram',
+    intro: 'I tuoi file, in un canale privato del tuo account Telegram.',
+    note: 'Accedi una volta: la sessione resta su questo PC.',
+    label: 'Numero di telefono', type: 'tel', hint: 'Telegram ti invierà un codice per confermare l’accesso.', submit: 'Continua',
+  },
+  Code: {
+    title: 'Inserisci il codice',
+    intro: 'Telegram ti ha inviato un codice di accesso.',
+    label: 'Codice', type: 'text', hint: 'Non condividerlo con nessuno: serve solo a te per entrare.', submit: 'Accedi',
+  },
+  Password: {
+    title: 'Verifica in due passaggi',
+    intro: 'Il tuo account Telegram è protetto da una password aggiuntiva.',
+    label: 'Password', type: 'password', hint: 'È la password che hai scelto su Telegram, non il codice appena ricevuto.', submit: 'Accedi',
+  },
+  EmailAddress: {
+    title: 'Email di accesso',
+    intro: 'Telegram chiede un indirizzo email per proteggere l’accesso.',
+    label: 'Indirizzo email', type: 'email', hint: 'Riceverai lì un codice di conferma.', submit: 'Continua',
+  },
+  EmailCode: {
+    title: 'Codice via email',
+    intro: 'Telegram ti ha inviato un codice per email.',
+    label: 'Codice', type: 'text', hint: 'Controlla anche la cartella dello spam.', submit: 'Accedi',
+  },
 };
+/**
+ * A refused answer, in the user's words. TDLib's description is redacted on
+ * purpose (it may echo the input), so the step and the error code decide.
+ */
+function answerProblem(state: string, error: string | null): string {
+  if (error?.includes('TDLib error 429')) return 'Troppi tentativi: aspetta qualche minuto e riprova.';
+  if (!error?.includes('TDLib error 400')) return error ? `Telegram non ha accettato la risposta: ${error}` : 'Telegram non ha accettato la risposta.';
+  switch (state) {
+    case 'Phone': return 'Numero non valido: controlla il prefisso e il numero.';
+    case 'Code': case 'EmailCode': return 'Codice non corretto o scaduto: controlla e riprova.';
+    case 'Password': return 'Password non corretta: riprova.';
+    case 'EmailAddress': return 'Indirizzo email non valido.';
+    default: return 'Telegram non ha accettato la risposta.';
+  }
+}
 
 const deliveries: Record<string, string> = {
   Telegram: 'nell’app Telegram su un altro dispositivo', Sms: 'via SMS', Call: 'con una chiamata',
@@ -40,7 +78,8 @@ function Waiting({ text }: { text: string }) {
  */
 export function Start({ live, ready, offline, pick = false, chat }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number }) {
   const { status, results, notice } = live;
-  const snapshot = status?.snapshot ?? null;
+  // A stopped session (after logout, say) leaves its last state behind: ignore it.
+  const snapshot = status?.running ? status.snapshot ?? null : null;
   const [answer, setAnswer] = useState('');
   const [picked, setPicked] = useState<number | null>(null);
   // The last archive result seen when the user picked: only a newer one
@@ -64,11 +103,13 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
   const busy = snapshot?.busy ?? null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
-  const adopt = lastStart?.ok && lastStart.command === 'start'
-    ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
-  const emptyChannel = lastStart?.ok && lastStart.command === 'start'
-    ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
-  const listing = results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
+  const lastAnswer = results.find((item) => item.command === 'answer');
+  // `Scegli un altro canale` sets aside the question of this result.
+  const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
+  const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
+  const adopt = asking ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
+  const emptyChannel = asking ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
+  const listing = live.lastOk.list_channels?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
   const channels = listing?.channels ?? null;
   const notOwned = listing?.not_owned ?? 0;
 
@@ -99,6 +140,16 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     }, () => undefined);
     return () => { active = false; };
   }, [vault, ready]);
+
+  // Back on the window (after creating a channel in Telegram, say): the
+  // channel list is read again while it is on screen.
+  useEffect(() => {
+    const refresh = () => {
+      if (listed.current && signedIn && !busy && !vaultOpen && chat === undefined) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+    };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [signedIn, busy, vaultOpen, chat, live]);
 
   // An archive chosen in the navigation pane opens without another click.
   const chatPicked = useRef(false);
@@ -136,6 +187,7 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   }
 
   function showChannels() {
+    setSetAside(lastStart);
     listed.current = true;
     void live.send({ command: 'list_channels', offset: 0, limit: 200 });
   }
@@ -155,16 +207,20 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
 
   const prompt = prompts[snapshot.state];
   if (prompt) return <Card>
-    <h1>Accedi a Telegram</h1>
-    <p>Serve solo la prima volta: la sessione resta salvata su questo PC, protetta per il tuo utente Windows.</p>
+    <h1>{prompt.title}</h1>
+    <p>{snapshot.state === 'Code' && snapshot.code_delivery ? `Telegram ti ha inviato un codice di accesso ${deliveries[snapshot.code_delivery] ?? ''}.`.replace(' .', '.') : prompt.intro}</p>
+    {prompt.note && <p className="hint start-note">{prompt.note}</p>}
     <form className="telegram-form" onSubmit={submitAnswer}>
-      <label>{prompt.label}
-        <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-          onChange={(event) => setAnswer(event.target.value)} disabled={!!busy} autoFocus />
-      </label>
-      <p className="hint">{snapshot.state === 'Code' && snapshot.code_delivery ? `Codice inviato ${deliveries[snapshot.code_delivery] ?? snapshot.code_delivery}.` : prompt.hint}</p>
-      <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>Continua</button></div>
+      {snapshot.state === 'Phone'
+        ? <div className="phone-label"><span>{prompt.label}</span><PhoneField change={setAnswer} disabled={!!busy} /></div>
+        : <label>{prompt.label}
+          <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
+            onChange={(event) => setAnswer(event.target.value)} disabled={!!busy} autoFocus />
+        </label>}
+      <p className="hint">{prompt.hint}</p>
+      <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>{prompt.submit}</button></div>
     </form>
+    {lastAnswer && !lastAnswer.ok && <p role="alert" className="start-error">{answerProblem(snapshot.state, lastAnswer.error)}</p>}
     {notice && <p role="alert">{notice}</p>}
     {lastStart?.error && <p role="alert">{lastStart.error}</p>}
   </Card>;
@@ -186,7 +242,9 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     <Waiting text="Apertura dell’archivio scelto…" />
   </Card>;
 
-  if (busy || vault) return <Card>
+  // Re-reading the channel list keeps the list on screen instead of a wait card.
+  const waiting = busy === 'list_channels' && channels !== null ? null : busy;
+  if (waiting || vault) return <Card>
     <h1>{busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio'}</h1>
     <Waiting text={busy === 'start' ? 'Ricerca dell’archivio nel canale e apertura del catalogo…'
       : busy === 'create_archive' ? 'Creazione del canale privato e pubblicazione del messaggio che lo identifica…'

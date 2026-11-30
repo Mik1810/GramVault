@@ -192,19 +192,42 @@ impl ChannelDirectory {
         if limit == 0 || limit > 1000 {
             return Err(Error::InvalidRequest);
         }
-        let mut seen = HashSet::new();
-        let mut skipped = 0;
-        let mut output = Vec::new();
-        for (_, _, Reverse(id)) in &self.ordered {
-            let Some(chat) = self.chats.get(id).filter(|chat| {
+        let owned = |id: &i64| {
+            self.chats.get(id).filter(|chat| {
                 chat.is_channel
                     && chat
                         .supergroup_id
                         .is_some_and(|group| self.created.contains(&group))
-            }) else {
+            })
+        };
+        // Ordered as in Telegram's chat lists; then channels that have no
+        // position there yet (a channel just created, still without messages).
+        let mut unplaced: Vec<i64> = self
+            .chats
+            .keys()
+            .filter(|id| {
+                owned(id).is_some()
+                    && !self
+                        .positions
+                        .get(id)
+                        .is_some_and(|orders| orders.iter().any(|order| *order > 0))
+            })
+            .copied()
+            .collect();
+        unplaced.sort_unstable_by_key(|id| Reverse(*id));
+        let ids = self
+            .ordered
+            .iter()
+            .map(|(_, _, Reverse(id))| *id)
+            .chain(unplaced);
+        let mut seen = HashSet::new();
+        let mut skipped = 0;
+        let mut output = Vec::new();
+        for id in ids {
+            let Some(chat) = owned(&id) else {
                 continue;
             };
-            if !seen.insert(*id) {
+            if !seen.insert(id) {
                 continue;
             }
             if skipped < offset {
@@ -212,7 +235,7 @@ impl ChannelDirectory {
                 continue;
             }
             output.push(ChannelSummary {
-                chat_id: *id,
+                chat_id: id,
                 title: chat.title.clone(),
             });
             if output.len() == limit {
@@ -318,5 +341,24 @@ mod tests {
             .observe(&status(-10, json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":true}})))
             .unwrap();
         assert!(directory.page(0, 10).unwrap().is_empty());
+    }
+    #[test]
+    fn owned_channels_without_a_list_position_are_still_offered() {
+        let mut directory = ChannelDirectory::default();
+        owned(&mut directory, -10);
+        owned(&mut directory, -20);
+        directory.observe(&chat(-10, "5", "chatListMain")).unwrap();
+        // Just created: no position in any chat list yet.
+        let mut fresh = chat(-20, "0", "chatListMain");
+        fresh["chat"]["positions"] = json!([]);
+        directory.observe(&fresh).unwrap();
+        let ids: Vec<_> = directory
+            .page(0, 10)
+            .unwrap()
+            .iter()
+            .map(|chat| chat.chat_id)
+            .collect();
+        assert_eq!(ids, vec![-10, -20]);
+        assert_eq!(directory.page(1, 10).unwrap()[0].chat_id, -20);
     }
 }

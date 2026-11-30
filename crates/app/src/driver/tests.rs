@@ -414,3 +414,32 @@ fn archive_commands_are_checked_before_anything_is_sent() {
     );
     assert!(parse(r#"{"command":"create_archive","title":"x"}"#).changes_catalog());
 }
+
+#[test]
+fn the_transfer_list_is_a_local_read() {
+    let command = parse(r#"{"command":"transfers"}"#);
+    assert_eq!(command.label(), "transfers");
+    assert!(command.validate().is_ok());
+    assert!(!command.needs_connection() && !command.changes_catalog());
+}
+
+#[test]
+fn retry_needs_the_channel_and_cancel_is_local() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let retry = parse(&format!(
+        r#"{{"command":"retry_operation","operation":"{id}"}}"#
+    ));
+    let cancel = parse(&format!(
+        r#"{{"command":"cancel_operation","operation":"{id}"}}"#
+    ));
+    assert_eq!(
+        (retry.label(), cancel.label()),
+        ("retry_operation", "cancel_operation")
+    );
+    assert!(retry.needs_connection() && retry.changes_catalog());
+    assert!(!cancel.needs_connection() && cancel.changes_catalog());
+    assert!(
+        serde_json::from_str::<Command>(r#"{"command":"cancel_operation","operation":"x"}"#)
+            .is_err()
+    );
+}

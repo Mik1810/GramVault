@@ -1,5 +1,10 @@
 # GramVault — registro delle dipendenze
 
+## Adozione GV-24 — prefisso internazionale nell'accesso
+
+- libphonenumber-js 1.13.17 (versione esatta in `package.json`), licenza MIT. Dal sottoinsieme `libphonenumber-js/min` si usano solo l'elenco dei paesi e i prefissi internazionali, per il campo del numero nella schermata di accesso. Non valida né invia il numero: lo controlla Telegram. I nomi dei paesi in italiano vengono da `Intl.DisplayNames` del browser.
+- country-flag-icons 1.6.20 (versione esatta), licenza MIT. Bandiere SVG incluse nel pacchetto, senza richieste di rete: Windows non disegna le bandiere come emoji.
+
 ## Adozione GV-24 — selettori di file Windows
 
 - rfd =0.18.0, senza feature predefinite, solo per il target Windows e solo con la feature `desktop-ui` dell'app desktop. Apre la finestra standard di Windows per scegliere file e cartelle da caricare e la cartella dei download. Licenza dichiarata MIT. Nel lockfile aggiunge soltanto rfd 0.18.0 e objc2-uniform-type-identifiers 0.3.2 (quest'ultima serve solo su macOS). Le altre dipendenze erano già risolte per Tauri. Verificata con la build locale Windows e il workflow Desktop prototype.

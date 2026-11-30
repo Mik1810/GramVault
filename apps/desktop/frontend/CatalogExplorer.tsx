@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
+import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
 import { connectionLabel, downloadCommand, editable, type Live } from './live';
 
@@ -20,6 +21,10 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [error, setError] = useState<string | null>(null);
   const [selectedId, select] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [showTransfers, setShowTransfers] = useState(false);
+  // The folder tree of the last folder view: the trash and search views
+  // list other entries, so the tree keeps showing the folders seen last.
+  const lastTree = useRef<{ path: Folder[]; branches: Map<string, Folder[]> } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
@@ -72,6 +77,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
 
   function load(next: Query) {
+    setShowTransfers(false);
     select(null);
     setLoading(true);
     setError(null);
@@ -110,32 +116,45 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   </section></main>;
 
   const shown = loading || error ? [] : view.entries;
-  const expanded = new Set(view.path.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id));
-  const branches = new Map<string, Folder[]>();
-  for (const folder of view.path.slice(1)) {
-    if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
-  }
-  // Trashed folders cannot be opened, so they never become tree branches.
-  if (!request.prefix.trim() && !request.trash) {
+  const folderView = !request.prefix.trim() && !request.trash;
+  let treePath: Folder[] = view.path;
+  let branches = new Map<string, Folder[]>();
+  if (folderView && !loading && !error) {
+    for (const folder of view.path.slice(1)) {
+      if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
+    }
     branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
+    lastTree.current = { path: view.path, branches };
+  } else if (lastTree.current) {
+    // Trash, search or loading: keep the tree of the last folder view.
+    treePath = lastTree.current.path;
+    branches = lastTree.current.branches;
   }
+  const expanded = new Set(treePath.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id));
 
   const canEdit = editable(live, source.vault);
   const selectedEntry = shown.find((entry) => entry.id === selectedId);
   target.current = { folder: request.trash || request.prefix.trim() ? null : view.path.at(-1)!.id, editable: canEdit };
   const hover = live?.hover;
   const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
-  const editor = !canEdit || !live ? undefined : request.trash
-    ? <TrashBar live={live} selected={selectedEntry} />
+  // The Transfers page shows the commands of the folder, never the trash ones.
+  const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
+    ? <TrashBar live={live} selected={selectedEntry} empty={!loading && !error && shown.length === 0} />
     : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} rename={setRenaming} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
-    mode={dropNotice ?? (request.trash ? 'Cestino' : canEdit ? connectionLabel(live) : undefined)}
-    connection={canEdit && !request.trash ? live?.status?.snapshot?.connection : undefined}
+    mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
+    connection={canEdit ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
     moveTo={canEdit && live && !request.prefix.trim() ? (node, parent) => void live.send({ command: 'move', node, parent }) : undefined}
     download={canEdit && live ? (id) => void live.send(downloadCommand(id)) : undefined}
     dropTarget={dropTarget}
     archives={archives}
+    transfers={live && canEdit ? {
+      open: () => { select(null); setShowTransfers(true); },
+      active: showTransfers,
+      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0),
+      view: <Transfers live={live} />,
+    } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select}

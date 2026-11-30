@@ -357,5 +357,81 @@ pub(crate) fn active_subtree(
     Ok(nodes)
 }
 
+/// Nodes to purge with their revisions, every child before its parent.
+/// `roots` must be in the trash; `None` takes every top-level trashed node
+/// (the whole trash). Descendants of a trashed folder are all trashed.
+pub(crate) fn purge_plan(
+    conn: &Connection,
+    vault: VaultId,
+    roots: Option<&[NodeId]>,
+) -> Result<Vec<(NodeId, gramvault_domain::Revision)>, CatalogError> {
+    let tops: Vec<NodeId> = match roots {
+        Some(roots) => {
+            for root in roots {
+                let trashed: Option<bool> = conn
+                    .query_row(
+                        "SELECT deleted_at IS NOT NULL FROM nodes WHERE vault_id=?1 AND node_id=?2 AND parent_id IS NOT NULL",
+                        params![vault.as_bytes(), root.as_bytes()],
+                        |r| r.get(0),
+                    )
+                    .map(Some)
+                    .or_else(|error| match error {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        other => Err(other),
+                    })?;
+                match trashed {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(gramvault_domain::DomainError::Conflict {
+                            node: Some(*root),
+                            reason: gramvault_domain::errors::ConflictReason::NotTrashed,
+                        }
+                        .into());
+                    }
+                    None => return Err(CatalogError::NotFound),
+                }
+            }
+            roots.to_vec()
+        }
+        None => {
+            let mut stmt = conn.prepare_cached(
+                "SELECT n.node_id FROM nodes n JOIN nodes p ON p.vault_id=n.vault_id AND p.node_id=n.parent_id
+                 WHERE n.vault_id=?1 AND n.deleted_at IS NOT NULL AND p.deleted_at IS NULL ORDER BY n.node_id",
+            )?;
+            let mut rows = stmt.query(params![vault.as_bytes()])?;
+            let mut tops = Vec::new();
+            while let Some(row) = rows.next()? {
+                tops.push(NodeId::from_bytes(id16(row.get(0)?)?)?);
+            }
+            tops
+        }
+    };
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE sub(node_id,depth) AS (
+            SELECT node_id,0 FROM nodes WHERE vault_id=?1 AND node_id=?2
+            UNION ALL
+            SELECT n.node_id,s.depth+1 FROM nodes n JOIN sub s ON n.vault_id=?1 AND n.parent_id=s.node_id
+            WHERE s.depth<4096)
+         SELECT s.node_id,n.revision FROM sub s JOIN nodes n ON n.vault_id=?1 AND n.node_id=s.node_id
+         ORDER BY s.depth DESC,s.node_id",
+    )?;
+    let mut plan = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for top in tops {
+        let mut rows = stmt.query(params![vault.as_bytes(), top.as_bytes()])?;
+        while let Some(row) = rows.next()? {
+            let node = NodeId::from_bytes(id16(row.get(0)?)?)?;
+            let revision = gramvault_domain::Revision::new(
+                u64::try_from(row.get::<_, i64>(1)?).map_err(|_| CatalogError::Corrupt)?,
+            )
+            .map_err(|_| CatalogError::Corrupt)?;
+            if seen.insert(node) {
+                plan.push((node, revision));
+            }
+        }
+    }
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests;

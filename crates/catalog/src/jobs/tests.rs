@@ -46,6 +46,41 @@ fn at(second: u32) -> Timestamp {
 }
 
 #[test]
+fn purge_plan_takes_trashed_subtrees_children_first() {
+    let (mut conn, seed, _dir) = catalog();
+    let a = dir(&mut conn, &seed, seed.root_id, "a");
+    let b = dir(&mut conn, &seed, a, "b");
+    let kept = dir(&mut conn, &seed, seed.root_id, "kept");
+    let trash = |conn: &Connection, node: NodeId| {
+        conn.execute(
+            "UPDATE nodes SET deleted_at='2026-11-01T00:00:00Z' WHERE vault_id=?1 AND node_id=?2",
+            params![seed.vault_id.as_bytes(), node.as_bytes()],
+        )
+        .unwrap();
+    };
+    trash(&conn, b);
+    trash(&conn, a);
+    let order: Vec<NodeId> = purge_plan(&conn, seed.vault_id, None)
+        .unwrap()
+        .into_iter()
+        .map(|(node, _)| node)
+        .collect();
+    assert_eq!(order, vec![b, a]);
+    let only_b: Vec<NodeId> = purge_plan(&conn, seed.vault_id, Some(&[b]))
+        .unwrap()
+        .into_iter()
+        .map(|(node, _)| node)
+        .collect();
+    assert_eq!(only_b, vec![b]);
+    // Only nodes in the trash can be purged.
+    assert!(purge_plan(&conn, seed.vault_id, Some(&[kept])).is_err());
+    assert!(matches!(
+        purge_plan(&conn, seed.vault_id, Some(&[NodeId::new_random()])),
+        Err(CatalogError::NotFound)
+    ));
+}
+
+#[test]
 fn active_subtree_lists_children_before_parents_and_skips_trashed() {
     let (mut conn, seed, _dir) = catalog();
     let a = dir(&mut conn, &seed, seed.root_id, "a");

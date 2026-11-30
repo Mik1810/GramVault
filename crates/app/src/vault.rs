@@ -91,6 +91,8 @@ pub enum VaultError {
     Pending,
     #[error("no complete checkpoint is recorded for this vault")]
     NoCheckpoint,
+    #[error("il file originale non è più disponibile su questo PC: caricalo di nuovo")]
+    SourceMissing,
 }
 
 /// The exact cause of a precondition failure, for the user.
@@ -406,7 +408,6 @@ impl LiveVault {
         ids: &[gramvault_domain::OperationId],
     ) -> (Vec<gramvault_domain::OperationId>, Vec<Value>) {
         use gramvault_catalog::outbox::OperationState;
-        use gramvault_domain::commands::Action;
         let (mut done, mut failed) = (Vec::new(), Vec::new());
         for id in ids {
             let Ok(op) = self.handle().operation(self.vault(), *id).await else {
@@ -422,54 +423,223 @@ impl LiveVault {
             if op.state != OperationState::Failed {
                 continue;
             }
-            let (name, node) = match &op.intention.command.action {
-                Action::CreateFile { name, .. } | Action::CreateDirectory { name, .. } => {
-                    (Some(name.as_str().to_owned()), None)
-                }
-                Action::Rename { node_id, .. }
-                | Action::Move { node_id, .. }
-                | Action::Trash { node_id, .. }
-                | Action::Restore { node_id, .. }
-                | Action::AddFileVersion { node_id, .. } => (None, Some(*node_id)),
-            };
-            let name = match (name, node) {
-                (Some(name), _) => Some(name),
-                (None, Some(node)) => self
-                    .handle()
-                    .node(self.vault(), node)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|node| node.name)
-                    .map(|name| name.as_str().to_owned()),
-                _ => None,
-            };
-            // A precondition failure is checked again now to name its cause;
-            // if the cause is gone, only "the folder changed" is certain.
-            let reason = match op.failure {
-                Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
-                    match self.handle().validate(op.intention.command.clone()).await {
-                        Err(CatalogError::Domain(error)) => precondition_cause(&error),
-                        _ => "folder_changed",
-                    }
-                }
-                code => code.map_or("unknown", |code| code.as_str()),
-            };
+            let (kind, name) = self.describe_target(&op).await;
             failed.push(json!({
-                "reason": reason,
+                "reason": self.failure_reason(&op).await,
                 "name": name,
-                "kind": match &op.intention.command.action {
-                    Action::CreateFile { .. } => "upload",
-                    Action::CreateDirectory { .. } => "create_folder",
-                    Action::Rename { .. } => "rename",
-                    Action::Move { .. } => "move",
-                    Action::Trash { .. } => "trash",
-                    Action::Restore { .. } => "restore",
-                    Action::AddFileVersion { .. } => "new_version",
-                },
+                "kind": kind,
             }));
         }
         (done, failed)
+    }
+
+    /// The kind of an operation and the name of the item it touches.
+    async fn describe_target(
+        &self,
+        op: &gramvault_catalog::outbox::OperationSnapshot,
+    ) -> (&'static str, Option<String>) {
+        use gramvault_domain::commands::Action;
+        let (kind, name, node) = match &op.intention.command.action {
+            Action::CreateFile { name, .. } => ("upload", Some(name.as_str().to_owned()), None),
+            Action::CreateDirectory { name, .. } => {
+                ("create_folder", Some(name.as_str().to_owned()), None)
+            }
+            Action::Rename { node_id, .. } => ("rename", None, Some(*node_id)),
+            Action::Move { node_id, .. } => ("move", None, Some(*node_id)),
+            Action::Trash { node_id, .. } => ("trash", None, Some(*node_id)),
+            Action::Restore { node_id, .. } => ("restore", None, Some(*node_id)),
+            Action::AddFileVersion { node_id, .. } => ("new_version", None, Some(*node_id)),
+            // Once confirmed the node is gone and its name with it.
+            Action::Purge { node_id, .. } => ("purge", None, Some(*node_id)),
+        };
+        let name = match (name, node) {
+            (Some(name), _) => Some(name),
+            (None, Some(node)) => self
+                .handle()
+                .node(self.vault(), node)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|node| node.name)
+                .map(|name| name.as_str().to_owned()),
+            _ => None,
+        };
+        (kind, name)
+    }
+
+    /// Why a failed operation failed, as a stable code for the window. A
+    /// precondition is checked again now to name its exact cause; if the
+    /// cause is gone, only "the folder changed" is certain.
+    async fn failure_reason(
+        &self,
+        op: &gramvault_catalog::outbox::OperationSnapshot,
+    ) -> &'static str {
+        match op.failure {
+            Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
+                match self.handle().validate(op.intention.command.clone()).await {
+                    Err(CatalogError::Domain(error)) => precondition_cause(&error),
+                    _ => "folder_changed",
+                }
+            }
+            code => code.map_or("unknown", |code| code.as_str()),
+        }
+    }
+
+    /// One operation as the Transfers page shows it.
+    async fn transfer_entry(&self, op: &gramvault_catalog::outbox::OperationSnapshot) -> Value {
+        use gramvault_catalog::outbox::OperationState as S;
+        let (kind, name) = self.describe_target(op).await;
+        let stage = match op.state {
+            S::Queued => "queued",
+            S::Preparing => "preparing",
+            S::DataSending => "uploading",
+            S::ReadyToCommit | S::EventSending => "confirming",
+            S::DataUnknown | S::EventUnknown => "checking",
+            S::RetryWait => "retry",
+            S::Complete => "complete",
+            S::Failed => "failed",
+            S::Cancelled => "cancelled",
+        };
+        let to = match &op.intention.command.action {
+            gramvault_domain::commands::Action::Rename { name, .. } => {
+                Some(name.as_str().to_owned())
+            }
+            _ => None,
+        };
+        json!({
+            "id": op.intention.command.operation_id.to_string(),
+            "kind": kind,
+            "name": name,
+            "to": to,
+            "stage": stage,
+            "bytes_done": op.transfer.as_ref().map(|transfer| transfer.bytes_done),
+            "bytes_total": op.transfer.as_ref().and_then(|transfer| transfer.size),
+            "attempts": op.attempts,
+            "retry_in_ms": op.retry_due_ms.map(|due| (due - now_ms()).max(0)),
+            "reason": if op.state == S::Failed { Some(self.failure_reason(op).await) } else { None },
+            "at": op.created_at.as_str(),
+        })
+    }
+
+    /// Cancels an operation not yet confirmed. Before its event is frozen it
+    /// is cancelled at once (a data document already sent stays tracked as an
+    /// orphan, never deleted); after, the request is recorded and the chain is
+    /// reconciled first, so the operation may still complete.
+    ///
+    /// A data document TDLib is still uploading is stopped once the operation
+    /// is cancelled in the catalog: its local message is removed only while
+    /// TDLib still reports it as pending. A message already on the channel is
+    /// never touched.
+    pub async fn cancel_operation(
+        &self,
+        live: &mut LiveSession,
+        id: gramvault_domain::OperationId,
+    ) -> Result<Value, VaultError> {
+        use crate::remote::RemoteBackend;
+        use crate::transfers::{CancelOutcome, CancelRegistry, CancelService};
+        let outcome = CancelService::new(self.handle(), self.vault(), CancelRegistry::default())
+            .cancel(id)
+            .await?;
+        let mut upload_stopped = false;
+        if matches!(outcome, CancelOutcome::Cancelled { .. }) {
+            let op = self.handle().operation(self.vault(), id).await?;
+            if let Some(temporary) = op.transfer.as_ref().and_then(|transfer| {
+                transfer
+                    .temporary_message_id
+                    .filter(|_| transfer.final_message_id.is_none())
+            }) {
+                let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
+                // Best effort: the catalog already says cancelled; a send that
+                // could not be stopped is reconciled from the history.
+                // Offline, nothing is waited for: the upload cannot progress
+                // either, and the history decides later.
+                if live.session().connection() == Connection::Ready
+                    && let Ok(documents) = self.documents(live).await
+                {
+                    upload_stopped = documents.cancel(chat, temporary).await.unwrap_or(false);
+                }
+            }
+        }
+        Ok(
+            json!({ "upload_stopped": upload_stopped, "outcome": match outcome {
+            CancelOutcome::Cancelled { .. } => "cancelled",
+            CancelOutcome::PendingReconciliation => "pending_reconciliation",
+            CancelOutcome::AlreadyComplete => "already_complete",
+            CancelOutcome::AlreadyCancelled => "already_cancelled",
+            CancelOutcome::AlreadyFailed => "already_failed",
+        } }),
+        )
+    }
+
+    /// Queues again what a failed or cancelled operation tried to do, as a
+    /// new operation checked against the catalog as it is now. Closed
+    /// operations never change: history is not rewritten.
+    pub async fn retry_operation(
+        &self,
+        id: gramvault_domain::OperationId,
+    ) -> Result<Value, VaultError> {
+        use gramvault_catalog::outbox::{DataPlan, OperationState};
+        use gramvault_domain::commands::Action;
+        let op = self.handle().operation(self.vault(), id).await?;
+        if !matches!(op.state, OperationState::Failed | OperationState::Cancelled) {
+            return Err(CatalogError::InvalidTransition.into());
+        }
+        match (&op.intention.command.action, &op.intention.data) {
+            (Action::CreateFile { parent_id, .. }, DataPlan::Upload { source }) => {
+                if !source.exists() {
+                    return Err(VaultError::SourceMissing);
+                }
+                self.import_paths(std::slice::from_ref(source), Some(*parent_id))
+                    .await
+            }
+            (
+                Action::CreateDirectory {
+                    parent_id, name, ..
+                },
+                _,
+            ) => self.create_folder(Some(*parent_id), name.as_str()).await,
+            (Action::Rename { node_id, name, .. }, _) => self.rename(*node_id, name.as_str()).await,
+            (
+                Action::Move {
+                    node_id, parent_id, ..
+                },
+                _,
+            ) => self.move_node(*node_id, *parent_id).await,
+            (Action::Trash { node_id, .. }, _) => self.trash(*node_id).await,
+            (Action::Restore { node_id, .. }, _) => self.restore_node(*node_id).await,
+            _ => Err(CatalogError::InvalidTransition.into()),
+        }
+    }
+
+    /// The Transfers page: unfinished operations, oldest first, and the
+    /// latest closed ones, newest first. Read-only.
+    pub async fn transfers(&self) -> Result<Value, VaultError> {
+        let mut active = Vec::new();
+        for item in self
+            .handle()
+            .pending_operations(self.vault(), None, 200)
+            .await?
+            .items
+        {
+            if let Ok(op) = self
+                .handle()
+                .operation(self.vault(), item.operation_id)
+                .await
+            {
+                active.push(self.transfer_entry(&op).await);
+            }
+        }
+        let mut recent = Vec::new();
+        for item in self.handle().recent_operations(self.vault(), 30).await? {
+            if let Ok(op) = self
+                .handle()
+                .operation(self.vault(), item.operation_id)
+                .await
+            {
+                recent.push(self.transfer_entry(&op).await);
+            }
+        }
+        Ok(json!({ "active": active, "recent": recent }))
     }
 
     /// States of the operations still pending (first page), for the trace.
@@ -788,7 +958,10 @@ impl LiveVault {
             self.mark("step_round_done");
             (scheduler.next_wake(), scheduler.stats())
         };
-        let pending = self.pending_operations().await? + self.resumable_jobs().await?.len() as u64;
+        let deletions = self.delete_purged(live).await?;
+        let pending = self.pending_operations().await?
+            + self.resumable_jobs().await?.len() as u64
+            + deletions;
         self.settle_imports().await?;
         let cleaned = self.clean_staging().await;
         self.trace(
@@ -865,6 +1038,88 @@ impl LiveVault {
             "mismatched": verify.mismatched.len(),
             "incomplete": verify.incomplete.len(),
         })))
+    }
+
+    /// Removes the local copies of purged content and, when the user chose
+    /// so, deletes its data documents from the channel, a few per step.
+    /// Content kept on the channel needs no connection. Returns how many
+    /// are still waiting; the queue survives restarts.
+    async fn delete_purged(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
+        const BATCH: u16 = 20;
+        let mut queue = self.handle().pending_deletions(self.vault(), BATCH).await?;
+        if queue.is_empty() {
+            return Ok(0);
+        }
+        let cache = self.downloads()?;
+        let mut deleted = 0;
+        let mut removed = 0u64;
+        for item in queue.iter().filter(|item| !item.delete_remote) {
+            self.handle()
+                .close_deletion(self.vault(), item.message_id, false)
+                .await?;
+            let _ = cache.cache().discard(item.blob_id);
+            deleted += 1;
+        }
+        queue.retain(|item| item.delete_remote);
+        if queue.is_empty() || live.session().connection() != Connection::Ready {
+            if deleted > 0 {
+                self.trace(
+                    live,
+                    "purged_documents",
+                    json!({ "closed": deleted, "removed": 0 }),
+                );
+            }
+            return Ok(queue.len() as u64);
+        }
+        let docs = self.documents(live).await?;
+        for item in &queue {
+            let (Some(chat_id), Some(message_id)) = (
+                ChatId::new(item.chat_id),
+                gramvault_protocol::scalars::MessageId::new(item.message_id),
+            ) else {
+                self.handle()
+                    .close_deletion(self.vault(), item.message_id, false)
+                    .await?;
+                continue;
+            };
+            let gone = docs
+                .delete_data(
+                    RemoteLocator {
+                        chat_id,
+                        message_id,
+                    },
+                    item.size,
+                )
+                .await;
+            match gone {
+                Ok(done) => {
+                    self.handle()
+                        .close_deletion(self.vault(), item.message_id, done)
+                        .await?;
+                    let _ = cache.cache().discard(item.blob_id);
+                    deleted += 1;
+                    removed += u64::from(done);
+                }
+                // Transient: try again at a later step.
+                Err(_) => break,
+            }
+        }
+        drop(docs);
+        let left = self
+            .handle()
+            .pending_deletions(self.vault(), BATCH)
+            .await?
+            .len() as u64;
+        if deleted > 0 {
+            self.trace(
+                live,
+                "purged_documents",
+                // `removed` were deleted from the channel; the others were
+                // kept by choice, already gone or not ours, and left alone.
+                json!({ "closed": deleted, "removed": removed, "left": left }),
+            );
+        }
+        Ok(left)
     }
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {

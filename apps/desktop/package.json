@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": "24.x" },
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -13,6 +15,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
+    "country-flag-icons": "1.6.20",
+    "libphonenumber-js": "1.13.17",
     "lucide-react": "1.70.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

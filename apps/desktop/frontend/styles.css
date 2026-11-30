@@ -87,6 +87,30 @@ h1, h2, p { margin: 0; }
 .command:disabled svg { color: #ffffff3d; }
 .command.danger { color: var(--danger); }
 .command.danger svg { color: var(--danger); }
+.command.danger:disabled { color: #ffffff5c; }
+.command.danger:disabled svg { color: #ffffff3d; }
+/* Beats the grid of .settings-card, defined later in this file. */
+.settings-card.settings-switch-row { display: flex; align-items: center; gap: 16px; }
+.settings-switch-icon { width: 20px; height: 20px; flex: none; color: var(--text); }
+.settings-switch-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.settings-switch-text strong { font-weight: 400; }
+.settings-switch-text .hint { margin: 0; }
+/* As wide as "Disattivato" in both states, so the text beside never moves. */
+.settings-switch-state { flex: none; min-width: 6.5em; text-align: right; color: var(--text); font-size: 14px; }
+/* Windows 11 toggle switch. */
+.switch { position: relative; flex: none; width: 40px; height: 20px; padding: 0; border: 1px solid #ffffffa0; border-radius: 10px; background: transparent; cursor: pointer; }
+.switch span { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: #ffffffc8; transition: left 0.15s ease, background 0.15s ease; }
+.switch:hover span { width: 14px; height: 14px; top: 2px; }
+.switch[aria-checked='true'] { border-color: var(--accent-fill); background: var(--accent-fill); }
+.switch[aria-checked='true'] span { left: 23px; background: #000000; }
+.switch[aria-checked='true']:hover span { left: 21px; }
+.switch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.confirm-bar { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; padding: 4px 0; }
+.confirm-bar p { display: flex; margin: 0; min-width: 0; flex: 1; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.confirm-bar strong { flex: none; color: var(--text); font-weight: 600; }
+.confirm-bar .confirm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+.confirm-bar .confirm-note { flex: none; }
+.confirm-bar .actions { display: flex; gap: 8px; flex: none; }
 .separator { width: 1px; height: 22px; margin: 0 4px; background: var(--stroke-strong); flex: none; }
 .details-toggle { margin-left: auto; }
 
@@ -108,15 +132,38 @@ h1, h2, p { margin: 0; }
 .archive-new { border-top: 1px solid var(--stroke); margin-top: 2px; }
 .archive-new svg { color: var(--muted); }
 .archive-menu .hint { margin: 6px 8px; }
+.nav-badge { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #000; font-size: 12px; font-weight: 600; text-align: center; }
+.transfers { display: grid; gap: 18px; padding: 14px 18px; overflow-y: auto; }
+.transfers h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.transfers ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.transfers .hint { margin: 0; }
+.transfer-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 6px; background: #ffffff08; }
+.transfer-row:hover { background: var(--hover); }
+.transfer-kind { display: grid; place-items: center; flex: none; color: var(--muted); }
+.transfer-kind svg { width: 18px; height: 18px; }
+.transfer-main { display: grid; gap: 6px; flex: 1; min-width: 0; }
+.transfer-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.transfer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-meta, .transfer-time { flex: none; color: var(--subtle); font-size: 12px; }
+.transfer-side { display: grid; justify-items: end; gap: 6px; flex: none; }
+.transfer-side .action { height: 26px; padding: 0 10px; font-size: 12px; }
+.transfer-detail { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.transfer-state { width: 14px; height: 14px; flex: none; }
+.transfer-row[data-state='done'] .transfer-state { color: var(--accent); }
+.transfer-row[data-state='failed'] .transfer-state, .transfer-row[data-state='failed'] .transfer-detail { color: var(--danger); }
+.spinning { animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .spinning { animation: none; } }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .folder-nav ul { margin: 0; padding: 0; list-style: none; }
 .folder-nav ul ul { margin-left: 14px; }
 .tree-row { display: flex; align-items: center; min-width: 0; height: 32px; margin: 1px 0; border-radius: 4px; }
 .tree-row:hover { background: var(--hover); }
 .tree-row[data-active='true'] { background: var(--selected); }
 .tree-row[data-drop='true'] { background: var(--selected-strong); box-shadow: inset 0 0 0 1px var(--accent); }
-.tree-toggle, .tree-spacer { display: grid; place-items: center; width: 22px; height: 32px; flex: none; color: var(--subtle); }
-.tree-toggle svg { width: 12px; height: 12px; }
-.tree-location { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 2px; text-align: left; }
+.tree-toggle, .tree-spacer { display: grid; place-items: center; width: 28px; height: 32px; flex: none; margin-right: 2px; color: var(--subtle); border-radius: 4px; }
+.tree-toggle:hover { color: var(--text); }
+.tree-toggle svg { width: 14px; height: 14px; }
+.tree-location { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 10px; text-align: left; }
 .tree-location span, .entry-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trash, .nav-button {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; margin-top: 4px; padding: 0 10px; border-radius: 4px; text-align: left;
@@ -285,6 +332,30 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .waiting svg { animation: none; } }
 .telegram-form { display: grid; gap: 10px; }
+.phone-label { display: grid; gap: 6px; color: var(--muted); }
+.start-note { margin-top: -6px; }
+.start-error { margin: 4px 0 0; padding: 8px 10px; border-left: 3px solid var(--danger); background: #ff6b6b14; border-radius: 4px; color: var(--text); }
+.phone-field { position: relative; display: flex; gap: 8px; }
+.phone-field > input {
+  flex: 1; min-width: 0; height: 32px; padding: 0 10px; background: #ffffff0f; border: 1px solid var(--stroke); border-bottom-color: #ffffff8a;
+  border-radius: 4px; color: var(--text);
+}
+.phone-field > input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }
+.phone-field > input::placeholder { color: var(--subtle); }
+.phone-prefix { display: flex; align-items: center; gap: 8px; flex: none; height: 32px; padding: 0 10px; border: 1px solid var(--stroke); border-bottom-color: #ffffff8a; border-radius: 4px; background: #ffffff0f; color: var(--text); }
+.phone-prefix:hover:not(:disabled), .phone-prefix[aria-expanded='true'] { background: var(--hover); }
+.phone-prefix > svg:last-child { width: 14px; height: 14px; color: var(--muted); }
+.flag { width: 22px; height: 15px; flex: none; border-radius: 2px; box-shadow: 0 0 0 1px #ffffff1f; }
+.phone-menu { position: absolute; z-index: 10; top: 36px; left: 0; right: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); max-height: min(232px, 34vh); background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 6px; box-shadow: 0 8px 24px #00000080; overflow: hidden; }
+label.phone-search { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--stroke); }
+.phone-search svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0; height: 28px; padding: 0; border: 0; background: transparent; outline: none; color: var(--text); }
+.phone-menu ul { margin: 0; padding: 4px; list-style: none; overflow-y: auto; }
+.phone-menu li button { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 8px; border-radius: 4px; text-align: left; }
+.phone-menu li button:hover, .phone-menu li button[aria-selected='true'] { background: var(--hover); }
+.phone-country { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-dial { color: var(--muted); }
+.phone-menu .hint { padding: 8px; }
 .start-subtitle { margin: 18px 0 6px; font-size: 14px; font-weight: 600; }
 .channel-list button { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
 .channel-list button[aria-pressed='true'] { border-color: var(--accent); }

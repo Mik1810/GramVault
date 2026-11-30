@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Wrench } from 'lucide-react';
+import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { downloadDir, labels, offline, setDownloadDir, type Live } from './live';
+import { downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 
@@ -25,6 +25,7 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
   const [systemDir, setSystemDir] = useState<string | null>(null);
   const [folder, setFolder] = useState(() => downloadDir() ?? '');
   const [saved, setSaved] = useState(false);
+  const [remote, setRemote] = useState(purgeRemote);
   const snapshot = live.status?.snapshot ?? null;
   const busy = snapshot?.busy ?? (offline(live) ? 'offline' : null);
   const open = !!snapshot?.vault_open;
@@ -91,6 +92,17 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
             <span className="hint">Le copie di Telegram si possono sempre cancellare: i file restano sul canale.</span>
             <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>Libera spazio</button>
           </div>
+        </section>
+
+        <section className="settings-card settings-switch-row">
+          <Trash2 className="settings-switch-icon" aria-hidden="true" />
+          <div className="settings-switch-text">
+            <strong id="purge-remote-title">Eliminazione definitiva dal cestino</strong>
+            <p className="hint">Libera spazio su Telegram: i file eliminati dal cestino vengono cancellati anche dal canale.</p>
+          </div>
+          <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
+          <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
+            onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
         </section>
 
         <section className="settings-card">

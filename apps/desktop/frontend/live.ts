@@ -24,13 +24,15 @@ export const labels: Record<string, string> = {
   adopt_vault: 'Presa in carico', vault_status: 'Stato del vault', drain_uploads: 'Completamento upload',
   import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica restore',
   reconcile: 'Riconciliazione', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura dell’archivio', create_archive: 'Creazione dell’archivio', initialize_channel: 'Preparazione del canale',
-  create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino',
-  restore: 'Ripristino', open_file: 'Apertura', background_drain: 'Completamento automatico', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
+  create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino', purge: 'Eliminazione definitiva',
+  restore: 'Ripristino', retry_operation: 'Riprova', cancel_operation: 'Annullamento', open_file: 'Apertura', background_drain: 'Completamento automatico', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
 };
 
 export type Live = {
   status: Status | null;
   results: Finished[];
+  /** The latest successful result of each command, kept however many others arrive. */
+  lastOk: Readonly<Record<string, Finished>>;
   /** Grows every time the open catalog changed; views reload on change. */
   catalogGeneration: number;
   notice: string | null;
@@ -51,6 +53,7 @@ function message(reason: unknown, fallback: string) {
 export function useLive(): Live {
   const [status, setStatus] = useState<Status | null>(null);
   const [results, setResults] = useState<Finished[]>([]);
+  const [lastOk, setLastOk] = useState<Readonly<Record<string, Finished>>>({});
   const [catalogGeneration, setGeneration] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const seen = useRef(false);
@@ -59,7 +62,13 @@ export function useLive(): Live {
 
   const absorb = useCallback((view: LiveView) => {
     setStatus(view.status);
-    if (view.finished.length > 0) setResults((previous) => [...view.finished.slice().reverse(), ...previous].slice(0, 12));
+    if (view.finished.length > 0) {
+      // Periodic reads (the Transfers page) must not push other results out.
+      const shown = view.finished.filter((item) => item.command !== 'transfers');
+      if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 12));
+      const ok = view.finished.filter((item) => item.ok);
+      if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
+    }
     setGeneration(view.catalogGeneration);
     // The shell reports physical pixels; the page works in CSS pixels.
     const scale = window.devicePixelRatio || 1;
@@ -97,7 +106,7 @@ export function useLive(): Live {
 
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
-  return { status, results, catalogGeneration, notice, start, send, hover, onDrop };
+  return { status, results, lastOk, catalogGeneration, notice, start, send, hover, onDrop };
 }
 
 const DOWNLOAD_DIR = 'gramvault.downloadDir';
@@ -114,6 +123,24 @@ export function setDownloadDir(path: string | null) {
   } catch { /* settings stay at the default */ }
 }
 
+const PURGE_REMOTE = 'gramvault.purgeRemote';
+
+/**
+ * Whether the trash offers permanent deletion, which also deletes the files
+ * from the Telegram channel. Off by default: the trash keeps everything
+ * restorable.
+ */
+export function purgeRemote(): boolean {
+  try { return window.localStorage.getItem(PURGE_REMOTE) === 'on'; } catch { return false; }
+}
+
+export function setPurgeRemote(on: boolean) {
+  try {
+    if (on) window.localStorage.setItem(PURGE_REMOTE, 'on');
+    else window.localStorage.removeItem(PURGE_REMOTE);
+  } catch { /* stays off */ }
+}
+
 /** The download command, with the folder chosen in Settings if any. */
 export function downloadCommand(node: string): Command {
   const destination = downloadDir();
@@ -124,6 +151,19 @@ export function downloadCommand(node: string): Command {
 export function offline(live: Live | undefined): boolean {
   const connection = live?.status?.snapshot?.connection;
   return connection === 'WaitingForNetwork' || connection === 'Connecting';
+}
+
+/** Short reads that never change anything: they do not grey out commands. */
+const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status', 'transfers']);
+
+/**
+ * The command that keeps edits from starting, if any: the one running, or
+ * 'offline' without a connection. Short reads are not counted.
+ */
+export function blocking(live: Live | undefined): string | null {
+  const running = live?.status?.snapshot?.busy ?? null;
+  if (running && !lightReads.has(running)) return running;
+  return offline(live) ? 'offline' : null;
 }
 
 /** The connection as the user sees it, from TDLib's state. */

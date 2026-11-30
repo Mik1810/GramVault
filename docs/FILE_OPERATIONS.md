@@ -12,7 +12,7 @@ Codice: `crates/app/src/usecases.rs`, `crates/app/src/usecases/jobs.rs`, `crates
 - **Cestino di una cartella**: un job persistente (`jobs` e `job_items`). Il piano elenca i discendenti attivi dal livello più profondo alla radice, cioè ogni figlio prima del suo genitore, e viene registrato una volta sola. I nodi già nel cestino non ne fanno parte. Il reducer rifiuta comunque di cestinare una cartella con figli attivi.
 - **Ripristino**: un file viene ripristinato con un'operazione. Una cartella ripristina, genitori prima dei figli, esattamente i nodi che l'ultimo job di cestino ha spostato. I nodi cestinati prima da altre operazioni restano nel cestino.
 - **Collisione al ripristino**: viene segnalata prima di creare qualsiasi job, mai risolta sovrascrivendo. L'utente sceglie un altro nome o un'altra cartella (`RestoreTarget`).
-- **Svuotamento del cestino**: non esiste nella v1. Eliminare un nodo dal catalogo senza rispettare versioni e checkpoint renderebbe insicura la futura garbage collection.
+- **Eliminazione definitiva e svuotamento del cestino**: `node_purge`, un'operazione per nodo, prima i figli e poi le cartelle. Il contenuto che nessun'altra versione usa viene cancellato anche dal canale. Vedi [eliminazione definitiva](PERMANENT_DELETE.md).
 
 ## Job
 

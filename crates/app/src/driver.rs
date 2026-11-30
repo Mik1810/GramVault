@@ -72,6 +72,16 @@ pub enum Command {
         genesis_hash: String,
     },
     VaultStatus,
+    /// Unfinished operations and the latest closed ones (local, read-only).
+    Transfers,
+    /// Queues again what a failed or cancelled operation tried to do.
+    RetryOperation {
+        operation: gramvault_domain::OperationId,
+    },
+    /// Cancels an operation not yet confirmed (local; never deletes remotely).
+    CancelOperation {
+        operation: gramvault_domain::OperationId,
+    },
     DrainUploads,
     /// Imports a local folder below `parent` (the vault root by default).
     ImportFolder {
@@ -115,6 +125,15 @@ pub enum Command {
     /// Moves a file, or a folder with its contents, to the trash.
     Trash {
         node: NodeId,
+    },
+    /// Removes nodes in the trash from the archive; without `nodes`, empties
+    /// the whole trash. Their data stays on the channel unless
+    /// `delete_remote` (a setting, off by default) asks to delete it too.
+    Purge {
+        #[serde(default)]
+        nodes: Option<Vec<NodeId>>,
+        #[serde(default)]
+        delete_remote: bool,
     },
     /// Restores a trashed node to its original folder and name.
     Restore {
@@ -230,6 +249,9 @@ impl Command {
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
             Self::VaultStatus => "vault_status",
+            Self::Transfers => "transfers",
+            Self::RetryOperation { .. } => "retry_operation",
+            Self::CancelOperation { .. } => "cancel_operation",
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
@@ -240,6 +262,7 @@ impl Command {
             Self::Rename { .. } => "rename",
             Self::Move { .. } => "move",
             Self::Trash { .. } => "trash",
+            Self::Purge { .. } => "purge",
             Self::Restore { .. } => "restore",
             Self::OpenFile { .. } => "open_file",
             Self::ExportVault { .. } => "export_vault",
@@ -319,6 +342,8 @@ impl Command {
             self,
             Self::Answer { .. }
                 | Self::VaultStatus
+                | Self::Transfers
+                | Self::CancelOperation { .. }
                 | Self::Close
                 | Self::Logout
                 // These wait for the connection themselves (see `connected`):
@@ -336,6 +361,8 @@ impl Command {
         matches!(
             self,
             Self::Start { .. }
+                | Self::RetryOperation { .. }
+                | Self::CancelOperation { .. }
                 | Self::CreateArchive { .. }
                 | Self::InitializeChannel { .. }
                 | Self::OpenVault
@@ -347,6 +374,7 @@ impl Command {
                 | Self::Rename { .. }
                 | Self::Move { .. }
                 | Self::Trash { .. }
+                | Self::Purge { .. }
                 | Self::Restore { .. }
                 | Self::CreateCheckpoint
                 | Self::Reconcile { .. }
@@ -929,6 +957,11 @@ async fn execute(
                 .ok_or_else(|| CommandError::NoVault.to_string())?;
             match command {
                 Command::VaultStatus => open.status(live).await,
+                Command::Transfers => open.transfers().await,
+                Command::RetryOperation { operation } => open.retry_operation(operation).await,
+                Command::CancelOperation { operation } => {
+                    open.cancel_operation(live, operation).await
+                }
                 Command::DrainUploads => open.drain_uploads(live).await,
                 Command::ImportFolder { source, parent } => {
                     open.import_folder(live, &source, parent).await
@@ -937,6 +970,10 @@ async fn execute(
                 Command::Rename { node, name } => open.rename(node, &name).await,
                 Command::Move { node, parent } => open.move_node(node, parent).await,
                 Command::Trash { node } => open.trash(node).await,
+                Command::Purge {
+                    nodes,
+                    delete_remote,
+                } => open.purge(nodes, delete_remote).await,
                 Command::Restore { node } => open.restore_node(node).await,
                 Command::CacheUsage => open.cache_usage(live).await,
                 Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {

@@ -35,6 +35,10 @@ pub enum OpsError {
     Unconfirmed,
     #[error("nella cartella un'altra modifica non ancora confermata sta già usando questo nome")]
     NameReserved,
+    #[error(
+        "troppi elementi da eliminare in una volta (più di 10.000): eliminali a gruppi più piccoli"
+    )]
+    TooMany,
 }
 
 impl From<gramvault_domain::DomainError> for OpsError {
@@ -182,9 +186,9 @@ impl FileOps {
                         name,
                         ..
                     } => (Some(*node_id), Some((*parent_id, name.clone()))),
-                    Action::Trash { node_id, .. } | Action::AddFileVersion { node_id, .. } => {
-                        (Some(*node_id), None)
-                    }
+                    Action::Trash { node_id, .. }
+                    | Action::AddFileVersion { node_id, .. }
+                    | Action::Purge { node_id, .. } => (Some(*node_id), None),
                 };
                 if edited == Some(node) {
                     return Err(OpsError::Unconfirmed);
@@ -363,4 +367,83 @@ impl FileOps {
         submit(&self.catalog, command, node, current.revision).await?;
         Ok(Started::Job(job))
     }
+
+    /// Removes nodes in the trash from the archive: `roots` and everything
+    /// below them, or the whole trash when `roots` is `None`. One operation
+    /// per node, children before parents, each waiting for the previous one:
+    /// a folder is purged only once it is empty. With `delete_remote`, data
+    /// documents no other version uses are then deleted from the channel;
+    /// otherwise they stay there.
+    pub async fn purge(
+        &self,
+        roots: Option<Vec<NodeId>>,
+        delete_remote: bool,
+    ) -> Result<usize, OpsError> {
+        let plan = self.catalog.purge_plan(self.vault, roots).await?;
+        if plan.len() > MAX_PURGE {
+            return Err(OpsError::TooMany);
+        }
+        let nodes: Vec<NodeId> = plan.iter().map(|(node, _)| *node).collect();
+        self.guard(&nodes).await?;
+        // One unconfirmed edit per node: a pending edit of any of them (a
+        // restore, an earlier deletion) must be confirmed first.
+        let planned: std::collections::HashSet<NodeId> = nodes.iter().copied().collect();
+        let mut after = None;
+        loop {
+            let page = self
+                .catalog
+                .pending_operations(self.vault, after, 200)
+                .await?;
+            for item in &page.items {
+                let op = self
+                    .catalog
+                    .operation(self.vault, item.operation_id)
+                    .await?;
+                let edited = match &op.intention.command.action {
+                    Action::Rename { node_id, .. }
+                    | Action::Move { node_id, .. }
+                    | Action::Restore { node_id, .. }
+                    | Action::Trash { node_id, .. }
+                    | Action::AddFileVersion { node_id, .. }
+                    | Action::Purge { node_id, .. } => Some(*node_id),
+                    Action::CreateFile { .. } | Action::CreateDirectory { .. } => None,
+                };
+                if edited.is_some_and(|node| planned.contains(&node)) {
+                    return Err(OpsError::Unconfirmed);
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        let mut previous = None;
+        for (node, revision) in &plan {
+            let command = self.command(Action::Purge {
+                node_id: *node,
+                expected_revision: *revision,
+                delete_remote,
+            });
+            // Only the first can be checked now: the others become valid
+            // once the nodes before them are gone.
+            if previous.is_none() {
+                self.catalog.validate(command.clone()).await?;
+            }
+            let id = command.operation_id;
+            let mut intention = Intention::new(command, DataPlan::None);
+            intention.revisions.push(RequiredRevision {
+                node_id: *node,
+                revision: *revision,
+            });
+            intention.dependencies.extend(previous);
+            OperationService::new(self.catalog.clone())
+                .submit(intention)
+                .await?;
+            previous = Some(id);
+        }
+        Ok(plan.len())
+    }
 }
+
+/// Nodes one permanent deletion may cover.
+const MAX_PURGE: usize = 10_000;

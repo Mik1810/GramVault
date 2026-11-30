@@ -1,6 +1,6 @@
 import { Archive, Check, ChevronDown, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { Live } from './live';
+import { blocking, type Live } from './live';
 
 type ChannelRow = { chat_id: number; title: string };
 
@@ -11,18 +11,19 @@ type ChannelRow = { chat_id: number; title: string };
 export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (chat: number) => void; create: () => void }) {
   const snapshot = live.status?.snapshot ?? null;
   const current = (snapshot?.selection ?? snapshot?.saved_selection)?.chat_id ?? null;
-  const busy = snapshot?.busy ?? null;
-  const channels = (live.results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels?: ChannelRow[] } | undefined)?.channels ?? null;
+  // Reading the list itself must not grey out the menu.
+  const busy = blocking(live);
+  const channels = (live.lastOk.list_channels?.result as { channels?: ChannelRow[] } | undefined)?.channels ?? null;
   const [expanded, setExpanded] = useState(false);
   const asked = useRef(false);
   const box = useRef<HTMLDivElement>(null);
 
   // The names come from the channel list: ask for it once, when nothing runs.
   useEffect(() => {
-    if (asked.current || busy || !snapshot?.vault_open) return;
+    if (asked.current || snapshot?.busy || !snapshot?.vault_open) return;
     asked.current = true;
     void live.send({ command: 'list_channels', offset: 0, limit: 200 });
-  }, [busy, snapshot?.vault_open, live]);
+  }, [snapshot?.busy, snapshot?.vault_open, live]);
 
   // Closes on Esc or on a click elsewhere.
   useEffect(() => {
@@ -39,7 +40,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
     <button className="archive-current" aria-haspopup="menu" aria-expanded={expanded} title="Cambia archivio"
       onClick={() => {
         // Channels created meanwhile in Telegram appear on every opening.
-        if (!expanded && !busy) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+        if (!expanded && !snapshot?.busy) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
         setExpanded((value) => !value);
       }}>
       <Archive aria-hidden="true" /><span className="archive-name" title={title}>{title}</span><ChevronDown aria-hidden="true" />

@@ -43,6 +43,7 @@ pub(super) fn kind(action: &Action) -> &'static str {
         Action::AddFileVersion { .. } => "file_version_add",
         Action::Trash { .. } => "node_trash",
         Action::Restore { .. } => "node_restore",
+        Action::Purge { .. } => "node_purge",
     }
 }
 pub(super) fn blob_id(action: &Action) -> Option<BlobId> {
