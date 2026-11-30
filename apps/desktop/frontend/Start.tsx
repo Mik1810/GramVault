@@ -2,16 +2,38 @@ import { invoke } from '@tauri-apps/api/core';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Source } from './CatalogExplorer';
+import { PhoneField } from './PhoneField';
 import { labels, type Finished, type Live } from './live';
 
-const prompts: Record<string, { label: string; type: string; hint: string }> = {
-  Phone: { label: 'Numero di telefono', type: 'tel', hint: 'Formato internazionale, per esempio +39…, senza spazi.' },
-  Code: { label: 'Codice di accesso', type: 'text', hint: 'Il codice che Telegram ti ha appena inviato.' },
-  Password: { label: 'Password della verifica in due passaggi', type: 'password', hint: 'La password cloud di Telegram, se l’hai impostata.' },
-  EmailAddress: { label: 'Indirizzo email', type: 'email', hint: 'Telegram chiede un’email di accesso.' },
-  EmailCode: { label: 'Codice ricevuto per email', type: 'text', hint: 'Il codice inviato all’indirizzo indicato.' },
+/** One step of the sign-in: a title, why it is asked, the field and a hint. */
+const prompts: Record<string, { title: string; intro: string; note?: string; label: string; type: string; hint: string; submit: string }> = {
+  Phone: {
+    title: 'Accedi con Telegram',
+    intro: 'I tuoi file, in un canale privato del tuo account Telegram.',
+    note: 'Accedi una volta: la sessione resta su questo PC.',
+    label: 'Numero di telefono', type: 'tel', hint: 'Telegram ti invierà un codice per confermare l’accesso.', submit: 'Continua',
+  },
+  Code: {
+    title: 'Inserisci il codice',
+    intro: 'Telegram ti ha inviato un codice di accesso.',
+    label: 'Codice', type: 'text', hint: 'Non condividerlo con nessuno: serve solo a te per entrare.', submit: 'Accedi',
+  },
+  Password: {
+    title: 'Verifica in due passaggi',
+    intro: 'Il tuo account Telegram è protetto da una password aggiuntiva.',
+    label: 'Password', type: 'password', hint: 'È la password che hai scelto su Telegram, non il codice appena ricevuto.', submit: 'Accedi',
+  },
+  EmailAddress: {
+    title: 'Email di accesso',
+    intro: 'Telegram chiede un indirizzo email per proteggere l’accesso.',
+    label: 'Indirizzo email', type: 'email', hint: 'Riceverai lì un codice di conferma.', submit: 'Continua',
+  },
+  EmailCode: {
+    title: 'Codice via email',
+    intro: 'Telegram ti ha inviato un codice per email.',
+    label: 'Codice', type: 'text', hint: 'Controlla anche la cartella dello spam.', submit: 'Accedi',
+  },
 };
-
 const deliveries: Record<string, string> = {
   Telegram: 'nell’app Telegram su un altro dispositivo', Sms: 'via SMS', Call: 'con una chiamata',
   FlashCall: 'con una chiamata breve', MissedCall: 'con una chiamata persa', Fragment: 'tramite Fragment',
@@ -155,15 +177,18 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
 
   const prompt = prompts[snapshot.state];
   if (prompt) return <Card>
-    <h1>Accedi a Telegram</h1>
-    <p>Serve solo la prima volta: la sessione resta salvata su questo PC, protetta per il tuo utente Windows.</p>
+    <h1>{prompt.title}</h1>
+    <p>{snapshot.state === 'Code' && snapshot.code_delivery ? `Telegram ti ha inviato un codice di accesso ${deliveries[snapshot.code_delivery] ?? ''}.`.replace(' .', '.') : prompt.intro}</p>
+    {prompt.note && <p className="hint start-note">{prompt.note}</p>}
     <form className="telegram-form" onSubmit={submitAnswer}>
-      <label>{prompt.label}
-        <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-          onChange={(event) => setAnswer(event.target.value)} disabled={!!busy} autoFocus />
-      </label>
-      <p className="hint">{snapshot.state === 'Code' && snapshot.code_delivery ? `Codice inviato ${deliveries[snapshot.code_delivery] ?? snapshot.code_delivery}.` : prompt.hint}</p>
-      <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>Continua</button></div>
+      {snapshot.state === 'Phone'
+        ? <div className="phone-label"><span>{prompt.label}</span><PhoneField change={setAnswer} disabled={!!busy} /></div>
+        : <label>{prompt.label}
+          <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
+            onChange={(event) => setAnswer(event.target.value)} disabled={!!busy} autoFocus />
+        </label>}
+      <p className="hint">{prompt.hint}</p>
+      <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>{prompt.submit}</button></div>
     </form>
     {notice && <p role="alert">{notice}</p>}
     {lastStart?.error && <p role="alert">{lastStart.error}</p>}
