@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
+import { connectionLabel, downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 
@@ -62,7 +62,8 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
     <header className="settings-header">
       <button className="icon-button" aria-label="Torna a Esplora file" onClick={back}><ArrowLeft aria-hidden="true" /></button>
       <h1>Impostazioni</h1>
-      <span className="settings-state">{snapshot?.write_authorized ? 'Connesso a Telegram' : snapshot ? 'Connesso, scrittura non autorizzata' : 'Telegram non connesso'}</span>
+      {/* The same indicator as the sidebar, following the connection. */}
+      <div className="mode-indicator settings-state" data-connection={snapshot?.connection}><span />{connectionLabel(live)}</div>
     </header>
 
     <div className="settings-grid">

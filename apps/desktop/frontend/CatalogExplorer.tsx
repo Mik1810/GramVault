@@ -10,14 +10,18 @@ import { connectionLabel, editable, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
-type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean };
+/** Columns the file list can be ordered by; folders always come first. */
+export type SortKey = 'name' | 'type' | 'size' | 'uploaded';
+type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean; sort: SortKey; descending: boolean };
 
 type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
+const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
+
 export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
-  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
+  const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false, sort: 'name', descending: false });
   const [view, setView] = useState<View | null>(null);
   const [loading, setLoading] = useState(true);
   // Scrolling to the end reads the next page and adds it below.
@@ -34,6 +38,10 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // The folder tree of the last folder view: the trash and search views
   // list other entries, so the tree keeps showing the folders seen last.
   const lastTree = useRef<{ path: Folder[]; branches: Map<string, Folder[]> } | null>(null);
+  // Subfolders of every folder seen in this archive, for the tree.
+  const known = useRef(new Map<string, Folder[]>());
+  // Folders outside the current path that the user opened in the tree.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
@@ -102,10 +110,22 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   function navigate(id: string) {
     setCollapsed(new Set());
-    load({ folder: id, prefix: '', cursor: null, trash: false });
+    // The chosen order stays while moving between folders, as in Explorer.
+    load({ ...request, folder: id, prefix: '', cursor: null, trash: false });
   }
 
   function toggle(id: string) {
+    // A folder on the current path collapses; any other opens or closes.
+    const onPath = (lastTree.current?.path ?? view?.path ?? []).some((folder) => folder.id === id);
+    if (!onPath) {
+      setOpened((previous) => {
+        const next = new Set(previous);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
     setCollapsed((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
@@ -115,6 +135,13 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   }
 
   function first() { load({ ...request, cursor: null }); }
+
+  /** A click on a column header orders by it; a second click reverses. */
+  function sortBy(sort: SortKey) {
+    // Same folder, new order: the rows stay on screen until the new page
+    // arrives and replaces them, without the empty "reading" state.
+    setRequest({ ...request, cursor: null, sort, descending: request.sort === sort ? !request.descending : false });
+  }
 
   /** The next page, appended: the selection and the rows above stay. */
   function more() {
@@ -126,7 +153,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
 
   function openTrash() {
     setCollapsed(new Set());
-    load({ folder: null, prefix: '', cursor: null, trash: true });
+    load({ ...request, folder: null, prefix: '', cursor: null, trash: true });
   }
 
   if (!view) return <main className="catalog-launcher"><section className="catalog-card">
@@ -142,19 +169,26 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const shown = loading || error ? [] : view.entries;
   const folderView = !request.prefix.trim() && !request.trash;
   let treePath: Folder[] = view.path;
-  let branches = new Map<string, Folder[]>();
+  let branches = known.current;
   if (folderView && !loading && !error) {
+    // The tree remembers the folders seen so far, as Explorer does: going
+    // into a folder keeps its siblings, and the folder shown is up to date.
     for (const folder of view.path.slice(1)) {
-      if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
+      if (folder.parentId === null) continue;
+      const siblings = (known.current.get(folder.parentId) ?? []).filter((item) => item.id !== folder.id);
+      known.current.set(folder.parentId, [...siblings, folder].sort((a, b) => collator.compare(a.name, b.name)));
     }
-    branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
+    // The tree is always by name, whatever order the list uses.
+    known.current.set(view.path.at(-1)!.id, shown.filter((entry): entry is Folder => entry.kind === 'folder')
+      .sort((a, b) => collator.compare(a.name, b.name)));
+    branches = known.current;
     lastTree.current = { path: view.path, branches };
   } else if (lastTree.current) {
     // Trash, search or loading: keep the tree of the last folder view.
     treePath = lastTree.current.path;
     branches = lastTree.current.branches;
   }
-  const expanded = new Set(treePath.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id));
+  const expanded = new Set([...treePath.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id), ...opened]);
 
   const canEdit = editable(live, source.vault);
   const selectedEntry = shown.find((entry) => entry.id === selectedId);
@@ -187,6 +221,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
     editor={editor} shown={shown} selectedId={selectedId} select={select} selectedIds={selection.ids} selectMany={selectMany}
+    sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={view.next && !loading && !error ? more : undefined} loadingMore={loadingMore}

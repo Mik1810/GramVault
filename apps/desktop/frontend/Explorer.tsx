@@ -1,10 +1,11 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
+  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
+import { fileIcon } from './fileIcons';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -18,11 +19,31 @@ export function size(bytes: FileEntry['bytes']): string {
   return `${quantity.format(count)} B`;
 }
 
+/** Folders keep the Windows-style folder; files show the icon of their extension. */
 function EntryIcon({ entry }: { entry: Entry }) {
   if (entry.kind === 'folder') return <FolderIcon className="entry-icon folder-icon" aria-hidden="true" />;
-  const ext = entry.name.split('.').at(-1)?.toLowerCase();
-  if (ext === 'zip' || ext === '7z' || ext === 'rar') return <FileArchive className="entry-icon archive-icon" aria-hidden="true" />;
-  return <FileText className={`entry-icon ${ext === 'pdf' ? 'pdf-icon' : ''}`} aria-hidden="true" />;
+  return <img className="entry-icon file-type-icon" src={fileIcon(entry.name)} alt="" aria-hidden="true" draggable={false} />;
+}
+
+const day = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+/** Upload time of a file's current version, in local time. */
+function uploaded(entry: Entry): string {
+  if (entry.kind !== 'file' || !('uploadedAt' in entry) || !entry.uploadedAt) return '';
+  return day.format(new Date(entry.uploadedAt)).replace(',', '');
+}
+
+type Column = 'name' | 'type' | 'size' | 'uploaded';
+
+/** A column header that orders the list; the arrow shows the direction. */
+function SortHeader({ label, column, current, descending, sortBy }: { label: string; column: Column; current?: Column; descending: boolean; sortBy?: (key: Column) => void }) {
+  const active = current === column;
+  const Arrow = descending ? ArrowDown : ArrowUp;
+  return <th scope="col" className="sortable" aria-sort={active ? (descending ? 'descending' : 'ascending') : undefined}>
+    {sortBy ? <button className="sort" data-active={active} onClick={() => sortBy(column)}
+      title={`Ordina per ${label.toLowerCase()}; le cartelle restano in cima`}>{label}{active && <Arrow aria-hidden="true" />}</button>
+      : <span className="sort">{label}</span>}
+  </th>;
 }
 
 function kindLabel(entry: Entry) {
@@ -179,6 +200,10 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   search: (query: string) => void;
   ascending?: boolean;
   sort?: () => void;
+  /** Order of the live list by column; clicking a header calls `sortBy`. */
+  sortKey?: 'name' | 'type' | 'size' | 'uploaded';
+  descending?: boolean;
+  sortBy?: (key: 'name' | 'type' | 'size' | 'uploaded') => void;
   live?: boolean;
   switchArchive?: () => void;
   /** Reads the next page of the folder; called when the list nears its end. */
@@ -277,7 +302,7 @@ function useWindow(count: number, more: (() => void) | undefined) {
   return { frame, start, end };
 }
 
-export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, ascending = true, sort, live, switchArchive, more, loadingMore, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
   const rows = useWindow(shown.length, more);
   // A different list starts from its top.
   const listKey = `${path.at(-1)!.id}:${trashView ? 'trash' : ''}:${query}`;
@@ -448,19 +473,28 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" ref={rows.frame} aria-busy={loading || loadingMore || undefined}>
           <table>
             <thead><tr>
-              <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
-              {!live && <th scope="col">Ultima modifica</th>}
-              <th scope="col">Tipo</th>
-              <th scope="col" className="numeric">Dimensione</th>
-              <th scope="col">{live ? 'Copia' : 'Stato'}</th>
+              {live ? <>
+                <SortHeader label="Nome" column="name" current={sortKey} descending={descending} sortBy={sortBy} />
+                <SortHeader label="Tipo" column="type" current={sortKey} descending={descending} sortBy={sortBy} />
+                <SortHeader label="Dimensione" column="size" current={sortKey} descending={descending} sortBy={sortBy} />
+                <SortHeader label="Caricato il" column="uploaded" current={sortKey} descending={descending} sortBy={sortBy} />
+                <th scope="col">Copia</th>
+              </> : <>
+                <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
+                <th scope="col">Ultima modifica</th>
+                <th scope="col">Tipo</th>
+                <th scope="col">Dimensione</th>
+                <th scope="col">Stato</th>
+              </>}
             </tr></thead>
             <tbody>
-              {rows.start > 0 && <tr className="spacer" aria-hidden="true" style={{ height: rows.start * ROW }}><td colSpan={live ? 4 : 5} /></tr>}
+              {rows.start > 0 && <tr className="spacer" aria-hidden="true" style={{ height: rows.start * ROW }}><td colSpan={5} /></tr>}
               {shown.slice(rows.start, rows.end).map((entry) => entry.id === renaming && rename ? <tr key={entry.id} data-selected>
                 <td><div className="entry-name editing"><EntryIcon entry={entry} /><RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name) => rename(entry.id, name)} /></div></td>
                 {!live && <td />}
                 <td className="muted">{kindLabel(entry)}</td>
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
+                {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr> : <tr key={entry.id} data-selected={isSelected(entry.id)} data-drop={entry.kind === 'folder' && highlight === entry.id}
                 data-dragging={drag?.ids.includes(entry.id)}>
@@ -475,9 +509,10 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
                 {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}
                 <td className="muted">{kindLabel(entry)}</td>
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
+                {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr>)}
-              {rows.end < shown.length && <tr className="spacer" aria-hidden="true" style={{ height: (shown.length - rows.end) * ROW }}><td colSpan={live ? 4 : 5} /></tr>}
+              {rows.end < shown.length && <tr className="spacer" aria-hidden="true" style={{ height: (shown.length - rows.end) * ROW }}><td colSpan={5} /></tr>}
             </tbody>
           </table>
           {loading ? <p className="table-empty" role="status">Lettura del catalogo…</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>Ricarica</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? 'Nessun risultato' : trashView ? 'Il cestino è vuoto' : 'Questa cartella è vuota'}</p>{editor && !trashView && !query.trim() && <p className="hint">Trascina qui file o cartelle per caricarli sul canale.</p>}</div>}

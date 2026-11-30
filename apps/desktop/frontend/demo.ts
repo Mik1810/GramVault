@@ -27,6 +27,8 @@ export type CatalogFile = {
   revision: string;
   versionId: string | null;
   status: 'available' | 'unknown' | 'inaccessible' | 'missing';
+  /** When the current version was uploaded to the channel. */
+  uploadedAt?: string | null;
 };
 
 export type FileEntry = DemoFile | CatalogFile;

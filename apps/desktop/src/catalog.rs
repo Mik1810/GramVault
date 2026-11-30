@@ -1,7 +1,7 @@
 use gramvault_catalog::{
     CatalogError, CatalogReader,
     queries::{
-        NodeEntry, PageCursor, RemoteAvailability, Visibility, children::ChildrenQuery,
+        NodeEntry, PageCursor, RemoteAvailability, SortKey, Visibility, children::ChildrenQuery,
         search::SearchQuery,
     },
 };
@@ -32,6 +32,12 @@ pub struct ViewRequest {
     /// Lists every trashed node of the vault instead of a folder.
     #[serde(default)]
     pub trash: bool,
+    /// Order of the files in a folder: "name" (default), "type", "size" or
+    /// "uploaded". Folders always come first.
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub descending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +51,8 @@ pub struct Entry {
     pub bytes: Option<String>,
     pub version_id: Option<VersionId>,
     pub availability: Option<&'static str>,
+    /// When the current version was uploaded (files only), RFC 3339 UTC.
+    pub uploaded_at: Option<String>,
 }
 
 impl Entry {
@@ -63,6 +71,7 @@ impl Entry {
             bytes: None,
             version_id: None,
             availability: None,
+            uploaded_at: None,
         }
     }
 
@@ -70,6 +79,7 @@ impl Entry {
         let mut entry = Self::node(item.node);
         entry.bytes = item.size.map(|size| size.to_string());
         entry.version_id = item.current_version_id;
+        entry.uploaded_at = item.uploaded_at;
         entry.availability = item.availability.map(|status| match status {
             RemoteAvailability::Available => "available",
             RemoteAvailability::Unknown => "unknown",
@@ -235,9 +245,20 @@ impl Browser {
             Some(prefix) => open
                 .reader
                 .search(SearchQuery::new(open.source.vault, prefix)?, cursor)?,
-            None => open
-                .reader
-                .children(ChildrenQuery::new(open.source.vault, folder), cursor)?,
+            None => open.reader.children(
+                ChildrenQuery {
+                    sort: match request.sort.as_deref() {
+                        None | Some("name") => SortKey::Name,
+                        Some("type") => SortKey::Type,
+                        Some("size") => SortKey::Size,
+                        Some("uploaded") => SortKey::Uploaded,
+                        Some(_) => return Err(CatalogError::InvalidOptions),
+                    },
+                    descending: request.descending,
+                    ..ChildrenQuery::new(open.source.vault, folder)
+                },
+                cursor,
+            )?,
         };
         if path.snapshot != page.snapshot {
             return Err(CatalogError::StaleCursor);
