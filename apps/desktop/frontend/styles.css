@@ -89,8 +89,20 @@ h1, h2, p { margin: 0; }
 .command.danger svg { color: var(--danger); }
 .command.danger:disabled { color: #ffffff5c; }
 .command.danger:disabled svg { color: #ffffff3d; }
-.settings-check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-.settings-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent-fill); }
+.settings-switch-row { display: flex; align-items: center; gap: 16px; }
+.settings-switch-icon { width: 20px; height: 20px; flex: none; color: var(--text); }
+.settings-switch-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.settings-switch-text strong { font-weight: 400; }
+.settings-switch-text .hint { margin: 0; }
+.settings-switch-state { flex: none; color: var(--text); font-size: 14px; }
+/* Windows 11 toggle switch. */
+.switch { position: relative; flex: none; width: 40px; height: 20px; padding: 0; border: 1px solid #ffffffa0; border-radius: 10px; background: transparent; cursor: pointer; }
+.switch span { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: #ffffffc8; transition: left 0.15s ease, background 0.15s ease; }
+.switch:hover span { width: 14px; height: 14px; top: 2px; }
+.switch[aria-checked='true'] { border-color: var(--accent-fill); background: var(--accent-fill); }
+.switch[aria-checked='true'] span { left: 23px; background: #000000; }
+.switch[aria-checked='true']:hover span { left: 21px; }
+.switch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .confirm-bar { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; padding: 4px 0; }
 .confirm-bar p { display: flex; margin: 0; min-width: 0; flex: 1; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .confirm-bar strong { flex: none; color: var(--text); font-weight: 600; }

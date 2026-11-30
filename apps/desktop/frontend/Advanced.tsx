@@ -94,15 +94,17 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
           </div>
         </section>
 
-        <section className="settings-card">
-          <h2><Trash2 aria-hidden="true" />Eliminazione definitiva</h2>
-          <label className="settings-check">
-            <input type="checkbox" checked={remote} onChange={(event) => { setPurgeRemote(event.target.checked); setRemote(event.target.checked); }} />
-            <span>Cancella i file anche dal canale Telegram</span>
-          </label>
-          <p className="hint">{remote
-            ? 'Attivo: «Elimina definitivamente» e «Svuota cestino» cancellano anche i file dal canale. Non si possono più recuperare, nemmeno ricostruendo l’archivio.'
-            : 'Disattivo: gli elementi eliminati dal cestino escono dall’archivio, ma i loro file restano sul canale Telegram e occupano spazio lì.'}</p>
+        <section className="settings-card settings-switch-row">
+          <Trash2 className="settings-switch-icon" aria-hidden="true" />
+          <div className="settings-switch-text">
+            <strong id="purge-remote-title">Elimina anche da Telegram</strong>
+            <p className="hint">{remote
+              ? '«Elimina definitivamente» e «Svuota cestino» cancellano i file anche dal canale: non si possono più recuperare.'
+              : 'I file eliminati dal cestino escono dall’archivio ma restano sul canale Telegram.'}</p>
+          </div>
+          <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
+          <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
+            onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
         </section>
 
         <section className="settings-card">
