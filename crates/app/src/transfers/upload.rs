@@ -428,7 +428,9 @@ impl UploadService {
         let code = match error {
             StagingError::Budget => FailureCode::DiskBudget,
             StagingError::InvalidSource | StagingError::SourceChanged => FailureCode::SourceChanged,
-            StagingError::Io => FailureCode::InvalidData,
+            // Usually another application holds the file open: the user
+            // closes it and retries. Nothing about the data is known.
+            StagingError::Io => FailureCode::SourceUnreadable,
         };
         self.change(op, OperationChange::FailKnown { code }).await?;
         Err(error.into())

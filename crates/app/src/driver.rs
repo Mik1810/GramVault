@@ -7,7 +7,7 @@
 //! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
-use crate::vault::LiveVault;
+use crate::vault::{Batch, LiveVault};
 use gramvault_domain::NodeId;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
@@ -117,14 +117,21 @@ pub enum Command {
         node: NodeId,
         name: String,
     },
-    /// Moves a node below another folder of the vault.
+    /// Moves nodes below another folder of the vault: `node`, or the
+    /// selected `nodes`.
     Move {
-        node: NodeId,
+        #[serde(default)]
+        node: Option<NodeId>,
+        #[serde(default)]
+        nodes: Vec<NodeId>,
         parent: NodeId,
     },
-    /// Moves a file, or a folder with its contents, to the trash.
+    /// Moves files, or folders with their contents, to the trash.
     Trash {
-        node: NodeId,
+        #[serde(default)]
+        node: Option<NodeId>,
+        #[serde(default)]
+        nodes: Vec<NodeId>,
     },
     /// Removes nodes in the trash from the archive; without `nodes`, empties
     /// the whole trash. Their data stays on the channel unless
@@ -135,9 +142,12 @@ pub enum Command {
         #[serde(default)]
         delete_remote: bool,
     },
-    /// Restores a trashed node to its original folder and name.
+    /// Restores trashed nodes to their original folder and name.
     Restore {
-        node: NodeId,
+        #[serde(default)]
+        node: Option<NodeId>,
+        #[serde(default)]
+        nodes: Vec<NodeId>,
     },
     /// Downloads and verifies a file, then opens a separate copy with the
     /// application associated by the system.
@@ -200,6 +210,8 @@ pub enum CommandError {
     Name,
     #[error("Una cartella non può essere spostata dentro se stessa.")]
     MoveIntoItself,
+    #[error("Nessun elemento selezionato.")]
+    NoSelection,
     #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
     Offline,
     #[error("Trascina da 1 a 1000 elementi alla volta.")]
@@ -313,7 +325,20 @@ impl Command {
             Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
                 Err(CommandError::CopyChecks)
             }
-            Self::Move { node, parent } if node == parent => Err(CommandError::MoveIntoItself),
+            Self::Move {
+                node,
+                nodes,
+                parent,
+            } if node.as_ref() == Some(parent) || nodes.contains(parent) => {
+                Err(CommandError::MoveIntoItself)
+            }
+            Self::Move { node, nodes, .. }
+            | Self::Trash { node, nodes }
+            | Self::Restore { node, nodes }
+                if node.is_none() && nodes.is_empty() =>
+            {
+                Err(CommandError::NoSelection)
+            }
             Self::ImportPaths { paths, .. }
                 if paths.is_empty() || paths.len() > crate::vault::MAX_DROPPED =>
             {
@@ -558,6 +583,11 @@ const STOP_PAUSE: Duration = Duration::from_secs(2);
 
 /// Label of the automatic completion of pending operations.
 pub const BACKGROUND_DRAIN: &str = "background_drain";
+/// Label of the channel check run once after an archive opens.
+pub const STARTUP_CHECK: &str = "startup_check";
+/// Remote copies verified by the startup check (a getMessage each): enough
+/// to notice deleted files without slowing the first minutes of use.
+const STARTUP_COPY_CHECKS: u64 = 20;
 /// First wait between automatic attempts; doubled after each failure.
 const BACKGROUND_INTERVAL: Duration = Duration::from_secs(60);
 const BACKGROUND_MAX: Duration = Duration::from_secs(15 * 60);
@@ -615,6 +645,21 @@ fn error_text(error: impl fmt::Display) -> String {
     error.to_string()
 }
 
+/// The nodes an edit applies to: `node`, the selected `nodes`, or both,
+/// each once and in order.
+fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let all: Vec<NodeId> = node
+        .into_iter()
+        .chain(nodes)
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if all.is_empty() {
+        return Err("nessun elemento selezionato".into());
+    }
+    Ok(all)
+}
+
 /// Runs the session until a `Close`/`Logout` command, the end of the queue
 /// or TDLib closing. The open vault is closed before returning, so the caller
 /// only has to close or log out the session according to [`Exit`].
@@ -654,6 +699,8 @@ async fn drive<I>(
     let mut reads: Vec<Read<I>> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
     let mut network = NetworkWatch::default();
+    // The archive whose channel was checked since it opened in this session.
+    let mut checked = None::<gramvault_domain::VaultId>;
     loop {
         let challenge = live.advance().await?;
         if let Some(available) =
@@ -709,6 +756,36 @@ async fn drive<I>(
                 reauthorized_at = Some(now);
                 if let Err(error) = open.reauthorize(live).await {
                     tracing::warn!(event = "reauthorize_failed", error = %error);
+                }
+                continue;
+            }
+            // Once per opened archive, when the connection is ready and no
+            // download is running: resolve uncertain sends, apply confirmed
+            // events, check a few remote copies, and report what was found.
+            if let Some(open) = vault.as_ref()
+                && checked != Some(open.vault())
+                && reads.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                match open.reconcile(live, STARTUP_COPY_CHECKS).await {
+                    // Our own sends in flight can make the history look
+                    // incomplete for a moment: try again at a later tick.
+                    Err(crate::vault::VaultError::Bootstrap(
+                        crate::live_session::BootstrapError::IncompleteHistory
+                        | crate::live_session::BootstrapError::HistoryChanged,
+                    )) => {}
+                    outcome => {
+                        checked = Some(open.vault());
+                        let changed = outcome
+                            .as_ref()
+                            .is_ok_and(|report| report["replay_applied"].as_u64() > Some(0));
+                        work = Work::of(Some(open)).await;
+                        sink.background(STARTUP_CHECK, outcome.map_err(error_text));
+                        if changed {
+                            sink.catalog_changed();
+                        }
+                    }
                 }
                 continue;
             }
@@ -968,13 +1045,25 @@ async fn execute(
                 }
                 Command::CreateFolder { parent, name } => open.create_folder(parent, &name).await,
                 Command::Rename { node, name } => open.rename(node, &name).await,
-                Command::Move { node, parent } => open.move_node(node, parent).await,
-                Command::Trash { node } => open.trash(node).await,
+                Command::Move {
+                    node,
+                    nodes,
+                    parent,
+                } => {
+                    open.edit_many(Batch::Move(parent), &selection(node, nodes)?)
+                        .await
+                }
+                Command::Trash { node, nodes } => {
+                    open.edit_many(Batch::Trash, &selection(node, nodes)?).await
+                }
                 Command::Purge {
                     nodes,
                     delete_remote,
                 } => open.purge(nodes, delete_remote).await,
-                Command::Restore { node } => open.restore_node(node).await,
+                Command::Restore { node, nodes } => {
+                    open.edit_many(Batch::Restore, &selection(node, nodes)?)
+                        .await
+                }
                 Command::CacheUsage => open.cache_usage(live).await,
                 Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {
                     Ok(_) => open.cache_usage(live).await,

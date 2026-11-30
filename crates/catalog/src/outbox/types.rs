@@ -14,7 +14,7 @@ macro_rules! states {
     };
 }
 states!(OperationState {Queued=>"queued",Preparing=>"preparing",DataSending=>"data_sending",DataUnknown=>"data_unknown",ReadyToCommit=>"ready_to_commit",EventSending=>"event_sending",EventUnknown=>"event_unknown",RetryWait=>"retry_wait",Complete=>"complete",Failed=>"failed",Cancelled=>"cancelled"});
-states!(FailureCode {Network=>"network",RateLimited=>"rate_limited",Permissions=>"permissions",Precondition=>"precondition",SourceChanged=>"source_changed",DiskBudget=>"disk_budget",InvalidData=>"invalid_data"});
+states!(FailureCode {Network=>"network",RateLimited=>"rate_limited",Permissions=>"permissions",Precondition=>"precondition",SourceChanged=>"source_changed",DiskBudget=>"disk_budget",InvalidData=>"invalid_data",SourceUnreadable=>"source_unreadable"});
 states!(TransferState {Queued=>"queued",Preparing=>"preparing",Sending=>"sending",Unknown=>"unknown",Downloading=>"downloading",Verifying=>"verifying",Complete=>"complete",Failed=>"failed",Cancelled=>"cancelled"});
 states!(OutboxState {Prepared=>"prepared",Sending=>"sending",Unknown=>"unknown",Confirmed=>"confirmed",Applied=>"applied",Failed=>"failed"});
 

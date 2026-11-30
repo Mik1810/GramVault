@@ -2,7 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { blocking, downloadCommand, labels, offline, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { startDownloads } from './downloads';
+import { blocking, labels, offline, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+
+/** What the download queue keeps of a file entry. */
+export function downloadItem(entry: Entry) {
+  return { id: entry.id, name: entry.name, bytes: entry.kind === 'file' && entry.bytes !== null ? Number(entry.bytes) : null };
+}
 
 type Kind = 'folder';
 
@@ -13,7 +19,19 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check']);
+
+type Check = { read_only?: string | null; still_ambiguous?: number; copies_missing?: number; replay_applied?: number; resolved_operations?: number };
+
+/** Something the startup check found that the user should know about. */
+function checkProblems(result: unknown): string[] {
+  const check = (result ?? {}) as Check;
+  const problems = [];
+  if (check.read_only) problems.push('l’archivio è in sola lettura: il canale contiene modifiche che GramVault non sa applicare');
+  if (check.copies_missing) problems.push(check.copies_missing === 1 ? '1 file non si trova più sul canale' : `${check.copies_missing} file non si trovano più sul canale`);
+  if (check.still_ambiguous) problems.push(check.still_ambiguous === 1 ? '1 invio resta incerto' : `${check.still_ambiguous} invii restano incerti`);
+  return problems;
+}
 
 function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -25,6 +43,8 @@ const reasons: Record<string, string> = {
   name_taken: 'esiste già un elemento con questo nome',
   link: 'è un collegamento, non un file',
   unreadable: 'non leggibile',
+  in_use: 'non si può leggere, forse è aperto in un’altra app: chiudila e riprova',
+  changed: 'è cambiato mentre veniva preparato: riprova quando non viene più modificato',
   invalid_name: 'nome non valido',
   too_many_items: 'troppi elementi in una volta',
 };
@@ -51,7 +71,7 @@ function outcome(item: Finished): string {
       const parts = [];
       if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
       if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
-      const skipped = (result.skipped ?? []).map((item) => `${item.name ?? 'Elemento'}: ${reasons[item.reason] ?? item.reason}`);
+      const skipped = (result.skipped ?? []).map((item) => `${item.name ? `«${item.name}»` : 'Un elemento'}: ${reasons[item.reason] ?? item.reason}`);
       if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
       return `In coda: ${parts.join(' e ')}. Il caricamento continua in sottofondo, puoi continuare a usare GramVault.${skipped.length ? ` Saltati: ${skipped.join(' · ')}` : ''}`;
     }
@@ -60,11 +80,27 @@ function outcome(item: Finished): string {
       if (drained.all_confirmed) return 'Tutte le modifiche sono confermate sul canale.';
       return drained.failed ? `Coda completata: ${drained.failed === 1 ? 'un’operazione non è riuscita' : `${drained.failed} operazioni non sono riuscite`}, vedi sopra.` : `${title}: completato`;
     }
+    case 'startup_check': {
+      const check = (item.result ?? {}) as Check;
+      const problems = checkProblems(item.result);
+      const applied = check.replay_applied ? ` Applicate ${check.replay_applied === 1 ? '1 modifica arrivata' : `${check.replay_applied} modifiche arrivate`} dal canale.` : '';
+      return problems.length ? `Controllo del canale: ${problems.join(' · ')}.${applied}` : `Canale controllato: tutto in ordine.${applied}`;
+    }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
       return `${count === 1 ? '1 elemento' : `${count} elementi`} in eliminazione definitiva: escono dall’archivio appena il canale lo conferma.`;
     }
-    case 'create_folder': case 'rename': case 'move': case 'trash': case 'restore':
+    case 'move': case 'trash': case 'restore': {
+      // A selection: some elements may be refused while the others go ahead.
+      const batch = item.result as { done?: number; failed?: { name: string | null; reason: string }[] } | null;
+      if (batch?.failed?.length) {
+        const refused = batch.failed.map((entry) => `${entry.name ? `«${entry.name}»` : 'Un elemento'}: ${failureReasons[entry.reason] ?? entry.reason}`);
+        return `${title}: ${batch.done ?? 0} in coda. Non riuscito per ${refused.join(' · ')}`;
+      }
+      if (batch?.done && batch.done > 1) return `${title}: ${batch.done} elementi in coda, confermati sul canale a breve`;
+      return `${title}: in coda, confermata sul canale a breve`;
+    }
+    case 'create_folder': case 'rename':
       return `${title}: in coda, confermata sul canale a breve`;
     default: return `${title}: confermato sul canale`;
   }
@@ -76,7 +112,7 @@ function megabytes(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;
 }
 
-function remaining(seconds: number) {
+export function remaining(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   if (seconds < 60) return `circa ${Math.max(1, Math.round(seconds))} s`;
   if (seconds < 3600) return `circa ${Math.round(seconds / 60)} min`;
@@ -143,6 +179,9 @@ export const failureReasons: Record<string, string> = {
   permissions: 'permessi del canale insufficienti',
   disk_budget: 'spazio su disco insufficiente',
   source_changed: 'il file è cambiato mentre veniva preparato',
+  source_unreadable: 'il file non si può leggere, forse è aperto in un’altra app: chiudila e premi Riprova',
+  leased: 'un’operazione in corso sta usando questa parte dell’archivio',
+  unconfirmed: 'ha già una modifica non ancora confermata sul canale',
   invalid_data: 'dati non validi',
   network: 'errore di rete ripetuto',
   rate_limited: 'Telegram ha limitato le richieste',
@@ -188,7 +227,10 @@ function MainToast({ live }: { live: Live }) {
   const transfer = live.status?.transfer ?? null;
   // A success notice leaves by itself after 5 s, fading out downwards.
   // Failures and skipped items stay until closed.
-  const skipped = ((last?.result ?? {}) as { skipped?: unknown[] }).skipped?.length ?? 0;
+  const partial = (last?.result ?? {}) as { skipped?: unknown[]; failed?: unknown };
+  // Problems stay on screen until closed, like skipped items.
+  const skipped = (partial.skipped?.length ?? 0) + (Array.isArray(partial.failed) && last?.command !== 'background_drain' ? partial.failed.length : 0)
+    + (last?.command === 'startup_check' ? checkProblems(last.result).length : 0);
   const fades = !!last && last.ok && !skipped && !busy && !task && !live.notice && message === outcome(last);
   const [fading, setFading] = useState<Finished | null>(null);
   useEffect(() => {
@@ -210,7 +252,13 @@ function MainToast({ live }: { live: Live }) {
     return <div className="toast" role="status" aria-live="polite"><Progress transfer={transfer} busy="background" /></div>;
   }
   if (!message) return null;
-  const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
+  // A drop where nothing could be queued is a failure too, not a notice; so
+  // is a selection edit where some elements were refused.
+  const queued = (last?.result ?? {}) as { files?: number; folders?: number; failed?: unknown };
+  const nothingQueued = (last?.command === 'import_paths' && last.ok && skipped > 0 && !queued.files && !queued.folders)
+    || (!!last?.ok && Array.isArray(queued.failed) && queued.failed.length > 0 && last.command !== 'background_drain')
+    || (last?.command === 'startup_check' && last.ok && checkProblems(last.result).length > 0);
+  const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued) && last !== hidden);
   return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}`} role="status" aria-live="polite">
     <span>{message}</span>
     {!busy && last && message === outcome(last) && <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
@@ -229,7 +277,11 @@ function Status({ live }: { live: Live }) {
  * when the command is sent, so navigating afterwards never changes it. Edits
  * are queued and confirmed on the channel in the background.
  */
-export function EditBar({ live, folder, selected, rename }: { live: Live; folder: Folder; selected: Entry | undefined; rename: (id: string) => void }) {
+export function EditBar({ live, folder, selected, many = [], rename }: { live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void }) {
+  // Commands act on the whole selection; rename and open need exactly one.
+  const targets = many.length ? many : selected ? [selected] : [];
+  const single = targets.length === 1 ? targets[0] : undefined;
+  const files = targets.filter((entry) => entry.kind === 'file');
   const [kind, setKind] = useState<Kind | null>(null);
   const [value, setValue] = useState('');
   // Offline counts as busy for edits: nothing would be confirmed.
@@ -242,9 +294,9 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
 
   /** Like Explorer: the name becomes editable in its row. */
   function startRename() {
-    if (!selected) return;
+    if (!single) return;
     setKind(null);
-    rename(selected.id);
+    rename(single.id);
   }
 
   function command(): Command | null {
@@ -278,16 +330,22 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
 
   /** Straight to the trash, like Windows: Ripristina brings it back. */
   function trash() {
-    if (!selected) return;
+    if (!targets.length) return;
     setKind(null);
-    void live.send({ command: 'trash', node: selected.id });
+    void live.send({ command: 'trash', nodes: targets.map((entry) => entry.id) });
   }
 
-  // F2 renames and Canc trashes the selected entry, outside text fields.
+  /** Several files download one after the other, each verified. */
+  function download() {
+    if (!files.length) return;
+    startDownloads(live, files.map(downloadItem));
+  }
+
+  // F2 renames and Canc trashes the selection, outside text fields.
   useEffect(() => {
     function key(event: KeyboardEvent) {
       if (event.key === 'Escape') { setKind(null); return; }
-      if (busy || !selected || typing(event.target)) return;
+      if (busy || !targets.length || typing(event.target)) return;
       if (event.key === 'F2') { event.preventDefault(); startRename(); }
       else if (event.key === 'Delete') { event.preventDefault(); trash(); }
     }
@@ -296,18 +354,19 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
   });
 
   const field = kind ? fields[kind] : null;
-  const file = selected?.kind === 'file' ? selected : undefined;
+  const file = single?.kind === 'file' ? single : undefined;
   return <>
     <div className="commands" aria-label="Comandi">
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
       <button className="command" disabled={!!busy} onClick={() => void upload(false)} title="Oppure trascina i file nella finestra"><Upload aria-hidden="true" />Carica file</button>
       <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />Carica cartella</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(downloadCommand(file.id))}><Download aria-hidden="true" />Scarica</button>
+      <button className="command" disabled={!!busy || !files.length} onClick={download}
+        title={files.length > 1 ? `Scarica i ${files.length} file selezionati, uno dopo l’altro` : undefined}><Download aria-hidden="true" />Scarica</button>
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !selected} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
-      <button className="command" disabled={!!busy || !selected} onClick={trash}><Trash2 aria-hidden="true" />Elimina</button>
+      <button className="command" disabled={!!busy || !single} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
+      <button className="command" disabled={!!busy || !targets.length} onClick={trash}><Trash2 aria-hidden="true" />Elimina</button>
       <span className="separator" />
       <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta tutto</button>
     </div>
@@ -326,12 +385,17 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
 }
 
 /** Trash view: restores the selected entry to its original folder and name. */
-export function TrashBar({ live, selected, empty }: { live: Live; selected: Entry | undefined; empty: boolean }) {
+export function TrashBar({ live, selected, many = [], empty }: { live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean }) {
   const busy = blocking(live);
+  const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
   const [confirm, setConfirm] = useState<{ nodes: string[] | null; name: string | null; folder: boolean } | null>(null);
-  const ask = (target: Entry | null) => setConfirm(target
-    ? { nodes: [target.id], name: target.name, folder: target.kind === 'folder' }
+  const ask = (chosen: Entry[] | null) => setConfirm(chosen
+    ? {
+      nodes: chosen.map((entry) => entry.id),
+      name: chosen.length === 1 ? chosen[0].name : `${chosen.length} elementi selezionati`,
+      folder: chosen.some((entry) => entry.kind === 'folder'),
+    }
     : { nodes: null, name: null, folder: false });
   // Permanent deletion exists only to free space on Telegram: without the
   // setting the trash keeps everything restorable and offers only Ripristina.
@@ -341,7 +405,7 @@ export function TrashBar({ live, selected, empty }: { live: Live; selected: Entr
   if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label="Conferma eliminazione definitiva" title={detail}>
     <p>{confirm.name !== null ? <>
       <strong>Eliminare per sempre&nbsp;</strong>
-      <span className="confirm-name">«{confirm.name}»{confirm.folder ? ' e il suo contenuto' : ''}</span>
+      <span className="confirm-name">{confirm.nodes && confirm.nodes.length > 1 ? confirm.name : `«${confirm.name}»`}{confirm.folder ? (confirm.nodes && confirm.nodes.length > 1 ? ', cartelle comprese' : ' e il suo contenuto') : ''}</span>
       <span className="confirm-note">?&nbsp;</span>
     </> : <strong>Svuotare il cestino per sempre?&nbsp;</strong>}
       <span className="confirm-note">Anche da Telegram, senza recupero.</span></p>
@@ -355,12 +419,12 @@ export function TrashBar({ live, selected, empty }: { live: Live; selected: Entr
   </div>;
   return <>
     <div className="commands" aria-label="Comandi del cestino">
-      <button className="command" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}
-        title="Rimette l’elemento nella cartella e con il nome originali; non sovrascrive mai.">
+      <button className="command" disabled={!!busy || !targets.length} onClick={() => void live.send({ command: 'restore', nodes: targets.map((entry) => entry.id) })}
+        title="Rimette gli elementi nella cartella e con il nome originali; non sovrascrive mai.">
         <RotateCcw aria-hidden="true" />Ripristina
       </button>
       {purging && <>
-        <button className="command danger" disabled={!!busy || !selected} onClick={() => selected && ask(selected)}
+        <button className="command danger" disabled={!!busy || !targets.length} onClick={() => ask(targets)}
           title="Cancella l’elemento per sempre, anche dal canale Telegram. Chiede conferma.">
           <XCircle aria-hidden="true" />Elimina definitivamente
         </button>

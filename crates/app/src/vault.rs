@@ -39,6 +39,7 @@ use std::{
 };
 
 mod edit;
+pub use edit::Batch;
 mod transfer;
 pub use transfer::MAX_DROPPED;
 
@@ -93,10 +94,12 @@ pub enum VaultError {
     NoCheckpoint,
     #[error("il file originale non è più disponibile su questo PC: caricalo di nuovo")]
     SourceMissing,
+    #[error("troppi elementi selezionati (più di 1000): agisci su gruppi più piccoli")]
+    TooMany,
 }
 
 /// The exact cause of a precondition failure, for the user.
-fn precondition_cause(error: &gramvault_domain::DomainError) -> &'static str {
+pub(crate) fn precondition_cause(error: &gramvault_domain::DomainError) -> &'static str {
     use gramvault_domain::{DomainError, errors::ConflictReason};
     match error {
         DomainError::NameConflict { .. } => "name_taken",
@@ -293,7 +296,7 @@ impl LiveVault {
         })
     }
 
-    fn vault(&self) -> VaultId {
+    pub(crate) fn vault(&self) -> VaultId {
         self.seed.vault_id
     }
 

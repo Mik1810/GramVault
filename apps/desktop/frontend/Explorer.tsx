@@ -41,7 +41,7 @@ function FileStatus({ status }: { status: FileEntry['status'] }) {
   return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{labels[status]}</span>;
 }
 
-type Move = (node: string, parent: string) => void;
+type Move = (nodes: string[], parent: string) => void;
 
 /** The folder (by `data-folder-id`) under a point in CSS pixels, if any. */
 export function folderAt(x: number, y: number): string | null {
@@ -49,14 +49,15 @@ export function folderAt(x: number, y: number): string | null {
   return element instanceof Element ? element.closest<HTMLElement>('[data-folder-id]')?.dataset.folderId ?? null : null;
 }
 
-type Drag = { id: string; name: string; x: number; y: number; moving: boolean; over: string | null };
+type Drag = { ids: string[]; name: string; x: number; y: number; moving: boolean; over: string | null };
 
 /**
  * Moving entries with the mouse. HTML5 drag-and-drop is unavailable while the
  * window accepts files from the system shell, so pointer events are used:
- * press on a row, move a few pixels, release over a folder.
+ * press on a row, move a few pixels, release over a folder. Dragging a
+ * selected row moves the whole selection.
  */
-function usePointerDrag(moveTo: Move | undefined) {
+function usePointerDrag(moveTo: Move | undefined, chosen: (entry: Entry) => string[]) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragged = useRef(false);
 
@@ -74,7 +75,7 @@ function usePointerDrag(moveTo: Move | undefined) {
         if (current?.moving && moveTo) {
           dragged.current = true;
           const target = folderAt(event.clientX, event.clientY);
-          if (target && target !== current.id) moveTo(current.id, target);
+          if (target && !current.ids.includes(target)) moveTo(current.ids, target);
         }
         return null;
       });
@@ -91,9 +92,10 @@ function usePointerDrag(moveTo: Move | undefined) {
   }, [drag, moveTo]);
 
   function start(event: ReactPointerEvent, entry: Entry) {
-    if (!moveTo || event.button !== 0) return;
+    if (!moveTo || event.button !== 0 || event.ctrlKey || event.shiftKey || event.metaKey) return;
     dragged.current = false;
-    setDrag({ id: entry.id, name: entry.name, x: event.clientX, y: event.clientY, moving: false, over: null });
+    const ids = chosen(entry);
+    setDrag({ ids, name: ids.length > 1 ? `${ids.length} elementi` : entry.name, x: event.clientX, y: event.clientY, moving: false, over: null });
   }
 
   /** True once after a drag ended, so the trailing click does not select. */
@@ -136,10 +138,11 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   );
 }
 
-function Details({ entry, clear, locate, download }: { entry: Entry | undefined; clear: () => void; locate?: () => void; download?: (id: string) => void }) {
+function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void }) {
   return (
     <aside className="details" aria-label="Dettagli">
-      {entry ? <>
+      {many > 1 ? <div className="detail-empty"><File aria-hidden="true" /><p>{many} elementi selezionati.</p>
+        <button className="action" onClick={clear}>Deseleziona</button></div> : entry ? <>
         <div className="detail-top">
           <EntryIcon entry={entry} />
           <button className="icon-button" aria-label="Deseleziona" onClick={clear}><X aria-hidden="true" /></button>
@@ -163,16 +166,24 @@ function Details({ entry, clear, locate, download }: { entry: Entry | undefined;
 type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   path: readonly Folder[];
   shown: readonly Entry[];
+  /** The focused entry: the one clicked last. */
   selectedId: string | null;
   select: (id: string | null) => void;
+  /**
+   * All selected entries, when the view supports selecting several (Ctrl,
+   * Shift, Ctrl+A); `selectMany` replaces the selection and its focus.
+   */
+  selectedIds?: ReadonlySet<string>;
+  selectMany?: (ids: string[], focus: string | null) => void;
   query: string;
   search: (query: string) => void;
   ascending?: boolean;
   sort?: () => void;
   live?: boolean;
   switchArchive?: () => void;
-  next?: () => void;
-  first?: () => void;
+  /** Reads the next page of the folder; called when the list nears its end. */
+  more?: () => void;
+  loadingMore?: boolean;
   reload?: () => void;
   loading?: boolean;
   error?: string | null;
@@ -235,14 +246,93 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     onBlur={() => finish(value)} />;
 }
 
-export function Explorer({ path, shown, selectedId, select, query, search, ascending = true, sort, live, switchArchive, next, first, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+/** Height of a table row in CSS pixels (`td { height }` in styles.css). */
+const ROW = 32;
+/** Rows drawn above and below the visible ones, for smooth scrolling. */
+const OVERSCAN = 12;
+
+/**
+ * Only the rows in view (plus a margin) are drawn: a folder with many
+ * thousands of entries scrolls without creating a row for each. Near the
+ * end of the loaded rows the next page is requested.
+ */
+function useWindow(count: number, more: (() => void) | undefined) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 800 });
+  useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const update = () => setView({ top: element.scrollTop, height: element.clientHeight });
+    update();
+    element.addEventListener('scroll', update, { passive: true });
+    const resize = new ResizeObserver(update);
+    resize.observe(element);
+    return () => { element.removeEventListener('scroll', update); resize.disconnect(); };
+  }, []);
+  const start = Math.max(0, Math.floor(view.top / ROW) - OVERSCAN);
+  const end = Math.min(count, Math.ceil((view.top + view.height) / ROW) + OVERSCAN);
+  useEffect(() => {
+    if (more && end >= count - OVERSCAN) more();
+  }, [more, end, count]);
+  return { frame, start, end };
+}
+
+export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, ascending = true, sort, live, switchArchive, more, loadingMore, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+  const rows = useWindow(shown.length, more);
+  // A different list starts from its top.
+  const listKey = `${path.at(-1)!.id}:${trashView ? 'trash' : ''}:${query}`;
+  useEffect(() => { if (rows.frame.current) rows.frame.current.scrollTop = 0; }, [listKey, rows.frame]);
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
   const picked = shown.find((entry) => entry.id === selectedId);
+  const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
+  const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
-  const { drag, start, consumeClick } = usePointerDrag(trashView ? undefined : moveTo);
+  const { drag, start, consumeClick } = usePointerDrag(trashView ? undefined : moveTo,
+    (entry) => (isSelected(entry.id) && selectedIds && count > 1 ? shown.filter((item) => selectedIds.has(item.id)).map((item) => item.id) : [entry.id]));
   const highlight = drag?.over ?? dropTarget ?? null;
+
+  /**
+   * Click selects one entry; Ctrl+click adds or removes one; Shift+click
+   * selects the range from the focused entry, as in Windows Explorer.
+   */
+  function choose(entry: Entry, event: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }) {
+    if (!selectMany || !selectedIds) { select(entry.id); return; }
+    if (event.shiftKey) {
+      const ids = shown.map((item) => item.id);
+      const from = selectedId ? ids.indexOf(selectedId) : -1;
+      const to = ids.indexOf(entry.id);
+      if (from < 0) { selectMany([entry.id], entry.id); return; }
+      const range = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
+      // The focus (the anchor) stays where the range started.
+      selectMany(event.ctrlKey ? [...new Set([...selectedIds, ...range])] : range, selectedId);
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) {
+      const next = new Set(selectedIds);
+      if (next.has(entry.id)) next.delete(entry.id);
+      else next.add(entry.id);
+      selectMany([...next], entry.id);
+      return;
+    }
+    selectMany([entry.id], entry.id);
+  }
+
+  // Ctrl+A selects every entry shown on this page.
+  useEffect(() => {
+    if (!selectMany || transfers?.active) return;
+    function all(event: KeyboardEvent) {
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        selectMany!(shown.map((entry) => entry.id), selectedId ?? shown[0]?.id ?? null);
+      }
+    }
+    window.addEventListener('keydown', all);
+    return () => window.removeEventListener('keydown', all);
+  }, [selectMany, shown, selectedId, transfers?.active]);
 
   // Back and forward follow the folders visited in this window.
   const history = useRef<{ back: string[]; forward: string[]; last: string | null; jump: boolean }>({ back: [], forward: [], last: null, jump: false });
@@ -255,12 +345,48 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
   }, [current.id, trashView]);
   function go(direction: 'back' | 'forward') {
     const h = history.current;
+    // From the trash or the Transfers page, Back returns to the folder.
+    if (direction === 'back' && (trashView || transfers?.active) && h.last) {
+      h.jump = true;
+      navigate(h.last);
+      return;
+    }
     const target = (direction === 'back' ? h.back : h.forward).pop();
     if (!target) return;
     if (h.last) (direction === 'back' ? h.forward : h.back).push(h.last);
     h.jump = true;
     navigate(target);
   }
+
+  // The mouse's side buttons and Alt+arrows go back and forward, as in
+  // Windows Explorer. The WebView's own page history is never used.
+  const goRef = useRef(go);
+  goRef.current = go;
+  useEffect(() => {
+    function side(event: MouseEvent) {
+      if (event.button === 3 || event.button === 4) event.preventDefault();
+    }
+    function release(event: MouseEvent) {
+      if (event.button !== 3 && event.button !== 4) return;
+      event.preventDefault();
+      goRef.current(event.button === 3 ? 'back' : 'forward');
+    }
+    function keys(event: KeyboardEvent) {
+      if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+      event.preventDefault();
+      goRef.current(event.key === 'ArrowLeft' ? 'back' : 'forward');
+    }
+    window.addEventListener('mousedown', side);
+    window.addEventListener('mouseup', release);
+    window.addEventListener('auxclick', side);
+    window.addEventListener('keydown', keys);
+    return () => {
+      window.removeEventListener('mousedown', side);
+      window.removeEventListener('mouseup', release);
+      window.removeEventListener('auxclick', side);
+      window.removeEventListener('keydown', keys);
+    };
+  }, []);
 
   function open(entry: Entry) {
     if (trashView) return;
@@ -273,8 +399,8 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
   return (
     <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`}>
       <header className="addressbar">
-        <button className="icon-button" aria-label="Indietro" disabled={!history.current.back.length} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Avanti" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Indietro" title="Indietro (Alt+←, tasto laterale del mouse)" disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Avanti" title="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
         <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
         <button className="icon-button" aria-label="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
         <nav className="breadcrumbs" aria-label="Percorso">
@@ -319,7 +445,7 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
       </aside>
 
       <main className="file-pane" aria-label="Contenuto cartella" data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
-        {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" aria-busy={loading || undefined}>
+        {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" ref={rows.frame} aria-busy={loading || loadingMore || undefined}>
           <table>
             <thead><tr>
               <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
@@ -329,19 +455,20 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
               <th scope="col">{live ? 'Copia' : 'Stato'}</th>
             </tr></thead>
             <tbody>
-              {shown.map((entry) => entry.id === renaming && rename ? <tr key={entry.id} data-selected>
+              {rows.start > 0 && <tr className="spacer" aria-hidden="true" style={{ height: rows.start * ROW }}><td colSpan={live ? 4 : 5} /></tr>}
+              {shown.slice(rows.start, rows.end).map((entry) => entry.id === renaming && rename ? <tr key={entry.id} data-selected>
                 <td><div className="entry-name editing"><EntryIcon entry={entry} /><RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name) => rename(entry.id, name)} /></div></td>
                 {!live && <td />}
                 <td className="muted">{kindLabel(entry)}</td>
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
-              </tr> : <tr key={entry.id} data-selected={entry.id === selectedId} data-drop={entry.kind === 'folder' && highlight === entry.id}
-                data-dragging={drag?.id === entry.id}>
-                <td><button className="entry-name" aria-pressed={entry.id === selectedId}
+              </tr> : <tr key={entry.id} data-selected={isSelected(entry.id)} data-drop={entry.kind === 'folder' && highlight === entry.id}
+                data-dragging={drag?.ids.includes(entry.id)}>
+                <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
-                  title={trashView ? undefined : 'Doppio click o Invio per aprire'}
+                  title={trashView ? undefined : 'Doppio click o Invio per aprire · Ctrl o Maiusc per selezionarne più di uno'}
                   onPointerDown={(event) => start(event, entry)}
-                  onClick={() => { if (!consumeClick()) select(entry.id); }} onDoubleClick={() => open(entry)}
+                  onClick={(event) => { if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}
                   onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); open(entry); } }}>
                   <EntryIcon entry={entry} /><span>{entry.name}</span>
                 </button></td>
@@ -350,23 +477,23 @@ export function Explorer({ path, shown, selectedId, select, query, search, ascen
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr>)}
+              {rows.end < shown.length && <tr className="spacer" aria-hidden="true" style={{ height: (shown.length - rows.end) * ROW }}><td colSpan={live ? 4 : 5} /></tr>}
             </tbody>
           </table>
           {loading ? <p className="table-empty" role="status">Lettura del catalogo…</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>Ricarica</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? 'Nessun risultato' : trashView ? 'Il cestino è vuoto' : 'Questa cartella è vuota'}</p>{editor && !trashView && !query.trim() && <p className="hint">Trascina qui file o cartelle per caricarli sul canale.</p>}</div>}
         </div>}
       </main>
 
-      {details && <Details entry={picked} clear={() => select(null)} download={download}
+      {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download}
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">
-        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{picked && ' · 1 elemento selezionato'}</>}</span>
-        {first && <button onClick={first}>Prima pagina</button>}
-        {next && <button onClick={next}>Pagina successiva <ChevronRight aria-hidden="true" /></button>}
+        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{count > 0 && ` · ${count === 1 ? '1 elemento selezionato' : `${count} elementi selezionati`}`}</>}</span>
+        {loadingMore && <span role="status">Lettura degli altri elementi…</span>}
       </footer>
 
       {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
-        {drag.over && drag.over !== drag.id ? 'Sposta in' : 'Sposta'} · {drag.name}
+        {drag.over && !drag.ids.includes(drag.over) ? 'Sposta in' : 'Sposta'} · {drag.name}
       </div>}
     </div>
   );
