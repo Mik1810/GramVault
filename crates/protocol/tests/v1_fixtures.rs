@@ -655,6 +655,36 @@ fn manifest_outcomes_hold_for_every_file_on_disk() {
 }
 
 #[test]
+fn purge_event_round_trips_and_binds_to_the_vault() {
+    let history = history();
+    let bootstrap = &history.bootstrap.bootstrap;
+    let last = history.events.last().unwrap();
+    let event = Event {
+        vault_id: bootstrap.vault_id,
+        writer_id: bootstrap.writer_id,
+        seq: int(last.event.seq.get() + 1),
+        event_id: id(EVENT, 99),
+        operation_id: id(OPERATION, 99),
+        prev_event_hash: last.event_hash,
+        created_at: ts(30),
+        mutation: Mutation::NodePurge(NodePurge {
+            node_id: id(NODE, 4),
+            expected_revision: int(6),
+        }),
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(event.event.mutation.kind(), "node_purge");
+    event.check_vault(bootstrap).unwrap();
+    assert_eq!(ValidatedEvent::parse(&event.bytes).unwrap(), event);
+    let text = String::from_utf8(event.bytes.clone()).unwrap();
+    assert!(text.contains(r#""kind":"node_purge""#));
+    // Revision 0 is refused like for the other kinds.
+    let zero = text.replace(r#""expected_revision":6"#, r#""expected_revision":0"#);
+    assert!(ValidatedEvent::parse(zero.as_bytes()).is_err());
+}
+
+#[test]
 fn events_chain_from_genesis_and_bind_to_the_vault() {
     let history = history();
     let bootstrap = &history.bootstrap.bootstrap;
@@ -668,7 +698,13 @@ fn events_chain_from_genesis_and_bind_to_the_vault() {
         .iter()
         .map(|e| e.event.mutation.kind())
         .collect();
-    assert!(Mutation::KINDS.iter().all(|kind| kinds.contains(kind)));
+    // node_purge came after these fixtures were pinned; it has its own test.
+    assert!(
+        Mutation::KINDS
+            .iter()
+            .filter(|kind| **kind != "node_purge")
+            .all(|kind| kinds.contains(kind))
+    );
     for (index, event) in history.events.iter().enumerate() {
         assert_eq!(event.event.seq.get(), index as u64 + 1);
         assert_eq!(event.event.prev_event_hash, prev);

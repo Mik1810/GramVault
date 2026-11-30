@@ -126,6 +126,12 @@ pub enum Command {
     Trash {
         node: NodeId,
     },
+    /// Deletes nodes in the trash for good, from the channel too; without
+    /// `nodes`, empties the whole trash.
+    Purge {
+        #[serde(default)]
+        nodes: Option<Vec<NodeId>>,
+    },
     /// Restores a trashed node to its original folder and name.
     Restore {
         node: NodeId,
@@ -253,6 +259,7 @@ impl Command {
             Self::Rename { .. } => "rename",
             Self::Move { .. } => "move",
             Self::Trash { .. } => "trash",
+            Self::Purge { .. } => "purge",
             Self::Restore { .. } => "restore",
             Self::OpenFile { .. } => "open_file",
             Self::ExportVault { .. } => "export_vault",
@@ -364,6 +371,7 @@ impl Command {
                 | Self::Rename { .. }
                 | Self::Move { .. }
                 | Self::Trash { .. }
+                | Self::Purge { .. }
                 | Self::Restore { .. }
                 | Self::CreateCheckpoint
                 | Self::Reconcile { .. }
@@ -948,7 +956,9 @@ async fn execute(
                 Command::VaultStatus => open.status(live).await,
                 Command::Transfers => open.transfers().await,
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
-                Command::CancelOperation { operation } => open.cancel_operation(operation).await,
+                Command::CancelOperation { operation } => {
+                    open.cancel_operation(live, operation).await
+                }
                 Command::DrainUploads => open.drain_uploads(live).await,
                 Command::ImportFolder { source, parent } => {
                     open.import_folder(live, &source, parent).await
@@ -957,6 +967,7 @@ async fn execute(
                 Command::Rename { node, name } => open.rename(node, &name).await,
                 Command::Move { node, parent } => open.move_node(node, parent).await,
                 Command::Trash { node } => open.trash(node).await,
+                Command::Purge { nodes } => open.purge(nodes).await,
                 Command::Restore { node } => open.restore_node(node).await,
                 Command::CacheUsage => open.cache_usage(live).await,
                 Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {

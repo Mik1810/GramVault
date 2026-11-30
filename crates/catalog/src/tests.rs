@@ -349,6 +349,46 @@ fn migration_upgrade_backs_up_committed_wal_data() {
 }
 
 #[test]
+fn version_8_allows_purge_operations_and_keeps_existing_ones() {
+    let mut f = fresh(7);
+    let insert = |conn: &Connection, kind: &str| {
+        conn.execute(
+            "INSERT INTO operations(operation_id,vault_id,kind,payload_json,state,created_at) VALUES(?1,?2,?3,'{}','queued','2026-11-30T10:00:00Z')",
+            params![OperationId::new_random().as_bytes(), f.seed.vault_id.as_bytes(), kind],
+        )
+    };
+    insert(&f.conn, "node_trash").unwrap();
+    assert!(insert(&f.conn, "node_purge").is_err());
+    migrations::migrate(
+        &mut f.conn,
+        &f.dir.path().join("backups"),
+        Duration::from_secs(10),
+        0,
+    )
+    .unwrap();
+    insert(&f.conn, "node_purge").unwrap();
+    assert!(insert(&f.conn, "unknown_kind").is_err());
+    assert_eq!(count(&f.conn, "operations"), 2);
+    assert_eq!(
+        f.conn
+            .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    // transfers, outbox, job_items and operation_dependencies still point
+    // at the same table.
+    let references: i64 = f
+        .conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%REFERENCES operations(%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(references, 4);
+}
+
+#[test]
 fn migration_failure_restores_previous_schema_and_retry_succeeds() {
     let mut f = fresh(1);
     let backups = f.dir.path().join("backups");

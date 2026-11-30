@@ -138,7 +138,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const hover = live?.hover;
   const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
   const editor = !canEdit || !live ? undefined : request.trash
-    ? <TrashBar live={live} selected={selectedEntry} />
+    ? <TrashBar live={live} selected={selectedEntry} empty={!loading && !error && shown.length === 0} />
     : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} rename={setRenaming} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}

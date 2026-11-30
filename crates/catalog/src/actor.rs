@@ -114,6 +114,13 @@ enum Request {
     UpdateJobItem(JobItemUpdate, Reply<()>),
     SetJobState(VaultId, JobId, JobState, Option<String>, Reply<Job>),
     ActiveSubtree(VaultId, NodeId, Reply<Vec<NodeId>>),
+    PurgePlan(
+        VaultId,
+        Option<Vec<NodeId>>,
+        Reply<Vec<(NodeId, gramvault_domain::Revision)>>,
+    ),
+    PendingDeletions(VaultId, u16, Reply<Vec<crate::outbox::RemoteDeletion>>),
+    CloseDeletion(VaultId, i64, bool, Reply<()>),
     Snapshot(VaultId, Option<NodeId>, PathBuf, Reply<SnapshotInfo>),
     AppendJobItems(VaultId, JobId, Vec<DiscoveredItem>, Reply<usize>),
     ScanStateGet(VaultId, Reply<Option<ScanState>>),
@@ -303,6 +310,34 @@ impl CatalogHandle {
         root: NodeId,
     ) -> Result<Vec<NodeId>, CatalogError> {
         self.call(|r| Request::ActiveSubtree(vault, root, r)).await
+    }
+    /// See `jobs::purge_plan`.
+    pub async fn purge_plan(
+        &self,
+        vault: VaultId,
+        roots: Option<Vec<NodeId>>,
+    ) -> Result<Vec<(NodeId, gramvault_domain::Revision)>, CatalogError> {
+        self.call(|r| Request::PurgePlan(vault, roots, r)).await
+    }
+    /// Data documents of purged content still to delete from the channel.
+    pub async fn pending_deletions(
+        &self,
+        vault: VaultId,
+        limit: u16,
+    ) -> Result<Vec<crate::outbox::RemoteDeletion>, CatalogError> {
+        self.call(|r| Request::PendingDeletions(vault, limit, r))
+            .await
+    }
+    /// Closes a remote deletion: `deleted` when the message is gone,
+    /// otherwise skipped (not found, or not a data document of this vault).
+    pub async fn close_deletion(
+        &self,
+        vault: VaultId,
+        message_id: i64,
+        deleted: bool,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::CloseDeletion(vault, message_id, deleted, r))
+            .await
     }
     pub async fn append_job_items(
         &self,
@@ -654,6 +689,15 @@ impl Catalog {
                         }
                         Request::ActiveSubtree(v, root, r) => {
                             let _ = r.send(jobs::active_subtree(&conn, v, root));
+                        }
+                        Request::PurgePlan(v, roots, r) => {
+                            let _ = r.send(jobs::purge_plan(&conn, v, roots.as_deref()));
+                        }
+                        Request::PendingDeletions(v, limit, r) => {
+                            let _ = r.send(outbox::pending_deletions(&conn, v, limit));
+                        }
+                        Request::CloseDeletion(v, message, deleted, r) => {
+                            let _ = r.send(outbox::close_deletion(&conn, v, message, deleted));
                         }
                         Request::Snapshot(v, root, out, r) => {
                             let _ = r.send(export::snapshot(&mut conn, v, root, &out));

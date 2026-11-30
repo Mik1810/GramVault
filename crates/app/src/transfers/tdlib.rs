@@ -503,6 +503,45 @@ impl TdDocuments<'_> {
             Err(_) => Err(RemoteError::Unavailable),
         }
     }
+
+    /// Deletes a data document of purged content from the channel, for
+    /// everyone. The message is read first and deleted only when it is a
+    /// confirmed data document of this vault with the expected size; true
+    /// when it was deleted, false when it is gone or not ours (left alone).
+    pub async fn delete_data(
+        &self,
+        locator: RemoteLocator,
+        size: u64,
+    ) -> Result<bool, RemoteError> {
+        self.ours(locator.chat_id)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let value = match self.message(state.live, locator).await {
+            Ok(value) => value,
+            Err(RemoteError::Missing) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let ours = remote_message(&value, locator.chat_id).is_some_and(|message| {
+            message.locator == locator
+                && message.size == size
+                && matches!(
+                    self.marker(locator.chat_id, &message.caption),
+                    Some(Marker::Data { .. })
+                )
+        });
+        if !ours {
+            return Ok(false);
+        }
+        let id = locator.message_id.get();
+        state.live.expect_deletion(&[id]);
+        query(
+            state.live,
+            json!({"@type":"deleteMessages","chat_id":locator.chat_id.get(),"message_ids":[id],"revoke":true}),
+        )
+        .await?;
+        crate::debug_marks::mark("data_deleted", id);
+        Ok(true)
+    }
 }
 
 impl RemoteBackend for TdDocuments<'_> {
@@ -613,11 +652,39 @@ impl RemoteBackend for TdDocuments<'_> {
         Ok(Vec::new())
     }
 
-    /// Never reports a removal it cannot prove: a pending send stays to be
-    /// reconciled from the history.
-    async fn cancel(&self, chat: ChatId, _temporary_message_id: i64) -> Result<bool, RemoteError> {
+    /// Stops a send TDLib has not completed: the local message is removed
+    /// only while TDLib still reports it as pending, which also stops the
+    /// file upload. A message already on the channel (or no longer known)
+    /// is never touched and stays to be reconciled from the history.
+    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
         self.ours(chat)?;
-        Ok(false)
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let found = query(
+            state.live,
+            json!({"@type":"getMessage","chat_id":chat.get(),"message_id":temporary_message_id}),
+        )
+        .await;
+        let Ok(found) = found else {
+            return Ok(false);
+        };
+        let message = found.payload();
+        if message["@type"] != "message"
+            || message["id"].as_i64() != Some(temporary_message_id)
+            || message["chat_id"].as_i64() != Some(chat.get())
+            || message["sending_state"]["@type"] != "messageSendingStatePending"
+        {
+            return Ok(false);
+        }
+        state.live.expect_deletion(&[temporary_message_id]);
+        query(
+            state.live,
+            json!({"@type":"deleteMessages","chat_id":chat.get(),"message_ids":[temporary_message_id],"revoke":false}),
+        )
+        .await?;
+        state.pending_files.remove(&temporary_message_id);
+        crate::debug_marks::mark("send_cancelled", temporary_message_id);
+        Ok(true)
     }
 }
 

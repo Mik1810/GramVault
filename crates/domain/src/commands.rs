@@ -56,6 +56,11 @@ pub enum Action {
         version_id: VersionId,
         blob_id: BlobId,
     },
+    /// Removes a node in the trash for good. A folder must have no children.
+    Purge {
+        node_id: NodeId,
+        expected_revision: Revision,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -417,6 +422,17 @@ pub fn validate<V: TreeView + ?Sized>(
             if current.kind != NodeKind::File {
                 return Err(DomainError::NotFile { node: *node_id });
             }
+            current.revision.next(*node_id)?
+        }
+        Purge {
+            node_id,
+            expected_revision,
+        } => {
+            let current = existing(view, *node_id, *expected_revision, ctx, true)?;
+            if view.children(*node_id)?.next().is_some() {
+                return Err(conflict(*node_id, ConflictReason::ActiveChildren));
+            }
+            // The node leaves the catalog: the revision is only reported.
             current.revision.next(*node_id)?
         }
     };

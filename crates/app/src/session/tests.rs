@@ -394,3 +394,26 @@ fn only_channel_message_revocations_require_a_full_history_scan() {
         .unwrap();
     assert!(session.full_scan_required());
 }
+
+#[test]
+fn deletions_made_by_gramvault_keep_the_authority() {
+    let mut session = ready();
+    select(&mut session);
+    session.note_bootstrap_message(1);
+    let delete = |ids: &[i64]| {
+        json!({"@type":"updateDeleteMessages","chat_id":-100123,
+            "message_ids":ids,"is_permanent":true,"from_cache":false})
+    };
+    session.expect_deletion(&[7, 8, 1]);
+    session.observe(&delete(&[7, 8])).unwrap();
+    assert!(session.destination().is_ok());
+    assert!(!session.full_scan_required());
+    // Each expectation is consumed once.
+    session.observe(&delete(&[7])).unwrap();
+    assert!(session.full_scan_required());
+    // The bootstrap message is never an expected deletion.
+    select(&mut session);
+    session.full_scan_done();
+    session.observe(&delete(&[1])).unwrap();
+    assert!(session.full_scan_required());
+}

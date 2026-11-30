@@ -107,6 +107,128 @@ fn time() -> Timestamp {
 }
 
 #[test]
+fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
+    let mut f = Fixture::new();
+    let root = f.seed.root_id;
+    let name = |s| LogicalName::new(s).unwrap();
+    let rev = |n| Revision::new(n).unwrap();
+    let blob = |id: BlobId, message: i64, bytes: &[u8]| {
+        Some(BlobRef::New(NewBlob {
+            blob_id: id.into(),
+            size: WireInt::new(bytes.len() as u64).unwrap(),
+            sha256: gramvault_protocol::sha256(bytes),
+            remote: RemoteLocator {
+                chat_id: ChatId::new(f.seed.chat_id).unwrap(),
+                message_id: MessageId::new(message).unwrap(),
+            },
+        }))
+    };
+    let (shared, own) = (BlobId::new_random(), BlobId::new_random());
+    let (a, b, c) = (
+        NodeId::new_random(),
+        NodeId::new_random(),
+        NodeId::new_random(),
+    );
+    let file = |node, label, blob_id| Action::CreateFile {
+        node_id: node,
+        parent_id: root,
+        name: name(label),
+        version_id: VersionId::new_random(),
+        blob_id,
+    };
+    let actions = [
+        (file(a, "a", shared), blob(shared, 10, b"shared")),
+        (file(b, "b", own), blob(own, 11, b"own")),
+        (
+            file(c, "c", shared),
+            Some(BlobRef::Existing {
+                blob_id: shared.into(),
+            }),
+        ),
+        (
+            Action::Trash {
+                node_id: a,
+                expected_revision: rev(1),
+            },
+            None,
+        ),
+        (
+            Action::Trash {
+                node_id: b,
+                expected_revision: rev(1),
+            },
+            None,
+        ),
+        (
+            Action::Purge {
+                node_id: a,
+                expected_revision: rev(2),
+            },
+            None,
+        ),
+        (
+            Action::Purge {
+                node_id: b,
+                expected_revision: rev(2),
+            },
+            None,
+        ),
+    ];
+    let mut previous = f.seed.genesis_hash.into();
+    for (n, (action, data)) in actions.into_iter().enumerate() {
+        let seq = n as u64 + 1;
+        let event = f.envelope(
+            seq,
+            previous,
+            reducer::mutation_from_action(&action, data, &time()).unwrap(),
+        );
+        assert_eq!(
+            f.apply(&event, 100 + seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        previous = event.encode().unwrap().event_hash;
+        if seq == 6 {
+            // `c` still uses the content of `a`: nothing leaves the channel.
+            assert!(f.node(a).is_none());
+            assert_eq!(f.count("SELECT count(*) FROM remote_deletions"), 0);
+            assert_eq!(f.count("SELECT count(*) FROM blobs"), 2);
+        }
+    }
+    assert!(f.node(b).is_none());
+    assert!(f.node(c).is_some());
+    assert_eq!(f.count("SELECT count(*) FROM blobs"), 1);
+    assert_eq!(f.count("SELECT count(*) FROM versions"), 1);
+    assert_eq!(f.count("SELECT count(*) FROM remote_objects"), 1);
+    let queued = outbox::pending_deletions(&f.conn, f.seed.vault_id, 10).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].message_id, queued[0].size), (11, 3));
+    assert_eq!(queued[0].blob_id, own);
+    outbox::close_deletion(&f.conn, f.seed.vault_id, 11, true).unwrap();
+    assert!(
+        outbox::pending_deletions(&f.conn, f.seed.vault_id, 10)
+            .unwrap()
+            .is_empty()
+    );
+    // A purge of an active node, or of a folder that still has children,
+    // is refused by the domain rules before anything changes.
+    let ctx = f.record().context();
+    let view = queries::SqlTreeView::new(&f.conn, f.seed.vault_id);
+    let refused = gramvault_domain::commands::validate(
+        &gramvault_domain::commands::Command {
+            operation_id: OperationId::new_random(),
+            vault_id: f.seed.vault_id,
+            action: Action::Purge {
+                node_id: c,
+                expected_revision: rev(1),
+            },
+        },
+        &view,
+        &ctx,
+    );
+    assert!(refused.is_err());
+}
+
+#[test]
 fn every_v1_mutation_replays_with_the_same_semantic_result() {
     let mut f = Fixture::new();
     let root = f.seed.root_id;

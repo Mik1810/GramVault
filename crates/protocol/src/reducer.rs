@@ -159,6 +159,13 @@ pub fn mutation_from_action(
             parent_id: (*parent_id).into(),
             name: name.clone().into(),
         }),
+        Action::Purge {
+            node_id,
+            expected_revision,
+        } => Mutation::NodePurge(NodePurge {
+            node_id: (*node_id).into(),
+            expected_revision: (*expected_revision).into(),
+        }),
     })
 }
 pub fn action_from_event(event: &wire::ValidatedEvent) -> Result<Action, DomainError> {
@@ -200,6 +207,10 @@ pub fn action_from_event(event: &wire::ValidatedEvent) -> Result<Action, DomainE
             expected_revision: v.expected_revision.try_into()?,
             parent_id: v.parent_id.into(),
             name: v.name.clone().try_into()?,
+        },
+        Mutation::NodePurge(v) => Action::Purge {
+            node_id: v.node_id.into(),
+            expected_revision: v.expected_revision.try_into()?,
         },
     })
 }

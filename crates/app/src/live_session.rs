@@ -122,6 +122,10 @@ impl LiveSession {
     pub(crate) fn full_scan_done(&mut self) {
         self.session.full_scan_done();
     }
+    /// See `Session::expect_deletion`.
+    pub(crate) fn expect_deletion(&mut self, message_ids: &[i64]) {
+        self.session.expect_deletion(message_ids);
+    }
     /// Receives every change of the transfer progress, even while a long
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {

@@ -83,6 +83,7 @@ Lo schema esatto dei payload e dei campi opzionali viene congelato in GV-10; i r
 | file_version_add | node_id, expected_revision, nuovo version_id, riferimento blob | Nodo file attivo, preserva versione precedente, cambia corrente e incrementa revisione |
 | node_trash | node_id, expected_revision, deleted_at | Nodo attivo non-root; directory senza figli attivi; soft delete e revisione+1 |
 | node_restore | node_id, expected_revision, parent_id e name finali | Nodo cestinato, parent attivo, niente ciclo/profondità invalida, nome disponibile; clear deleted_at e revisione+1 |
+| node_purge | node_id, expected_revision | Nodo cestinato senza figli; rimuove nodo e versioni, il contenuto non più usato va in coda per la cancellazione dal canale ([dettagli](PERMANENT_DELETE.md)) |
 
 Riferimento blob: lo schema DEVE distinguere esplicitamente due varianti senza combinazioni ambigue: blob esistente per blob_id nello stesso vault, oppure nuovo blob con blob_id, size, sha256 e locator remoto confermato. Nuovo ID con hash/size già presenti non crea un duplicato logico: il producer deve rivalidare dedup prima di assegnare la sequenza. Il reducer rifiuta la violazione della chiave unica invece di correggere silenziosamente il payload. Per blob esistente, l'accessibilità viene ricontrollata dal percorso upload prima del riuso; il replay può ricostruire una referenza ormai missing senza cambiare gli eventi storici.
 
@@ -193,6 +194,7 @@ Aggiunta rispetto alla bozza: `created_at` (UTC, informativo) è obbligatorio ne
 | file_version_add | node_id, expected_revision, version_id, blob |
 | node_trash | node_id, expected_revision, deleted_at |
 | node_restore | node_id, expected_revision, parent_id, name |
+| node_purge | node_id, expected_revision |
 
 `expected_revision >= 1`. `blob` è un oggetto con esattamente una chiave: `{"existing":{"blob_id"}}` oppure `{"new":{"blob_id","size","sha256","remote":{"chat_id","message_id"}}}`. Le due varianti non si combinano.
 

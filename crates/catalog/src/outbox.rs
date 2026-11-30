@@ -13,6 +13,66 @@ use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub use types::*;
 
+/// A data document of purged content, still to delete from the channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDeletion {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub sha256: [u8; 32],
+    pub size: u64,
+    /// The purged blob, whose local copy is removed with the message.
+    pub blob_id: BlobId,
+}
+
+pub(crate) fn pending_deletions(
+    conn: &Connection,
+    vault: VaultId,
+    limit: u16,
+) -> Result<Vec<RemoteDeletion>, CatalogError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat_id,message_id,sha256,size,blob_id FROM remote_deletions
+         WHERE vault_id=?1 AND state='pending' ORDER BY message_id LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![vault.as_bytes(), limit], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Vec<u8>>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, Vec<u8>>(4)?,
+        ))
+    })?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (chat_id, message_id, sha, size, blob) = row?;
+        items.push(RemoteDeletion {
+            chat_id,
+            message_id,
+            sha256: sha.try_into().map_err(|_| CatalogError::Corrupt)?,
+            size: u64::try_from(size).map_err(|_| CatalogError::Corrupt)?,
+            blob_id: BlobId::from_bytes(queries::bytes16(blob)?)?,
+        });
+    }
+    Ok(items)
+}
+
+pub(crate) fn close_deletion(
+    conn: &Connection,
+    vault: VaultId,
+    message_id: i64,
+    deleted: bool,
+) -> Result<(), CatalogError> {
+    let changed = conn.execute(
+        "UPDATE remote_deletions SET state=?3 WHERE vault_id=?1 AND message_id=?2 AND state='pending'",
+        params![
+            vault.as_bytes(),
+            message_id,
+            if deleted { "deleted" } else { "skipped" }
+        ],
+    )?;
+    require(changed == 1)
+}
+
 fn require(allowed: bool) -> Result<(), CatalogError> {
     if allowed {
         Ok(())

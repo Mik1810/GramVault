@@ -87,6 +87,10 @@ h1, h2, p { margin: 0; }
 .command:disabled svg { color: #ffffff3d; }
 .command.danger { color: var(--danger); }
 .command.danger svg { color: var(--danger); }
+.confirm-bar { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; padding: 4px 0; }
+.confirm-bar p { margin: 0; min-width: 0; font-size: 13px; color: var(--muted); }
+.confirm-bar strong { color: var(--text); }
+.confirm-bar .actions { display: flex; gap: 8px; flex: none; }
 .separator { width: 1px; height: 22px; margin: 0 4px; background: var(--stroke-strong); flex: none; }
 .details-toggle { margin-left: auto; }
 

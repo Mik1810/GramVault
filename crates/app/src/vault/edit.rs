@@ -82,6 +82,13 @@ impl LiveVault {
         self.finish(started).await
     }
 
+    /// Deletes nodes in the trash for good (`None`: the whole trash).
+    pub async fn purge(&self, nodes: Option<Vec<NodeId>>) -> Result<Value, VaultError> {
+        let count = self.ops().purge(nodes).await?;
+        self.edited(json!({ "job": Value::Null, "purged": count }))
+            .await
+    }
+
     /// Restores to the original folder and name; a collision is reported.
     pub async fn restore_node(&self, node: NodeId) -> Result<Value, VaultError> {
         let started = self.ops().restore(node, RestoreTarget::default()).await?;

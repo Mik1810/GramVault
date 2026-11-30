@@ -449,6 +449,8 @@ impl LiveVault {
             Action::Trash { node_id, .. } => ("trash", None, Some(*node_id)),
             Action::Restore { node_id, .. } => ("restore", None, Some(*node_id)),
             Action::AddFileVersion { node_id, .. } => ("new_version", None, Some(*node_id)),
+            // Once confirmed the node is gone and its name with it.
+            Action::Purge { node_id, .. } => ("purge", None, Some(*node_id)),
         };
         let name = match (name, node) {
             (Some(name), _) => Some(name),
@@ -523,21 +525,50 @@ impl LiveVault {
     /// is cancelled at once (a data document already sent stays tracked as an
     /// orphan, never deleted); after, the request is recorded and the chain is
     /// reconciled first, so the operation may still complete.
+    ///
+    /// A data document TDLib is still uploading is stopped once the operation
+    /// is cancelled in the catalog: its local message is removed only while
+    /// TDLib still reports it as pending. A message already on the channel is
+    /// never touched.
     pub async fn cancel_operation(
         &self,
+        live: &mut LiveSession,
         id: gramvault_domain::OperationId,
     ) -> Result<Value, VaultError> {
+        use crate::remote::RemoteBackend;
         use crate::transfers::{CancelOutcome, CancelRegistry, CancelService};
         let outcome = CancelService::new(self.handle(), self.vault(), CancelRegistry::default())
             .cancel(id)
             .await?;
-        Ok(json!({ "outcome": match outcome {
+        let mut upload_stopped = false;
+        if matches!(outcome, CancelOutcome::Cancelled { .. }) {
+            let op = self.handle().operation(self.vault(), id).await?;
+            if let Some(temporary) = op.transfer.as_ref().and_then(|transfer| {
+                transfer
+                    .temporary_message_id
+                    .filter(|_| transfer.final_message_id.is_none())
+            }) {
+                let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
+                // Best effort: the catalog already says cancelled; a send that
+                // could not be stopped is reconciled from the history.
+                // Offline, nothing is waited for: the upload cannot progress
+                // either, and the history decides later.
+                if live.session().connection() == Connection::Ready
+                    && let Ok(documents) = self.documents(live).await
+                {
+                    upload_stopped = documents.cancel(chat, temporary).await.unwrap_or(false);
+                }
+            }
+        }
+        Ok(
+            json!({ "upload_stopped": upload_stopped, "outcome": match outcome {
             CancelOutcome::Cancelled { .. } => "cancelled",
             CancelOutcome::PendingReconciliation => "pending_reconciliation",
             CancelOutcome::AlreadyComplete => "already_complete",
             CancelOutcome::AlreadyCancelled => "already_cancelled",
             CancelOutcome::AlreadyFailed => "already_failed",
-        } }))
+        } }),
+        )
     }
 
     /// Queues again what a failed or cancelled operation tried to do, as a
@@ -927,7 +958,10 @@ impl LiveVault {
             self.mark("step_round_done");
             (scheduler.next_wake(), scheduler.stats())
         };
-        let pending = self.pending_operations().await? + self.resumable_jobs().await?.len() as u64;
+        let deletions = self.delete_purged(live).await?;
+        let pending = self.pending_operations().await?
+            + self.resumable_jobs().await?.len() as u64
+            + deletions;
         self.settle_imports().await?;
         let cleaned = self.clean_staging().await;
         self.trace(
@@ -1004,6 +1038,68 @@ impl LiveVault {
             "mismatched": verify.mismatched.len(),
             "incomplete": verify.incomplete.len(),
         })))
+    }
+
+    /// Deletes from the channel a few data documents of purged content and
+    /// their local copies. Returns how many are still waiting. Offline,
+    /// nothing is tried: the queue survives restarts.
+    async fn delete_purged(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
+        const BATCH: u16 = 20;
+        let queue = self.handle().pending_deletions(self.vault(), BATCH).await?;
+        if queue.is_empty() {
+            return Ok(0);
+        }
+        if live.session().connection() != Connection::Ready {
+            return Ok(queue.len() as u64);
+        }
+        let cache = self.downloads()?;
+        let docs = self.documents(live).await?;
+        let mut deleted = 0;
+        for item in &queue {
+            let (Some(chat_id), Some(message_id)) = (
+                ChatId::new(item.chat_id),
+                gramvault_protocol::scalars::MessageId::new(item.message_id),
+            ) else {
+                self.handle()
+                    .close_deletion(self.vault(), item.message_id, false)
+                    .await?;
+                continue;
+            };
+            let gone = docs
+                .delete_data(
+                    RemoteLocator {
+                        chat_id,
+                        message_id,
+                    },
+                    item.size,
+                )
+                .await;
+            match gone {
+                Ok(done) => {
+                    self.handle()
+                        .close_deletion(self.vault(), item.message_id, done)
+                        .await?;
+                    let _ = cache.cache().discard(item.blob_id);
+                    deleted += 1;
+                }
+                // Transient: try again at a later step.
+                Err(_) => break,
+            }
+        }
+        drop(docs);
+        let left = self
+            .handle()
+            .pending_deletions(self.vault(), BATCH)
+            .await?
+            .len() as u64;
+        if deleted > 0 {
+            self.trace(
+                live,
+                "purged_documents",
+                json!({ "closed": deleted, "left": left }),
+            );
+        }
+        Ok(left)
     }
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {

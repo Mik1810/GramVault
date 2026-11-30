@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 pub const APPLICATION_ID: i32 = 0x47564c54;
 pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0001_core.sql"),
@@ -21,6 +21,7 @@ pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0005_replay.sql"),
     include_str!("../migrations/0006_transfer_reuse.sql"),
     include_str!("../migrations/0007_jobs.sql"),
+    include_str!("../migrations/0008_purge.sql"),
 ];
 const LEDGER: &str = "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY CHECK(version>0), checksum BLOB NOT NULL CHECK(length(checksum)=32), applied_at TEXT NOT NULL) STRICT";
 
@@ -68,6 +69,38 @@ pub(crate) fn validate_history(conn: &Connection) -> Result<u32, CatalogError> {
         }
     }
     Ok(current)
+}
+
+/// Adds `node_purge` to the kinds allowed by the CHECK of `operations`.
+/// Rebuilding the table would rewrite the foreign keys of its four child
+/// tables while foreign keys are enforced, so the constraint text is changed
+/// in place: SQLite documents this for changes that leave the stored rows
+/// valid, as widening a CHECK does. The schema version is bumped so every
+/// connection reloads the schema.
+fn widen_operation_kinds(tx: &rusqlite::Transaction<'_>) -> Result<(), CatalogError> {
+    const OLD: &str = "'node_trash','node_restore')";
+    const NEW: &str = "'node_trash','node_restore','node_purge')";
+    let sql: String = tx.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='operations'",
+        [],
+        |r| r.get(0),
+    )?;
+    if sql.matches(OLD).count() != 1 {
+        return Err(CatalogError::MigrationHistory);
+    }
+    let widened = sql.replacen(OLD, NEW, 1);
+    let version: i64 = tx.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+    tx.pragma_update(None, "writable_schema", true)?;
+    let changed = tx.execute(
+        "UPDATE sqlite_schema SET sql=?1 WHERE type='table' AND name='operations'",
+        [&widened],
+    );
+    tx.pragma_update(None, "writable_schema", false)?;
+    if changed? != 1 {
+        return Err(CatalogError::MigrationHistory);
+    }
+    tx.pragma_update(None, "schema_version", version + 1)?;
+    Ok(())
 }
 
 fn backup(
@@ -174,6 +207,9 @@ pub(crate) fn migrate_to(
     for version in current + 1..=target {
         let sql = SQL[(version - 1) as usize];
         tx.execute_batch(sql)?;
+        if version == 8 {
+            widen_operation_kinds(&tx)?;
+        }
         if fault == Some(version) {
             return Err(CatalogError::MigrationHistory);
         }

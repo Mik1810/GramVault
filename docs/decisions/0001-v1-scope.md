@@ -30,6 +30,8 @@ Incluse: login personale/2FA secondo TDLib; selezione del canale; cartelle, brea
 
 Escluse: drive Windows virtuale, multiwriter, aggiornamento automatico dopo editing esterno, watcher di directory, file oltre il limite dell'account tramite chunking, ricerca nei contenuti, UI della cronologia versioni e cancellazione remota definitiva. Versioni e riferimenti restano nel modello per preservare contenuti e recupero.
 
+Aggiornamento del 30 novembre 2026: per decisione dell'utente la cancellazione remota definitiva entra nella v1, come eliminazione definitiva dal cestino. Vedi [eliminazione definitiva](../PERMANENT_DELETE.md).
+
 Nessuna funzione inclusa richiede un filesystem montato o più writer. Non serve un servizio esterno di coordinamento per il modello operativo scelto. Il catalogo/checkpoint non costituisce un backup indipendente dei byte né una promessa di disponibilità Telegram.
 
 ## Quattro versioni indipendenti

@@ -438,6 +438,15 @@ impl BlobCache {
         Ok(freed)
     }
 
+    /// Removes the local copy of a blob that left the catalog (purged
+    /// content). A copy still leased by a reader stays until a later pass.
+    pub fn discard(&self, blob: BlobId) -> Result<bool, CacheError> {
+        if self.is_leased(blob) {
+            return Ok(false);
+        }
+        Ok(remove_file(&self.blob_path(blob))?)
+    }
+
     /// Repairs differences between the catalog and the disk after a crash.
     pub async fn reconcile(&self) -> Result<ReconcileReport, CacheError> {
         let catalog = &self.inner.catalog;

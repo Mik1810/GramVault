@@ -210,6 +210,13 @@ fn event(f: &Fixture, op: &OperationSnapshot) -> ValidatedEvent {
             parent_id: (*parent_id).into(),
             name: name.clone().into(),
         }),
+        Action::Purge {
+            node_id,
+            expected_revision,
+        } => Mutation::NodePurge(NodePurge {
+            node_id: (*node_id).into(),
+            expected_revision: (*expected_revision).into(),
+        }),
         Action::AddFileVersion {
             node_id,
             expected_revision,
