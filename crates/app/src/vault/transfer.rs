@@ -112,6 +112,15 @@ impl LiveVault {
                 )) => {
                     skipped_items.push(skipped(path, "no_space"));
                 }
+                // The file is staged now: another application holding it
+                // open, or a change during the copy, is reported at once.
+                Err(crate::transfers::UploadError::Staging(crate::transfers::StagingError::Io)) => {
+                    skipped_items.push(skipped(path, "in_use"));
+                }
+                Err(crate::transfers::UploadError::Staging(
+                    crate::transfers::StagingError::SourceChanged
+                    | crate::transfers::StagingError::InvalidSource,
+                )) => skipped_items.push(skipped(path, "changed")),
                 Err(error) => skipped_items.push(skipped(path, &error.to_string())),
             }
         }

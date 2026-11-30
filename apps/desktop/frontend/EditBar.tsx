@@ -25,6 +25,8 @@ const reasons: Record<string, string> = {
   name_taken: 'esiste già un elemento con questo nome',
   link: 'è un collegamento, non un file',
   unreadable: 'non leggibile',
+  in_use: 'non si può leggere, forse è aperto in un’altra app: chiudila e riprova',
+  changed: 'è cambiato mentre veniva preparato: riprova quando non viene più modificato',
   invalid_name: 'nome non valido',
   too_many_items: 'troppi elementi in una volta',
 };
@@ -51,7 +53,7 @@ function outcome(item: Finished): string {
       const parts = [];
       if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
       if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
-      const skipped = (result.skipped ?? []).map((item) => `${item.name ?? 'Elemento'}: ${reasons[item.reason] ?? item.reason}`);
+      const skipped = (result.skipped ?? []).map((item) => `${item.name ? `«${item.name}»` : 'Un elemento'}: ${reasons[item.reason] ?? item.reason}`);
       if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
       return `In coda: ${parts.join(' e ')}. Il caricamento continua in sottofondo, puoi continuare a usare GramVault.${skipped.length ? ` Saltati: ${skipped.join(' · ')}` : ''}`;
     }
@@ -76,7 +78,7 @@ function megabytes(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;
 }
 
-function remaining(seconds: number) {
+export function remaining(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   if (seconds < 60) return `circa ${Math.max(1, Math.round(seconds))} s`;
   if (seconds < 3600) return `circa ${Math.round(seconds / 60)} min`;
@@ -143,6 +145,7 @@ export const failureReasons: Record<string, string> = {
   permissions: 'permessi del canale insufficienti',
   disk_budget: 'spazio su disco insufficiente',
   source_changed: 'il file è cambiato mentre veniva preparato',
+  source_unreadable: 'il file non si può leggere, forse è aperto in un’altra app: chiudila e premi Riprova',
   invalid_data: 'dati non validi',
   network: 'errore di rete ripetuto',
   rate_limited: 'Telegram ha limitato le richieste',
@@ -210,7 +213,10 @@ function MainToast({ live }: { live: Live }) {
     return <div className="toast" role="status" aria-live="polite"><Progress transfer={transfer} busy="background" /></div>;
   }
   if (!message) return null;
-  const failed = offline(live) || (!busy && !live.notice && last && !last.ok && last !== hidden);
+  // A drop where nothing could be queued is a failure too, not a notice.
+  const queued = (last?.result ?? {}) as { files?: number; folders?: number };
+  const nothingQueued = last?.command === 'import_paths' && last.ok && skipped > 0 && !queued.files && !queued.folders;
+  const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued) && last !== hidden);
   return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}`} role="status" aria-live="polite">
     <span>{message}</span>
     {!busy && last && message === outcome(last) && <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}

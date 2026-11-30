@@ -23,6 +23,7 @@ pub fn classify(code: FailureCode) -> FailureClass {
         | FailureCode::Precondition
         | FailureCode::SourceChanged
         | FailureCode::DiskBudget
+        | FailureCode::SourceUnreadable
         | FailureCode::InvalidData => FailureClass::Terminal,
     }
 }
@@ -191,6 +192,7 @@ mod tests {
             FailureCode::SourceChanged,
             FailureCode::DiskBudget,
             FailureCode::InvalidData,
+            FailureCode::SourceUnreadable,
         ] {
             assert_eq!(
                 policy.data_failure(id(3), code, 1, 0, 0),

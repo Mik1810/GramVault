@@ -1,6 +1,6 @@
 import { ArrowRightLeft, CheckCircle2, Clock3, FilePlus2, FolderPlus, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
-import { useEffect } from 'react';
-import { failureReasons } from './EditBar';
+import { useEffect, useRef } from 'react';
+import { failureReasons, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
 
 type Entry = {
@@ -41,7 +41,30 @@ const cancellable = new Set(['queued', 'preparing', 'uploading', 'retry']);
 /** Stages of a file TDLib may be sending right now. */
 const sending = new Set(['uploading', 'checking']);
 
+/** Window of samples for the speed: long enough to smooth TDLib's bursts. */
+const SPEED_WINDOW_MS = 10_000;
+
+/**
+ * Seconds left for the file being sent, from its recent progress; null
+ * until a few seconds of samples exist.
+ */
+function useTimeLeft(id: string | null, sent: Transfer | null): number | null {
+  const samples = useRef<{ id: string | null; points: { at: number; done: number }[] }>({ id: null, points: [] });
+  if (samples.current.id !== id) samples.current = { id, points: [] };
+  if (!sent) return null;
+  const now = Date.now();
+  const points = samples.current.points;
+  if (points.length === 0 || points[points.length - 1].done !== sent.done) points.push({ at: now, done: sent.done });
+  while (points.length > 2 && now - points[0].at > SPEED_WINDOW_MS) points.shift();
+  const first = points[0];
+  const last = points[points.length - 1];
+  const elapsed = (last.at - first.at) / 1000;
+  if (elapsed < 2 || last.done <= first.done) return null;
+  return (sent.total - sent.done) / ((last.done - first.done) / elapsed);
+}
+
 function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer | null }) {
+  const left = useTimeLeft(sent ? entry.id : null, sent);
   const kind = kinds[entry.kind] ?? { label: entry.kind, Icon: Clock3 };
   const total = entry.bytes_total ?? 0;
   // While TDLib sends the file, the live counter is newer than the catalog's.
@@ -52,7 +75,10 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   const StateIcon = done ? CheckCircle2 : failed ? XCircle : Loader2;
   const stage = sent ? 'uploading' : entry.stage;
   let detail = stages[stage] ?? stage;
-  if (sent && percent !== null) detail = `${detail} · ${size(bytesDone ?? 0)} di ${size(total)}`;
+  if (sent && percent !== null) {
+    const eta = left === null ? '' : remaining(left);
+    detail = `${detail} · ${size(bytesDone ?? 0)} di ${size(total)}${eta ? ` · ${eta}` : ''}`;
+  }
   if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = `Nuovo tentativo tra ${Math.ceil(entry.retry_in_ms / 1000)} s`;
   if (entry.stage === 'failed' && entry.reason) detail = `Non riuscita: ${failureReasons[entry.reason] ?? entry.reason}`;
   return <li className="transfer-row" data-state={done ? 'done' : failed ? 'failed' : 'active'}>
