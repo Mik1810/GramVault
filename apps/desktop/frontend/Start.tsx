@@ -242,7 +242,9 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     <Waiting text="Apertura dell’archivio scelto…" />
   </Card>;
 
-  if (busy || vault) return <Card>
+  // Re-reading the channel list keeps the list on screen instead of a wait card.
+  const waiting = busy === 'list_channels' && channels !== null ? null : busy;
+  if (waiting || vault) return <Card>
     <h1>{busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio'}</h1>
     <Waiting text={busy === 'start' ? 'Ricerca dell’archivio nel canale e apertura del catalogo…'
       : busy === 'create_archive' ? 'Creazione del canale privato e pubblicazione del messaggio che lo identifica…'
