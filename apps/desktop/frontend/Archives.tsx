@@ -13,7 +13,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
   const current = (snapshot?.selection ?? snapshot?.saved_selection)?.chat_id ?? null;
   // Reading the list itself must not grey out the menu.
   const busy = blocking(live);
-  const channels = (live.results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels?: ChannelRow[] } | undefined)?.channels ?? null;
+  const channels = (live.lastOk.list_channels?.result as { channels?: ChannelRow[] } | undefined)?.channels ?? null;
   const [expanded, setExpanded] = useState(false);
   const asked = useRef(false);
   const box = useRef<HTMLDivElement>(null);

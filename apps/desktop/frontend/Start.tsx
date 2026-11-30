@@ -109,7 +109,7 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
   const adopt = asking ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
   const emptyChannel = asking ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
-  const listing = results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
+  const listing = live.lastOk.list_channels?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
   const channels = listing?.channels ?? null;
   const notOwned = listing?.not_owned ?? 0;
 

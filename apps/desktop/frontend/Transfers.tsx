@@ -75,7 +75,7 @@ function Row({ entry, live }: { entry: Entry; live: Live }) {
  */
 export function Transfers({ live }: { live: Live }) {
   const running = live.status?.snapshot?.busy ?? null;
-  const listing = live.results.find((item) => item.ok && item.command === 'transfers')?.result as Listing | undefined;
+  const listing = live.lastOk.transfers?.result as Listing | undefined;
 
   useEffect(() => {
     const read = () => { if (!live.status?.snapshot?.busy) void live.send({ command: 'transfers' }); };

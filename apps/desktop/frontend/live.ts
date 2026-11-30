@@ -31,6 +31,8 @@ export const labels: Record<string, string> = {
 export type Live = {
   status: Status | null;
   results: Finished[];
+  /** The latest successful result of each command, kept however many others arrive. */
+  lastOk: Readonly<Record<string, Finished>>;
   /** Grows every time the open catalog changed; views reload on change. */
   catalogGeneration: number;
   notice: string | null;
@@ -51,6 +53,7 @@ function message(reason: unknown, fallback: string) {
 export function useLive(): Live {
   const [status, setStatus] = useState<Status | null>(null);
   const [results, setResults] = useState<Finished[]>([]);
+  const [lastOk, setLastOk] = useState<Readonly<Record<string, Finished>>>({});
   const [catalogGeneration, setGeneration] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const seen = useRef(false);
@@ -59,7 +62,13 @@ export function useLive(): Live {
 
   const absorb = useCallback((view: LiveView) => {
     setStatus(view.status);
-    if (view.finished.length > 0) setResults((previous) => [...view.finished.slice().reverse(), ...previous].slice(0, 12));
+    if (view.finished.length > 0) {
+      // Periodic reads (the Transfers page) must not push other results out.
+      const shown = view.finished.filter((item) => item.command !== 'transfers');
+      if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 12));
+      const ok = view.finished.filter((item) => item.ok);
+      if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
+    }
     setGeneration(view.catalogGeneration);
     // The shell reports physical pixels; the page works in CSS pixels.
     const scale = window.devicePixelRatio || 1;
@@ -97,7 +106,7 @@ export function useLive(): Live {
 
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
-  return { status, results, catalogGeneration, notice, start, send, hover, onDrop };
+  return { status, results, lastOk, catalogGeneration, notice, start, send, hover, onDrop };
 }
 
 const DOWNLOAD_DIR = 'gramvault.downloadDir';
