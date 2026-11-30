@@ -39,7 +39,7 @@ In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo
 - Installazione pulita e pacchetto Windows (#28); blocchi di condivisione, nomi riservati e percorsi lunghi su Windows reale (#26).
 - Interfaccia sulla sessione reale (#24, #25); frame della UI e contributo di TDLib alla memoria (#27).
 - Costo sul canale: messaggi, richieste, attese e tempo di scaricamento per evento (#27).
-- Esito del chiarimento sui termini di Telegram (#46).
+- Decisione documentata sulla distribuzione in base ai termini pubblici di Telegram e ai dubbi registrati (#46, [analisi](TELEGRAM_TERMS.md)). Il contatto con Telegram è escluso dal criterio di completamento.
 
 ## Matrice dei guasti (#26)
 
