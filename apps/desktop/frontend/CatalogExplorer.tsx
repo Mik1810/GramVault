@@ -16,6 +16,8 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null };
 
+const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
+
 export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false });
   const [view, setView] = useState<View | null>(null);
@@ -34,6 +36,10 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // The folder tree of the last folder view: the trash and search views
   // list other entries, so the tree keeps showing the folders seen last.
   const lastTree = useRef<{ path: Folder[]; branches: Map<string, Folder[]> } | null>(null);
+  // Subfolders of every folder seen in this archive, for the tree.
+  const known = useRef(new Map<string, Folder[]>());
+  // Folders outside the current path that the user opened in the tree.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
@@ -106,6 +112,17 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   }
 
   function toggle(id: string) {
+    // A folder on the current path collapses; any other opens or closes.
+    const onPath = (lastTree.current?.path ?? view?.path ?? []).some((folder) => folder.id === id);
+    if (!onPath) {
+      setOpened((previous) => {
+        const next = new Set(previous);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
     setCollapsed((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
@@ -142,19 +159,24 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const shown = loading || error ? [] : view.entries;
   const folderView = !request.prefix.trim() && !request.trash;
   let treePath: Folder[] = view.path;
-  let branches = new Map<string, Folder[]>();
+  let branches = known.current;
   if (folderView && !loading && !error) {
+    // The tree remembers the folders seen so far, as Explorer does: going
+    // into a folder keeps its siblings, and the folder shown is up to date.
     for (const folder of view.path.slice(1)) {
-      if (folder.parentId !== null) branches.set(folder.parentId, [folder]);
+      if (folder.parentId === null) continue;
+      const siblings = (known.current.get(folder.parentId) ?? []).filter((item) => item.id !== folder.id);
+      known.current.set(folder.parentId, [...siblings, folder].sort((a, b) => collator.compare(a.name, b.name)));
     }
-    branches.set(view.path.at(-1)!.id, shown.filter((entry) => entry.kind === 'folder'));
+    known.current.set(view.path.at(-1)!.id, shown.filter((entry): entry is Folder => entry.kind === 'folder'));
+    branches = known.current;
     lastTree.current = { path: view.path, branches };
   } else if (lastTree.current) {
     // Trash, search or loading: keep the tree of the last folder view.
     treePath = lastTree.current.path;
     branches = lastTree.current.branches;
   }
-  const expanded = new Set(treePath.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id));
+  const expanded = new Set([...treePath.filter((folder) => !collapsed.has(folder.id)).map((folder) => folder.id), ...opened]);
 
   const canEdit = editable(live, source.vault);
   const selectedEntry = shown.find((entry) => entry.id === selectedId);
