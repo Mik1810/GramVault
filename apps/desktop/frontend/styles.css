@@ -89,7 +89,8 @@ h1, h2, p { margin: 0; }
 .command.danger svg { color: var(--danger); }
 .command.danger:disabled { color: #ffffff5c; }
 .command.danger:disabled svg { color: #ffffff3d; }
-.settings-switch-row { display: flex; align-items: center; gap: 16px; }
+/* Beats the grid of .settings-card, defined later in this file. */
+.settings-card.settings-switch-row { display: flex; align-items: center; gap: 16px; }
 .settings-switch-icon { width: 20px; height: 20px; flex: none; color: var(--text); }
 .settings-switch-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
 .settings-switch-text strong { font-weight: 400; }
