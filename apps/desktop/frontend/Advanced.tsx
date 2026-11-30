@@ -13,7 +13,7 @@ function size(value: number) {
 
 /** Maintenance tools, each with one line on what it does. */
 const tools: { command: string; extra?: Record<string, unknown>; title: string; text: string }[] = [
-  { command: 'vault_status', title: 'Stato del vault', text: 'File, copie verificate e operazioni in attesa. Non invia nulla.' },
+  { command: 'vault_status', title: 'Stato dell’archivio', text: 'File, copie verificate e operazioni in attesa. Non invia nulla.' },
   { command: 'drain_uploads', title: 'Completa gli invii', text: 'Termina subito le modifiche in attesa; di solito avviene da solo.' },
   { command: 'create_checkpoint', title: 'Crea un checkpoint', text: 'Istantanea del catalogo sul canale: ripristini futuri più rapidi.' },
   { command: 'verify_restore', title: 'Verifica il ripristino', text: 'Ricostruisce il catalogo in prova e lo confronta. Non invia nulla.' },

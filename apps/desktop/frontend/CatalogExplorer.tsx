@@ -36,7 +36,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     onDrop((drop) => {
       const { folder, editable: canDrop } = target.current;
       if (!canDrop || !folder) {
-        setDropNotice('Per caricare file serve il vault aperto con Telegram connesso.');
+        setDropNotice('Per caricare file serve l’archivio aperto con Telegram connesso.');
         window.setTimeout(() => setDropNotice(null), 5000);
         return;
       }

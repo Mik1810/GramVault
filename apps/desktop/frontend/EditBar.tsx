@@ -123,7 +123,7 @@ const failureReasons: Record<string, string> = {
   changed: 'l’elemento è stato modificato nel frattempo',
   cycle: 'una cartella non può finire dentro se stessa',
   too_deep: 'si supererebbe la profondità massima delle cartelle',
-  read_only: 'il vault è in sola lettura',
+  read_only: 'l’archivio è in sola lettura',
   in_trash: 'la cartella di destinazione è nel cestino',
   not_in_trash: 'l’elemento non è nel cestino',
   has_children: 'la cartella contiene ancora elementi',
@@ -260,7 +260,7 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
 
   async function exportAll() {
     setKind(null);
-    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero vault' }).catch(() => null);
+    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero archivio' }).catch(() => null);
     if (destination) void live.send({ command: 'export_vault', destination });
   }
 

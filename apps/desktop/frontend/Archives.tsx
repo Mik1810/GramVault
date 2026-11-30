@@ -37,7 +37,11 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
   const title = channels?.find((channel) => channel.chat_id === current)?.title ?? 'Archivio';
   return <div className="archive-switcher" ref={box}>
     <button className="archive-current" aria-haspopup="menu" aria-expanded={expanded} title="Cambia archivio"
-      onClick={() => setExpanded((value) => !value)}>
+      onClick={() => {
+        // Channels created meanwhile in Telegram appear on every opening.
+        if (!expanded && !busy) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+        setExpanded((value) => !value);
+      }}>
       <Archive aria-hidden="true" /><span className="archive-name" title={title}>{title}</span><ChevronDown aria-hidden="true" />
     </button>
     {expanded && <div className="archive-menu" role="menu">

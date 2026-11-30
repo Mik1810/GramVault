@@ -196,8 +196,8 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
 
   if (adopt) return <Card>
     <h1>Ricostruire il catalogo?</h1>
-    <p>Su questo PC non c’è ancora il catalogo di questo vault. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
-    <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso vault.</p>
+    <p>Su questo PC non c’è ancora il catalogo di questo archivio. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
+    <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso archivio.</p>
     <div className="actions">
       <button className="action primary" disabled={!adopt.genesis_hash}
         onClick={() => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash })}>Ricostruisci</button>

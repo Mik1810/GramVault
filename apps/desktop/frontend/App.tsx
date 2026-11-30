@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArchiveSwitcher } from './Archives';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
@@ -68,7 +68,7 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
       {error ? <p role="alert">{error}</p> : sources === null ? <p role="status">Ricerca dei cataloghi locali…</p>
         : sources.length === 0 ? <p>Nessun catalogo su questo PC.</p>
         : <ul>{sources.map((source) => <li key={`${source.account}:${source.vault}`}>
-          <button className="action" onClick={() => open(source)}>Vault {source.vault.slice(0, 8)}</button>
+          <button className="action" onClick={() => open(source)}>Archivio {source.vault.slice(0, 8)}</button>
         </li>)}</ul>}
       <div className="actions">
         <button className="action primary" onClick={back}>Torna a Telegram</button>
@@ -85,6 +85,14 @@ function CatalogLauncher() {
   const live = useLive();
   const [screen, setScreen] = useState<Screen>({ kind: 'start', pick: false });
   const ready = useCallback((source: Source) => setScreen({ kind: 'explorer', source }), []);
+  // After "Esci da Telegram" the session is gone: back to sign-in.
+  const loggedOut = live.results.find((item) => item.command === 'logout' && item.ok);
+  const seenLogout = useRef(loggedOut);
+  useEffect(() => {
+    if (!loggedOut || loggedOut === seenLogout.current) return;
+    seenLogout.current = loggedOut;
+    setScreen({ kind: 'start', pick: false });
+  }, [loggedOut]);
 
   switch (screen.kind) {
     case 'demo': return <DemoExplorer switchArchive={() => setScreen({ kind: 'offline' })} />;
