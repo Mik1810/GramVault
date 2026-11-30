@@ -5,6 +5,14 @@
 - libphonenumber-js 1.13.17 (versione esatta in `package.json`), licenza MIT. Dal sottoinsieme `libphonenumber-js/min` si usano solo l'elenco dei paesi e i prefissi internazionali, per il campo del numero nella schermata di accesso. Non valida né invia il numero: lo controlla Telegram. I nomi dei paesi in italiano vengono da `Intl.DisplayNames` del browser.
 - country-flag-icons 1.6.20 (versione esatta), licenza MIT. Bandiere SVG incluse nel pacchetto, senza richieste di rete: Windows non disegna le bandiere come emoji.
 
+## Adozione GV-24 — icone dei file per estensione
+
+Le icone sono in `apps/desktop/frontend/file-icons/`: 93 SVG, circa 116 KB, incluse nell'app senza richieste di rete. Le genera `tools/make_file_icons.py` partendo dall'estensione installata e dalla copia di Material Icon Theme; lo script legge solo dati e non esegue codice delle estensioni. L'associazione estensione → icona, generata nello stesso passo, è in `frontend/fileIcons.ts` e copre 149 estensioni; le altre usano l'icona generica del file. Le cartelle mantengono l'icona attuale.
+
+- **Atom Material Icons 2.0.1** (estensione per VS Code `atommaterial.a-file-icon-vscode`). Licenza MIT, «Copyright (c) 2023 Elior "Mallowigi" Boukhobza and Philipp "PKief" Kief». Le icone dei file e la loro associazione vengono dal suo tema (`dist/a-file-icon-vscode-icon-theme.json`). Nei file copiati l'intestazione della licenza è rimossa: la licenza è riportata qui.
+- **Material Icon Theme**, icone di Python e Kotlin, prese dalla copia in `AtomMaterialUI/a-file-icon-vscode` all'etichetta v5.14.1. Licenza MIT, «Copyright (c) 2021 Philipp Kief».
+- **Java**: la tazza di Atom Material Icons con i colori del logo di Java, vapore rosso e tazza blu. È una modifica consentita dalla licenza MIT. Il logo di Java è un marchio di Oracle e qui indica solo il tipo di file.
+
 ## Adozione GV-24 — selettori di file Windows
 
 - rfd =0.18.0, senza feature predefinite, solo per il target Windows e solo con la feature `desktop-ui` dell'app desktop. Apre la finestra standard di Windows per scegliere file e cartelle da caricare e la cartella dei download. Licenza dichiarata MIT. Nel lockfile aggiunge soltanto rfd 0.18.0 e objc2-uniform-type-identifiers 0.3.2 (quest'ultima serve solo su macOS). Le altre dipendenze erano già risolte per Tauri. Verificata con la build locale Windows e il workflow Desktop prototype.

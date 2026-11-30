@@ -204,8 +204,8 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .entry-name:focus-visible { outline-offset: -2px; }
 .entry-icon { width: 18px; height: 18px; }
 .folder-icon { color: var(--folder); fill: #ffd35c33; }
-.archive-icon { color: var(--folder); }
-.pdf-icon { color: #ff8f8f; }
+/* File type icons (Atom Material Icons): drawn by their own SVG colours. */
+.file-type-icon { flex: none; object-fit: contain; user-select: none; }
 .state { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .state svg { width: 14px; height: 14px; }
 .state.verified svg { color: var(--green); }

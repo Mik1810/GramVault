@@ -1,10 +1,11 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, FileArchive, FileText, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
+  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
+import { fileIcon } from './fileIcons';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -18,11 +19,10 @@ export function size(bytes: FileEntry['bytes']): string {
   return `${quantity.format(count)} B`;
 }
 
+/** Folders keep the Windows-style folder; files show the icon of their extension. */
 function EntryIcon({ entry }: { entry: Entry }) {
   if (entry.kind === 'folder') return <FolderIcon className="entry-icon folder-icon" aria-hidden="true" />;
-  const ext = entry.name.split('.').at(-1)?.toLowerCase();
-  if (ext === 'zip' || ext === '7z' || ext === 'rar') return <FileArchive className="entry-icon archive-icon" aria-hidden="true" />;
-  return <FileText className={`entry-icon ${ext === 'pdf' ? 'pdf-icon' : ''}`} aria-hidden="true" />;
+  return <img className="entry-icon file-type-icon" src={fileIcon(entry.name)} alt="" aria-hidden="true" draggable={false} />;
 }
 
 function kindLabel(entry: Entry) {
