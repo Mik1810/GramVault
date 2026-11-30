@@ -86,7 +86,7 @@ pub(super) fn write(
             conn.execute("UPDATE nodes SET deleted_at=?3,revision=?4 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),trash.deleted_at.as_str(),revision])?
         },
         Action::Restore{node_id,parent_id,name,..}=>conn.execute("UPDATE nodes SET deleted_at=NULL,parent_id=?3,name=?4,name_key=?5,revision=?6 WHERE vault_id=?1 AND node_id=?2",params![vault,node_id.as_bytes(),parent_id.as_bytes(),name.as_str(),name.key().as_str(),revision])?,
-        Action::Purge{node_id,..}=>purge(conn,vault,*node_id)?,
+        Action::Purge{node_id,delete_remote,..}=>purge(conn,vault,*node_id,*delete_remote)?,
     };
     if changed != 1 {
         return Err(CatalogError::Corrupt);
@@ -95,10 +95,16 @@ pub(super) fn write(
 }
 
 /// Removes a purged node and its versions. Content no other version uses,
-/// and no open upload plans to reuse, leaves the catalog: its data documents
-/// are queued for deletion from the channel and its local copy for removal.
+/// and no open upload plans to reuse, leaves the catalog and is queued: its
+/// local copy is removed and, with `delete_remote`, its data documents are
+/// deleted from the channel (otherwise they stay there, unreferenced).
 /// Returns the number of node rows removed (1).
-fn purge(conn: &Connection, vault: &[u8; 16], node: NodeId) -> Result<usize, CatalogError> {
+fn purge(
+    conn: &Connection,
+    vault: &[u8; 16],
+    node: NodeId,
+    delete_remote: bool,
+) -> Result<usize, CatalogError> {
     let node = node.as_bytes();
     let blobs: Vec<Vec<u8>> = conn
         .prepare("SELECT DISTINCT blob_id FROM versions WHERE vault_id=?1 AND node_id=?2")?
@@ -124,11 +130,11 @@ fn purge(conn: &Connection, vault: &[u8; 16], node: NodeId) -> Result<usize, Cat
             continue;
         }
         conn.execute(
-            "INSERT OR IGNORE INTO remote_deletions(vault_id,chat_id,message_id,blob_id,sha256,size,state)
-             SELECT r.vault_id,r.chat_id,r.message_id,r.blob_id,b.sha256,b.size,'pending'
+            "INSERT OR IGNORE INTO remote_deletions(vault_id,chat_id,message_id,blob_id,sha256,size,state,delete_remote)
+             SELECT r.vault_id,r.chat_id,r.message_id,r.blob_id,b.sha256,b.size,'pending',?3
              FROM remote_objects r JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id
              WHERE r.vault_id=?1 AND r.blob_id=?2",
-            params![vault, blob],
+            params![vault, blob, delete_remote],
         )?;
         conn.execute(
             "DELETE FROM remote_objects WHERE vault_id=?1 AND blob_id=?2",

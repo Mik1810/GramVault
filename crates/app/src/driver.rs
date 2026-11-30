@@ -126,11 +126,14 @@ pub enum Command {
     Trash {
         node: NodeId,
     },
-    /// Deletes nodes in the trash for good, from the channel too; without
-    /// `nodes`, empties the whole trash.
+    /// Removes nodes in the trash from the archive; without `nodes`, empties
+    /// the whole trash. Their data stays on the channel unless
+    /// `delete_remote` (a setting, off by default) asks to delete it too.
     Purge {
         #[serde(default)]
         nodes: Option<Vec<NodeId>>,
+        #[serde(default)]
+        delete_remote: bool,
     },
     /// Restores a trashed node to its original folder and name.
     Restore {
@@ -967,7 +970,10 @@ async fn execute(
                 Command::Rename { node, name } => open.rename(node, &name).await,
                 Command::Move { node, parent } => open.move_node(node, parent).await,
                 Command::Trash { node } => open.trash(node).await,
-                Command::Purge { nodes } => open.purge(nodes).await,
+                Command::Purge {
+                    nodes,
+                    delete_remote,
+                } => open.purge(nodes, delete_remote).await,
                 Command::Restore { node } => open.restore_node(node).await,
                 Command::CacheUsage => open.cache_usage(live).await,
                 Command::FreeSpace => match open.trim_tdlib_cache(live, 0).await {

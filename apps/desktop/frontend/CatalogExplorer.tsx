@@ -137,7 +137,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   target.current = { folder: request.trash || request.prefix.trim() ? null : view.path.at(-1)!.id, editable: canEdit };
   const hover = live?.hover;
   const dropTarget = hover && canEdit && target.current.folder ? folderAt(hover.x, hover.y) ?? target.current.folder : null;
-  const editor = !canEdit || !live ? undefined : request.trash
+  // The Transfers page shows the commands of the folder, never the trash ones.
+  const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
     ? <TrashBar live={live} selected={selectedEntry} empty={!loading && !error && shown.length === 0} />
     : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} rename={setRenaming} />;
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}

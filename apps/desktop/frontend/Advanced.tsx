@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Wrench } from 'lucide-react';
+import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { downloadDir, labels, offline, setDownloadDir, type Live } from './live';
+import { downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 
@@ -25,6 +25,7 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
   const [systemDir, setSystemDir] = useState<string | null>(null);
   const [folder, setFolder] = useState(() => downloadDir() ?? '');
   const [saved, setSaved] = useState(false);
+  const [remote, setRemote] = useState(purgeRemote);
   const snapshot = live.status?.snapshot ?? null;
   const busy = snapshot?.busy ?? (offline(live) ? 'offline' : null);
   const open = !!snapshot?.vault_open;
@@ -91,6 +92,17 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
             <span className="hint">Le copie di Telegram si possono sempre cancellare: i file restano sul canale.</span>
             <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>Libera spazio</button>
           </div>
+        </section>
+
+        <section className="settings-card">
+          <h2><Trash2 aria-hidden="true" />Eliminazione definitiva</h2>
+          <label className="settings-check">
+            <input type="checkbox" checked={remote} onChange={(event) => { setPurgeRemote(event.target.checked); setRemote(event.target.checked); }} />
+            <span>Cancella i file anche dal canale Telegram</span>
+          </label>
+          <p className="hint">{remote
+            ? 'Attivo: «Elimina definitivamente» e «Svuota cestino» cancellano anche i file dal canale. Non si possono più recuperare, nemmeno ricostruendo l’archivio.'
+            : 'Disattivo: gli elementi eliminati dal cestino escono dall’archivio, ma i loro file restano sul canale Telegram e occupano spazio lì.'}</p>
         </section>
 
         <section className="settings-card">

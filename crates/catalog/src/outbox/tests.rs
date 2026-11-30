@@ -213,9 +213,11 @@ fn event(f: &Fixture, op: &OperationSnapshot) -> ValidatedEvent {
         Action::Purge {
             node_id,
             expected_revision,
+            delete_remote,
         } => Mutation::NodePurge(NodePurge {
             node_id: (*node_id).into(),
             expected_revision: (*expected_revision).into(),
+            delete_remote: *delete_remote,
         }),
         Action::AddFileVersion {
             node_id,

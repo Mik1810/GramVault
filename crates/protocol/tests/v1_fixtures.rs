@@ -670,6 +670,7 @@ fn purge_event_round_trips_and_binds_to_the_vault() {
         mutation: Mutation::NodePurge(NodePurge {
             node_id: id(NODE, 4),
             expected_revision: int(6),
+            delete_remote: true,
         }),
     }
     .encode()
@@ -679,6 +680,16 @@ fn purge_event_round_trips_and_binds_to_the_vault() {
     assert_eq!(ValidatedEvent::parse(&event.bytes).unwrap(), event);
     let text = String::from_utf8(event.bytes.clone()).unwrap();
     assert!(text.contains(r#""kind":"node_purge""#));
+    // The first purge events had no delete_remote: read as data kept.
+    let older = text.replace(r#","delete_remote":true"#, "");
+    let parsed = ValidatedEvent::parse(older.as_bytes()).unwrap();
+    assert!(matches!(
+        parsed.event.mutation,
+        Mutation::NodePurge(NodePurge {
+            delete_remote: false,
+            ..
+        })
+    ));
     // Revision 0 is refused like for the other kinds.
     let zero = text.replace(r#""expected_revision":6"#, r#""expected_revision":0"#);
     assert!(ValidatedEvent::parse(zero.as_bytes()).is_err());

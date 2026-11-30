@@ -1,10 +1,19 @@
 # Eliminazione definitiva e svuotamento del cestino
 
-Decisione dell'utente del 30 novembre 2026: l'eliminazione definitiva cancella anche dal canale. Questo supera l'esclusione della prima versione scritta in `decisions/0001-v1-scope.md`.
+Decisioni dell'utente del 30 novembre 2026:
+
+- L'eliminazione definitiva può cancellare anche dal canale. Questo supera l'esclusione della prima versione scritta in `decisions/0001-v1-scope.md`.
+- La cancellazione dal canale è un'impostazione, disattivata di default: «Cancella i file anche dal canale Telegram», nelle Impostazioni. È salvata su questo PC.
+- Con l'impostazione disattivata, gli elementi escono dall'archivio e non si possono più ripristinare, ma i loro file restano sul canale.
+
+Il cestino normale, invece, è solo un segno. L'evento `node_trash` imposta `deleted_at`: file, versioni e documenti sul canale restano dove sono, e «Ripristina» li rimette al loro posto.
+
+La scelta viaggia nell'evento (`delete_remote`), così una ricostruzione dal canale rispetta quello che l'utente ha deciso al momento dell'eliminazione.
 
 ## Protocollo
 
-- La mutazione v1 `node_purge { node_id, expected_revision }` corrisponde all'azione di dominio `Action::Purge`.
+- La mutazione v1 `node_purge { node_id, expected_revision, delete_remote }` corrisponde all'azione di dominio `Action::Purge`.
+- Nei primi eventi di prova `delete_remote` non c'era: un campo assente si legge come `false`, cioè dati conservati.
 - È valida solo per un nodo nel cestino. Una cartella si elimina solo quando non ha più figli, di nessun tipo.
 - Il protocollo non era ancora pubblicato, quindi la versione resta 1. Una build precedente che legge un `node_purge` si ferma con `UnknownEventKind` invece di interpretarlo male.
 - Le fixture v1 sono congelate byte per byte e non lo contengono. Il test `purge_event_round_trips_and_binds_to_the_vault` copre codifica, parsing e legame con il vault.
@@ -30,7 +39,11 @@ Il catalogo passa alla versione di schema 8.
 
 ## Canale
 
-Uno step del vault elabora `remote_deletions`, venti righe alla volta e solo con la connessione pronta. Per ogni riga:
+Uno step del vault elabora `remote_deletions`, venti righe alla volta. La migrazione 9 aggiunge la colonna `delete_remote`.
+
+Una riga con `delete_remote = 0` toglie solo la copia locale e si chiude come `skipped`, senza bisogno di connessione: il documento resta sul canale, non più usato dall'archivio.
+
+Per le righe con `delete_remote = 1`, solo con la connessione pronta:
 
 1. legge il messaggio con `getMessage`;
 2. lo cancella con `deleteMessages`, `revoke=true`, solo se è un documento dati confermato di questo vault con la dimensione attesa;

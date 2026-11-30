@@ -56,10 +56,14 @@ pub enum Action {
         version_id: VersionId,
         blob_id: BlobId,
     },
-    /// Removes a node in the trash for good. A folder must have no children.
+    /// Removes a node in the trash from the archive. A folder must have no
+    /// children. With `delete_remote`, content no other version uses is
+    /// also deleted from the channel; otherwise it stays there.
     Purge {
         node_id: NodeId,
         expected_revision: Revision,
+        #[serde(default)]
+        delete_remote: bool,
     },
 }
 
@@ -427,6 +431,7 @@ pub fn validate<V: TreeView + ?Sized>(
         Purge {
             node_id,
             expected_revision,
+            ..
         } => {
             let current = existing(view, *node_id, *expected_revision, ctx, true)?;
             if view.children(*node_id)?.next().is_some() {

@@ -368,12 +368,17 @@ impl FileOps {
         Ok(Started::Job(job))
     }
 
-    /// Removes nodes in the trash for good: `roots` and everything below
-    /// them, or the whole trash when `roots` is `None`. One operation per
-    /// node, children before parents, each waiting for the previous one: a
-    /// folder is purged only once it is empty. Data documents no other
-    /// version uses are then deleted from the channel.
-    pub async fn purge(&self, roots: Option<Vec<NodeId>>) -> Result<usize, OpsError> {
+    /// Removes nodes in the trash from the archive: `roots` and everything
+    /// below them, or the whole trash when `roots` is `None`. One operation
+    /// per node, children before parents, each waiting for the previous one:
+    /// a folder is purged only once it is empty. With `delete_remote`, data
+    /// documents no other version uses are then deleted from the channel;
+    /// otherwise they stay there.
+    pub async fn purge(
+        &self,
+        roots: Option<Vec<NodeId>>,
+        delete_remote: bool,
+    ) -> Result<usize, OpsError> {
         let plan = self.catalog.purge_plan(self.vault, roots).await?;
         if plan.len() > MAX_PURGE {
             return Err(OpsError::TooMany);
@@ -417,6 +422,7 @@ impl FileOps {
             let command = self.command(Action::Purge {
                 node_id: *node,
                 expected_revision: *revision,
+                delete_remote,
             });
             // Only the first can be checked now: the others become valid
             // once the nodes before them are gone.

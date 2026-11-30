@@ -1040,21 +1040,38 @@ impl LiveVault {
         })))
     }
 
-    /// Deletes from the channel a few data documents of purged content and
-    /// their local copies. Returns how many are still waiting. Offline,
-    /// nothing is tried: the queue survives restarts.
+    /// Removes the local copies of purged content and, when the user chose
+    /// so, deletes its data documents from the channel, a few per step.
+    /// Content kept on the channel needs no connection. Returns how many
+    /// are still waiting; the queue survives restarts.
     async fn delete_purged(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
         const BATCH: u16 = 20;
-        let queue = self.handle().pending_deletions(self.vault(), BATCH).await?;
+        let mut queue = self.handle().pending_deletions(self.vault(), BATCH).await?;
         if queue.is_empty() {
             return Ok(0);
         }
-        if live.session().connection() != Connection::Ready {
+        let cache = self.downloads()?;
+        let mut deleted = 0;
+        let mut removed = 0u64;
+        for item in queue.iter().filter(|item| !item.delete_remote) {
+            self.handle()
+                .close_deletion(self.vault(), item.message_id, false)
+                .await?;
+            let _ = cache.cache().discard(item.blob_id);
+            deleted += 1;
+        }
+        queue.retain(|item| item.delete_remote);
+        if queue.is_empty() || live.session().connection() != Connection::Ready {
+            if deleted > 0 {
+                self.trace(
+                    live,
+                    "purged_documents",
+                    json!({ "closed": deleted, "removed": 0 }),
+                );
+            }
             return Ok(queue.len() as u64);
         }
-        let cache = self.downloads()?;
         let docs = self.documents(live).await?;
-        let mut deleted = 0;
         for item in &queue {
             let (Some(chat_id), Some(message_id)) = (
                 ChatId::new(item.chat_id),
@@ -1081,6 +1098,7 @@ impl LiveVault {
                         .await?;
                     let _ = cache.cache().discard(item.blob_id);
                     deleted += 1;
+                    removed += u64::from(done);
                 }
                 // Transient: try again at a later step.
                 Err(_) => break,
@@ -1096,7 +1114,9 @@ impl LiveVault {
             self.trace(
                 live,
                 "purged_documents",
-                json!({ "closed": deleted, "left": left }),
+                // `removed` were deleted from the channel; the others were
+                // kept by choice, already gone or not ours, and left alone.
+                json!({ "closed": deleted, "removed": removed, "left": left }),
             );
         }
         Ok(left)

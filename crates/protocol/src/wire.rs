@@ -269,14 +269,18 @@ pub struct NodeRestore {
     pub name: WireName,
 }
 
-/// Permanent removal of a node in the trash: the node and its versions leave
-/// the catalog, and data documents no other version uses may be deleted
-/// from the channel. A folder is purged only once it has no children.
+/// Removal of a node in the trash from the archive: the node and its
+/// versions leave the catalog. With `delete_remote`, data documents no other
+/// version uses are also deleted from the channel; without it they stay
+/// there. A folder is purged only once it has no children.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodePurge {
     pub node_id: WireId,
     pub expected_revision: WireInt,
+    /// Absent in the first purge events: read as false (data kept).
+    #[serde(default)]
+    pub delete_remote: bool,
 }
 
 /// The v1 mutations. Precondition checks against catalog state

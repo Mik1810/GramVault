@@ -162,9 +162,11 @@ pub fn mutation_from_action(
         Action::Purge {
             node_id,
             expected_revision,
+            delete_remote,
         } => Mutation::NodePurge(NodePurge {
             node_id: (*node_id).into(),
             expected_revision: (*expected_revision).into(),
+            delete_remote: *delete_remote,
         }),
     })
 }
@@ -211,6 +213,7 @@ pub fn action_from_event(event: &wire::ValidatedEvent) -> Result<Action, DomainE
         Mutation::NodePurge(v) => Action::Purge {
             node_id: v.node_id.into(),
             expected_revision: v.expected_revision.try_into()?,
+            delete_remote: v.delete_remote,
         },
     })
 }

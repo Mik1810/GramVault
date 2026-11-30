@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { blocking, downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
+import { blocking, downloadCommand, labels, offline, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 type Kind = 'folder';
 
@@ -62,7 +62,7 @@ function outcome(item: Finished): string {
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
-      return `${count === 1 ? '1 elemento' : `${count} elementi`} in eliminazione definitiva: GramVault lo conferma sul canale e poi cancella i file da Telegram.`;
+      return `${count === 1 ? '1 elemento' : `${count} elementi`} in eliminazione definitiva: escono dall’archivio appena il canale lo conferma.`;
     }
     case 'create_folder': case 'rename': case 'move': case 'trash': case 'restore':
       return `${title}: in coda, confermata sul canale a breve`;
@@ -329,15 +329,26 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
 export function TrashBar({ live, selected, empty }: { live: Live; selected: Entry | undefined; empty: boolean }) {
   const busy = blocking(live);
   // Permanent deletion cannot be undone: it always asks first.
-  const [confirm, setConfirm] = useState<{ nodes: string[] | null; text: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ nodes: string[] | null; name: string | null; folder: boolean } | null>(null);
   const ask = (target: Entry | null) => setConfirm(target
-    ? { nodes: [target.id], text: `Eliminare definitivamente «${target.name}»${target.kind === 'folder' ? ' con tutto il suo contenuto' : ''}?` }
-    : { nodes: null, text: 'Svuotare il cestino ed eliminare definitivamente tutto quello che contiene?' });
-  if (confirm) return <div className="confirm-bar" role="alertdialog" aria-label="Conferma eliminazione definitiva">
-    <p><strong>{confirm.text}</strong> I file vengono cancellati anche dal canale Telegram e non si possono più recuperare, nemmeno ricostruendo l’archivio.</p>
+    ? { nodes: [target.id], name: target.name, folder: target.kind === 'folder' }
+    : { nodes: null, name: null, folder: false });
+  // Read at each request: the setting can change in Settings meanwhile.
+  const remote = purgeRemote();
+  // One line in the command row: the name shortens, the warning stays.
+  const detail = remote
+    ? 'Gli elementi escono dall’archivio e i loro file vengono cancellati anche dal canale Telegram: non si possono più recuperare, nemmeno ricostruendo l’archivio.'
+    : 'Gli elementi escono dall’archivio e non si possono ripristinare. I file restano sul canale Telegram: puoi cambiare questa scelta nelle Impostazioni.';
+  if (confirm) return <div className="confirm-bar" role="alertdialog" aria-label="Conferma eliminazione definitiva" title={detail}>
+    <p>{confirm.name !== null ? <>
+      <strong>Eliminare per sempre&nbsp;</strong>
+      <span className="confirm-name">«{confirm.name}»{confirm.folder ? ' e il suo contenuto' : ''}</span>
+      <span className="confirm-note">?&nbsp;</span>
+    </> : <strong>Svuotare il cestino per sempre?&nbsp;</strong>}
+      <span className="confirm-note">{remote ? 'Anche da Telegram, senza recupero.' : 'I file restano su Telegram.'}</span></p>
     <div className="actions">
       <button className="action danger" autoFocus onClick={() => {
-        void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes } : { command: 'purge' });
+        void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes, delete_remote: remote } : { command: 'purge', delete_remote: remote });
         setConfirm(null);
       }}>Elimina definitivamente</button>
       <button className="action" onClick={() => setConfirm(null)}>Annulla</button>
@@ -350,11 +361,11 @@ export function TrashBar({ live, selected, empty }: { live: Live; selected: Entr
         <RotateCcw aria-hidden="true" />Ripristina
       </button>
       <button className="command danger" disabled={!!busy || !selected} onClick={() => selected && ask(selected)}
-        title="Cancella l’elemento per sempre, anche dal canale Telegram. Chiede conferma.">
+        title="Toglie l’elemento dall’archivio per sempre. Chiede conferma.">
         <XCircle aria-hidden="true" />Elimina definitivamente
       </button>
       <button className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
-        title="Cancella per sempre tutto il contenuto del cestino, anche dal canale Telegram. Chiede conferma.">
+        title="Toglie per sempre dall’archivio tutto il contenuto del cestino. Chiede conferma.">
         <Trash2 aria-hidden="true" />Svuota cestino
       </button>
     </div>

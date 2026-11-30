@@ -22,6 +22,9 @@ pub struct RemoteDeletion {
     pub size: u64,
     /// The purged blob, whose local copy is removed with the message.
     pub blob_id: BlobId,
+    /// False when the user keeps purged content on the channel: only the
+    /// local copy goes.
+    pub delete_remote: bool,
 }
 
 pub(crate) fn pending_deletions(
@@ -30,7 +33,7 @@ pub(crate) fn pending_deletions(
     limit: u16,
 ) -> Result<Vec<RemoteDeletion>, CatalogError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT chat_id,message_id,sha256,size,blob_id FROM remote_deletions
+        "SELECT chat_id,message_id,sha256,size,blob_id,delete_remote FROM remote_deletions
          WHERE vault_id=?1 AND state='pending' ORDER BY message_id LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![vault.as_bytes(), limit], |r| {
@@ -40,17 +43,19 @@ pub(crate) fn pending_deletions(
             r.get::<_, Vec<u8>>(2)?,
             r.get::<_, i64>(3)?,
             r.get::<_, Vec<u8>>(4)?,
+            r.get::<_, bool>(5)?,
         ))
     })?;
     let mut items = Vec::new();
     for row in rows {
-        let (chat_id, message_id, sha, size, blob) = row?;
+        let (chat_id, message_id, sha, size, blob, delete_remote) = row?;
         items.push(RemoteDeletion {
             chat_id,
             message_id,
             sha256: sha.try_into().map_err(|_| CatalogError::Corrupt)?,
             size: u64::try_from(size).map_err(|_| CatalogError::Corrupt)?,
             blob_id: BlobId::from_bytes(queries::bytes16(blob)?)?,
+            delete_remote,
         });
     }
     Ok(items)

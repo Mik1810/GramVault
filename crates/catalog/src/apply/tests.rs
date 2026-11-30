@@ -163,6 +163,7 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
             Action::Purge {
                 node_id: a,
                 expected_revision: rev(2),
+                delete_remote: true,
             },
             None,
         ),
@@ -170,6 +171,7 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
             Action::Purge {
                 node_id: b,
                 expected_revision: rev(2),
+                delete_remote: true,
             },
             None,
         ),
@@ -203,6 +205,7 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
     assert_eq!(queued.len(), 1);
     assert_eq!((queued[0].message_id, queued[0].size), (11, 3));
     assert_eq!(queued[0].blob_id, own);
+    assert!(queued[0].delete_remote);
     outbox::close_deletion(&f.conn, f.seed.vault_id, 11, true).unwrap();
     assert!(
         outbox::pending_deletions(&f.conn, f.seed.vault_id, 10)
@@ -220,12 +223,51 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
             action: Action::Purge {
                 node_id: c,
                 expected_revision: rev(1),
+                delete_remote: false,
             },
         },
         &view,
         &ctx,
     );
     assert!(refused.is_err());
+    // Purged without deleting from the channel: the content leaves the
+    // archive, its row only asks to drop the local copy.
+    let kept = [
+        (
+            Action::Trash {
+                node_id: c,
+                expected_revision: rev(1),
+            },
+            None,
+        ),
+        (
+            Action::Purge {
+                node_id: c,
+                expected_revision: rev(2),
+                delete_remote: false,
+            },
+            None,
+        ),
+    ];
+    for (n, (action, data)) in kept.into_iter().enumerate() {
+        let seq = n as u64 + 8;
+        let event = f.envelope(
+            seq,
+            previous,
+            reducer::mutation_from_action(&action, data, &time()).unwrap(),
+        );
+        assert_eq!(
+            f.apply(&event, 100 + seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        previous = event.encode().unwrap().event_hash;
+    }
+    assert!(f.node(c).is_none());
+    assert_eq!(f.count("SELECT count(*) FROM blobs"), 0);
+    let queued = outbox::pending_deletions(&f.conn, f.seed.vault_id, 10).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].message_id, queued[0].blob_id), (10, shared));
+    assert!(!queued[0].delete_remote);
 }
 
 #[test]

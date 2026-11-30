@@ -87,9 +87,15 @@ h1, h2, p { margin: 0; }
 .command:disabled svg { color: #ffffff3d; }
 .command.danger { color: var(--danger); }
 .command.danger svg { color: var(--danger); }
+.command.danger:disabled { color: #ffffff5c; }
+.command.danger:disabled svg { color: #ffffff3d; }
+.settings-check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.settings-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent-fill); }
 .confirm-bar { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; padding: 4px 0; }
-.confirm-bar p { margin: 0; min-width: 0; font-size: 13px; color: var(--muted); }
-.confirm-bar strong { color: var(--text); }
+.confirm-bar p { display: flex; margin: 0; min-width: 0; flex: 1; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.confirm-bar strong { flex: none; color: var(--text); font-weight: 600; }
+.confirm-bar .confirm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+.confirm-bar .confirm-note { flex: none; }
 .confirm-bar .actions { display: flex; gap: 8px; flex: none; }
 .separator { width: 1px; height: 22px; margin: 0 4px; background: var(--stroke-strong); flex: none; }
 .details-toggle { margin-left: auto; }
