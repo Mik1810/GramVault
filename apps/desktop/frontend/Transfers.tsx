@@ -48,11 +48,11 @@ function Row({ entry, live }: { entry: Entry; live: Live }) {
   if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = `Nuovo tentativo tra ${Math.ceil(entry.retry_in_ms / 1000)} s`;
   if (entry.stage === 'failed' && entry.reason) detail = `Non riuscita: ${failureReasons[entry.reason] ?? entry.reason}`;
   return <li className="transfer-row" data-state={done ? 'done' : failed ? 'failed' : 'active'}>
-    <kind.Icon className="transfer-kind" aria-hidden="true" />
+    <span className="transfer-kind" title={kind.label} aria-label={kind.label} role="img"><kind.Icon aria-hidden="true" /></span>
     <div className="transfer-main">
       <div className="transfer-title">
         <span className="transfer-name" title={entry.name ?? undefined}>{entry.name ?? 'Elemento'}{entry.to && entry.to !== entry.name ? ` → ${entry.to}` : ''}</span>
-        <span className="transfer-meta">{kind.label}{total ? ` · ${size(total)}` : ''}</span>
+        {total > 0 && <span className="transfer-meta">{size(total)}</span>}
       </div>
       {percent !== null && !done && !failed && entry.stage === 'uploading' && <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
         <div className="progress-fill" style={{ width: `${percent}%` }} />
