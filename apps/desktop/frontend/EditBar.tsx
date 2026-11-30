@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
-import { downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
+import { blocking, downloadCommand, labels, offline, type Command, type Finished, type Live, type Transfer } from './live';
 
 type Kind = 'folder';
 
@@ -221,7 +221,7 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
   const [kind, setKind] = useState<Kind | null>(null);
   const [value, setValue] = useState('');
   // Offline counts as busy for edits: nothing would be confirmed.
-  const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
+  const busy = blocking(live);
 
   function open(next: Kind) {
     setKind((current) => current === next ? null : next);
@@ -315,7 +315,7 @@ export function EditBar({ live, folder, selected, rename }: { live: Live; folder
 
 /** Trash view: restores the selected entry to its original folder and name. */
 export function TrashBar({ live, selected }: { live: Live; selected: Entry | undefined }) {
-  const busy = live.status?.snapshot?.busy ?? (offline(live) ? 'offline' : null);
+  const busy = blocking(live);
   return <>
     <div className="commands" aria-label="Comandi del cestino">
       <button className="command" disabled={!!busy || !selected} onClick={() => selected && void live.send({ command: 'restore', node: selected.id })}

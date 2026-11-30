@@ -126,6 +126,19 @@ export function offline(live: Live | undefined): boolean {
   return connection === 'WaitingForNetwork' || connection === 'Connecting';
 }
 
+/** Short reads that never change anything: they do not grey out commands. */
+const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status']);
+
+/**
+ * The command that keeps edits from starting, if any: the one running, or
+ * 'offline' without a connection. Short reads are not counted.
+ */
+export function blocking(live: Live | undefined): string | null {
+  const running = live?.status?.snapshot?.busy ?? null;
+  if (running && !lightReads.has(running)) return running;
+  return offline(live) ? 'offline' : null;
+}
+
 /** The connection as the user sees it, from TDLib's state. */
 export function connectionLabel(live: Live | undefined): string {
   switch (live?.status?.snapshot?.connection) {
