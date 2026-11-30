@@ -38,7 +38,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
   return <div className="archive-switcher" ref={box}>
     <button className="archive-current" aria-haspopup="menu" aria-expanded={expanded} title="Cambia archivio"
       onClick={() => setExpanded((value) => !value)}>
-      <Archive aria-hidden="true" /><span>{title}</span><ChevronDown aria-hidden="true" />
+      <Archive aria-hidden="true" /><span className="archive-name" title={title}>{title}</span><ChevronDown aria-hidden="true" />
     </button>
     {expanded && <div className="archive-menu" role="menu">
       {channels === null ? <p className="hint">Caricamento degli archivi…</p>
@@ -46,7 +46,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
           aria-current={channel.chat_id === current || undefined}
           onClick={() => { setExpanded(false); if (channel.chat_id !== current) open(channel.chat_id); }}>
           {channel.chat_id === current ? <Check aria-hidden="true" /> : <span className="archive-spacer" />}
-          <span>{channel.title}</span>
+          <span className="archive-name" title={channel.title}>{channel.title}</span>
         </button>)}
       <button role="menuitem" className="archive-new" disabled={!!busy} onClick={() => { setExpanded(false); create(); }}>
         <Plus aria-hidden="true" /><span>Nuovo archivio…</span>
