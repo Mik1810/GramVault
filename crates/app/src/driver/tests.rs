@@ -259,7 +259,8 @@ fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
     ));
     let chosen = parse(r#"{"command":"start","chat_id":-1001234}"#);
     assert_eq!(chosen.validate(), Ok(()));
-    assert!(chosen.changes_catalog() && chosen.needs_connection());
+    // Start waits for the connection itself instead of being refused offline.
+    assert!(chosen.changes_catalog() && !chosen.needs_connection());
     assert_eq!(
         parse(r#"{"command":"start","chat_id":5}"#).validate(),
         Err(CommandError::Channel)

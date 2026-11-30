@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Source } from './CatalogExplorer';
-import { labels, type Live } from './live';
+import { labels, type Finished, type Live } from './live';
 
 const prompts: Record<string, { label: string; type: string; hint: string }> = {
   Phone: { label: 'Numero di telefono', type: 'tel', hint: 'Formato internazionale, per esempio +39…, senza spazi.' },
@@ -43,6 +43,9 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
   const snapshot = status?.snapshot ?? null;
   const [answer, setAnswer] = useState('');
   const [picked, setPicked] = useState<number | null>(null);
+  // The last archive result seen when the user picked: only a newer one
+  // tells that the archive picked is the one now open.
+  const [baseline, setBaseline] = useState<Finished | undefined>(undefined);
   const [title, setTitle] = useState('GramVault');
   const [confirmCreate, setConfirmCreate] = useState(false);
   const started = useRef(false);
@@ -65,10 +68,13 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
   const emptyChannel = lastStart?.ok && lastStart.command === 'start'
     ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
-  const channels = (results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[] } | undefined)?.channels ?? null;
+  const listing = results.find((item) => item.ok && item.command === 'list_channels')?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
+  const channels = listing?.channels ?? null;
+  const notOwned = listing?.not_owned ?? 0;
 
-  // While changing channel the vault still open does not count until a new pick.
-  const vaultOpen = !!snapshot?.vault_open && (!pick || picked !== null);
+  // While changing channel the archive still open does not count: only the
+  // successful result of the pick does.
+  const vaultOpen = !!snapshot?.vault_open && (!pick || (picked !== null && !!lastStart?.ok && lastStart !== baseline && !busy));
 
   // Reopen the saved channel on its own; list channels when there is none.
   useEffect(() => {
@@ -100,8 +106,14 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     void live.send({ command: 'answer', generation: snapshot.generation, value: answer }).then((queued) => { if (queued) setAnswer(''); });
   }
 
-  function choose(chat: number) {
+  /** Records a pick; the window waits for its result before switching. */
+  function pickArchive(chat: number) {
     setPicked(chat);
+    setBaseline(lastStart);
+  }
+
+  function choose(chat: number) {
+    pickArchive(chat);
     void live.send({ command: 'start', chat_id: chat });
   }
 
@@ -110,6 +122,8 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     if (!title.trim()) return;
     if (!confirmCreate) { setConfirmCreate(true); return; }
     setConfirmCreate(false);
+    // A new archive counts as the pick while changing channel.
+    pickArchive(0);
     void live.send({ command: 'create_archive', title: title.trim() });
   }
 
@@ -180,7 +194,7 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     <p>Puoi usarlo come nuovo archivio. GramVault pubblica nel canale un piccolo messaggio che lo identifica come archivio; da lì in poi i messaggi del canale li gestisce l’app.</p>
     <p className="hint">Non scrivere a mano nel canale: un messaggio estraneo non rovina l’archivio, ma rende più difficile ricostruirlo.</p>
     <div className="actions">
-      <button className="action primary" onClick={() => void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id })}>Usa come archivio</button>
+      <button className="action primary" onClick={() => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); }}>Usa come archivio</button>
       <button className="action" onClick={showChannels}>Scegli un altro canale</button>
     </div>
   </Card>;
@@ -204,7 +218,7 @@ export function Start({ live, ready, offline, pick = false }: { live: Live; read
     {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
     {notice && <p role="alert">{notice}</p>}
     {channels === null ? <Waiting text="Caricamento dei canali…" />
-      : channels.length === 0 ? <p>Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario.</p>
+      : channels.length === 0 ? <p>Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario{notOwned ? ` (altri ${notOwned} esclusi)` : ''}.</p>
         : <ul className="channel-list">{channels.map((channel) => <li key={channel.chat_id}>
           <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
         </li>)}</ul>}

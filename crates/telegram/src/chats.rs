@@ -172,6 +172,19 @@ impl ChannelDirectory {
         Ok(())
     }
 
+    /// Channels left out of `page` because this account did not create them.
+    pub fn not_owned(&self) -> usize {
+        self.chats
+            .values()
+            .filter(|chat| {
+                chat.is_channel
+                    && !chat
+                        .supergroup_id
+                        .is_some_and(|group| self.created.contains(&group))
+            })
+            .count()
+    }
+
     /// Candidate channels only: channels this account created and still
     /// belongs to. Permissions must still be freshly validated by Session
     /// before selection or sending.

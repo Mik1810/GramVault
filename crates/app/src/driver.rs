@@ -24,6 +24,8 @@ pub const MAX_COPY_CHECKS: u64 = 10_000;
 pub const MAX_CHANNEL_PAGE: usize = 1000;
 /// Telegram's limit for a channel title, in characters.
 const MAX_TITLE: usize = 128;
+/// `loadChats` rounds of 200 chats at most for one channel list.
+const CHANNEL_LOADS: usize = 50;
 /// How often an idle driver republishes a changed snapshot.
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -315,7 +317,16 @@ impl Command {
     pub fn needs_connection(&self) -> bool {
         !matches!(
             self,
-            Self::Answer { .. } | Self::VaultStatus | Self::Close | Self::Logout
+            Self::Answer { .. }
+                | Self::VaultStatus
+                | Self::Close
+                | Self::Logout
+                // These wait for the connection themselves (see `connected`):
+                // right after launch TDLib is often still connecting.
+                | Self::Start { .. }
+                | Self::CreateArchive { .. }
+                | Self::InitializeChannel { .. }
+                | Self::ListChannels { .. }
         )
     }
 
@@ -846,14 +857,28 @@ async fn execute(
             Ok(Value::Null)
         }
         Command::ListChannels { offset, limit } => {
-            live.load_more_channels().await.map_err(error_text)?;
+            connected(live).await?;
+            // loadChats answers before all the chats it loads have arrived as
+            // updates: load until TDLib says the lists are complete, then take
+            // the updates still queued.
+            for _ in 0..CHANNEL_LOADS {
+                if live.channels_complete() {
+                    break;
+                }
+                live.load_more_channels().await.map_err(error_text)?;
+            }
+            live.observe_until(Duration::from_millis(300), |_| false)
+                .await
+                .map_err(error_text)?;
             let channels = live
                 .channel_page(offset, limit)
                 .map_err(error_text)?
                 .into_iter()
                 .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
                 .collect::<Vec<_>>();
-            Ok(json!({"channels": channels, "complete": live.channels_complete()}))
+            Ok(
+                json!({"channels": channels, "complete": live.channels_complete(), "not_owned": live.channels_not_owned()}),
+            )
         }
         Command::SelectChannel { chat_id, vault_id } => {
             if let Some(open) = vault.take() {

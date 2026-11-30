@@ -152,6 +152,9 @@ impl LiveSession {
     pub fn saved_selection(&self) -> Option<Selection> {
         self.profile.saved_selection()
     }
+    pub fn channels_not_owned(&self) -> usize {
+        self.directory.not_owned()
+    }
     pub fn channels_complete(&self) -> bool {
         self.directory.is_complete()
     }
