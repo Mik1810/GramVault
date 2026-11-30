@@ -126,8 +126,9 @@ export function setDownloadDir(path: string | null) {
 const PURGE_REMOTE = 'gramvault.purgeRemote';
 
 /**
- * Whether deleting from the trash also deletes the files from the Telegram
- * channel. Off by default: the files leave the archive and stay on Telegram.
+ * Whether the trash offers permanent deletion, which also deletes the files
+ * from the Telegram channel. Off by default: the trash keeps everything
+ * restorable.
  */
 export function purgeRemote(): boolean {
   try { return window.localStorage.getItem(PURGE_REMOTE) === 'on'; } catch { return false; }

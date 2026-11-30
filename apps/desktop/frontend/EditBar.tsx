@@ -333,22 +333,21 @@ export function TrashBar({ live, selected, empty }: { live: Live; selected: Entr
   const ask = (target: Entry | null) => setConfirm(target
     ? { nodes: [target.id], name: target.name, folder: target.kind === 'folder' }
     : { nodes: null, name: null, folder: false });
-  // Read at each request: the setting can change in Settings meanwhile.
-  const remote = purgeRemote();
+  // Permanent deletion exists only to free space on Telegram: without the
+  // setting the trash keeps everything restorable and offers only Ripristina.
+  const purging = purgeRemote();
   // One line in the command row: the name shortens, the warning stays.
-  const detail = remote
-    ? 'Gli elementi escono dall’archivio e i loro file vengono cancellati anche dal canale Telegram: non si possono più recuperare, nemmeno ricostruendo l’archivio.'
-    : 'Gli elementi escono dall’archivio e non si possono ripristinare. I file restano sul canale Telegram: puoi cambiare questa scelta nelle Impostazioni.';
-  if (confirm) return <div className="confirm-bar" role="alertdialog" aria-label="Conferma eliminazione definitiva" title={detail}>
+  const detail = 'Gli elementi escono dall’archivio e i loro file vengono cancellati anche dal canale Telegram: non si possono più recuperare, nemmeno ricostruendo l’archivio.';
+  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label="Conferma eliminazione definitiva" title={detail}>
     <p>{confirm.name !== null ? <>
       <strong>Eliminare per sempre&nbsp;</strong>
       <span className="confirm-name">«{confirm.name}»{confirm.folder ? ' e il suo contenuto' : ''}</span>
       <span className="confirm-note">?&nbsp;</span>
     </> : <strong>Svuotare il cestino per sempre?&nbsp;</strong>}
-      <span className="confirm-note">{remote ? 'Anche da Telegram, senza recupero.' : 'I file restano su Telegram.'}</span></p>
+      <span className="confirm-note">Anche da Telegram, senza recupero.</span></p>
     <div className="actions">
       <button className="action danger" autoFocus onClick={() => {
-        void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes, delete_remote: remote } : { command: 'purge', delete_remote: remote });
+        void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes, delete_remote: true } : { command: 'purge', delete_remote: true });
         setConfirm(null);
       }}>Elimina definitivamente</button>
       <button className="action" onClick={() => setConfirm(null)}>Annulla</button>
@@ -360,14 +359,16 @@ export function TrashBar({ live, selected, empty }: { live: Live; selected: Entr
         title="Rimette l’elemento nella cartella e con il nome originali; non sovrascrive mai.">
         <RotateCcw aria-hidden="true" />Ripristina
       </button>
-      <button className="command danger" disabled={!!busy || !selected} onClick={() => selected && ask(selected)}
-        title="Toglie l’elemento dall’archivio per sempre. Chiede conferma.">
-        <XCircle aria-hidden="true" />Elimina definitivamente
-      </button>
-      <button className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
-        title="Toglie per sempre dall’archivio tutto il contenuto del cestino. Chiede conferma.">
-        <Trash2 aria-hidden="true" />Svuota cestino
-      </button>
+      {purging && <>
+        <button className="command danger" disabled={!!busy || !selected} onClick={() => selected && ask(selected)}
+          title="Cancella l’elemento per sempre, anche dal canale Telegram. Chiede conferma.">
+          <XCircle aria-hidden="true" />Elimina definitivamente
+        </button>
+        <button className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
+          title="Cancella per sempre tutto il contenuto del cestino, anche dal canale Telegram. Chiede conferma.">
+          <Trash2 aria-hidden="true" />Svuota cestino
+        </button>
+      </>}
     </div>
     <Status live={live} />
   </>;

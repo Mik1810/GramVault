@@ -3,8 +3,10 @@
 Decisioni dell'utente del 30 novembre 2026:
 
 - L'eliminazione definitiva può cancellare anche dal canale. Questo supera l'esclusione della prima versione scritta in `decisions/0001-v1-scope.md`.
-- La cancellazione dal canale è un'impostazione, disattivata di default: «Cancella i file anche dal canale Telegram», nelle Impostazioni. È salvata su questo PC.
-- Con l'impostazione disattivata, gli elementi escono dall'archivio e non si possono più ripristinare, ma i loro file restano sul canale.
+- L'eliminazione definitiva si attiva nelle Impostazioni con l'interruttore «Eliminazione definitiva dal cestino», disattivato di default e salvato su questo PC.
+- Con l'interruttore spento il cestino offre solo «Ripristina» e conserva tutto.
+- Con l'interruttore acceso compaiono «Elimina definitivamente» e «Svuota cestino», che cancellano anche dal canale.
+- Il motore accetta ancora `delete_remote = false` (togliere dall'archivio e lasciare i file sul canale), ma l'interfaccia non lo usa: un'eliminazione che non libera spazio farebbe solo perdere la possibilità di ripristinare.
 
 Il cestino normale, invece, è solo un segno. L'evento `node_trash` imposta `deleted_at`: file, versioni e documenti sul canale restano dove sono, e «Ripristina» li rimette al loro posto.
 
@@ -58,7 +60,7 @@ Gli eventi già sul canale non si cancellano, perché la catena degli eventi res
 
 ## Interfaccia
 
-Nella vista Cestino ci sono «Elimina definitivamente» sulla selezione e «Svuota cestino». Entrambi chiedono conferma e spiegano che l'azione non si può annullare. La pagina Trasferimenti mostra le operazioni come «Eliminazione definitiva».
+Con l'interruttore acceso, la vista Cestino mostra «Elimina definitivamente» sulla selezione e «Svuota cestino». Entrambi chiedono conferma e spiegano che l'azione non si può annullare. La pagina Trasferimenti mostra le operazioni come «Eliminazione definitiva».
 
 ## Prova
 

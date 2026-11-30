@@ -97,10 +97,10 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
         <section className="settings-card settings-switch-row">
           <Trash2 className="settings-switch-icon" aria-hidden="true" />
           <div className="settings-switch-text">
-            <strong id="purge-remote-title">Elimina anche da Telegram</strong>
+            <strong id="purge-remote-title">Eliminazione definitiva dal cestino</strong>
             <p className="hint">{remote
-              ? '«Elimina definitivamente» e «Svuota cestino» cancellano i file anche dal canale: non si possono più recuperare.'
-              : 'I file eliminati dal cestino escono dall’archivio ma restano sul canale Telegram.'}</p>
+              ? 'Nel cestino ci sono «Elimina definitivamente» e «Svuota cestino»: cancellano i file anche dal canale Telegram e non si possono più recuperare.'
+              : 'Il cestino conserva tutto e si può sempre ripristinare. Attiva per poter cancellare i file anche dal canale Telegram e liberare spazio.'}</p>
           </div>
           <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
           <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
