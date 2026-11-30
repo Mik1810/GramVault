@@ -10,6 +10,9 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
   folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
 };
 
+/** Commands whose progress is a transfer bar. */
+const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
+
 const edits = new Set(['import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'restore', 'export_vault', 'open_file', 'background_drain']);
 
 function typing(target: EventTarget | null) {
@@ -154,7 +157,10 @@ function Failures({ live }: { live: Live }) {
 
 /** Offline notice, pending work and the last outcome, as a small toast. */
 function MainToast({ live }: { live: Live }) {
-  const busy = live.status?.snapshot?.busy ?? null;
+  // Only edits and transfers are shown: reading the channel list, the cache
+  // usage or the status is too short to deserve a notice.
+  const running = live.status?.snapshot?.busy ?? null;
+  const busy = running && (edits.has(running) || transfers.has(running)) ? running : null;
   const task = live.status?.snapshot?.task ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
@@ -179,7 +185,8 @@ function MainToast({ live }: { live: Live }) {
     const hide = window.setTimeout(() => setHidden(last), 5400);
     return () => { window.clearTimeout(fade); window.clearTimeout(hide); };
   }, [fades, last]);
-  if (busy && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
+  // The bar is for transfers only.
+  if (busy && transfers.has(busy) && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
   </div>;
   // A download or open runs in the background: its bar, commands stay usable.

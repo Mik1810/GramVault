@@ -82,7 +82,7 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     if (snapshot?.saved_selection && !autoOpened.current) {
       autoOpened.current = true;
       void live.send({ command: 'start' });
-    } else if ((pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
+    } else if (chat === undefined && (pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
       listed.current = true;
       void live.send({ command: 'list_channels', offset: 0, limit: 200 });
     }
@@ -176,6 +176,14 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
         ? <p>Telegram chiede un passaggio che GramVault non gestisce. Completalo da un’app Telegram ufficiale, poi riavvia GramVault.</p>
         : <Waiting text="Connessione a Telegram…" />}
     {offlineLink}
+  </Card>;
+
+  // An archive picked in the navigation pane: one loading card until it is
+  // open, unless its result needs an answer (rebuild, empty channel, error).
+  const awaitingPick = picked === null || lastStart === baseline;
+  if (chat !== undefined && (awaitingPick || busy || vault || (lastStart?.ok && !adopt && !emptyChannel))) return <Card>
+    <h1>Apertura dell’archivio</h1>
+    <Waiting text="Apertura dell’archivio scelto…" />
   </Card>;
 
   if (busy || vault) return <Card>
