@@ -458,3 +458,96 @@ async fn folder_export_is_a_verifiable_tree_with_mapped_names_and_partial_result
         vec!["nested/deep.bin".to_string()]
     );
 }
+
+/// Real Windows: a directory junction, made without administrator rights.
+#[cfg(windows)]
+pub(crate) fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J failed");
+}
+
+/// Real Windows: a folder exported below a path longer than the classic
+/// 260-character limit, with reserved names mapped, then verified offline.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_folder_exports_beyond_the_260_character_limit_and_verifies() {
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Documenti con un nome lungo").await;
+    let nested = put_dir(&rig, docs, "sottocartella anch'essa con un nome lungo").await;
+    put_file(
+        &rig,
+        nested,
+        "relazione finale con un nome lungo.txt",
+        b"long\n",
+    )
+    .await;
+    put_file(&rig, nested, "aux.txt", b"device\n").await;
+    let mut out = rig.path("long");
+    while out.as_os_str().len() < 240 {
+        out.push("cartella di destinazione profonda");
+    }
+    fs::create_dir_all(&out).unwrap();
+    let report = export_folder(
+        &downloads(&rig),
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(report.complete);
+    let file = report
+        .root
+        .join("sottocartella anch'essa con un nome lungo")
+        .join("relazione finale con un nome lungo.txt");
+    assert!(file.as_os_str().len() > 300, "{}", file.as_os_str().len());
+    assert_eq!(fs::read(&file).unwrap(), b"long\n");
+    assert_eq!(
+        fs::read(file.with_file_name("_aux.txt")).unwrap(),
+        b"device\n"
+    );
+    let verified = verify_export(&report.root).unwrap();
+    assert!(verified.mismatched.is_empty() && verified.incomplete.is_empty());
+    assert_eq!(verified.verified, 3, "the subfolder and its two files");
+}
+
+/// Real Windows: a junction as the export destination is refused, so the
+/// export never writes where the junction points.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_junction_is_refused_as_a_folder_export_destination() {
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    let elsewhere = rig.path("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let link = rig.path("link");
+    junction(&link, &elsewhere);
+    let result = export_folder(
+        &downloads(&rig),
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &link,
+        &rig.fake,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(gramvault_app::folders::ExportError::InvalidDestination)
+        ),
+        "{:?}",
+        result.err()
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}

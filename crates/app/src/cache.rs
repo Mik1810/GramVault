@@ -536,21 +536,26 @@ fn export_blocking(
     if !dir.is_absolute() || !metadata.is_dir() || is_link(&metadata) {
         return Err(CacheError::InvalidDestination);
     }
+    // Disk operations use `io_dir` (on Windows the extended `\\?\` form, so
+    // the final rename also works beyond 260 characters); the outcome keeps
+    // the path as the user gave it.
+    let io_dir = extended(dir)?;
     let target = dir.join(name);
-    if conflict == Conflict::Skip && fs::symlink_metadata(&target).is_ok() {
+    if conflict == Conflict::Skip && fs::symlink_metadata(io_dir.join(name)).is_ok() {
         return Ok(ExportOutcome::Skipped(target));
     }
     let mut temp = tempfile::Builder::new()
         .prefix(".gramvault-")
         .suffix(".part")
-        .tempfile_in(dir)?;
+        .tempfile_in(&io_dir)?;
     copy_verified(source, size, sha256, temp.as_file_mut())?;
     let outcome = match conflict {
         Conflict::Replace => {
-            temp.persist(&target).map_err(|_| CacheError::Io)?;
+            temp.persist(io_dir.join(name))
+                .map_err(|_| CacheError::Io)?;
             ExportOutcome::Written(target)
         }
-        Conflict::Skip => match temp.persist_noclobber(&target) {
+        Conflict::Skip => match temp.persist_noclobber(io_dir.join(name)) {
             Ok(_) => ExportOutcome::Written(target),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 ExportOutcome::Skipped(target)
@@ -558,16 +563,16 @@ fn export_blocking(
             Err(_) => return Err(CacheError::Io),
         },
         Conflict::Rename => {
-            let mut candidate = target;
+            let mut candidate = name.to_owned();
             let mut n = 1;
             loop {
-                match temp.persist_noclobber(&candidate) {
-                    Ok(_) => break ExportOutcome::Written(candidate),
+                match temp.persist_noclobber(io_dir.join(&candidate)) {
+                    Ok(_) => break ExportOutcome::Written(dir.join(&candidate)),
                     Err(error)
                         if error.error.kind() == io::ErrorKind::AlreadyExists && n < 10_000 =>
                     {
                         temp = error.file;
-                        candidate = dir.join(numbered(name, n));
+                        candidate = numbered(name, n);
                         n += 1;
                     }
                     Err(_) => return Err(CacheError::Io),
@@ -575,8 +580,22 @@ fn export_blocking(
             }
         }
     };
-    sync_dir(dir)?;
+    sync_dir(&io_dir)?;
     Ok(outcome)
+}
+
+/// The directory in the form every file API accepts at any length: on
+/// Windows the canonical `\\?\` path (the destination itself was already
+/// checked not to be a link); elsewhere unchanged.
+pub(crate) fn extended(dir: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        dir.canonicalize()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(dir.to_path_buf())
+    }
 }
 
 #[cfg(test)]

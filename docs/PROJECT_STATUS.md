@@ -37,7 +37,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 **Riordino del 1 dicembre 2026.** Ogni punto delle issue aperte più vecchie è stato verificato contro codice e resoconti. Sono state chiuse #15, #17, #21, #23, #24, #25 e #26, che avevano completo tutto tranne punti già coperti altrove. I resti sono stati spostati così:
 - copie fisiche identiche dopo un reinvio → #61;
-- prove su Windows reale (file bloccati, nomi riservati, reparse point, limite della cache di TDLib) → #62;
+- prove su Windows reale → #62. Lo stesso giorno file bloccati, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono diventati test Windows, eseguiti anche dalla CI `windows-2022`. Hanno trovato un difetto, corretto: l'export oltre i 260 caratteri falliva nella rinomina finale. Restano il limite della cache di TDLib sulla sessione reale e il testo ingrandito di Accessibilità;
 - cadenza automatica dei checkpoint e misura con 100.000 elementi → #27;
 - file oltre 2 GB → #30;
 - DPI e finestra che si adatta → #53.

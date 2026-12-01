@@ -148,6 +148,52 @@ async fn a_mixed_folder_is_imported_downloaded_and_compared_byte_for_byte() {
     assert!(verify_export(&report.root).unwrap().mismatched.is_empty());
 }
 
+/// Real Windows: a directory junction inside an imported folder is skipped
+/// as a link, so nothing outside the chosen folder is uploaded; the source
+/// folder itself as a junction is refused.
+#[cfg(windows)]
+#[tokio::test]
+async fn junctions_are_never_followed_by_an_import() {
+    let rig = Rig::new().await;
+    let outside = rig.path("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"not chosen\n").unwrap();
+    let src = rig.path("Chosen");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), b"alpha\n").unwrap();
+    super::export_flow::junction(&src.join("shortcut"), &outside);
+    let service = import(&rig);
+    let started = service.import_folder(&src, rig.seed.root_id).await.unwrap();
+    assert_eq!(started.skipped, 1, "the junction is skipped");
+    settle(&rig).await;
+    let summary = service.summary(started.job).await.unwrap();
+    assert_eq!(
+        (summary.completed, summary.failed),
+        (2, 0),
+        "root and a.txt"
+    );
+    let reasons: Vec<_> = rig
+        .catalog
+        .handle()
+        .job_items(rig.seed.vault_id, started.job)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.state == ItemState::Skipped)
+        .map(|i| i.error.unwrap())
+        .collect();
+    assert_eq!(reasons, vec!["link".to_string()]);
+    // The chosen folder may not itself be a junction.
+    let link = rig.path("LinkedFolder");
+    super::export_flow::junction(&link, &outside);
+    assert!(
+        service
+            .import_folder(&link, rig.seed.root_id)
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn rescanning_an_interrupted_import_never_duplicates_and_cancel_keeps_committed_items() {
     let rig = Rig::new().await;

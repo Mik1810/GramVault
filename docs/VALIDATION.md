@@ -56,7 +56,7 @@ Non provati: dimensione del testo di Accessibilità (rimandata dal maintainer) e
 
 ## Non ancora eseguito
 
-- Installazione pulita e pacchetto Windows (#28); blocchi di condivisione, nomi riservati, percorsi lunghi, reparse point, limite della cache di TDLib e dimensione del testo di Accessibilità su Windows reale (#62).
+- Installazione pulita e pacchetto Windows (#28); limite della cache di TDLib sulla sessione reale e dimensione del testo di Accessibilità (#62). Blocchi di condivisione, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono provati dal 1 dicembre con test Windows, che girano anche nella CI `windows-2022`.
 - Frame della UI, cartella da 100.000 elementi nella finestra e contributo di TDLib alla memoria (#27).
 - Costo sul canale: messaggi, richieste, attese e tempo di scaricamento per evento (#27).
 - Decisione documentata sulla distribuzione in base ai termini pubblici di Telegram e ai dubbi registrati (#46, [analisi](TELEGRAM_TERMS.md)). Il contatto con Telegram è escluso dal criterio di completamento.
@@ -87,7 +87,7 @@ Ogni caso della specifica e i test automatici offline che lo coprono, ripetibili
 | Offline | `download_flow.rs`: `interrupted_download_is_never_completed_and_offline_opens_only_cache`; `driver/tests.rs`: `offline_only_status_close_and_logout_stay_available` | Offline |
 | Due processi locali | `apps/cli/tests/process_lock.rs`: `a_second_process_cannot_write_and_a_killed_owner_releases_the_lock`; `runtime.rs`: `runtime_locks_before_catalog_open_and_releases_after_shutdown` | Processi reali |
 | Parser ostile | `protocol/src/strict.rs`: `rejects_each_violation_with_a_stable_error`, `rejects_bom_trailing_data_and_invalid_text`, `accepts_budgeted_documents` | Offline |
-| Export ostile | `domain/tests/values.rs`: `export_validation_is_separate_and_never_sanitizes_or_resolves_a_host_path`; `folders/paths.rs`: `unsafe_names_are_mapped_deterministically_without_truncation`; `export_flow.rs`: `resume_never_overwrites_a_file_that_appeared_meanwhile`. Reparse point su Windows reale non provato | Offline e CI Windows |
+| Export ostile | `domain/tests/values.rs`: `export_validation_is_separate_and_never_sanitizes_or_resolves_a_host_path`; `folders/paths.rs`: `unsafe_names_are_mapped_deterministically_without_truncation`; `export_flow.rs`: `resume_never_overwrites_a_file_that_appeared_meanwhile`; solo Windows: `a_junction_is_refused_as_a_folder_export_destination`, `cache/tests.rs`: `a_junction_is_refused_as_an_export_destination`, `import_flow.rs`: `junctions_are_never_followed_by_an_import` | Offline e CI Windows |
 
 La prova reale minima di #26 (interruzione dopo la conferma remota, ripartenza su un'installazione nuova ed export verificato senza rete) è passata il 29 novembre: [GV-26-RECOVERY](validation/GV-26-RECOVERY.md).
 

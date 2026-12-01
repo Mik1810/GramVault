@@ -128,6 +128,15 @@ impl From<io::Error> for ExportError {
     }
 }
 
+/// `path` in the form the final rename accepts beyond 260 characters on
+/// Windows (see [`crate::cache::extended`]).
+fn long_target(path: &Path) -> io::Result<PathBuf> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => Ok(crate::cache::extended(parent)?.join(name)),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+}
+
 fn plain_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link(&m))
 }
@@ -163,9 +172,11 @@ struct ManifestWriter {
 
 impl ManifestWriter {
     fn new(dir: &Path, header: &Manifest) -> Result<Self, ExportError> {
+        // Both the temporary file and its final name use the long form, so
+        // the rename works beyond 260 characters on Windows.
         let temp = tempfile::Builder::new()
             .prefix(".gramvault-manifest-")
-            .tempfile_in(dir)?;
+            .tempfile_in(crate::cache::extended(dir)?)?;
         let mut file = BufWriter::new(temp);
         let head = serde_json::to_string(header).map_err(|_| ExportError::Io)?;
         // Everything before the empty entries array, then entries are streamed.
@@ -198,7 +209,7 @@ impl ManifestWriter {
         )?;
         let temp = self.file.into_inner().map_err(|_| ExportError::Io)?;
         temp.as_file().sync_all()?;
-        temp.persist_noclobber(target)
+        temp.persist_noclobber(long_target(target)?)
             .map_err(|_| ExportError::Io)?;
         Ok((self.summary, complete))
     }
@@ -575,14 +586,15 @@ pub async fn resume_export(
     }
     let mut temp = tempfile::Builder::new()
         .prefix(".gramvault-manifest-")
-        .tempfile_in(root)?;
+        .tempfile_in(crate::cache::extended(root)?)?;
     {
         let mut writer = BufWriter::new(temp.as_file_mut());
         serde_json::to_writer(&mut writer, &manifest).map_err(|_| ExportError::Io)?;
         writer.flush()?;
     }
     temp.as_file().sync_all()?;
-    temp.persist(&target).map_err(|_| ExportError::Io)?;
+    temp.persist(long_target(&target)?)
+        .map_err(|_| ExportError::Io)?;
     Ok(ExportReport {
         root: root.to_path_buf(),
         manifest: target,
