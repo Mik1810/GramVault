@@ -38,7 +38,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 **Riordino del 1 dicembre 2026.** Ogni punto delle issue aperte più vecchie è stato verificato contro codice e resoconti. Sono state chiuse #15, #17, #21, #23, #24, #25 e #26, che avevano completo tutto tranne punti già coperti altrove. I resti sono stati spostati così:
 - copie fisiche identiche dopo un reinvio → #61, completata lo stesso giorno: il controllo del canale le registra come copie di riserva dello stesso blob;
 - prove su Windows reale → #62. Lo stesso giorno file bloccati, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono diventati test Windows, eseguiti anche dalla CI `windows-2022`. Hanno trovato un difetto, corretto: l'export oltre i 260 caratteri falliva nella rinomina finale. La #62 è stata chiusa: il limite della cache di TDLib resta coperto dai test offline, perché nella pratica la cache si svuota dopo ogni verifica, e il testo ingrandito di Accessibilità non è richiesto per la v1;
-- cadenza automatica dei checkpoint e misura con 100.000 elementi → #27. Completate entrambe il 1 dicembre: checkpoint automatici ogni 500 modifiche di default, regolabili nelle Impostazioni ([checkpoint automatici](CHECKPOINT_RESTORE.md#checkpoint-automatici));
+- cadenza automatica dei checkpoint e misura con 100.000 elementi → #27. Completate entrambe il 1 dicembre: checkpoint automatici ogni 500 modifiche di default, regolabili nelle Impostazioni con uno slider che mostra il valore in alto e si allinea alla soglia più vicina al rilascio ([checkpoint automatici](CHECKPOINT_RESTORE.md#checkpoint-automatici));
 - file oltre 2 GB → #30;
 - DPI e finestra che si adatta → #53.
 

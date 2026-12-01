@@ -7,20 +7,10 @@ import {
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
 
-/** Seconds to download one change during a restore, measured on the channel (GV-26). */
-const SECONDS_PER_CHANGE = 0.42;
 const when = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
-const count = new Intl.NumberFormat('it-IT');
-const tenths = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const count = new Intl.NumberFormat('it-IT', { useGrouping: true });
 
 type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: string | null; since: number };
-
-/** How long a restore may take with checkpoints every `every` changes. */
-function restoreEstimate(every: number): string {
-  const minutes = (every * SECONDS_PER_CHANGE) / 60;
-  const shown = Math.round(minutes * 10) / 10;
-  return minutes < 1 ? 'meno di un minuto' : `circa ${tenths.format(shown)} ${shown === 1 ? 'minuto' : 'minuti'}`;
-}
 
 /**
  * Automatic checkpoints: a switch, the frequency on a slider (shown only when
@@ -28,6 +18,7 @@ function restoreEstimate(every: number): string {
  */
 function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
+  const [drag, setDrag] = useState<number | null>(null);
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
   const making = busy === 'create_checkpoint';
@@ -46,12 +37,19 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   }
 
   const step = CHECKPOINT_STEPS.indexOf(setting.every as (typeof CHECKPOINT_STEPS)[number]);
+  const position = drag ?? step;
+  const last = CHECKPOINT_STEPS.length - 1;
+  function select(index: number) {
+    const every = CHECKPOINT_STEPS[Math.round(index)];
+    setDrag(null);
+    if (every !== setting.every) change({ ...setting, every });
+  }
   return <section className="settings-card checkpoint-card">
     <div className="settings-switch-line">
       <DatabaseBackup className="settings-switch-icon" aria-hidden="true" />
       <div className="settings-switch-text">
         <strong id="auto-checkpoint-title">Checkpoint automatici</strong>
-        <p className="hint">Istantanea del catalogo sul canale: un ripristino su un nuovo PC riscarica solo le modifiche successive.</p>
+        <p className="hint">Salva una copia del catalogo sul canale. Su un nuovo PC verranno scaricate solo le modifiche successive al checkpoint.</p>
       </div>
       <span className="settings-switch-state">{setting.on ? 'Attivato' : 'Disattivato'}</span>
       <button type="button" role="switch" className="switch" aria-checked={setting.on} aria-labelledby="auto-checkpoint-title"
@@ -59,14 +57,25 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
     </div>
     {setting.on && <div className="checkpoint-frequency">
       <label htmlFor="checkpoint-every">Frequenza</label>
+      <span className="checkpoint-value">{count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche</span>
       <div className="checkpoint-slider">
-        <input id="checkpoint-every" type="range" min={0} max={CHECKPOINT_STEPS.length - 1} step={1} value={step}
-          aria-valuetext={`ogni ${count.format(setting.every)} modifiche`}
-          onChange={(event) => change({ ...setting, every: CHECKPOINT_STEPS[Number(event.target.value)] })} />
-        <div className="checkpoint-ticks" aria-hidden="true">{CHECKPOINT_STEPS.map((value) => <span key={value}>{count.format(value)}</span>)}</div>
+        <div className="checkpoint-track" aria-hidden="true"><i style={{ width: `${position / last * 100}%` }} /></div>
+        <input id="checkpoint-every" type="range" min={0} max={last} step={drag === null ? 1 : 'any'} value={position}
+          aria-valuetext={`${count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche`}
+          onPointerDown={event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setDrag(step);
+          }}
+          onChange={event => drag === null ? select(event.target.valueAsNumber) : setDrag(event.target.valueAsNumber)}
+          onPointerUp={event => { if (event.isPrimary && drag !== null) select(event.currentTarget.valueAsNumber); }}
+          onLostPointerCapture={() => setDrag(null)}
+          onPointerCancel={() => setDrag(null)} />
+        <div className="checkpoint-ticks" aria-hidden="true">{CHECKPOINT_STEPS.map((value, i) =>
+          <span key={value} className={i === Math.round(position) ? 'selected' : undefined}
+            style={{ left: `${i / last * 100}%` }}>{count.format(value)}</span>)}</div>
       </div>
-      <span className="checkpoint-value">ogni {count.format(setting.every)} modifiche</span>
-      <p className="hint">Un ripristino riscarica al massimo {count.format(setting.every)} modifiche: {restoreEstimate(setting.every)}.</p>
+      <p className="hint">Il ripristino su un nuovo PC può richiedere qualche minuto.</p>
     </div>}
     <div className="settings-row">
       <span className={failed && !making ? 'error' : 'hint'}>
