@@ -3,6 +3,7 @@ import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Sh
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
+import { Commands } from './Overflow';
 import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 /** What the download queue keeps of a file entry. */
@@ -362,7 +363,7 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
   const field = kind ? fields[kind] : null;
   const file = single?.kind === 'file' ? single : undefined;
   return <>
-    <div className="commands" aria-label="Comandi">
+    <Commands label="Comandi">
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
       <button className="command" disabled={!!busy} onClick={() => void upload(false)} title="Oppure trascina i file nella finestra"><Upload aria-hidden="true" />Carica file</button>
       <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />Carica cartella</button>
@@ -372,11 +373,11 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(openCommand(file.id))}
         title="Salva il file nella cartella dei download e lo apre da lì; se c'è già e non è cambiato, apre quello"><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !single} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
-      <button className="command" disabled={!!busy || !targets.length} onClick={trash}><Trash2 aria-hidden="true" />Elimina</button>
+      <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} title="Rinomina (F2)"><PencilLine aria-hidden="true" /><span className="sr-only">Rinomina</span></button>
+      <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} title="Elimina (Canc)"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
       <span className="separator" />
-      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta tutto</button>
-    </div>
+      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta</button>
+    </Commands>
     {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}
         <input value={value} onChange={(event) => setValue(event.target.value)} placeholder={field.placeholder} spellCheck={false} maxLength={1024} autoFocus />
@@ -425,7 +426,7 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
     </div>
   </div>;
   return <>
-    <div className="commands" aria-label="Comandi del cestino">
+    <Commands label="Comandi del cestino">
       <button className="command" disabled={!!busy || !targets.length} onClick={() => void live.send({ command: 'restore', nodes: targets.map((entry) => entry.id) })}
         title="Rimette gli elementi nella cartella e con il nome originali; non sovrascrive mai.">
         <RotateCcw aria-hidden="true" />Ripristina
@@ -440,7 +441,7 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
           <Trash2 aria-hidden="true" />Svuota cestino
         </button>
       </>}
-    </div>
+    </Commands>
     <Status live={live} />
   </>;
 }

@@ -6,6 +6,7 @@ import {
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
+import { Commands, More, useOverflow } from './Overflow';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -314,6 +315,10 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
   const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
   const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
+  // The path drops its first folders into a "…" when it does not fit.
+  const crumbBox = useRef<HTMLElement>(null);
+  const crumbList = useRef<HTMLDivElement>(null);
+  const crumbsHidden = useOverflow(crumbBox, crumbList, 'start', 34);
   const { drag, start, consumeClick } = usePointerDrag(trashView ? undefined : moveTo,
     (entry) => (isSelected(entry.id) && selectedIds && count > 1 ? shown.filter((item) => selectedIds.has(item.id)).map((item) => item.id) : [entry.id]));
   const highlight = drag?.over ?? dropTarget ?? null;
@@ -428,12 +433,16 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
         <button className="icon-button" aria-label="Avanti" title="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
         <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
         <button className="icon-button" aria-label="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
-        <nav className="breadcrumbs" aria-label="Percorso">
-          {transfers?.active ? <span><h1 aria-current="location">Trasferimenti</h1></span> : trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
-            {index > 0 && <ChevronRight aria-hidden="true" />}
-            {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
-              : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
-          </span>)}
+        <nav className="breadcrumbs" aria-label="Percorso" ref={crumbBox}>
+          {crumbsHidden > 0 && !trashView && !transfers?.active && <More label="Cartelle superiori" className="crumb-more" items={(done) => path.slice(0, crumbsHidden).map((folder) =>
+            <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon className="folder-icon" aria-hidden="true" />{folder.name}</button>)} />}
+          <div className="crumbs" ref={crumbList}>
+            {transfers?.active ? <span><h1 aria-current="location">Trasferimenti</h1></span> : trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
+              {index > 0 && <ChevronRight aria-hidden="true" />}
+              {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
+                : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
+            </span>)}
+          </div>
         </nav>
         <label className="search">
           <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} maxLength={live ? 250 : undefined} onChange={(event) => search(event.target.value)} />
@@ -442,14 +451,14 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
       </header>
 
       <div className="commandbar">
-        {editor ?? <div className="commands" aria-label="Comandi">
+        {editor ?? <Commands label="Comandi">
           <button className="command" disabled><FolderPlus aria-hidden="true" />Nuova cartella</button>
           <button className="command" disabled><Upload aria-hidden="true" />Carica</button>
           <span className="separator" />
           <button className="command" disabled><Download aria-hidden="true" />Scarica</button>
-          <button className="command" disabled><Trash2 aria-hidden="true" />Elimina</button>
+          <button className="command icon-only" disabled title="Elimina"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
           <button className="command" disabled><Share2 aria-hidden="true" />Esporta</button>
-        </div>}
+        </Commands>}
         <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />Dettagli</button>
       </div>
 
