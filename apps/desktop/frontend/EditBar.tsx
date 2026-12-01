@@ -3,7 +3,7 @@ import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Sh
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
-import { blocking, labels, offline, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 /** What the download queue keeps of a file entry. */
 export function downloadItem(entry: Entry) {
@@ -65,8 +65,14 @@ function outcome(item: Finished): string {
           : outcome === 'already_complete' ? 'L’operazione era già confermata: non si può annullare.'
             : 'L’operazione era già conclusa.';
     }
-    case 'download_file': return `Scaricato: ${result.saved ?? result.name ?? 'file'}`;
-    case 'open_file': return 'Copia aperta con l’app predefinita';
+    case 'download_file': {
+      const reused = (item.result as { reused?: boolean } | null)?.reused;
+      return reused ? `Già nei download, non modificato: ${result.saved ?? result.name ?? 'file'}` : `Scaricato: ${result.saved ?? result.name ?? 'file'}`;
+    }
+    case 'open_file': {
+      const reused = (item.result as { reused?: boolean } | null)?.reused;
+      return `${reused ? 'Aperto dai download' : 'Salvato nei download e aperto'}: ${result.name ?? 'file'}`;
+    }
     case 'import_paths': {
       const parts = [];
       if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
@@ -363,7 +369,8 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
       <span className="separator" />
       <button className="command" disabled={!!busy || !files.length} onClick={download}
         title={files.length > 1 ? `Scarica i ${files.length} file selezionati, uno dopo l’altro` : undefined}><Download aria-hidden="true" />Scarica</button>
-      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send({ command: 'open_file', node: file.id })}><ExternalLink aria-hidden="true" />Apri</button>
+      <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(openCommand(file.id))}
+        title="Salva il file nella cartella dei download e lo apre da lì; se c'è già e non è cambiato, apre quello"><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
       <button className="command" disabled={!!busy || !single} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
       <button className="command" disabled={!!busy || !targets.length} onClick={trash}><Trash2 aria-hidden="true" />Elimina</button>

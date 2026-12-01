@@ -149,10 +149,13 @@ pub enum Command {
         #[serde(default)]
         nodes: Vec<NodeId>,
     },
-    /// Downloads and verifies a file, then opens a separate copy with the
-    /// application associated by the system.
+    /// Saves the file into the downloads folder like DownloadFile (reusing a
+    /// copy already there and intact) and opens it with the application
+    /// associated by the system.
     OpenFile {
         node: NodeId,
+        #[serde(default)]
+        destination: Option<PathBuf>,
     },
     ExportVault {
         destination: PathBuf,
@@ -348,6 +351,10 @@ impl Command {
                 Err(CommandError::RelativePath)
             }
             Self::DownloadFile {
+                destination: Some(path),
+                ..
+            }
+            | Self::OpenFile {
                 destination: Some(path),
                 ..
             } if !path.is_absolute() => Err(CommandError::RelativePath),
@@ -873,7 +880,9 @@ async fn drive<I>(
                 sink.finished(id, label, Ok(Value::Null));
                 return Ok(Exit::Logout);
             }
-            Command::DownloadFile { node, destination } => {
+            Command::DownloadFile { node, destination }
+            | Command::OpenFile { node, destination } => {
+                let open = label == "open_file";
                 let Some(destination) = destination.or_else(downloads_dir) else {
                     sink.finished(id, label, Err(CommandError::NoDownloads.to_string()));
                     continue;
@@ -881,17 +890,11 @@ async fn drive<I>(
                 let read = Read {
                     id,
                     label,
-                    job: Job::Download { node, destination },
-                };
-                if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
-                    reads.push(read);
-                }
-            }
-            Command::OpenFile { node } => {
-                let read = Read {
-                    id,
-                    label,
-                    job: Job::Open { node },
+                    job: Job::Download {
+                        node,
+                        destination,
+                        open,
+                    },
                 };
                 if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
                     reads.push(read);
@@ -1133,12 +1136,11 @@ struct Read<I> {
 }
 
 enum Job {
+    /// Scarica, or Apri when `open`: both save into `destination`.
     Download {
         node: NodeId,
         destination: PathBuf,
-    },
-    Open {
-        node: NodeId,
+        open: bool,
     },
     /// `root` is the export folder once the first pass created it.
     Export {
@@ -1159,10 +1161,11 @@ async fn advance_read<I>(
         None => Err(CommandError::NoVault.to_string()),
         Some(open) => {
             let result = match &mut read.job {
-                Job::Download { node, destination } => {
-                    open.download_file(live, *node, destination).await
-                }
-                Job::Open { node } => open.open_file(live, *node).await,
+                Job::Download {
+                    node,
+                    destination,
+                    open: opening,
+                } => open.deliver_file(live, *node, destination, *opening).await,
                 Job::Export { destination, root } => {
                     match open.export_step(live, destination, root.as_deref()).await {
                         Ok(crate::vault::ExportStep::Running(folder)) => {

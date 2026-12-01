@@ -147,6 +147,15 @@ export function downloadCommand(node: string): Command {
   return destination ? { command: 'download_file', node, destination } : { command: 'download_file', node };
 }
 
+/**
+ * Opening a file saves it in the same folder as Scarica (reusing a copy
+ * already there and intact) and opens it from there.
+ */
+export function openCommand(node: string): Command {
+  const destination = downloadDir();
+  return destination ? { command: 'open_file', node, destination } : { command: 'open_file', node };
+}
+
 /** TDLib has no usable connection: edits are refused until it returns. */
 export function offline(live: Live | undefined): boolean {
   const connection = live?.status?.snapshot?.connection;
