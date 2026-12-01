@@ -56,8 +56,6 @@ impl From<StagingError> for CacheError {
 pub struct CacheConfig {
     /// Vault cache directory (`AppPaths::cache`).
     pub root: PathBuf,
-    /// Vault open-copies directory (`AppPaths::open_copies`).
-    pub open_copies: PathBuf,
     /// LRU budget for verified blobs, in bytes.
     pub budget_bytes: u64,
 }
@@ -80,7 +78,6 @@ pub struct CacheUsage {
     pub blobs: u64,
     pub partial: u64,
     pub quarantine: u64,
-    pub open_copies: u64,
 }
 
 impl CacheUsage {
@@ -88,7 +85,6 @@ impl CacheUsage {
         self.blobs
             .saturating_add(self.partial)
             .saturating_add(self.quarantine)
-            .saturating_add(self.open_copies)
     }
 }
 
@@ -102,7 +98,6 @@ struct Inner {
     catalog: CatalogHandle,
     vault: VaultId,
     root: PathBuf,
-    open_root: PathBuf,
     budget: u64,
     leases: Mutex<HashMap<BlobId, usize>>,
     flights: Mutex<HashMap<BlobId, Weak<tokio::sync::Mutex<()>>>>,
@@ -240,13 +235,11 @@ impl BlobCache {
         for sub in ["blobs", "partial", "quarantine"] {
             regular_dir(&root.join(sub))?;
         }
-        let open_root = regular_dir(&config.open_copies)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 catalog,
                 vault,
                 root,
-                open_root,
                 budget: config.budget_bytes,
                 leases: Mutex::default(),
                 flights: Mutex::default(),
@@ -495,65 +488,11 @@ impl BlobCache {
         Ok(report)
     }
 
-    /// A named copy for an external application, separate from the
-    /// immutable blob. Each copy gets its own directory.
-    pub async fn open_copy(
-        &self,
-        lease: &Lease,
-        name: &LogicalName,
-    ) -> Result<PathBuf, CacheError> {
-        let name = validated_name(name)?.to_owned();
-        let dir = self.inner.open_root.join(uuid::Uuid::new_v4().to_string());
-        let (source, size, hash) = (lease.path.clone(), lease.size, lease.sha256);
-        tokio::task::spawn_blocking(move || -> Result<PathBuf, CacheError> {
-            fs::create_dir(&dir)?;
-            let target = dir.join(name);
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)?;
-            if let Err(error) = copy_verified(&source, size, hash, &mut output) {
-                drop(output);
-                let _ = fs::remove_dir_all(&dir);
-                return Err(error);
-            }
-            Ok(target)
-        })
-        .await
-        .map_err(|_| CacheError::Worker)?
-    }
-
-    /// Removes open-copy directories last modified before `older_than`.
-    /// A copy still locked by an application stays for a later pass.
-    pub fn cleanup_open_copies(&self, older_than: SystemTime) -> io::Result<usize> {
-        let mut removed = 0;
-        for entry in fs::read_dir(&self.inner.open_root)? {
-            let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            if !metadata.is_dir() || is_link(&metadata) {
-                continue;
-            }
-            if metadata.modified()? < older_than && fs::remove_dir_all(entry.path()).is_ok() {
-                removed += 1;
-            }
-        }
-        Ok(removed)
-    }
-
     pub fn usage(&self) -> io::Result<CacheUsage> {
-        let mut open_copies = 0_u64;
-        for entry in fs::read_dir(&self.inner.open_root)? {
-            let path = entry?.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            if metadata.is_dir() && !is_link(&metadata) {
-                open_copies = open_copies.saturating_add(dir_bytes(&path)?);
-            }
-        }
         Ok(CacheUsage {
             blobs: dir_bytes(&self.inner.root.join("blobs"))?,
             partial: dir_bytes(&self.inner.root.join("partial"))?,
             quarantine: dir_bytes(&self.inner.root.join("quarantine"))?,
-            open_copies,
         })
     }
 

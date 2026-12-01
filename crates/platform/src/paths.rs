@@ -22,7 +22,6 @@ pub struct AppPaths {
     pub tdlib: PathBuf,
     pub staging: PathBuf,
     pub cache: PathBuf,
-    pub open_copies: PathBuf,
     pub logs: PathBuf,
     pub backups: PathBuf,
 }
@@ -53,11 +52,16 @@ impl AppPaths {
             tdlib: vault_root.join("tdlib"),
             staging: vault_root.join("staging"),
             cache: vault_root.join("cache"),
-            open_copies: vault_root.join("open-copies"),
             logs: vault_root.join("logs"),
             backups: vault_root.join("backups"),
             vault_root,
         })
+    }
+
+    /// The folder where earlier versions kept the copies opened with other
+    /// applications; files are now opened from the downloads folder.
+    pub fn retired_open_copies(&self) -> PathBuf {
+        self.vault_root.join("open-copies")
     }
 
     /// Call only after acquiring the vault writer lock.
@@ -68,7 +72,6 @@ impl AppPaths {
             &self.tdlib,
             &self.staging,
             &self.cache,
-            &self.open_copies,
             &self.logs,
             &self.backups,
         ] {

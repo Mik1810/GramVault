@@ -82,7 +82,7 @@ Catalogo, log, snapshot/checkpoint, export nella destinazione utente e backup co
 
 ## Semantica di apertura e lavoro offline
 
-Apri risolve versione/blob, scarica se necessario, verifica dimensione/hash e crea una copia in open-copies con nome esportabile. Il programma associato apre quella copia, non il blob immutabile della cache. Modifiche successive restano locali: una nuova versione richiede un'azione esplicita di import/caricamento. Nessun file viene eseguito tramite una shell costruita dal nome remoto.
+Aggiornamento del 1 dicembre 2026: «Apri» salva la copia nella cartella dei download, come «Scarica», e riusa una copia già scritta e intatta (vedi `docs/CACHE.md`); open-copies non viene più usata. Testo originale: Apri risolve versione/blob, scarica se necessario, verifica dimensione/hash e crea una copia in open-copies con nome esportabile. Il programma associato apre quella copia, non il blob immutabile della cache. Modifiche successive restano locali: una nuova versione richiede un'azione esplicita di import/caricamento. Nessun file viene eseguito tramite una shell costruita dal nome remoto.
 
 Offline: leggere catalogo confermato e file in cache; tenere nuove intenzioni locali come pendenti e non confermate. Al ritorno online rivalidare le precondizioni prima del commit. Disponibilità offline, completamento del download e conferma del catalogo sono stati diversi.
 

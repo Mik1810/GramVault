@@ -6,7 +6,7 @@ import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
 import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from './downloads';
 import { downloadItem } from './EditBar';
-import { connectionLabel, editable, type Live } from './live';
+import { connectionLabel, editable, openCommand, type Live } from './live';
 
 export type Source = { account: string; vault: string };
 
@@ -204,7 +204,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
-    activate={canEdit && live ? (id) => void live.send({ command: 'open_file', node: id }) : undefined}
+    activate={canEdit && live ? (id) => void live.send(openCommand(id)) : undefined}
     moveTo={canEdit && live && !request.prefix.trim() ? (nodes, parent) => void live.send({ command: 'move', nodes, parent }) : undefined}
     download={canEdit && live ? (id) => {
       const entry = shown.find((item) => item.id === id);

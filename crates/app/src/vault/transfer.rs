@@ -137,31 +137,63 @@ impl LiveVault {
         }))
     }
 
-    /// Downloads the current version of a file, verifies it and writes it
-    /// into `destination`; an existing file with the same name is kept and
-    /// the copy gets a numbered name.
-    pub async fn download_file(
+    /// Writes the current version of a file into `destination` (Scarica) and,
+    /// with `open`, opens it there with the system association (Apri). A copy
+    /// GramVault wrote earlier and still intact is reused; otherwise the bytes
+    /// come from the verified cache, or are downloaded and verified first.
+    /// An existing file with the same name is kept: the copy gets a number.
+    pub async fn deliver_file(
         &self,
         live: &mut LiveSession,
         node: NodeId,
         destination: &Path,
+        open: bool,
     ) -> Result<Value, VaultError> {
         if !destination.is_absolute() || !destination.is_dir() {
             return Err(CatalogError::InvalidOptions.into());
         }
-        let downloads = self.downloads()?;
-        let outcome = {
-            let docs = self.queue_documents(live).await?;
-            downloads
-                .export_node(node, destination, Conflict::Rename, &docs)
-                .await?
+        let content = self.handle().node_content(self.vault(), node).await?;
+        let name = self
+            .handle()
+            .node(self.vault(), node)
+            .await?
+            .and_then(|node| node.name)
+            .ok_or(CatalogError::NotFound)?;
+        let copies = super::copies::LocalCopies::new(&self.paths.config);
+        let found = copies.find(
+            node,
+            content.blob_id,
+            content.sha256,
+            name.as_str(),
+            destination,
+        );
+        let reused = found.is_some();
+        let path = match found {
+            Some(path) => path,
+            None => {
+                let downloads = self.downloads()?;
+                let outcome = {
+                    let docs = self.queue_documents(live).await?;
+                    downloads
+                        .export_node(node, destination, Conflict::Rename, &docs)
+                        .await?
+                };
+                let path = match outcome {
+                    ExportOutcome::Written(path) | ExportOutcome::Skipped(path) => path,
+                };
+                copies.remember(node, content.blob_id, &path);
+                path
+            }
         };
-        let path = match outcome {
-            ExportOutcome::Written(path) | ExportOutcome::Skipped(path) => path,
-        };
+        if open {
+            gramvault_platform::open::open_with_default_app(&path)
+                .map_err(|_| VaultError::Download(crate::transfers::DownloadError::Open))?;
+        }
         Ok(json!({
             "saved": path.to_string_lossy(),
             "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
+            "reused": reused,
+            "opened": open,
         }))
     }
 

@@ -38,6 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod copies;
 mod edit;
 pub use edit::Batch;
 mod transfer;
@@ -237,6 +238,8 @@ impl LiveVault {
         };
         // Import jobs finished by an earlier run but never closed.
         vault.settle_imports().await?;
+        // The open-copies folder of earlier versions is no longer used.
+        vault.remove_retired_open_copies();
         Ok(vault)
     }
 
@@ -1131,29 +1134,23 @@ impl LiveVault {
             self.vault(),
             CacheConfig {
                 root: self.paths.cache.clone(),
-                open_copies: self.paths.open_copies.clone(),
                 budget_bytes: CACHE_BUDGET,
             },
         )?;
         Ok(DownloadService::new(self.handle(), self.vault(), cache))
     }
 
-    /// Downloads the current version of a file (or reuses the verified cache
-    /// copy), writes a separate named copy and opens it with the system
-    /// association. Edits to that copy never change the vault.
-    pub async fn open_file(
-        &self,
-        live: &mut LiveSession,
-        node: gramvault_domain::NodeId,
-    ) -> Result<Value, VaultError> {
-        let downloads = self.downloads()?;
-        let copy = {
-            let docs = self.queue_documents(live).await?;
-            downloads
-                .open_node(node, &docs, &crate::transfers::SystemOpener)
-                .await?
-        };
-        Ok(json!({ "opened": copy.file_name().and_then(|name| name.to_str()) }))
+    /// Deletes the open-copies folder of earlier versions: files are now
+    /// opened from the downloads folder. A copy still held by an application
+    /// stays until a later opening of the archive.
+    fn remove_retired_open_copies(&self) {
+        let folder = self.paths.retired_open_copies();
+        match std::fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() && !crate::transfers::is_link(&meta) => {
+                let _ = std::fs::remove_dir_all(&folder);
+            }
+            _ => {}
+        }
     }
 
     pub async fn checkpoint(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
