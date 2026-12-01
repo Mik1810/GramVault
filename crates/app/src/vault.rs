@@ -1280,7 +1280,27 @@ impl LiveVault {
         }))
     }
 
+    /// Checks the channel and reports in counts; `reason` (startup,
+    /// reconnect, command) goes to the vault trace with the counts.
     pub async fn reconcile(
+        &self,
+        live: &mut LiveSession,
+        copy_checks: u64,
+        reason: &str,
+    ) -> Result<Value, VaultError> {
+        let started = Instant::now();
+        let outcome = self.reconcile_report(live, copy_checks).await;
+        let mut detail = match &outcome {
+            Ok(report) => report.clone(),
+            Err(error) => json!({ "error": error.to_string() }),
+        };
+        detail["reason"] = json!(reason);
+        detail["elapsed_ms"] = json!(started.elapsed().as_millis());
+        self.trace(live, "channel_check", detail);
+        outcome
+    }
+
+    async fn reconcile_report(
         &self,
         live: &mut LiveSession,
         copy_checks: u64,
@@ -1306,8 +1326,14 @@ impl LiveVault {
             "still_ambiguous": report.still_ambiguous,
             "copies_checked": report.copies_checked,
             "copies_available": report.counts.copies_available,
+            "copies_unknown": report.counts.copies_unknown,
             "copies_missing": report.counts.copies_missing,
+            "copies_inaccessible": report.counts.copies_inaccessible,
+            "blobs": report.counts.blobs,
+            "blobs_verified": report.counts.blobs_verified,
+            "pending_operations": report.counts.pending_operations,
             "orphan_data": report.counts.orphan_data,
+            "unresolved_events": report.counts.unresolved_events,
         }))
     }
 }

@@ -25,7 +25,7 @@ export const labels: Record<string, string> = {
   import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica del ripristino',
   reconcile: 'Controllo del canale', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura dell’archivio', create_archive: 'Creazione dell’archivio', initialize_channel: 'Preparazione del canale',
   create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino', purge: 'Eliminazione definitiva',
-  restore: 'Ripristino', retry_operation: 'Riprova', cancel_operation: 'Annullamento', open_file: 'Apertura', background_drain: 'Completamento automatico', startup_check: 'Controllo del canale', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
+  restore: 'Ripristino', retry_operation: 'Riprova', cancel_operation: 'Annullamento', open_file: 'Apertura', background_drain: 'Completamento automatico', startup_check: 'Controllo del canale', reconnect_check: 'Controllo del canale dopo la riconnessione', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
 };
 
 export type Live = {

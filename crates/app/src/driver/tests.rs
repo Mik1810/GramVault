@@ -272,6 +272,60 @@ fn pending_work_is_completed_in_background_with_backoff() {
     background.record(start, true);
     assert_eq!(background.wait(), Duration::ZERO);
 }
+
+#[test]
+fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
+    use crate::session::Connection;
+    let start = Instant::now();
+    let first = gramvault_domain::VaultId::new_random();
+    let other = gramvault_domain::VaultId::new_random();
+    let mut checks = ChannelCheck::default();
+    // A connection lost before any check does not count as a reconnection.
+    checks.observe(Connection::WaitingForNetwork);
+    assert_eq!(checks.due(first, start), Some(CheckKind::Startup));
+    checks.done(first, start);
+    assert_eq!(checks.due(first, start), None);
+    // Updating is not a loss; Connecting or no network is.
+    checks.observe(Connection::Updating);
+    checks.observe(Connection::Ready);
+    assert_eq!(checks.due(first, start + RECHECK_EVERY), None);
+    checks.observe(Connection::Connecting);
+    checks.observe(Connection::Ready);
+    // At most one check every RECHECK_EVERY, kept due until it can run.
+    assert_eq!(checks.due(first, start + RECHECK_EVERY / 2), None);
+    let later = start + RECHECK_EVERY;
+    assert_eq!(checks.due(first, later), Some(CheckKind::Reconnect));
+    checks.done(first, later);
+    assert_eq!(checks.due(first, later + RECHECK_EVERY), None);
+    // Another archive is checked at opening, whatever happened before.
+    checks.observe(Connection::WaitingForNetwork);
+    assert_eq!(checks.due(other, later), Some(CheckKind::Startup));
+    checks.done(other, later);
+    assert_eq!(checks.due(other, later + RECHECK_EVERY), None);
+}
+
+#[test]
+fn a_check_after_a_reconnection_is_shown_only_when_it_found_something() {
+    let clean = json!({
+        "access": "Ok", "read_only": null, "copies_missing": 0, "copies_inaccessible": 0,
+        "still_ambiguous": 0, "unresolved_events": 0, "replay_applied": 0, "copies_available": 20,
+    });
+    assert!(!check_found_something(&clean));
+    for (key, value) in [
+        ("read_only", json!("EventFork")),
+        ("access", json!("Denied")),
+        ("copies_missing", json!(1)),
+        ("copies_inaccessible", json!(2)),
+        ("still_ambiguous", json!(1)),
+        ("unresolved_events", json!(3)),
+        ("replay_applied", json!(1)),
+    ] {
+        let mut report = clean.clone();
+        report[key] = value;
+        assert!(check_found_something(&report), "{key}");
+    }
+}
+
 #[test]
 fn background_work_counts_operations_and_interrupted_jobs() {
     assert_eq!(Work::default().total(), None);

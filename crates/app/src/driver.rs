@@ -592,9 +592,84 @@ const STOP_PAUSE: Duration = Duration::from_secs(2);
 pub const BACKGROUND_DRAIN: &str = "background_drain";
 /// Label of the channel check run once after an archive opens.
 pub const STARTUP_CHECK: &str = "startup_check";
+/// Label of the channel check run again after the connection came back.
+pub const RECONNECT_CHECK: &str = "reconnect_check";
 /// Remote copies verified by the startup check (a getMessage each): enough
 /// to notice deleted files without slowing the first minutes of use.
 const STARTUP_COPY_CHECKS: u64 = 20;
+/// Shortest time between two checks after a reconnection: a flaky Wi-Fi
+/// must not turn into a check every few seconds.
+const RECHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Which channel check is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckKind {
+    /// Once after an archive opens.
+    Startup,
+    /// After the connection was lost and came back.
+    Reconnect,
+}
+
+impl CheckKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Startup => STARTUP_CHECK,
+            Self::Reconnect => RECONNECT_CHECK,
+        }
+    }
+}
+
+/// When the driver checks the channel: once after an archive opens, and
+/// again after the connection was lost and came back (what happened on the
+/// channel while offline is not known from updates alone), at most every
+/// [`RECHECK_EVERY`].
+#[derive(Debug, Default)]
+pub(crate) struct ChannelCheck {
+    checked: Option<gramvault_domain::VaultId>,
+    lost: bool,
+    last: Option<Instant>,
+}
+
+impl ChannelCheck {
+    /// Remembers a lost connection once the open archive has been checked.
+    pub(crate) fn observe(&mut self, connection: crate::session::Connection) {
+        if self.checked.is_some() && offline(connection) {
+            self.lost = true;
+        }
+    }
+
+    pub(crate) fn due(&self, vault: gramvault_domain::VaultId, now: Instant) -> Option<CheckKind> {
+        if self.checked != Some(vault) {
+            return Some(CheckKind::Startup);
+        }
+        (self.lost
+            && self
+                .last
+                .is_none_or(|last| now.saturating_duration_since(last) >= RECHECK_EVERY))
+        .then_some(CheckKind::Reconnect)
+    }
+
+    pub(crate) fn done(&mut self, vault: gramvault_domain::VaultId, now: Instant) {
+        self.checked = Some(vault);
+        self.lost = false;
+        self.last = Some(now);
+    }
+}
+
+/// Whether a check found something the user should see. A check after a
+/// reconnection that found everything in order stays silent.
+pub(crate) fn check_found_something(report: &Value) -> bool {
+    let count = |key: &str| report[key].as_u64().unwrap_or(0);
+    !report["read_only"].is_null()
+        || report["access"]
+            .as_str()
+            .is_some_and(|access| access != "Ok")
+        || count("copies_missing") > 0
+        || count("copies_inaccessible") > 0
+        || count("still_ambiguous") > 0
+        || count("unresolved_events") > 0
+        || count("replay_applied") > 0
+}
 /// First wait between automatic attempts; doubled after each failure.
 const BACKGROUND_INTERVAL: Duration = Duration::from_secs(60);
 const BACKGROUND_MAX: Duration = Duration::from_secs(15 * 60);
@@ -706,8 +781,8 @@ async fn drive<I>(
     let mut reads: Vec<Read<I>> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
     let mut network = NetworkWatch::default();
-    // The archive whose channel was checked since it opened in this session.
-    let mut checked = None::<gramvault_domain::VaultId>;
+    // Channel checks: after an archive opens and after a reconnection.
+    let mut checks = ChannelCheck::default();
     loop {
         let challenge = live.advance().await?;
         if let Some(available) =
@@ -725,6 +800,7 @@ async fn drive<I>(
                 step_wait = STOP_PAUSE;
             }
         }
+        checks.observe(live.session().connection());
         let task = reads.first().map(|read| read.label);
         let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work, task);
         if last.as_ref() != Some(&snapshot) {
@@ -766,16 +842,20 @@ async fn drive<I>(
                 }
                 continue;
             }
-            // Once per opened archive, when the connection is ready and no
+            // Once per opened archive, and again after the connection was
+            // lost and came back, when the connection is ready and no
             // download is running: resolve uncertain sends, apply confirmed
             // events, check a few remote copies, and report what was found.
             if let Some(open) = vault.as_ref()
-                && checked != Some(open.vault())
+                && let Some(kind) = checks.due(open.vault(), now)
                 && reads.is_empty()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
             {
-                match open.reconcile(live, STARTUP_COPY_CHECKS).await {
+                match open
+                    .reconcile(live, STARTUP_COPY_CHECKS, kind.label())
+                    .await
+                {
                     // Our own sends in flight can make the history look
                     // incomplete for a moment: try again at a later tick.
                     Err(crate::vault::VaultError::Bootstrap(
@@ -783,12 +863,29 @@ async fn drive<I>(
                         | crate::live_session::BootstrapError::HistoryChanged,
                     )) => {}
                     outcome => {
-                        checked = Some(open.vault());
+                        checks.done(open.vault(), Instant::now());
                         let changed = outcome
                             .as_ref()
                             .is_ok_and(|report| report["replay_applied"].as_u64() > Some(0));
                         work = Work::of(Some(open)).await;
-                        sink.background(STARTUP_CHECK, outcome.map_err(error_text));
+                        // After a reconnection only findings are shown; a
+                        // failure there is logged, the next loss retries.
+                        let show = match (&outcome, kind) {
+                            (_, CheckKind::Startup) => true,
+                            (Ok(report), CheckKind::Reconnect) => check_found_something(report),
+                            (Err(error), CheckKind::Reconnect) => {
+                                tracing::warn!(event = "reconnect_check_failed", error = %error);
+                                false
+                            }
+                        };
+                        tracing::info!(
+                            event = "channel_checked",
+                            kind = kind.label(),
+                            shown = show
+                        );
+                        if show {
+                            sink.background(kind.label(), outcome.map_err(error_text));
+                        }
                         if changed {
                             sink.catalog_changed();
                         }
@@ -1075,7 +1172,9 @@ async fn execute(
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::VerifyRestore => open.verify_restore(live).await,
-                Command::Reconcile { copy_checks } => open.reconcile(live, copy_checks).await,
+                Command::Reconcile { copy_checks } => {
+                    open.reconcile(live, copy_checks, "command").await
+                }
                 _ => return Err(CommandError::NotAsked.to_string()),
             }
             .map_err(error_text)

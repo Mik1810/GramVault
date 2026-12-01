@@ -30,7 +30,13 @@ Codice: `crates/app/src/recovery/reconcile.rs`, conteggi del report in `crates/c
 
 Nessun messaggio viene cancellato dal canale.
 
-## Da fare
+## Nell'app desktop
 
-- Collegare il runtime (#23): avviare il passaggio all'avvio e alla riconnessione, inoltrare `updateDeleteMessages`, sospendere lo scheduler con `Access::Denied` e mostrare il report nella UI (#24).
-- Fare una prova sul canale reale.
+Il driver (`ChannelCheck` in `crates/app/src/driver.rs`) esegue il controllo del canale:
+
+- **all'apertura di ogni archivio** (`startup_check`), con la connessione pronta, il permesso di scrittura valido e nessun download in corso. L'esito compare sempre in un avviso.
+- **dopo ogni riconnessione** (`reconnect_check`): una caduta in «Rete assente» o «Connessione in corso» dopo il primo controllo lo rende di nuovo dovuto. I controlli sono distanziati di almeno 5 minuti, così un Wi-Fi instabile non li ripete di continuo. L'esito compare solo se c'è qualcosa da sapere: accesso perso, sola lettura, copie mancanti o inaccessibili, invii incerti, eventi non applicabili, o modifiche arrivate dal canale e applicate. Un controllo in ordine resta silenzioso.
+
+Ogni passaggio controlla fino a 20 copie remote e scrive una riga `channel_check` nel `vault-trace.jsonl` dell'archivio, con il motivo (`startup_check`, `reconnect_check`, `command`, `cli`), la durata e i conteggi, senza nomi né contenuti.
+
+Il resoconto nella finestra (`CheckReport.tsx`) traduce il report in righe leggibili: accesso, scrittura o motivo della sola lettura, ultima modifica confermata, copie per stato, file verificati per contenuto (SHA-256) sul totale, modifiche in coda, invii incerti e risolti, eventi non applicabili e dati orfani. Compare in Impostazioni → Manutenzione → «Controlla il canale» e, quando un controllo automatico trova problemi, nell'avviso sotto «Resoconto». `updateDeleteMessages` permanenti e la sospensione con `StopJobs` sono collegati dal 30 novembre ([adattatore TDLib](TDLIB_ADAPTER.md#rete-e-permesso-di-scrittura)).

@@ -321,6 +321,15 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }
+/* Channel check with problems: message, then the report on request. */
+.toast-report { display: grid; gap: 6px; min-width: 0; }
+.toast-report details { max-width: none; }
+.toast-report .check-report { max-height: min(260px, calc(100vh - 180px)); overflow-y: auto; margin-top: 6px; }
+.check-report { display: grid; gap: 6px; margin: 0; font-size: 12px; }
+.check-report > div { display: grid; grid-template-columns: minmax(110px, 38%) minmax(0, 1fr); gap: 10px; }
+.check-report dt { color: var(--subtle); }
+.check-report dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.check-report > div[data-bad] dd { color: var(--danger); }
 .toast summary { color: var(--accent); }
 .toast pre { max-height: 180px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 11px; }
 .progress { display: grid; gap: 6px; width: min(380px, calc(100vw - 64px)); }

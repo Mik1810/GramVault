@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { CheckReport, checkProblems } from './CheckReport';
 import { connectionLabel, downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -130,9 +131,13 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
               <div><strong>{tool.title}</strong><p className="hint">{tool.text}</p></div>
               <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? 'In corso…' : 'Esegui'}</button>
             </div>
-            {outcome && <div className={`tool-result${outcome.ok ? '' : ' failed'}`} role="status">
-              <span>{outcome.ok ? 'Completato.' : outcome.error}</span>
-              {outcome.ok && outcome.result !== null && <details><summary>Dettagli</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>}
+            {outcome && <div className={`tool-result${outcome.ok && !(tool.command === 'reconcile' && checkProblems(outcome.result).length) ? '' : ' failed'}`} role="status">
+              <span>{!outcome.ok ? outcome.error
+                : tool.command !== 'reconcile' ? 'Completato.'
+                  : checkProblems(outcome.result).length ? `Da sapere: ${checkProblems(outcome.result).join(' · ')}.` : 'Tutto in ordine.'}</span>
+              {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
+                ? <CheckReport result={outcome.result} />
+                : <details><summary>Dettagli</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
             </div>}
           </li>;
         })}</ul>
