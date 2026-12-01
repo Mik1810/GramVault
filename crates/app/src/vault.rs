@@ -1182,6 +1182,33 @@ impl LiveVault {
         }))
     }
 
+    /// The confirmed head and the newest complete checkpoint (seq and date),
+    /// for Settings and for automatic checkpoints. Local read only.
+    pub async fn checkpoint_status(&self) -> Result<Value, VaultError> {
+        let head = self.handle().vault(self.vault()).await?.head_seq;
+        let last = self
+            .handle()
+            .checkpoints(self.vault())
+            .await?
+            .into_iter()
+            .filter(|c| c.state == "complete")
+            .max_by_key(|c| c.seq);
+        let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
+        Ok(json!({
+            "head_seq": head,
+            "last_seq": last.as_ref().map(|c| c.seq),
+            "last_at": last.as_ref().map(|c| c.created_at.as_str().to_owned()),
+            "since": since,
+        }))
+    }
+
+    /// Confirmed changes since the newest complete checkpoint (since the
+    /// bootstrap when there is none).
+    pub async fn changes_since_checkpoint(&self) -> Result<u64, VaultError> {
+        let status = self.checkpoint_status().await?;
+        Ok(status["since"].as_u64().unwrap_or(0))
+    }
+
     /// Restores the newest complete checkpoint into a scratch catalog and
     /// compares it with the live catalog. The live catalog is not modified.
     pub async fn verify_restore(&self, live: &mut LiveSession) -> Result<Value, VaultError> {

@@ -22,7 +22,7 @@ type Reply = { accepted: number | null; busy: boolean; closed: boolean };
 export const labels: Record<string, string> = {
   answer: 'Accesso', list_channels: 'Elenco canali', select_channel: 'Scelta canale', open_vault: 'Apertura dell’archivio',
   adopt_vault: 'Presa in carico', vault_status: 'Stato dell’archivio', drain_uploads: 'Completamento degli invii',
-  import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', verify_restore: 'Verifica del ripristino',
+  import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', auto_checkpoint_done: 'Checkpoint automatico',verify_restore: 'Verifica del ripristino',
   reconcile: 'Controllo del canale', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura dell’archivio', create_archive: 'Creazione dell’archivio', initialize_channel: 'Preparazione del canale',
   create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino', purge: 'Eliminazione definitiva',
   restore: 'Ripristino', retry_operation: 'Riprova', cancel_operation: 'Annullamento', open_file: 'Apertura', background_drain: 'Completamento automatico', startup_check: 'Controllo del canale', reconnect_check: 'Controllo del canale dopo la riconnessione', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
@@ -64,7 +64,7 @@ export function useLive(): Live {
     setStatus(view.status);
     if (view.finished.length > 0) {
       // Periodic reads (the Transfers page) must not push other results out.
-      const shown = view.finished.filter((item) => item.command !== 'transfers');
+      const shown = view.finished.filter((item) => !['transfers', 'auto_checkpoint', 'checkpoint_status'].includes(item.command));
       if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 12));
       const ok = view.finished.filter((item) => item.ok);
       if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
@@ -106,6 +106,13 @@ export function useLive(): Live {
 
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
+  // The driver makes no automatic checkpoint until told the setting: tell
+  // it each time an archive opens.
+  const vaultOpen = !!status?.snapshot?.vault_open;
+  useEffect(() => {
+    if (vaultOpen) void send(autoCheckpointCommand());
+  }, [vaultOpen, send]);
+
   return { status, results, lastOk, catalogGeneration, notice, start, send, hover, onDrop };
 }
 
@@ -141,6 +148,32 @@ export function setPurgeRemote(on: boolean) {
   } catch { /* stays off */ }
 }
 
+const AUTO_CHECKPOINT = 'gramvault.autoCheckpoint';
+/** The frequencies offered by the slider in Settings, in changes. */
+export const CHECKPOINT_STEPS = [100, 200, 500, 1000, 2000] as const;
+export type AutoCheckpointSetting = { on: boolean; every: number };
+
+/**
+ * Automatic checkpoints: on, every 500 changes by default. The frequency is
+ * kept when they are turned off, so turning them on again restores it.
+ */
+export function autoCheckpoint(): AutoCheckpointSetting {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(AUTO_CHECKPOINT) ?? 'null') as AutoCheckpointSetting | null;
+    if (saved && typeof saved.on === 'boolean' && (CHECKPOINT_STEPS as readonly number[]).includes(saved.every)) return saved;
+  } catch { /* the default below */ }
+  return { on: true, every: 500 };
+}
+
+export function setAutoCheckpoint(setting: AutoCheckpointSetting) {
+  try { window.localStorage.setItem(AUTO_CHECKPOINT, JSON.stringify(setting)); } catch { /* stays at the default */ }
+}
+
+/** The command telling the driver the setting (0 turns checkpoints off). */
+export function autoCheckpointCommand(setting: AutoCheckpointSetting = autoCheckpoint()): Command {
+  return { command: 'auto_checkpoint', every: setting.on ? setting.every : 0 };
+}
+
 /** The download command, with the folder chosen in Settings if any. */
 export function downloadCommand(node: string): Command {
   const destination = downloadDir();
@@ -163,7 +196,12 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status', 'transfers']);
+const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status']);
+
+/** Short reads and settings that never deserve a progress notice. */
+export function isLightRead(command: string): boolean {
+  return lightReads.has(command);
+}
 
 /**
  * The command that keeps edits from starting, if any: the one running, or

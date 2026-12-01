@@ -1,8 +1,86 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, DatabaseBackup, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
-import { connectionLabel, downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
+import {
+  autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
+  purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
+} from './live';
+
+/** Seconds to download one change during a restore, measured on the channel (GV-26). */
+const SECONDS_PER_CHANGE = 0.42;
+const when = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+const count = new Intl.NumberFormat('it-IT');
+const tenths = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+
+type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: string | null; since: number };
+
+/** How long a restore may take with checkpoints every `every` changes. */
+function restoreEstimate(every: number): string {
+  const minutes = (every * SECONDS_PER_CHANGE) / 60;
+  const shown = Math.round(minutes * 10) / 10;
+  return minutes < 1 ? 'meno di un minuto' : `circa ${tenths.format(shown)} ${shown === 1 ? 'minuto' : 'minuti'}`;
+}
+
+/**
+ * Automatic checkpoints: a switch, the frequency on a slider (shown only when
+ * on), the newest checkpoint and a button to make one now.
+ */
+function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
+  const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
+  const send = live.send;
+  const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
+  const making = busy === 'create_checkpoint';
+  const failed = live.results.find((item) => item.command === 'create_checkpoint' && !item.ok);
+
+  // Read the status when the page opens, and again after a checkpoint.
+  const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done'].includes(item.command));
+  useEffect(() => {
+    if (open) void send({ command: 'checkpoint_status' });
+  }, [open, send, latest]);
+
+  function change(next: AutoCheckpointSetting) {
+    setSetting(next);
+    setAutoCheckpoint(next);
+    void send(autoCheckpointCommand(next));
+  }
+
+  const step = CHECKPOINT_STEPS.indexOf(setting.every as (typeof CHECKPOINT_STEPS)[number]);
+  return <section className="settings-card checkpoint-card">
+    <div className="settings-switch-line">
+      <DatabaseBackup className="settings-switch-icon" aria-hidden="true" />
+      <div className="settings-switch-text">
+        <strong id="auto-checkpoint-title">Checkpoint automatici</strong>
+        <p className="hint">Istantanea del catalogo sul canale: un ripristino su un nuovo PC riscarica solo le modifiche successive.</p>
+      </div>
+      <span className="settings-switch-state">{setting.on ? 'Attivato' : 'Disattivato'}</span>
+      <button type="button" role="switch" className="switch" aria-checked={setting.on} aria-labelledby="auto-checkpoint-title"
+        onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
+    </div>
+    {setting.on && <div className="checkpoint-frequency">
+      <label htmlFor="checkpoint-every">Frequenza</label>
+      <div className="checkpoint-slider">
+        <input id="checkpoint-every" type="range" min={0} max={CHECKPOINT_STEPS.length - 1} step={1} value={step}
+          aria-valuetext={`ogni ${count.format(setting.every)} modifiche`}
+          onChange={(event) => change({ ...setting, every: CHECKPOINT_STEPS[Number(event.target.value)] })} />
+        <div className="checkpoint-ticks" aria-hidden="true">{CHECKPOINT_STEPS.map((value) => <span key={value}>{count.format(value)}</span>)}</div>
+      </div>
+      <span className="checkpoint-value">ogni {count.format(setting.every)} modifiche</span>
+      <p className="hint">Un ripristino riscarica al massimo {count.format(setting.every)} modifiche: {restoreEstimate(setting.every)}.</p>
+    </div>}
+    <div className="settings-row">
+      <span className={failed && !making ? 'error' : 'hint'}>
+        {failed && !making ? `Checkpoint non riuscito: ${failed.error}`
+          : !status ? 'Lettura dell’ultimo checkpoint…'
+            : status.last_seq === null ? `Nessun checkpoint ancora: un ripristino riscaricherebbe tutte le ${count.format(status.since)} modifiche.`
+              : `Ultimo checkpoint: ${status.since === 0 ? 'aggiornato' : `${count.format(status.since)} ${status.since === 1 ? 'modifica' : 'modifiche'} fa`}${status.last_at ? `, il ${when.format(new Date(status.last_at))}` : ''}.`}
+      </span>
+      <button className="action" disabled={!open || (!!busy && !making && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
+        {making ? 'In corso…' : 'Crea ora'}
+      </button>
+    </div>
+  </section>;
+}
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 
@@ -16,7 +94,6 @@ function size(value: number) {
 const tools: { command: string; extra?: Record<string, unknown>; title: string; text: string }[] = [
   { command: 'vault_status', title: 'Stato dell’archivio', text: 'File, copie verificate e operazioni in attesa. Non invia nulla.' },
   { command: 'drain_uploads', title: 'Completa gli invii', text: 'Termina subito le modifiche in attesa; di solito avviene da solo.' },
-  { command: 'create_checkpoint', title: 'Crea un checkpoint', text: 'Istantanea del catalogo sul canale: ripristini futuri più rapidi.' },
   { command: 'verify_restore', title: 'Verifica il ripristino', text: 'Ricostruisce il catalogo in prova e lo confronta. Non invia nulla.' },
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'Controlla il canale', text: 'Invii incerti, copie mancanti, permessi.' },
 ];
@@ -107,6 +184,8 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
             onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
         </section>
 
+        <CheckpointCard live={live} busy={busy} open={open} />
+
         <section className="settings-card">
           <h2><Repeat aria-hidden="true" />Account e canale</h2>
           <div className="actions">
@@ -145,7 +224,7 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
     </div>
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
-    {(busy && busy !== 'offline' && !tools.some((tool) => tool.command === busy)) || live.notice ? <div className="toast" role="status" aria-live="polite">
+    {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
       <span>{live.notice ?? `${labels[busy!] ?? busy} in corso…`}</span>
     </div> : null}
   </div>;

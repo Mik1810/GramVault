@@ -29,5 +29,13 @@ Codice: `crates/app/src/recovery/checkpoint.rs`, `crates/catalog/src/checkpoint.
 ## Da fare
 
 - Fare una prova con l'adattatore TDLib sul canale reale. `TdDocuments` invia le parti solo se sono file regolari sotto la cartella di staging del vault, entro 16 MiB, e la root solo dopo averla validata e averne confrontato vault e checkpoint con il marker. Per questo con TDLib la cartella di lavoro del checkpoint deve stare dentro lo staging del vault.
-- Fare le misure di dimensione e tempo e scegliere la cadenza automatica (#27).
+
+## Checkpoint automatici
+
+Dal 1 dicembre 2026 il driver crea da solo un checkpoint quando, dall'ultimo completo, si sono accumulate almeno N modifiche confermate. La cadenza è scelta nelle Impostazioni: un interruttore («Checkpoint automatici», attivo di default) e, solo se attivo, uno slider con 100, 200, 500, 1.000 o 2.000 modifiche (default 500). Le misure di [GV-26](validation/GV-26.md) danno circa 0,42 s per evento da riscaricare: con 500 un ripristino riscarica al massimo circa 3,5 minuti di eventi.
+
+- La finestra comunica l'impostazione con `auto_checkpoint { every }` (0 = spenti) a ogni apertura dell'archivio e a ogni modifica. Finché non la riceve, il driver non crea checkpoint automatici. `every` oltre 100.000 viene rifiutato.
+- Il controllo avviene al massimo una volta al minuto e solo a riposo: archivio aperto, nessuna operazione in coda, nessun download o lettura in corso, connessione pronta. Un checkpoint fallito riprova dopo 15 minuti.
+- `checkpoint_status` restituisce head, seq e data dell'ultimo checkpoint completo e le modifiche successive. Le Impostazioni lo mostrano («Ultimo checkpoint: N modifiche fa, il …») con il pulsante «Crea ora».
+- Test: `automatic_checkpoints_wait_for_the_setting_and_back_off_after_a_failure`.
 - Collegare la UI di restore (#24).

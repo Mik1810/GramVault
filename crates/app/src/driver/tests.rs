@@ -305,6 +305,38 @@ fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
 }
 
 #[test]
+fn automatic_checkpoints_wait_for_the_setting_and_back_off_after_a_failure() {
+    let start = Instant::now();
+    let mut auto = AutoCheckpoint::default();
+    // Nothing until the window sends its setting.
+    assert_eq!(auto.due_to_look(start), None);
+    auto.set(500);
+    assert_eq!(auto.due_to_look(start), Some(500));
+    // Looked: not again within a minute.
+    auto.looked(start);
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_LOOK_EVERY / 2), None);
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_LOOK_EVERY), Some(500));
+    // A failure waits CHECKPOINT_RETRY.
+    auto.failed(start);
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_RETRY / 2), None);
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_RETRY), Some(500));
+    // A new setting applies at once; 0 turns them off.
+    auto.set(200);
+    assert_eq!(auto.due_to_look(start), Some(200));
+    auto.set(0);
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_RETRY), None);
+    // The command is local and bounded.
+    let ok = parse(r#"{"command":"auto_checkpoint","every":500}"#);
+    assert!(ok.validate().is_ok() && !ok.needs_connection());
+    assert!(
+        parse(r#"{"command":"auto_checkpoint","every":1000000}"#)
+            .validate()
+            .is_err()
+    );
+    assert!(!parse(r#"{"command":"checkpoint_status"}"#).needs_connection());
+}
+
+#[test]
 fn a_check_after_a_reconnection_is_shown_only_when_it_found_something() {
     let clean = json!({
         "access": "Ok", "read_only": null, "copies_missing": 0, "copies_inaccessible": 0,

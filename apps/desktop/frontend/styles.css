@@ -144,6 +144,16 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .switch[aria-checked='true'] span { left: 23px; background: #000000; }
 .switch[aria-checked='true']:hover span { left: 21px; }
 .switch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* Automatic checkpoints: the switch line, then the frequency only when on. */
+.checkpoint-card { display: grid; gap: 14px; }
+.settings-switch-line { display: flex; align-items: center; gap: 16px; }
+.checkpoint-frequency { display: grid; grid-template-columns: auto 1fr auto; align-items: start; column-gap: 16px; row-gap: 4px; padding-left: 36px; }
+.checkpoint-frequency > label { padding-top: 2px; color: var(--text); font-size: 14px; }
+.checkpoint-frequency > .hint { grid-column: 2 / 4; margin: 0; }
+.checkpoint-slider { display: grid; gap: 4px; min-width: 0; }
+.checkpoint-slider input[type='range'] { width: 100%; margin: 0; accent-color: var(--accent-fill); cursor: pointer; }
+.checkpoint-ticks { display: flex; justify-content: space-between; color: var(--muted, #ffffff8c); font-size: 11px; }
+.checkpoint-value { min-width: 9em; padding-top: 2px; text-align: right; color: var(--text); font-size: 14px; white-space: nowrap; }
 .confirm-bar { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; padding: 4px 0; }
 .confirm-bar p { display: flex; margin: 0; min-width: 0; flex: 1; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .confirm-bar strong { flex: none; color: var(--text); font-weight: 600; }
