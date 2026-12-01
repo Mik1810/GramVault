@@ -1203,9 +1203,12 @@ impl LiveVault {
             scratch.join("backups"),
         )
         .await;
+        let started = Instant::now();
+        let mut restored_in = None;
         let result = match target {
             Ok(target) => {
                 let report = self.restore_into(live, &target.handle(), &[root]).await;
+                restored_in = Some(started.elapsed());
                 let compared = match &report {
                     Ok(_) => self.compare(&target.handle(), &scratch).await,
                     Err(_) => Ok(json!(null)),
@@ -1222,6 +1225,19 @@ impl LiveVault {
             Err(error) => Err(error),
         };
         let _ = std::fs::remove_dir_all(&scratch);
+        // Timing for the checkpoint cadence (#27): reading the checkpoint and
+        // downloading each later event dominate. Counts only, no content.
+        let mut detail = match &result {
+            Ok(report) => json!({
+                "replay_applied": report["replay_applied"],
+                "head_seq": report["head_seq"],
+                "source": report["source"],
+            }),
+            Err(error) => json!({ "error": error.to_string() }),
+        };
+        detail["elapsed_ms"] = json!(started.elapsed().as_millis());
+        detail["restore_ms"] = json!(restored_in.map(|d| d.as_millis()));
+        self.trace(live, "restore_check", detail);
         result
     }
 
