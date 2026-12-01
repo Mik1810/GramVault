@@ -53,6 +53,17 @@ function kindLabel(entry: Entry) {
   return ext ? `File ${ext}` : 'File';
 }
 
+/** Hover text of a row, as File Explorer's: full name, type, size and date. */
+function infoTip(entry: Entry): string {
+  const lines = [entry.name, `Tipo: ${kindLabel(entry)}`];
+  if (entry.kind === 'file') {
+    lines.push(`Dimensione: ${size(entry.bytes)}`);
+    const when = uploaded(entry);
+    if (when) lines.push(`Caricato il: ${when}`);
+  }
+  return lines.join('\n');
+}
+
 function FileStatus({ status }: { status: FileEntry['status'] }) {
   const labels = {
     verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
@@ -147,7 +158,7 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   return (
     <li>
       <div className="tree-row" data-active={tree.active === folder.id} data-drop={tree.highlight === folder.id}>
-        <button className="tree-location" data-folder-id={folder.id} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
+        <button className="tree-location" data-folder-id={folder.id} title={folder.name} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
           {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folder.name}</span>
         </button>
         {/* Aligned with Cestino; the expand arrow sits on the right, like the archive menu's. */}
@@ -510,7 +521,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
                 data-dragging={drag?.ids.includes(entry.id)}>
                 <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
-                  title={trashView ? undefined : 'Doppio click o Invio per aprire · Ctrl o Maiusc per selezionarne più di uno'}
+                  title={infoTip(entry)}
                   onPointerDown={(event) => start(event, entry)}
                   onClick={(event) => { if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}
                   onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); open(entry); } }}>

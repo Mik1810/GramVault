@@ -154,9 +154,13 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .details-toggle { margin-left: auto; }
 
 .sidebar {
-  grid-area: side; display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  grid-area: side; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   padding: 8px 6px 0; background: var(--pane);
 }
+/* Only the tree scrolls: archive switcher and footer (connection, Impostazioni)
+   stay in view even in a low window, as in File Explorer. */
+.folder-nav { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.sidebar-footer { flex: none; }
 .archive-switcher { position: relative; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--stroke); }
 .archive-current { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px; border-radius: 4px; text-align: left; font-weight: 600; }
 .archive-current:hover, .archive-current[aria-expanded='true'] { background: var(--hover); }
@@ -221,7 +225,7 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .table-frame { flex: 1; min-height: 0; overflow: auto; padding: 0 4px; }
 /* Columns keep their width, as in File Explorer: Nome takes what is left down
    to its minimum, then the list (never the window) scrolls sideways. */
-table { width: 100%; min-width: 640px; border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
+table { width: 100%; min-width: 620px; border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
 th:nth-child(2) { width: 124px; }
 th:nth-child(3) { width: 100px; }
 th:nth-child(4) { width: 124px; }
@@ -409,11 +413,18 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 .phone-dial { color: var(--muted); }
 .phone-menu .hint { padding: 8px; }
 .start-subtitle { margin: 18px 0 6px; font-size: 14px; font-weight: 600; }
+/* A long list scrolls on its own, so «Crea archivio» stays in view. */
+.channel-list { max-height: min(280px, 40vh); overflow-y: auto; }
 .channel-list button { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
 .channel-list button[aria-pressed='true'] { border-color: var(--accent); }
 .tool-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.tool-list li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
+.tool-list li { display: grid; gap: 8px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
+.tool-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .tool-list p { margin-top: 3px; }
+.tool-result { display: grid; gap: 4px; padding: 6px 0 0 10px; border-left: 3px solid var(--green); color: var(--muted); font-size: 12px; }
+.tool-result.failed { border-left-color: var(--danger); color: var(--danger); }
+.tool-result summary { color: var(--accent); cursor: default; }
+.tool-result pre { max-height: 200px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 11px; }
 .results { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .result { display: grid; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--green); border-radius: 4px; background: var(--layer); }
 .result.failed { border-left-color: var(--danger); }
