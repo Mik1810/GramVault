@@ -107,6 +107,9 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     let second = browser.view(request(None, None, first.next)).unwrap();
     assert_eq!(second.entries[0].name, "Item-199");
     assert!(second.next.is_none());
+    // The first page of a longer folder carries the whole count.
+    assert_eq!(first.total, Some(200 + second.entries.len() as u64));
+    assert_eq!(second.total, None);
     let folder = browser.view(request(Some(docs), None, None)).unwrap();
     assert_eq!(
         folder.path.iter().map(|entry| entry.id).collect::<Vec<_>>(),

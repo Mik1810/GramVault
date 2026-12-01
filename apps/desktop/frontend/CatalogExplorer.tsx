@@ -15,8 +15,8 @@ export type SortKey = 'name' | 'type' | 'size' | 'uploaded';
 type Query = { folder: string | null; prefix: string; cursor: string | null; trash: boolean; sort: SortKey; descending: boolean };
 
 type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
-type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null };
-type View = { path: Folder[]; entries: Entry[]; next: string | null };
+type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null; total: number | null };
+type View = { path: Folder[]; entries: Entry[]; next: string | null; total: number | null };
 
 const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
 
@@ -86,7 +86,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         if (!active) return;
         const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
         // A further page while scrolling is added below the rows loaded.
-        setView((previous) => appending && previous ? { ...result, entries: [...previous.entries, ...entries] } : { ...result, entries });
+        // Only the first page carries the folder's total: later pages keep it.
+        setView((previous) => appending && previous ? { ...result, entries: [...previous.entries, ...entries], total: previous.total } : { ...result, entries });
         setLoading(false);
         setLoadingMore(false);
       }, (reason: unknown) => {
@@ -224,6 +225,6 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     navigate={navigate} toggle={toggle} folders={(id) => branches.get(id) ?? []} expanded={expanded}
-    switchArchive={switchArchive} settings={settings} more={view.next && !loading && !error ? more : undefined} loadingMore={loadingMore}
+    switchArchive={switchArchive} settings={settings} more={view.next && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />;
 }

@@ -61,7 +61,7 @@ La #22 è stata completata lo stesso giorno: controllo del canale anche dopo ogn
 - **Download in coda:** Scarica prende tutti i file selezionati e li scarica uno dopo l'altro. Nella pagina Trasferimenti compaiono il download in corso, quelli in coda (si possono togliere) e quelli conclusi; il contatore li include.
 - **Navigazione:** i tasti laterali del mouse e Alt+frecce vanno indietro e avanti.
 - **Liste lunghe:** l'elenco disegna solo le righe visibili e carica la pagina successiva arrivando in fondo.
-- **Ordinamento:** le cartelle vengono sempre prima dei file. Un clic su Nome, Tipo, Dimensione o «Caricato il» ordina i file per quella colonna, un secondo clic inverte. Lo calcola il catalogo, a pagine; l'ordine per tipo ha un indice dedicato (schema 10). L'albero a sinistra resta in ordine alfabetico.
+- **Ordinamento:** le cartelle vengono sempre prima dei file. Un clic su Nome, Tipo, Dimensione o «Caricato il» ordina i file per quella colonna, un secondo clic inverte. Lo calcola il catalogo, a pagine, con un indice dedicato per ogni ordine (tipo nello schema 10; dimensione, data e cartelle nello schema 11). In una cartella da 100.000 file ogni pagina costa 1–2 ms e la barra di stato mostra il totale della cartella ([GV-26](validation/GV-26.md)). L'albero a sinistra resta in ordine alfabetico.
 - **Icone:** i file hanno l'icona della propria estensione (Atom Material Icons, vedi [dipendenze](DEPENDENCIES.md)). L'app ha la nuova icona GramVault da `icon/`.
 
 Tutto provato dall'utente sulla sessione reale.

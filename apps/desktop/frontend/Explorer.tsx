@@ -254,6 +254,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   /** Reads the next page of the folder; called when the list nears its end. */
   more?: () => void;
   loadingMore?: boolean;
+  /** Entries in the folder when the list is paged; otherwise `shown` counts. */
+  total?: number | null;
   reload?: () => void;
   loading?: boolean;
   error?: string | null;
@@ -347,10 +349,12 @@ function useWindow(count: number, more: (() => void) | undefined) {
   return { frame, start, end };
 }
 
-export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
   const rows = useWindow(shown.length, more);
   // A different list starts from its top.
-  const listKey = `${path.at(-1)!.id}:${trashView ? 'trash' : ''}:${query}`;
+  // A new order starts from the top too, as in File Explorer: staying at the
+  // bottom would load page after page of the new order.
+  const listKey = `${path.at(-1)!.id}:${trashView ? 'trash' : ''}:${query}:${sortKey ?? ''}:${descending}`;
   useEffect(() => { if (rows.frame.current) rows.frame.current.scrollTop = 0; }, [listKey, rows.frame]);
   const current = path.at(-1)!;
   const root = path[0];
@@ -577,7 +581,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">
-        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{shown.length} {shown.length === 1 ? 'elemento' : 'elementi'}{count > 0 && ` · ${count === 1 ? '1 elemento selezionato' : `${count} elementi selezionati`}`}</>}</span>
+        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{quantity.format(total ?? shown.length)} {(total ?? shown.length) === 1 ? 'elemento' : 'elementi'}{count > 0 && ` · ${count === 1 ? '1 elemento selezionato' : `${count} elementi selezionati`}`}</>}</span>
         {loadingMore && <span role="status">Lettura degli altri elementi…</span>}
       </footer>
 

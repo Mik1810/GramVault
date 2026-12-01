@@ -50,8 +50,10 @@ impl SortKey {
         match self {
             Self::Name => None,
             Self::Type => Some("gv_extension(n.name_key)"),
-            Self::Size => Some("b.size"),
-            Self::Uploaded => Some("v.created_at"),
+            // Copies on the node row kept by triggers (schema 11), so the
+            // order walks ix_nodes_children_size / _uploaded.
+            Self::Size => Some("n.sort_size"),
+            Self::Uploaded => Some("n.sort_uploaded"),
         }
     }
 }

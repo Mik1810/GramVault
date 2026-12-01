@@ -60,6 +60,18 @@ impl CatalogReader {
     pub fn breadcrumb(&mut self, vault: VaultId, node: NodeId) -> Result<Breadcrumb, CatalogError> {
         queries::ancestors::path(&mut self.connection, &mut self.navigation, vault, node)
     }
+
+    /// How many active entries a folder holds, for the status bar while the
+    /// list is still paged (one walk of the children index, a few ms at
+    /// 100,000 entries).
+    pub fn child_count(&self, vault: VaultId, parent: NodeId) -> Result<u64, CatalogError> {
+        let count: i64 = self.connection.query_row(
+            "SELECT count(*) FROM nodes WHERE vault_id=?1 AND parent_id=?2 AND deleted_at IS NULL",
+            rusqlite::params![vault.as_bytes(), parent.as_bytes()],
+            |row| row.get(0),
+        )?;
+        u64::try_from(count).map_err(|_| CatalogError::Corrupt)
+    }
 }
 
 #[cfg(test)]
