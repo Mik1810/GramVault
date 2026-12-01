@@ -56,7 +56,7 @@ Non provati: dimensione del testo di Accessibilità (rimandata dal maintainer) e
 
 ## Non ancora eseguito
 
-- Installazione pulita e pacchetto Windows (#28); limite della cache di TDLib sulla sessione reale e dimensione del testo di Accessibilità (#62). Blocchi di condivisione, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono provati dal 1 dicembre con test Windows, che girano anche nella CI `windows-2022`.
+- Installazione pulita e pacchetto Windows (#28). Blocchi di condivisione, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono provati dal 1 dicembre con test Windows, che girano anche nella CI `windows-2022` (#62). Il limite della cache di TDLib è coperto solo dai test offline: sulla sessione reale la cache resta vuota, perché la copia di TDLib viene cancellata dopo ogni verifica. La dimensione del testo di Accessibilità non è richiesta per la v1.
 - Frame della UI, cartella da 100.000 elementi nella finestra e contributo di TDLib alla memoria (#27).
 - Costo sul canale: messaggi, richieste, attese e tempo di scaricamento per evento (#27).
 - Decisione documentata sulla distribuzione in base ai termini pubblici di Telegram e ai dubbi registrati (#46, [analisi](TELEGRAM_TERMS.md)). Il contatto con Telegram è escluso dal criterio di completamento.
