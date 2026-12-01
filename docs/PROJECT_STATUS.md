@@ -35,6 +35,15 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Requisiti ancora aperti
 
+**Riordino del 1 dicembre 2026.** Ogni punto delle issue aperte più vecchie è stato verificato contro codice e resoconti. Sono state chiuse #15, #17, #21, #23, #24, #25 e #26, che avevano completo tutto tranne punti già coperti altrove. I resti sono stati spostati così:
+- copie fisiche identiche dopo un reinvio → #61;
+- prove su Windows reale (file bloccati, nomi riservati, reparse point, limite della cache di TDLib) → #62;
+- cadenza automatica dei checkpoint e misura con 100.000 elementi → #27;
+- file oltre 2 GB → #30;
+- DPI e finestra che si adatta → #53.
+
+Della #22 restano solo la riconciliazione a ogni riconnessione e il report completo nella finestra. Le voci qui sotto descrivono il lavoro fatto; dove dicono «resta», vale la destinazione indicata in questo elenco.
+
 - **#5 autenticazione/selezione e #20 history:** pubblicazione di un solo bootstrap su un canale privato, rilettura dei byte e creazione del catalogo al seq 0 verificate con la CLI Windows. La prova ha richiesto di isolare la copia locale di upload prima della rilettura. Il codice su `dev` esegue questo passaggio quando trova il messaggio definitivo. Resta la scansione persistente con replay. La CLI locale ora riapre un vault con head avanzata (`open_vault`) o lo prende in carico da un'installazione nuova ricostruendolo dal canale (`adopt_vault`). Espone anche import, export verificato, checkpoint, verifica del restore e riconciliazione. Il 28 novembre la prova sul canale reale è riuscita: upload, export identico agli originali, checkpoint, restore con stessa head e stesso albero, riconciliazione pulita. Ha anche trovato e corretto quattro difetti invisibili al backend finto ([prova del vault reale](validation/LIVE_VAULT.md)). `StopJobs` ferma lo scheduler di #16 tramite `apply_session_effect`; l'inoltro dal runtime desktop arriva con #23. [Verifiche bootstrap](validation/BOOTSTRAP_DISCOVERY.md).
 - **#14:** staging e deduplicazione completati e verificati su `dev`. [Verifiche GV-13](validation/GV-13.md).
 - **#15:** percorso dati/evento verificato offline. Restano la verifica sul canale e i punti aperti del [resoconto GV-14](validation/GV-14.md).
