@@ -3,7 +3,7 @@ import {
   File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
@@ -64,14 +64,47 @@ function infoTip(entry: Entry): string {
   return lines.join('\n');
 }
 
+const statusLabels: Record<FileEntry['status'], string> = {
+  verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
+  unknown: 'Da verificare', inaccessible: 'Inaccessibile', missing: 'Mancante',
+};
+
 function FileStatus({ status }: { status: FileEntry['status'] }) {
-  const labels = {
-    verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
-    unknown: 'Da verificare', inaccessible: 'Inaccessibile', missing: 'Mancante',
-  };
   const positive = status === 'verified' || status === 'available';
   const Icon = positive ? CheckCircle2 : Clock3;
-  return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{labels[status]}</span>;
+  return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabels[status]}</span>;
+}
+
+/**
+ * The narrowest width of each column after Nome that fits its longest
+ * possible value and its header with the sort arrow, measured in the
+ * window's font: nothing wraps or is cut, and Nome gets the rest.
+ * Returned as CSS variables for the table; computed once.
+ */
+let measuredColumns: { live: CSSProperties; demo: CSSProperties } | null = null;
+function columnWidths(live: boolean): CSSProperties {
+  if (!measuredColumns) {
+    const context = document.createElement('canvas').getContext('2d');
+    if (!context) return {};
+    context.font = `13px ${getComputedStyle(document.documentElement).fontFamily}`;
+    const text = (...values: string[]) => Math.max(...values.map((value) => context.measureText(value).width));
+    const PAD = 20, ARROW = 21, ICON = 14 + 5, EDGE = 3;
+    const fit = (header: string, sortable: boolean, ...values: string[]) =>
+      Math.ceil(Math.max(text(header) + (sortable ? ARROW : 0), text(...values)) + PAD + EDGE);
+    const type = (header: boolean) => fit('Tipo', header, 'Cartella di file', 'File SQLITE');
+    const bytes = (header: boolean) => fit('Dimensione', header, '999,9 MB', '999,9 GB', '999,9 KB');
+    const date = fit('Caricato il', true, '00/00/00 00:00');
+    const copy = Math.ceil(Math.max(text('Copia'), ICON + text(...Object.values(statusLabels))) + PAD + EDGE);
+    const vars = (widths: number[]) => Object.fromEntries([
+      ...widths.map((width, index) => [`--column-${index + 2}`, `${width}px`]),
+      ['--table-min', `${widths.reduce((sum, width) => sum + width, 0) + 160}px`],
+    ]) as CSSProperties;
+    measuredColumns = {
+      live: vars([type(true), bytes(true), date, copy]),
+      demo: vars([fit('Ultima modifica', false, '00/00/00 00:00'), type(false), bytes(false), copy]),
+    };
+  }
+  return live ? measuredColumns.live : measuredColumns.demo;
 }
 
 type Move = (nodes: string[], parent: string) => void;
@@ -492,7 +525,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
 
       <main className="file-pane" aria-label="Contenuto cartella" data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" ref={rows.frame} aria-busy={loading || loadingMore || undefined}>
-          <table>
+          <table style={columnWidths(!!live)}>
             <thead><tr>
               {live ? <>
                 <SortHeader label="Nome" column="name" current={sortKey} descending={descending} sortBy={sortBy} />

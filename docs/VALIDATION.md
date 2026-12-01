@@ -42,7 +42,7 @@ Prova del 1 dicembre 2026 con la build di `dev` (fino a `51348df`), regole in [W
 
 | Scala | Finestra | Esito |
 | --- | --- | --- |
-| 125% | 880×580 (partenza) | Tutti i comandi in barra, tutte le colonne senza scorrimento orizzontale (prima della correzione della tabella a 620 px compariva una barra superflua a 150%). |
+| 125% | 880×580 (partenza) | Tutti i comandi in barra, tutte le colonne senza scorrimento orizzontale. Le colonne dopo Nome sono larghe quanto il loro valore più lungo, con la freccia d'ordinamento attiva provata su Dimensione e Caricato il (prima, con larghezze fisse, compariva una barra superflua a 150%). |
 | 125% | 734×498 (minima) | Esporta nel «…», Rinomina ed Elimina a icona con tooltip, percorso raccolto nel «…», Dettagli apribile, elenco con scorrimento orizzontale interno; barra laterale con piè di pagina sempre visibile; Impostazioni a una colonna con risultati degli strumenti nella riga; schermata d'avvio scorrevole; menu degli archivi e campo di rinomina dentro la finestra. |
 | 125% | Massimizzata | Comandi tutti in barra, colonne fisse, Nome allargato. |
 | 150% | Partenza, minima, massimizzata | Come a 125%; Dettagli aperto a finestra massimizzata. |

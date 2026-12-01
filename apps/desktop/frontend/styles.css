@@ -225,11 +225,13 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .table-frame { flex: 1; min-height: 0; overflow: auto; padding: 0 4px; }
 /* Columns keep their width, as in File Explorer: Nome takes what is left down
    to its minimum, then the list (never the window) scrolls sideways. */
-table { width: 100%; min-width: 620px; border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
-th:nth-child(2) { width: 124px; }
-th:nth-child(3) { width: 100px; }
-th:nth-child(4) { width: 124px; }
-th:nth-child(5) { width: 112px; }
+/* Widths measured on the longest value of each column (columnWidths in
+   Explorer.tsx); the numbers here are only the fallback. */
+table { width: 100%; min-width: var(--table-min, 620px); border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
+th:nth-child(2) { width: var(--column-2, 124px); }
+th:nth-child(3) { width: var(--column-3, 100px); }
+th:nth-child(4) { width: var(--column-4, 124px); }
+th:nth-child(5) { width: var(--column-5, 112px); }
 th {
   position: sticky; top: 0; z-index: 1; height: 32px; padding: 0 10px; background: var(--window);
   color: var(--muted); font-weight: 400; border-right: 1px solid var(--stroke); white-space: nowrap;
