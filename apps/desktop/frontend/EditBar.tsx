@@ -373,8 +373,8 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(openCommand(file.id))}
         title="Salva il file nella cartella dei download e lo apre da lì; se c'è già e non è cambiato, apre quello"><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
-      <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} title="Rinomina (F2)"><PencilLine aria-hidden="true" /><span className="sr-only">Rinomina</span></button>
-      <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} title="Elimina (Canc)"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
+      <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} data-tip="Rinomina (F2)"><PencilLine aria-hidden="true" /><span className="sr-only">Rinomina</span></button>
+      <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} data-tip="Elimina (Canc)"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
       <span className="separator" />
       <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta</button>
     </Commands>

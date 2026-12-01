@@ -109,6 +109,12 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .more-menu button.danger, .more-menu button.danger svg { color: var(--danger); }
 .more-menu button.danger:disabled { color: #ffffff5c; }
 .more-menu .folder-icon { color: var(--folder); }
+/* Tooltip of icon-only buttons (Tooltips in Overflow.tsx), as in Windows 11. */
+.tip {
+  position: fixed; z-index: 20; pointer-events: none; max-width: 320px; padding: 6px 9px; border-radius: 4px;
+  background: #2c2c2c; border: 1px solid var(--stroke-strong); box-shadow: 0 4px 12px #00000066;
+  color: var(--text); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 /* An icon-only command shows its name once it is in the menu. */
 .more-menu .sr-only { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .command {

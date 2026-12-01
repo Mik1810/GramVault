@@ -61,6 +61,60 @@ export function useOverflow(box: RefObject<HTMLElement | null>, list: RefObject<
   return hidden;
 }
 
+/**
+ * Windows-style tooltip for buttons that show only an icon: the element under
+ * the pointer with `data-tip` gets its text below it after half a second.
+ * The native `title` tooltip of WebView2 comes late or not at all, and the
+ * pointer position is read directly so disabled buttons get one too.
+ */
+export function Tooltips() {
+  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let timer = 0;
+    let target: Element | null = null;
+    const hide = () => {
+      window.clearTimeout(timer);
+      target = null;
+      setTip(null);
+    };
+    const move = (event: PointerEvent) => {
+      const found = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-tip]') ?? null;
+      if (found === target) return;
+      hide();
+      if (!found) return;
+      target = found;
+      timer = window.setTimeout(() => {
+        const rect = found.getBoundingClientRect();
+        setTip({ text: found.getAttribute('data-tip') ?? '', x: rect.left + rect.width / 2, y: rect.bottom + 6 });
+      }, 500);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerdown', hide, true);
+    document.addEventListener('keydown', hide, true);
+    document.addEventListener('scroll', hide, true);
+    document.documentElement.addEventListener('pointerleave', hide);
+    window.addEventListener('blur', hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerdown', hide, true);
+      document.removeEventListener('keydown', hide, true);
+      document.removeEventListener('scroll', hide, true);
+      document.documentElement.removeEventListener('pointerleave', hide);
+      window.removeEventListener('blur', hide);
+    };
+  }, []);
+  // Centred under the button, but always inside the window.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element || !tip) return;
+    const width = element.offsetWidth;
+    element.style.left = `${Math.min(Math.max(8, tip.x - width / 2), window.innerWidth - width - 8)}px`;
+  }, [tip]);
+  return tip && tip.text ? <div ref={box} className="tip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{tip.text}</div> : null;
+}
+
 /** The "…" button and its menu. `items` renders the entries; `done` closes it. */
 export function More({ label, title, className = 'command more-button', items }: { label: string; title?: string; className?: string; items: (done: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -70,7 +124,7 @@ export function More({ label, title, className = 'command more-button', items }:
     if (focus) anchor.current?.focus();
   }, []);
   return <span className="more">
-    <button ref={anchor} className={className} aria-label={label} title={title ?? label} aria-haspopup="menu" aria-expanded={open}
+    <button ref={anchor} className={className} aria-label={label} data-tip={open ? undefined : title ?? label} aria-haspopup="menu" aria-expanded={open}
       onClick={() => setOpen((value) => !value)}><MoreHorizontal aria-hidden="true" /></button>
     {open && <Menu label={label} close={close}>{items(() => close(false))}</Menu>}
   </span>;

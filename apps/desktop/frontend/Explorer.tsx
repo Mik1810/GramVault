@@ -6,7 +6,7 @@ import {
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
-import { Commands, More, useOverflow } from './Overflow';
+import { Commands, More, Tooltips, useOverflow } from './Overflow';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -429,10 +429,11 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
   return (
     <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`}>
       <header className="addressbar">
-        <button className="icon-button" aria-label="Indietro" title="Indietro (Alt+←, tasto laterale del mouse)" disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Avanti" title="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
+        <Tooltips />
+        <button className="icon-button" aria-label="Indietro" data-tip="Indietro (Alt+←)" disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Avanti" data-tip="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Cartella superiore" data-tip="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Aggiorna" data-tip="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
         <nav className="breadcrumbs" aria-label="Percorso" ref={crumbBox}>
           {crumbsHidden > 0 && !trashView && !transfers?.active && <More label="Cartelle superiori" className="crumb-more" items={(done) => path.slice(0, crumbsHidden).map((folder) =>
             <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon className="folder-icon" aria-hidden="true" />{folder.name}</button>)} />}
@@ -456,7 +457,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
           <button className="command" disabled><Upload aria-hidden="true" />Carica</button>
           <span className="separator" />
           <button className="command" disabled><Download aria-hidden="true" />Scarica</button>
-          <button className="command icon-only" disabled title="Elimina"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
+          <button className="command icon-only" disabled data-tip="Elimina"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
           <button className="command" disabled><Share2 aria-hidden="true" />Esporta</button>
         </Commands>}
         <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />Dettagli</button>
