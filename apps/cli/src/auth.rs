@@ -282,7 +282,9 @@ async fn vault_command(
                 LocalCommand::ExportVault { destination } => open.export(live, destination).await,
                 LocalCommand::CreateCheckpoint => open.checkpoint(live).await,
                 LocalCommand::VerifyRestore => open.verify_restore(live).await,
-                LocalCommand::Reconcile { copy_checks } => open.reconcile(live, *copy_checks).await,
+                LocalCommand::Reconcile { copy_checks } => {
+                    open.reconcile(live, *copy_checks, "cli").await
+                }
                 _ => return None,
             }
         }

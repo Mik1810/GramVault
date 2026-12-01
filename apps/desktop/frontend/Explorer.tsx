@@ -3,9 +3,10 @@ import {
   File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
+import { Commands, More, Tooltips, useOverflow } from './Overflow';
 
 const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -52,14 +53,58 @@ function kindLabel(entry: Entry) {
   return ext ? `File ${ext}` : 'File';
 }
 
+/** Hover text of a row, as File Explorer's: full name, type, size and date. */
+function infoTip(entry: Entry): string {
+  const lines = [entry.name, `Tipo: ${kindLabel(entry)}`];
+  if (entry.kind === 'file') {
+    lines.push(`Dimensione: ${size(entry.bytes)}`);
+    const when = uploaded(entry);
+    if (when) lines.push(`Caricato il: ${when}`);
+  }
+  return lines.join('\n');
+}
+
+const statusLabels: Record<FileEntry['status'], string> = {
+  verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
+  unknown: 'Da verificare', inaccessible: 'Inaccessibile', missing: 'Mancante',
+};
+
 function FileStatus({ status }: { status: FileEntry['status'] }) {
-  const labels = {
-    verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
-    unknown: 'Da verificare', inaccessible: 'Inaccessibile', missing: 'Mancante',
-  };
   const positive = status === 'verified' || status === 'available';
   const Icon = positive ? CheckCircle2 : Clock3;
-  return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{labels[status]}</span>;
+  return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabels[status]}</span>;
+}
+
+/**
+ * The narrowest width of each column after Nome that fits its longest
+ * possible value and its header with the sort arrow, measured in the
+ * window's font: nothing wraps or is cut, and Nome gets the rest.
+ * Returned as CSS variables for the table; computed once.
+ */
+let measuredColumns: { live: CSSProperties; demo: CSSProperties } | null = null;
+function columnWidths(live: boolean): CSSProperties {
+  if (!measuredColumns) {
+    const context = document.createElement('canvas').getContext('2d');
+    if (!context) return {};
+    context.font = `13px ${getComputedStyle(document.documentElement).fontFamily}`;
+    const text = (...values: string[]) => Math.max(...values.map((value) => context.measureText(value).width));
+    const PAD = 20, ARROW = 21, ICON = 14 + 5, EDGE = 3;
+    const fit = (header: string, sortable: boolean, ...values: string[]) =>
+      Math.ceil(Math.max(text(header) + (sortable ? ARROW : 0), text(...values)) + PAD + EDGE);
+    const type = (header: boolean) => fit('Tipo', header, 'Cartella di file', 'File SQLITE');
+    const bytes = (header: boolean) => fit('Dimensione', header, '999,9 MB', '999,9 GB', '999,9 KB');
+    const date = fit('Caricato il', true, '00/00/00 00:00');
+    const copy = Math.ceil(Math.max(text('Copia'), ICON + text(...Object.values(statusLabels))) + PAD + EDGE);
+    const vars = (widths: number[]) => Object.fromEntries([
+      ...widths.map((width, index) => [`--column-${index + 2}`, `${width}px`]),
+      ['--table-min', `${widths.reduce((sum, width) => sum + width, 0) + 160}px`],
+    ]) as CSSProperties;
+    measuredColumns = {
+      live: vars([type(true), bytes(true), date, copy]),
+      demo: vars([fit('Ultima modifica', false, '00/00/00 00:00'), type(false), bytes(false), copy]),
+    };
+  }
+  return live ? measuredColumns.live : measuredColumns.demo;
 }
 
 type Move = (nodes: string[], parent: string) => void;
@@ -146,7 +191,7 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   return (
     <li>
       <div className="tree-row" data-active={tree.active === folder.id} data-drop={tree.highlight === folder.id}>
-        <button className="tree-location" data-folder-id={folder.id} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
+        <button className="tree-location" data-folder-id={folder.id} title={folder.name} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
           {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folder.name}</span>
         </button>
         {/* Aligned with Cestino; the expand arrow sits on the right, like the archive menu's. */}
@@ -314,6 +359,10 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
   const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
   const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
+  // The path drops its first folders into a "…" when it does not fit.
+  const crumbBox = useRef<HTMLElement>(null);
+  const crumbList = useRef<HTMLDivElement>(null);
+  const crumbsHidden = useOverflow(crumbBox, crumbList, 'start', 34);
   const { drag, start, consumeClick } = usePointerDrag(trashView ? undefined : moveTo,
     (entry) => (isSelected(entry.id) && selectedIds && count > 1 ? shown.filter((item) => selectedIds.has(item.id)).map((item) => item.id) : [entry.id]));
   const highlight = drag?.over ?? dropTarget ?? null;
@@ -424,16 +473,21 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
   return (
     <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`}>
       <header className="addressbar">
-        <button className="icon-button" aria-label="Indietro" title="Indietro (Alt+←, tasto laterale del mouse)" disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Avanti" title="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
-        <nav className="breadcrumbs" aria-label="Percorso">
-          {transfers?.active ? <span><h1 aria-current="location">Trasferimenti</h1></span> : trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
-            {index > 0 && <ChevronRight aria-hidden="true" />}
-            {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
-              : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
-          </span>)}
+        <Tooltips />
+        <button className="icon-button" aria-label="Indietro" data-tip="Indietro (Alt+←)" disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Avanti" data-tip="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Cartella superiore" data-tip="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
+        <button className="icon-button" aria-label="Aggiorna" data-tip="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
+        <nav className="breadcrumbs" aria-label="Percorso" ref={crumbBox}>
+          {crumbsHidden > 0 && !trashView && !transfers?.active && <More label="Cartelle superiori" className="crumb-more" items={(done) => path.slice(0, crumbsHidden).map((folder) =>
+            <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon className="folder-icon" aria-hidden="true" />{folder.name}</button>)} />}
+          <div className="crumbs" ref={crumbList}>
+            {transfers?.active ? <span><h1 aria-current="location">Trasferimenti</h1></span> : trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
+              {index > 0 && <ChevronRight aria-hidden="true" />}
+              {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
+                : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
+            </span>)}
+          </div>
         </nav>
         <label className="search">
           <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} maxLength={live ? 250 : undefined} onChange={(event) => search(event.target.value)} />
@@ -442,14 +496,14 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
       </header>
 
       <div className="commandbar">
-        {editor ?? <div className="commands" aria-label="Comandi">
+        {editor ?? <Commands label="Comandi">
           <button className="command" disabled><FolderPlus aria-hidden="true" />Nuova cartella</button>
           <button className="command" disabled><Upload aria-hidden="true" />Carica</button>
           <span className="separator" />
           <button className="command" disabled><Download aria-hidden="true" />Scarica</button>
-          <button className="command" disabled><Trash2 aria-hidden="true" />Elimina</button>
+          <button className="command icon-only" disabled data-tip="Elimina"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
           <button className="command" disabled><Share2 aria-hidden="true" />Esporta</button>
-        </div>}
+        </Commands>}
         <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />Dettagli</button>
       </div>
 
@@ -471,7 +525,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
 
       <main className="file-pane" aria-label="Contenuto cartella" data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" ref={rows.frame} aria-busy={loading || loadingMore || undefined}>
-          <table>
+          <table style={columnWidths(!!live)}>
             <thead><tr>
               {live ? <>
                 <SortHeader label="Nome" column="name" current={sortKey} descending={descending} sortBy={sortBy} />
@@ -500,7 +554,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
                 data-dragging={drag?.ids.includes(entry.id)}>
                 <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
-                  title={trashView ? undefined : 'Doppio click o Invio per aprire · Ctrl o Maiusc per selezionarne più di uno'}
+                  title={infoTip(entry)}
                   onPointerDown={(event) => start(event, entry)}
                   onClick={(event) => { if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}
                   onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); open(entry); } }}>

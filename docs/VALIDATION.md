@@ -32,13 +32,32 @@ In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo
 | Nuovo archivio dalla finestra | «Crea archivio», poi passaggio fra due archivi con «Cambia canale» | Finestra Windows sulla sessione reale | Passato il 30/11: canale privato creato e bootstrap pubblicato e verificato in circa 1 s; l'elenco mostra solo i 2 canali creati dall'account; il passaggio fra i due archivi apre il catalogo giusto |
 | Rete e riautorizzazione | Wi-Fi staccato e riattaccato con il vault aperto | Finestra Windows sulla sessione reale | Passato il 29/11: «Rete assente» subito a Wi-Fi staccato; riconnessione circa 2,5 s dopo il ritorno del Wi-Fi; permesso di scrittura ripreso in 180 ms leggendo solo il bootstrap |
 | GV-26 | Misure del catalogo (fino a 1 milione di nodi), replay, staging di file grandi, restore | WSL2, build release | Registrate, vedi GV-26 |
+| Controllo del canale (#22) | All'apertura, dopo una riconnessione e su comando; resoconto nella finestra | Finestra Windows sulla sessione reale | Passato il 1/12: controllo all'apertura alle 17:07:04 (52 ms); Wi-Fi staccato e riattaccato, permesso ripreso alle 17:09:20; controllo dopo la riconnessione alle 17:12:06, cioè dopo i 5 minuti minimi (106 ms), nessun problema e nessun avviso. «Controlla il canale» mostra il resoconto in righe. L'avviso con resoconto per un controllo che trova problemi è coperto solo da test, perché provarlo richiederebbe di alterare il canale |
+| Finestra che si adatta (#53) | Esplora file, Impostazioni, schermata d'avvio, menu e avvisi a ogni dimensione | Finestra Windows sulla sessione reale, scale 125/150/175% | Passato il 1/12, vedi sotto |
 
 "Passato offline" vuol dire: catalogo SQLite reale con il backend Telegram simulato e persistente, senza account né canale.
 
+### Finestra che si adatta (#53)
+
+Prova del 1 dicembre 2026 con la build di `dev` (fino a `51348df`), regole in [WINDOW_LAYOUT.md](WINDOW_LAYOUT.md). Le dimensioni sono in px logici della finestra esterna; il minimo di Tauri è 720×460 di contenuto, cioè 734×498 con bordi e titolo. Gli screenshot restano sul PC di prova perché mostrano nomi di canali personali.
+
+| Scala | Finestra | Esito |
+| --- | --- | --- |
+| 125% | 880×580 (partenza) | Tutti i comandi in barra, tutte le colonne senza scorrimento orizzontale. Le colonne dopo Nome sono larghe quanto il loro valore più lungo, con la freccia d'ordinamento attiva provata su Dimensione e Caricato il (prima, con larghezze fisse, compariva una barra superflua a 150%). |
+| 125% | 734×498 (minima) | Esporta nel «…», Rinomina ed Elimina a icona con tooltip, percorso raccolto nel «…», Dettagli apribile, elenco con scorrimento orizzontale interno; barra laterale con piè di pagina sempre visibile; Impostazioni a una colonna con risultati degli strumenti nella riga; schermata d'avvio scorrevole; menu degli archivi e campo di rinomina dentro la finestra. |
+| 125% | Massimizzata | Comandi tutti in barra, colonne fisse, Nome allargato. |
+| 150% | Partenza, minima, massimizzata | Come a 125%; Dettagli aperto a finestra massimizzata. |
+| 175% | Minima con Dettagli aperto | Elimina ed Esporta nel «…», Dettagli leggibile, Impostazioni in vista. Lo schermo è di circa 1097×617 px logici. |
+| 200% | Non provata | Su uno schermo 1920×1080 il 200% richiede la scala personalizzata, che vale per tutti gli schermi e chiede di disconnettersi. Darebbe uno schermo di 960×540 px logici, in cui la finestra minima (734×498) entra. |
+
+Corretti durante la prova: «Impostazioni» spariva dalla barra laterale in una finestra bassa; il risultato degli strumenti di manutenzione copriva i pulsanti sottostanti con il JSON grezzo; il tooltip delle righe mostrava istruzioni invece di nome completo, tipo, dimensione e data; testi con «vault»; barra orizzontale superflua a 150%.
+
+Non provati: dimensione del testo di Accessibilità (rimandata dal maintainer) e ordine del fuoco dopo un cambio di layout con lettore di schermo.
+
 ## Non ancora eseguito
 
-- Installazione pulita e pacchetto Windows (#28); blocchi di condivisione, nomi riservati e percorsi lunghi su Windows reale (#26).
-- Interfaccia sulla sessione reale (#24, #25); frame della UI e contributo di TDLib alla memoria (#27).
+- Installazione pulita e pacchetto Windows (#28); blocchi di condivisione, nomi riservati, percorsi lunghi, reparse point, limite della cache di TDLib e dimensione del testo di Accessibilità su Windows reale (#62).
+- Frame della UI, cartella da 100.000 elementi nella finestra e contributo di TDLib alla memoria (#27).
 - Costo sul canale: messaggi, richieste, attese e tempo di scaricamento per evento (#27).
 - Decisione documentata sulla distribuzione in base ai termini pubblici di Telegram e ai dubbi registrati (#46, [analisi](TELEGRAM_TERMS.md)). Il contatto con Telegram è escluso dal criterio di completamento.
 

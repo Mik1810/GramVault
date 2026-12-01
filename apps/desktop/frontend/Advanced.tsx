@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { CheckReport, checkProblems } from './CheckReport';
 import { connectionLabel, downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
@@ -120,16 +121,32 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
 
       <section className="settings-card">
         <h2><Wrench aria-hidden="true" />Manutenzione</h2>
-        <ul className="tool-list">{tools.map((tool) => <li key={tool.command}>
-          <div><strong>{tool.title}</strong><p className="hint">{tool.text}</p></div>
-          <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>Esegui</button>
-        </li>)}</ul>
+        <ul className="tool-list">{tools.map((tool) => {
+          const running = busy === tool.command;
+          // The outcome stays in the tool's own row: a floating notice would
+          // cover the rows below it when the window is low.
+          const outcome = !running && last?.command === tool.command ? last : null;
+          return <li key={tool.command}>
+            <div className="tool-row">
+              <div><strong>{tool.title}</strong><p className="hint">{tool.text}</p></div>
+              <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? 'In corso…' : 'Esegui'}</button>
+            </div>
+            {outcome && <div className={`tool-result${outcome.ok && !(tool.command === 'reconcile' && checkProblems(outcome.result).length) ? '' : ' failed'}`} role="status">
+              <span>{!outcome.ok ? outcome.error
+                : tool.command !== 'reconcile' ? 'Completato.'
+                  : checkProblems(outcome.result).length ? `Da sapere: ${checkProblems(outcome.result).join(' · ')}.` : 'Tutto in ordine.'}</span>
+              {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
+                ? <CheckReport result={outcome.result} />
+                : <details><summary>Dettagli</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
+            </div>}
+          </li>;
+        })}</ul>
       </section>
     </div>
 
-    {(busy && busy !== 'offline') || live.notice || last ? <div className={`toast${last && !last.ok && !busy ? ' failed' : ''}`} role="status" aria-live="polite">
-      <span>{busy && busy !== 'offline' ? `${labels[busy] ?? busy} in corso…` : live.notice ?? (last ? `${labels[last.command] ?? last.command}: ${last.ok ? 'completato' : last.error}` : '')}</span>
-      {!busy && last?.ok && last.result !== null && <details><summary>Dettagli</summary><pre>{JSON.stringify(last.result, null, 2)}</pre></details>}
+    {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
+    {(busy && busy !== 'offline' && !tools.some((tool) => tool.command === busy)) || live.notice ? <div className="toast" role="status" aria-live="polite">
+      <span>{live.notice ?? `${labels[busy!] ?? busy} in corso…`}</span>
     </div> : null}
   </div>;
 }

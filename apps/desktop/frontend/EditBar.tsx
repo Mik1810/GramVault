@@ -3,6 +3,8 @@ import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Sh
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
+import { CheckReport, checkProblems, type Check } from './CheckReport';
+import { Commands } from './Overflow';
 import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 /** What the download queue keeps of a file entry. */
@@ -19,19 +21,10 @@ const fields: Record<Kind, { label: string; placeholder: string; submit: string 
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check']);
 
-type Check = { read_only?: string | null; still_ambiguous?: number; copies_missing?: number; replay_applied?: number; resolved_operations?: number };
-
-/** Something the startup check found that the user should know about. */
-function checkProblems(result: unknown): string[] {
-  const check = (result ?? {}) as Check;
-  const problems = [];
-  if (check.read_only) problems.push('l’archivio è in sola lettura: il canale contiene modifiche che GramVault non sa applicare');
-  if (check.copies_missing) problems.push(check.copies_missing === 1 ? '1 file non si trova più sul canale' : `${check.copies_missing} file non si trovano più sul canale`);
-  if (check.still_ambiguous) problems.push(check.still_ambiguous === 1 ? '1 invio resta incerto' : `${check.still_ambiguous} invii restano incerti`);
-  return problems;
-}
+/** The automatic channel checks: after opening and after a reconnection. */
+const channelChecks = new Set(['startup_check', 'reconnect_check']);
 
 function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -86,11 +79,13 @@ function outcome(item: Finished): string {
       if (drained.all_confirmed) return 'Tutte le modifiche sono confermate sul canale.';
       return drained.failed ? `Coda completata: ${drained.failed === 1 ? 'un’operazione non è riuscita' : `${drained.failed} operazioni non sono riuscite`}, vedi sopra.` : `${title}: completato`;
     }
-    case 'startup_check': {
+    case 'startup_check': case 'reconnect_check': {
       const check = (item.result ?? {}) as Check;
       const problems = checkProblems(item.result);
       const applied = check.replay_applied ? ` Applicate ${check.replay_applied === 1 ? '1 modifica arrivata' : `${check.replay_applied} modifiche arrivate`} dal canale.` : '';
-      return problems.length ? `Controllo del canale: ${problems.join(' · ')}.${applied}` : `Canale controllato: tutto in ordine.${applied}`;
+      const when = item.command === 'reconnect_check' ? 'dopo la riconnessione' : '';
+      return problems.length ? `Controllo del canale${when ? ` ${when}` : ''}: ${problems.join(' · ')}.${applied}`
+        : `Canale controllato${when ? ` ${when}` : ''}: tutto in ordine.${applied}`;
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
@@ -236,7 +231,7 @@ function MainToast({ live }: { live: Live }) {
   const partial = (last?.result ?? {}) as { skipped?: unknown[]; failed?: unknown };
   // Problems stay on screen until closed, like skipped items.
   const skipped = (partial.skipped?.length ?? 0) + (Array.isArray(partial.failed) && last?.command !== 'background_drain' ? partial.failed.length : 0)
-    + (last?.command === 'startup_check' ? checkProblems(last.result).length : 0);
+    + (last && channelChecks.has(last.command) ? checkProblems(last.result).length : 0);
   const fades = !!last && last.ok && !skipped && !busy && !task && !live.notice && message === outcome(last);
   const [fading, setFading] = useState<Finished | null>(null);
   useEffect(() => {
@@ -263,10 +258,12 @@ function MainToast({ live }: { live: Live }) {
   const queued = (last?.result ?? {}) as { files?: number; folders?: number; failed?: unknown };
   const nothingQueued = (last?.command === 'import_paths' && last.ok && skipped > 0 && !queued.files && !queued.folders)
     || (!!last?.ok && Array.isArray(queued.failed) && queued.failed.length > 0 && last.command !== 'background_drain')
-    || (last?.command === 'startup_check' && last.ok && checkProblems(last.result).length > 0);
+    || (!!last && channelChecks.has(last.command) && last.ok && checkProblems(last.result).length > 0);
   const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued) && last !== hidden);
-  return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}`} role="status" aria-live="polite">
-    <span>{message}</span>
+  // A check that found problems carries its full report, opened on request.
+  const report = !!last && last.ok && channelChecks.has(last.command) && message === outcome(last) && checkProblems(last.result).length > 0;
+  return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}${report ? ' with-report' : ''}`} role="status" aria-live="polite">
+    {report ? <div className="toast-report"><span>{message}</span><details><summary>Resoconto</summary><CheckReport result={last.result} /></details></div> : <span>{message}</span>}
     {!busy && last && message === outcome(last) && <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
   </div>;
 }
@@ -362,7 +359,7 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
   const field = kind ? fields[kind] : null;
   const file = single?.kind === 'file' ? single : undefined;
   return <>
-    <div className="commands" aria-label="Comandi">
+    <Commands label="Comandi">
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
       <button className="command" disabled={!!busy} onClick={() => void upload(false)} title="Oppure trascina i file nella finestra"><Upload aria-hidden="true" />Carica file</button>
       <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />Carica cartella</button>
@@ -372,11 +369,11 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(openCommand(file.id))}
         title="Salva il file nella cartella dei download e lo apre da lì; se c'è già e non è cambiato, apre quello"><ExternalLink aria-hidden="true" />Apri</button>
       <span className="separator" />
-      <button className="command" disabled={!!busy || !single} onClick={startRename}><PencilLine aria-hidden="true" />Rinomina</button>
-      <button className="command" disabled={!!busy || !targets.length} onClick={trash}><Trash2 aria-hidden="true" />Elimina</button>
+      <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} data-tip="Rinomina (F2)"><PencilLine aria-hidden="true" /><span className="sr-only">Rinomina</span></button>
+      <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} data-tip="Elimina (Canc)"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
       <span className="separator" />
-      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta tutto</button>
-    </div>
+      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta</button>
+    </Commands>
     {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}
         <input value={value} onChange={(event) => setValue(event.target.value)} placeholder={field.placeholder} spellCheck={false} maxLength={1024} autoFocus />
@@ -425,7 +422,7 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
     </div>
   </div>;
   return <>
-    <div className="commands" aria-label="Comandi del cestino">
+    <Commands label="Comandi del cestino">
       <button className="command" disabled={!!busy || !targets.length} onClick={() => void live.send({ command: 'restore', nodes: targets.map((entry) => entry.id) })}
         title="Rimette gli elementi nella cartella e con il nome originali; non sovrascrive mai.">
         <RotateCcw aria-hidden="true" />Ripristina
@@ -440,7 +437,7 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
           <Trash2 aria-hidden="true" />Svuota cestino
         </button>
       </>}
-    </div>
+    </Commands>
     <Status live={live} />
   </>;
 }

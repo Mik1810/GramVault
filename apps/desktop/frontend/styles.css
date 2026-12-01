@@ -58,13 +58,22 @@ h1, h2, p { margin: 0; }
 .icon-button:active:not(:disabled) { background: var(--pressed); }
 .breadcrumbs {
   display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; height: 34px; margin-left: 6px; padding: 0 6px;
-  overflow: hidden; white-space: nowrap; background: var(--layer); border: 1px solid var(--stroke); border-radius: 4px;
+  white-space: nowrap; background: var(--layer); border: 1px solid var(--stroke); border-radius: 4px;
 }
-.breadcrumbs span { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.breadcrumbs svg { width: 12px; height: 12px; color: var(--subtle); }
-.breadcrumbs button, .breadcrumbs h1 { padding: 3px 6px; border-radius: 4px; font-size: 13px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
-.breadcrumbs button:hover, .breadcrumbs button[data-drop='true'] { background: var(--hover); }
-.breadcrumbs h1 { color: var(--text); }
+/* Folders that do not fit go, from the first, into the "…" (Overflow.tsx);
+   only the current folder shortens, with an ellipsis. */
+.crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+.crumbs > span { display: flex; align-items: center; gap: 2px; flex: none; }
+.crumbs > span:last-child { flex: 0 1 auto; min-width: 0; }
+.crumbs > span > :not(svg) { min-width: 0; }
+[data-measuring] > * { flex: none !important; }
+.crumb-more { display: grid; place-items: center; width: 28px; height: 26px; padding: 0; border-radius: 4px; }
+.crumb-more:hover, .crumb-more[aria-expanded='true'] { background: var(--hover); }
+.crumb-more svg { color: var(--muted); }
+.crumbs svg { width: 12px; height: 12px; color: var(--subtle); }
+.crumbs button, .crumbs h1 { padding: 3px 6px; border-radius: 4px; font-size: 13px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.crumbs button:hover, .crumbs button[data-drop='true'] { background: var(--hover); }
+.crumbs h1 { color: var(--text); }
 .search {
   display: flex; align-items: center; gap: 8px; flex: 0 1 260px; min-width: 140px; height: 34px; margin-left: 6px; padding: 0 10px;
   background: var(--layer); border: 1px solid var(--stroke); border-bottom-color: #ffffff38; border-radius: 4px; color: var(--muted);
@@ -79,7 +88,35 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
   grid-area: cmd; position: relative; display: flex; align-items: center; gap: 4px; padding: 0 10px;
   background: var(--chrome); border-bottom: 1px solid var(--stroke);
 }
-.commands { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+/* The commands that do not fit move, whole and from the right, into the "…"
+   menu after the last visible one, as in File Explorer (Overflow.tsx). */
+.commands-box { display: flex; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; }
+.commands { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+[data-overflow] { display: none !important; }
+.command.icon-only, .command.more-button { justify-content: center; width: 34px; padding: 0; }
+.command.more-button svg { color: var(--text); }
+.command.more-button[aria-expanded='true'] { background: var(--hover); }
+.more { position: relative; flex: none; display: flex; }
+.more-menu {
+  position: absolute; z-index: 9; top: calc(100% + 4px); left: 0; display: grid; min-width: 220px; max-width: min(360px, calc(100vw - 16px)); padding: 4px;
+  background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 6px; box-shadow: 0 8px 24px #00000080;
+}
+.more-menu[data-align='end'] { left: auto; right: 0; }
+.more-menu button { display: flex; align-items: center; gap: 10px; min-width: 0; height: 32px; padding: 0 10px; border-radius: 4px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.more-menu button:hover:not(:disabled), .more-menu button:focus-visible { background: var(--hover); outline: none; }
+.more-menu button svg { color: var(--accent); }
+.more-menu button:disabled svg { color: #ffffff3d; }
+.more-menu button.danger, .more-menu button.danger svg { color: var(--danger); }
+.more-menu button.danger:disabled { color: #ffffff5c; }
+.more-menu .folder-icon { color: var(--folder); }
+/* Tooltip of icon-only buttons (Tooltips in Overflow.tsx), as in Windows 11. */
+.tip {
+  position: fixed; z-index: 20; pointer-events: none; max-width: 320px; padding: 6px 9px; border-radius: 4px;
+  background: #2c2c2c; border: 1px solid var(--stroke-strong); box-shadow: 0 4px 12px #00000066;
+  color: var(--text); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* An icon-only command shows its name once it is in the menu. */
+.more-menu .sr-only { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .command {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 4px; white-space: nowrap;
 }
@@ -117,9 +154,13 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .details-toggle { margin-left: auto; }
 
 .sidebar {
-  grid-area: side; display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  grid-area: side; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   padding: 8px 6px 0; background: var(--pane);
 }
+/* Only the tree scrolls: archive switcher and footer (connection, Impostazioni)
+   stay in view even in a low window, as in File Explorer. */
+.folder-nav { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.sidebar-footer { flex: none; }
 .archive-switcher { position: relative; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--stroke); }
 .archive-current { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px; border-radius: 4px; text-align: left; font-weight: 600; }
 .archive-current:hover, .archive-current[aria-expanded='true'] { background: var(--hover); }
@@ -181,8 +222,18 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 
 .file-pane { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--window); }
 .file-pane[data-drop='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
-.table-frame { flex: 1; min-height: 0; overflow: auto; padding: 0 4px; }
-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
+/* The scrollbar's room is always kept, so a folder long enough to scroll has
+   exactly the same columns as a short one. */
+.table-frame { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
+/* Columns keep their width, as in File Explorer: Nome takes what is left down
+   to its minimum, then the list (never the window) scrolls sideways. */
+/* Widths measured on the longest value of each column (columnWidths in
+   Explorer.tsx); the numbers here are only the fallback. */
+table { width: 100%; min-width: var(--table-min, 620px); border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
+th:nth-child(2) { width: var(--column-2, 124px); }
+th:nth-child(3) { width: var(--column-3, 100px); }
+th:nth-child(4) { width: var(--column-4, 124px); }
+th:nth-child(5) { width: var(--column-5, 112px); }
 th {
   position: sticky; top: 0; z-index: 1; height: 32px; padding: 0 10px; background: var(--window);
   color: var(--muted); font-weight: 400; border-right: 1px solid var(--stroke); white-space: nowrap;
@@ -193,7 +244,7 @@ th:last-child { border-right: 0; }
 th.sortable { padding: 0; }
 th .sort:hover { background: var(--hover); }
 th .sort[data-active='true'] { color: var(--text); }
-th:first-child { width: 36%; padding: 0; }
+th:first-child { padding: 0; }
 td { height: 32px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 td:first-child { padding: 0; }
 .numeric { text-align: right; }
@@ -270,6 +321,15 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }
+/* Channel check with problems: message, then the report on request. */
+.toast-report { display: grid; gap: 6px; min-width: 0; }
+.toast-report details { max-width: none; }
+.toast-report .check-report { max-height: min(260px, calc(100vh - 180px)); overflow-y: auto; margin-top: 6px; }
+.check-report { display: grid; gap: 6px; margin: 0; font-size: 12px; }
+.check-report > div { display: grid; grid-template-columns: minmax(110px, 38%) minmax(0, 1fr); gap: 10px; }
+.check-report dt { color: var(--subtle); }
+.check-report dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.check-report > div[data-bad] dd { color: var(--danger); }
 .toast summary { color: var(--accent); }
 .toast pre { max-height: 180px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 11px; }
 .progress { display: grid; gap: 6px; width: min(380px, calc(100vw - 64px)); }
@@ -366,20 +426,27 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 .phone-dial { color: var(--muted); }
 .phone-menu .hint { padding: 8px; }
 .start-subtitle { margin: 18px 0 6px; font-size: 14px; font-weight: 600; }
+/* A long list scrolls on its own, so «Crea archivio» stays in view. */
+.channel-list { max-height: min(280px, 40vh); overflow-y: auto; }
 .channel-list button { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
 .channel-list button[aria-pressed='true'] { border-color: var(--accent); }
 .tool-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.tool-list li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
+.tool-list li { display: grid; gap: 8px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
+.tool-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .tool-list p { margin-top: 3px; }
+.tool-result { display: grid; gap: 4px; padding: 6px 0 0 10px; border-left: 3px solid var(--green); color: var(--muted); font-size: 12px; }
+.tool-result.failed { border-left-color: var(--danger); color: var(--danger); }
+.tool-result summary { color: var(--accent); cursor: default; }
+.tool-result pre { max-height: 200px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 11px; }
 .results { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .result { display: grid; gap: 6px; padding: 8px 10px; border-left: 3px solid var(--green); border-radius: 4px; background: var(--layer); }
 .result.failed { border-left-color: var(--danger); }
 .result pre { overflow-x: auto; max-height: 160px; margin: 0; color: var(--subtle); font-size: 12px; }
 .result summary { color: var(--accent); }
 
+/* The Explorer keeps its sidebar and the Details pane at every window size
+   (the window is at least 720 px wide): the list gives up the room and
+   scrolls sideways, as in File Explorer. */
 @media (max-width: 900px) {
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
-  .app-shell, .app-shell.with-details { grid-template-columns: 180px minmax(0, 1fr); grid-template-areas: 'addr addr' 'cmd cmd' 'side main' 'status status'; }
-  .details { display: none; }
-  .command { padding: 0 8px; }
 }
