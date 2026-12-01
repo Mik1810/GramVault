@@ -143,6 +143,7 @@ enum Request {
         Reply<Vec<CopyToCheck>>,
     ),
     RecoveryCounts(VaultId, Reply<RecoveryCounts>),
+    RecordDuplicateCopies(VaultId, Reply<u64>),
     CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
     RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
     RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
@@ -394,6 +395,12 @@ impl CatalogHandle {
     }
     pub async fn recovery_counts(&self, vault: VaultId) -> Result<RecoveryCounts, CatalogError> {
         self.call(|r| Request::RecoveryCounts(vault, r)).await
+    }
+    /// Registers the identical copies a repeated data send left on the
+    /// channel (see `content::record_duplicate_copies`).
+    pub async fn record_duplicate_copies(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::RecordDuplicateCopies(vault, r))
+            .await
     }
     /// Writes every confirmed record, in checkpoint order, to a new file.
     pub async fn checkpoint_records(
@@ -732,6 +739,9 @@ impl Catalog {
                         }
                         Request::RecoveryCounts(v, r) => {
                             let _ = r.send(content::recovery_counts(&conn, v));
+                        }
+                        Request::RecordDuplicateCopies(v, r) => {
+                            let _ = r.send(content::record_duplicate_copies(&conn, v));
                         }
                         Request::CheckpointRecords(v, out, r) => {
                             let _ = r.send(checkpoint::snapshot_records(&mut conn, v, &out));

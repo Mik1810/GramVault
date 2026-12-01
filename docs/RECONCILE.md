@@ -30,6 +30,8 @@ Codice: `crates/app/src/recovery/reconcile.rs`, conteggi del report in `crates/c
 
 Nessun messaggio viene cancellato dal canale.
 
+**Copie identiche (#61).** Se l'invio dei dati di un file viene ripetuto, per una risposta persa o un riavvio, sul canale restano due documenti dati con la stessa operazione e lo stesso blob nella didascalia. Dopo la scansione, `record_duplicate_copies` registra quello non ancora noto come un'altra copia del blob, già noto tramite l'altro documento della stessa operazione, con disponibilità `unknown`. Il ricontrollo che segue ne legge la dimensione e un download ne verifica lo SHA-256. Non nasce nessuna modifica logica e nulla viene cancellato; il download prova le copie in ordine, quindi usa quella di riserva se la prima sparisce. Il report conta le copie registrate (`copies_recorded`). Un documento dati la cui operazione non ha nessuna copia registrata resta un dato orfano.
+
 ## Nell'app desktop
 
 Il driver (`ChannelCheck` in `crates/app/src/driver.rs`) esegue il controllo del canale:

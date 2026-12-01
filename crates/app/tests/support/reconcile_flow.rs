@@ -165,6 +165,111 @@ async fn uncertain_sends_resolve_and_data_without_event_stays_ready() {
     assert!(report.read_only.is_none());
 }
 
+/// #61: the same data sent twice (a lost answer, a restart) leaves two
+/// identical documents. The second becomes another copy of the same blob:
+/// no new file or version, and a download still works when the first copy
+/// disappears from the channel.
+#[tokio::test]
+async fn a_repeated_data_send_becomes_a_spare_copy_of_the_same_blob() {
+    let rig = Rig::new().await;
+    let bytes = b"sent twice\n";
+    let source = rig.path("twice.txt");
+    fs::write(&source, bytes).unwrap();
+    let (node, blob, op) = (
+        NodeId::new_random(),
+        BlobId::new_random(),
+        OperationId::new_random(),
+    );
+    uploads(&rig)
+        .submit(Intention::new(
+            Command {
+                operation_id: op,
+                vault_id: rig.seed.vault_id,
+                action: Action::CreateFile {
+                    node_id: node,
+                    parent_id: rig.seed.root_id,
+                    name: LogicalName::new("twice.txt").unwrap(),
+                    version_id: VersionId::new_random(),
+                    blob_id: blob,
+                },
+            },
+            DataPlan::Upload { source },
+        ))
+        .await
+        .unwrap();
+    settle(&rig).await;
+    assert_eq!(rig.operation(op).await.state, State::Complete);
+    let content = |rig: &Rig| {
+        let handle = rig.catalog.handle();
+        let vault = rig.seed.vault_id;
+        async move { handle.node_content(vault, node).await.unwrap() }
+    };
+    let first = content(&rig).await.copies[0].locator;
+    // The same bytes under the same marker, as a resend would publish them.
+    let SendOutcome::Confirmed(second) = rig
+        .control(
+            Marker::Data {
+                vault_id: rig.seed.vault_id.into(),
+                operation_id: op.into(),
+                blob_id: blob.into(),
+            }
+            .to_string(),
+            bytes.to_vec(),
+        )
+        .await
+    else {
+        panic!("second copy not confirmed");
+    };
+    let head = rig
+        .catalog
+        .handle()
+        .vault(rig.seed.vault_id)
+        .await
+        .unwrap()
+        .head_seq;
+
+    let reconcile = reconciler(&rig);
+    let work = rig.path("reconcile-work");
+    let report = reconcile.reconcile(&rig.fake, &work, 100).await.unwrap();
+    assert_eq!(report.copies_recorded, 1);
+    assert_eq!(report.head_seq, head, "no new logical change");
+    assert_eq!(report.counts.orphan_data, 0, "the resend is not an orphan");
+    assert_eq!(report.counts.blobs, 1);
+    let copies = content(&rig).await.copies;
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().any(|copy| copy.locator == second));
+    // Checked like any copy: same size, so available.
+    assert!(
+        copies
+            .iter()
+            .all(|copy| copy.availability == RemoteAvailability::Available)
+    );
+    // A second pass finds nothing new.
+    assert_eq!(
+        reconcile
+            .reconcile(&rig.fake, &work, 100)
+            .await
+            .unwrap()
+            .copies_recorded,
+        0
+    );
+
+    // The first copy disappears: the download uses the spare one.
+    rig.fake.delete(first);
+    let cache = BlobCache::open(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        CacheConfig {
+            root: rig.path("cache"),
+            budget_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
+    let lease = downloads.fetch_node(node, &rig.fake).await.unwrap();
+    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+}
+
 #[tokio::test]
 async fn copies_deletions_altered_bytes_orphans_and_lost_access_are_reported() {
     let rig = Rig::new().await;

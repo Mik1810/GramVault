@@ -1324,6 +1324,7 @@ impl LiveVault {
             "replay_already_applied": report.replay.already_applied,
             "resolved_operations": report.resolved_operations,
             "still_ambiguous": report.still_ambiguous,
+            "copies_recorded": report.copies_recorded,
             "copies_checked": report.copies_checked,
             "copies_available": report.counts.copies_available,
             "copies_unknown": report.counts.copies_unknown,
