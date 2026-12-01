@@ -4,6 +4,116 @@ use gramvault_domain::{BlobId, Hash256, LogicalName, VaultPolicy, WriterId};
 use gramvault_platform::lock::WriterLock;
 use gramvault_protocol::scalars::Timestamp;
 
+/// Measurement for #27, not a check: what the window waits for besides SQL.
+/// `GRAMVAULT_BENCH_DATA` names a data root holding a catalog made by
+/// catalog-bench (its widest folder is opened).
+///
+///     GRAMVAULT_BENCH_DATA=<root> cargo test --release -p gramvault-desktop measure_ -- --ignored --nocapture
+#[test]
+#[ignore = "measurement (#27), run by hand"]
+fn measure_a_page_of_the_widest_folder() {
+    use std::time::{Duration, Instant};
+    let root = PathBuf::from(std::env::var("GRAMVAULT_BENCH_DATA").expect("GRAMVAULT_BENCH_DATA"));
+    let mut browser = Browser::new(root);
+    let source = browser.sources().unwrap().remove(0);
+    let request = |folder, sort: &str, cursor| ViewRequest {
+        source: source.clone(),
+        folder,
+        prefix: None,
+        cursor,
+        trash: false,
+        sort: Some(sort.into()),
+        descending: false,
+    };
+    // The folder with the most entries among the root's children.
+    let top = browser.view(request(None, "name", None)).unwrap();
+    let folders: Vec<_> = top
+        .entries
+        .iter()
+        .filter(|e| e.kind == "folder")
+        .map(|e| e.id)
+        .collect();
+    let wide = folders
+        .into_iter()
+        .max_by_key(|&id| {
+            browser
+                .view(request(Some(id), "name", None))
+                .unwrap()
+                .total
+                .unwrap_or(0)
+        })
+        .unwrap();
+    println!("| Pagina di 200 righe | Lettura e conversione ms (p50) | JSON ms (p50) | JSON KiB |");
+    println!("| --- | --- | --- | --- |");
+    for sort in ["name", "size", "uploaded"] {
+        let (mut read, mut json, mut bytes) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..50 {
+            let start = Instant::now();
+            let view = browser.view(request(Some(wide), sort, None)).unwrap();
+            read.push(start.elapsed());
+            let start = Instant::now();
+            bytes = serde_json::to_vec(&view).unwrap().len();
+            json.push(start.elapsed());
+        }
+        let p50 = |mut v: Vec<Duration>| {
+            v.sort_unstable();
+            v[v.len() / 2].as_secs_f64() * 1000.0
+        };
+        println!(
+            "| per {sort} | {:.2} | {:.2} | {:.1} |",
+            p50(read),
+            p50(json),
+            bytes as f64 / 1024.0
+        );
+        // The next page carries no total: the difference is the count.
+        let mut next_page = Vec::new();
+        for _ in 0..50 {
+            let first = browser.view(request(Some(wide), sort, None)).unwrap();
+            let start = Instant::now();
+            browser.view(request(Some(wide), sort, first.next)).unwrap();
+            next_page.push(start.elapsed());
+        }
+        println!(
+            "| per {sort}, pagina successiva | {:.2} | | |",
+            p50(next_page)
+        );
+        // The pieces of a first page, timed inside the reader.
+        let key = match sort {
+            "size" => SortKey::Size,
+            "uploaded" => SortKey::Uploaded,
+            _ => SortKey::Name,
+        };
+        let open = browser.open.as_mut().unwrap();
+        let vault = open.source.vault;
+        let (mut page, mut count, mut crumbs) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let start = Instant::now();
+            open.reader
+                .children(
+                    ChildrenQuery {
+                        sort: key,
+                        ..ChildrenQuery::new(vault, wide)
+                    },
+                    None,
+                )
+                .unwrap();
+            page.push(start.elapsed());
+            let start = Instant::now();
+            open.reader.child_count(vault, wide).unwrap();
+            count.push(start.elapsed());
+            let start = Instant::now();
+            open.reader.breadcrumb(vault, wide).unwrap();
+            crumbs.push(start.elapsed());
+        }
+        println!(
+            "| per {sort}: query {:.2}, conteggio {:.2}, percorso {:.2} | | | |",
+            p50(page),
+            p50(count),
+            p50(crumbs)
+        );
+    }
+}
+
 #[test]
 fn missing_root_and_unlisted_sources_do_not_create_a_catalog() {
     let dir = tempfile::tempdir().unwrap();

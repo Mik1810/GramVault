@@ -88,6 +88,7 @@ enum Request {
     OperationChange(OperationUpdate, Reply<OperationSnapshot>),
     Progress(ProgressUpdate, Reply<()>),
     Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
+    PendingClaims(VaultId, Reply<Vec<crate::outbox::PendingClaim>>),
     RecentClosed(VaultId, u16, Reply<Vec<crate::outbox::OperationSummary>>),
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
@@ -213,6 +214,13 @@ impl CatalogHandle {
     ) -> Result<PendingPage, CatalogError> {
         self.call(|r| Request::Pending(vault, after, limit, r))
             .await
+    }
+    /// The node and the name each unconfirmed operation holds, in one call.
+    pub async fn pending_claims(
+        &self,
+        vault: VaultId,
+    ) -> Result<Vec<crate::outbox::PendingClaim>, CatalogError> {
+        self.call(|r| Request::PendingClaims(vault, r)).await
     }
     /// The latest closed operations, newest first.
     pub async fn recent_operations(
@@ -627,6 +635,9 @@ impl Catalog {
                         }
                         Request::Pending(v, a, l, r) => {
                             let _ = r.send(outbox::pending(&conn, v, a, l));
+                        }
+                        Request::PendingClaims(v, r) => {
+                            let _ = r.send(outbox::pending_claims(&conn, v));
                         }
                         Request::RecentClosed(v, l, r) => {
                             let _ = r.send(outbox::recent_closed(&conn, v, l));

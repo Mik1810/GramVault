@@ -144,67 +144,21 @@ impl FileOps {
         node: NodeId,
         target: Option<(NodeId, &LogicalName)>,
     ) -> Result<(), OpsError> {
-        let mut after = None;
-        loop {
-            let page = self
-                .catalog
-                .pending_operations(self.vault, after, 200)
-                .await?;
-            for item in &page.items {
-                let op = self
-                    .catalog
-                    .operation(self.vault, item.operation_id)
-                    .await?;
-                let (edited, place) = match &op.intention.command.action {
-                    Action::CreateFile {
-                        parent_id, name, ..
-                    }
-                    | Action::CreateDirectory {
-                        parent_id, name, ..
-                    } => (None, Some((*parent_id, name.clone()))),
-                    Action::Rename { node_id, name, .. } => {
-                        let parent = self
-                            .catalog
-                            .node(self.vault, *node_id)
-                            .await?
-                            .and_then(|n| n.parent_id);
-                        (Some(*node_id), parent.map(|parent| (parent, name.clone())))
-                    }
-                    Action::Move {
-                        node_id, parent_id, ..
-                    } => {
-                        let name = self
-                            .catalog
-                            .node(self.vault, *node_id)
-                            .await?
-                            .and_then(|n| n.name);
-                        (Some(*node_id), name.map(|name| (*parent_id, name)))
-                    }
-                    Action::Restore {
-                        node_id,
-                        parent_id,
-                        name,
-                        ..
-                    } => (Some(*node_id), Some((*parent_id, name.clone()))),
-                    Action::Trash { node_id, .. }
-                    | Action::AddFileVersion { node_id, .. }
-                    | Action::Purge { node_id, .. } => (Some(*node_id), None),
-                };
-                if edited == Some(node) {
-                    return Err(OpsError::Unconfirmed);
-                }
-                if let (Some((parent, name)), Some((target_parent, target_name))) = (place, target)
-                    && parent == target_parent
-                    && name.key() == target_name.key()
-                {
-                    return Err(OpsError::NameReserved);
-                }
+        // One request for the whole queue (#27): the catalog reads every
+        // pending intention and the nodes they touch in a single pass.
+        for claim in self.catalog.pending_claims(self.vault).await? {
+            if claim.edited == Some(node) {
+                return Err(OpsError::Unconfirmed);
             }
-            match page.next {
-                Some(next) => after = Some(next),
-                None => return Ok(()),
+            if let (Some((parent, name)), Some((target_parent, target_name))) =
+                (claim.place, target)
+                && parent == target_parent
+                && name.key() == target_name.key()
+            {
+                return Err(OpsError::NameReserved);
             }
         }
+        Ok(())
     }
 
     /// A new node may take `name` in `parent`: no unconfirmed edit uses it.
