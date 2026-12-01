@@ -7,7 +7,7 @@ mod tdlib;
 mod upload;
 
 pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
-pub use download::{DownloadError, DownloadService, DownloadTransport, Opener, SystemOpener};
+pub use download::{DownloadError, DownloadService, DownloadTransport};
 pub use retry::{FailureClass, RetryDecision, RetryPolicy, classify};
 pub use scheduler::{
     Clock, JobKey, Lane, Limits, ParkReason, Placement, ReadyQueue, Scheduler, SchedulerHandle,

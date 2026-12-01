@@ -72,7 +72,6 @@ fn downloads(rig: &Rig) -> DownloadService {
         rig.seed.vault_id,
         CacheConfig {
             root: rig.path("cache"),
-            open_copies: rig.path("open-copies"),
             budget_bytes: 1 << 20,
         },
     )

@@ -12,7 +12,6 @@ use gramvault_domain::{BlobId, NodeId, VaultId};
 use gramvault_protocol::scalars::{RemoteLocator, Timestamp};
 use std::{
     future::Future,
-    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -40,19 +39,6 @@ impl<T: RemoteBackend> DownloadTransport for T {
     }
 }
 
-/// Hands a file to the system association; replaced in tests.
-pub trait Opener {
-    fn open(&self, path: &Path) -> io::Result<()>;
-}
-
-pub struct SystemOpener;
-
-impl Opener for SystemOpener {
-    fn open(&self, path: &Path) -> io::Result<()> {
-        gramvault_platform::open::open_with_default_app(path)
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
     #[error(transparent)]
@@ -67,7 +53,7 @@ pub enum DownloadError {
     Offline,
     #[error("every copy failed verification; the file was not opened")]
     Corrupt,
-    #[error("the file could not be opened by any application")]
+    #[error("il file è stato salvato, ma Windows non ha un'app per aprirlo")]
     Open,
     /// TDLib is still downloading: the same call completes later.
     #[error("download still in progress")]
@@ -178,20 +164,6 @@ impl DownloadService {
                 .mark_remote(self.vault, locator, state, at)
                 .await;
         }
-    }
-
-    /// Opens a named copy of the current version with the system association.
-    pub async fn open_node(
-        &self,
-        node: NodeId,
-        transport: &impl DownloadTransport,
-        opener: &impl Opener,
-    ) -> Result<PathBuf, DownloadError> {
-        let name = self.name(node).await?;
-        let lease = self.fetch_node(node, transport).await?;
-        let copy = self.cache.open_copy(&lease, &name).await?;
-        opener.open(&copy).map_err(|_| DownloadError::Open)?;
-        Ok(copy)
     }
 
     pub async fn export_node(

@@ -41,7 +41,6 @@ impl Bed {
             seed.vault_id,
             CacheConfig {
                 root: dir.path().join("cache"),
-                open_copies: dir.path().join("open-copies"),
                 budget_bytes: budget,
             },
         )
@@ -265,26 +264,22 @@ async fn export_policies_never_lose_an_existing_destination() {
 }
 
 #[tokio::test]
-async fn open_copies_are_separate_from_blobs_and_cleaned_by_age() {
+async fn an_exported_copy_is_separate_from_the_blob() {
     let bed = Bed::new(1 << 20).await;
     let (content, lease) = bed.published("y", b"shared bytes").await;
+    let out = bed.dir.path().join("user");
+    fs::create_dir_all(&out).unwrap();
     let name = LogicalName::new("photo.jpg").unwrap();
-    let copy = bed.cache.open_copy(&lease, &name).await.unwrap();
-    assert!(copy.ends_with("photo.jpg"));
+    let ExportOutcome::Written(copy) = bed
+        .cache
+        .export(&lease, &out, &name, Conflict::Rename)
+        .await
+        .unwrap()
+    else {
+        panic!("copy not written");
+    };
     assert_ne!(copy, bed.cache.blob_path(content.blob_id));
+    // An application editing the copy never changes the verified blob.
     fs::write(&copy, b"edited by an application").unwrap();
     assert_eq!(fs::read(lease.path()).unwrap(), b"shared bytes");
-    let second = bed.cache.open_copy(&lease, &name).await.unwrap();
-    assert_ne!(
-        copy.parent(),
-        second.parent(),
-        "each copy has its own folder"
-    );
-    assert_eq!(bed.cache.usage().unwrap().open_copies, 24 + 12);
-    let past = SystemTime::now() - std::time::Duration::from_secs(3600);
-    assert_eq!(bed.cache.cleanup_open_copies(past).unwrap(), 0);
-    let future = SystemTime::now() + std::time::Duration::from_secs(3600);
-    assert_eq!(bed.cache.cleanup_open_copies(future).unwrap(), 2);
-    assert!(!copy.exists());
-    assert!(lease.path().exists());
 }

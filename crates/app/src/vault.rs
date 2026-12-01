@@ -238,8 +238,8 @@ impl LiveVault {
         };
         // Import jobs finished by an earlier run but never closed.
         vault.settle_imports().await?;
-        // Named copies of earlier versions, before Apri used the downloads folder.
-        vault.clear_open_copies();
+        // The open-copies folder of earlier versions is no longer used.
+        vault.remove_retired_open_copies();
         Ok(vault)
     }
 
@@ -1134,20 +1134,22 @@ impl LiveVault {
             self.vault(),
             CacheConfig {
                 root: self.paths.cache.clone(),
-                open_copies: self.paths.open_copies.clone(),
                 budget_bytes: CACHE_BUDGET,
             },
         )?;
         Ok(DownloadService::new(self.handle(), self.vault(), cache))
     }
 
-    /// Removes the named copies of the open-copies folder that applications
-    /// no longer hold: files are now opened from the downloads folder.
-    pub fn clear_open_copies(&self) {
-        if let Ok(downloads) = self.downloads() {
-            let _ = downloads
-                .cache()
-                .cleanup_open_copies(std::time::SystemTime::now());
+    /// Deletes the open-copies folder of earlier versions: files are now
+    /// opened from the downloads folder. A copy still held by an application
+    /// stays until a later opening of the archive.
+    fn remove_retired_open_copies(&self) {
+        let folder = self.paths.retired_open_copies();
+        match std::fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() && !crate::transfers::is_link(&meta) => {
+                let _ = std::fs::remove_dir_all(&folder);
+            }
+            _ => {}
         }
     }
 

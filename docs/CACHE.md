@@ -20,7 +20,7 @@ L'adattatore TDLib (`TdDocuments`) rilegge ogni volta il messaggio per ottenere 
 
 - **Apertura** (dal 1 dicembre 2026, decisione dell'utente): «Apri» salva il file nella stessa cartella di «Scarica» e lo apre da lì con l'associazione di sistema. Così fuori dall'app ne esiste una sola copia. Su Windows usa `ShellExecuteW` con il percorso come argomento strutturato, altrove `xdg-open` o `open` con argv separati. Nessuna command line viene costruita da un nome remoto.
 - **Copie già scritte** (`vault/copies.rs`, `config/local-copies.json`): GramVault ricorda dove ha scritto ogni versione e come era il file subito dopo: dimensione, data di modifica, data di creazione. Riaprire o riscaricare la stessa versione riusa quel file se è ancora lì, nella stessa cartella, con lo stesso nome (anche numerato) e invariato. Se solo le date sono cambiate, il file viene ricontrollato con SHA-256. Altrimenti si scrive una nuova copia numerata, prendendo i byte dalla cache verificata o scaricandoli e verificandoli prima. Il ricordo è solo un suggerimento: un file dell'utente non viene mai sostituito né cancellato.
-- **`open-copies/`**: non viene più usata dall'app. All'apertura dell'archivio le copie rimaste vengono tolte, tranne quelle ancora aperte in un'applicazione. `open_node` resta per i test della libreria.
+- **`open-copies/`**: eliminata, nel codice e su disco. All'apertura dell'archivio la cartella lasciata dalle versioni precedenti viene cancellata; una copia ancora aperta in un'applicazione resta fino all'apertura successiva.
 - **Export**: `export_node` scrive in un temporaneo esclusivo nella cartella di destinazione, ricontrolla l'hash, fa flush e poi rinomina secondo la politica scelta. `Skip` non tocca un file esistente. `Rename` sceglie `nome (n).ext`. `Replace` sostituisce in modo atomico. Se la sostituzione fallisce, per esempio con un file bloccato o una cartella con lo stesso nome, la destinazione resta intatta e il temporaneo viene rimosso.
 - I nomi non validi su Windows, cioè dispositivi riservati, caratteri vietati e punto o spazio finale, vengono rifiutati da `ExportPath`.
 
@@ -29,8 +29,7 @@ L'adattatore TDLib (`TdDocuments`) rilegge ogni volta il messaggio per ottenere 
 - Un `Lease` impedisce l'evizione di un blob mentre un export o una copia lo legge. Le voci con `pinned` non vengono mai rimosse.
 - L'evizione LRU è misurata in byte: rimuove le voci verificate meno recenti, senza pin né lease, finché la cache rientra nel budget. Gli accessi vengono scritti a gruppi (`flush_access`) e un accesso più vecchio non fa arretrare una voce.
 - `reconcile` ripara dopo un crash: rimuove i file parziali, le voci senza file o lasciate a metà (`partial`, `evicting`, `missing`) e i file in `blobs/` che non hanno una voce.
-- Le copie aperte vengono conservate e rimosse separatamente da `cleanup_open_copies`, in base all'età. Una copia ancora bloccata da un'applicazione resta per un passaggio successivo.
-- `usage` riporta i byte di blob, file parziali, quarantena e copie aperte.
+- `usage` riporta i byte di blob, file parziali e quarantena.
 
 ## Cache di TDLib
 

@@ -1,14 +1,11 @@
 use super::*;
 use gramvault_app::{
     cache::{BlobCache, CacheConfig, Conflict, ExportOutcome},
-    transfers::{DownloadError, DownloadService, DownloadTransport, Opener},
+    transfers::{DownloadError, DownloadService, DownloadTransport},
 };
 use gramvault_catalog::{FileMetadata, queries::RemoteAvailability};
 use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -57,22 +54,6 @@ struct Offline;
 impl DownloadTransport for Offline {
     async fn download(&self, _: RemoteLocator, _: u64, _: PathBuf) -> Result<(), RemoteError> {
         Err(RemoteError::Unavailable)
-    }
-}
-
-#[derive(Default)]
-struct Recorder(Mutex<Vec<PathBuf>>);
-
-impl Opener for Recorder {
-    fn open(&self, path: &Path) -> std::io::Result<()> {
-        self.0.lock().unwrap().push(path.to_owned());
-        Ok(())
-    }
-}
-
-impl Recorder {
-    fn opened(&self) -> Vec<PathBuf> {
-        self.0.lock().unwrap().clone()
     }
 }
 
@@ -132,7 +113,6 @@ fn service(rig: &Rig) -> DownloadService {
         rig.seed.vault_id,
         CacheConfig {
             root: rig.path("cache"),
-            open_copies: rig.path("open-copies"),
             budget_bytes: 1 << 20,
         },
     )
@@ -173,12 +153,19 @@ async fn concurrent_requests_for_one_blob_share_a_single_download() {
     );
 }
 
+/// A folder for copies written for the user (Scarica, Apri), empty at first.
+fn user_folder(rig: &Rig) -> PathBuf {
+    let out = rig.path("user-downloads");
+    fs::create_dir_all(&out).unwrap();
+    out
+}
+
 #[tokio::test]
-async fn interrupted_download_is_never_completed_and_offline_opens_only_cache() {
+async fn interrupted_download_is_never_completed_and_offline_copies_only_cache() {
     let rig = Rig::new().await;
     let file = stored(&rig, "notes.txt", FILE).await;
     let downloads = service(&rig);
-    let opener = Recorder::default();
+    let out = user_folder(&rig);
     let broken = Counting {
         truncate: true,
         ..Counting::new(&rig.fake)
@@ -188,28 +175,35 @@ async fn interrupted_download_is_never_completed_and_offline_opens_only_cache() 
         Err(DownloadError::Corrupt)
     ));
     assert!(matches!(
-        downloads.open_node(file.node, &Offline, &opener).await,
+        downloads
+            .export_node(file.node, &out, Conflict::Rename, &Offline)
+            .await,
         Err(DownloadError::Offline)
     ));
-    assert!(opener.opened().is_empty(), "nothing unverified is opened");
+    assert_eq!(
+        fs::read_dir(&out).unwrap().count(),
+        0,
+        "nothing unverified is written"
+    );
     assert_eq!(downloads.cache().usage().unwrap().blobs, 0);
 
     let good = Counting::new(&rig.fake);
     drop(downloads.fetch_node(file.node, &good).await.unwrap());
-    let copy = downloads
-        .open_node(file.node, &Offline, &opener)
+    // Offline, the verified cache is enough.
+    let written = downloads
+        .export_node(file.node, &out, Conflict::Rename, &Offline)
         .await
         .unwrap();
-    assert_eq!(opener.opened(), vec![copy.clone()]);
-    assert!(copy.ends_with("notes.txt"));
-    assert_eq!(fs::read(&copy).unwrap(), FILE);
+    assert_eq!(written, ExportOutcome::Written(out.join("notes.txt")));
+    assert_eq!(fs::read(out.join("notes.txt")).unwrap(), FILE);
 }
 
 #[tokio::test]
-async fn a_corrupted_cache_entry_is_downloaded_again_never_opened() {
+async fn a_corrupted_cache_entry_is_downloaded_again_never_copied() {
     let rig = Rig::new().await;
     let file = stored(&rig, "image.png", FILE).await;
     let downloads = service(&rig);
+    let out = user_folder(&rig);
     let transport = Counting::new(&rig.fake);
     let cached = downloads
         .fetch_node(file.node, &transport)
@@ -218,18 +212,19 @@ async fn a_corrupted_cache_entry_is_downloaded_again_never_opened() {
         .path()
         .to_owned();
     fs::write(&cached, b"bit rot on the local disk!!!!!!").unwrap();
-    let opener = Recorder::default();
     assert!(matches!(
-        downloads.open_node(file.node, &Offline, &opener).await,
+        downloads
+            .export_node(file.node, &out, Conflict::Rename, &Offline)
+            .await,
         Err(DownloadError::Offline)
     ));
-    assert!(opener.opened().is_empty());
-    let copy = downloads
-        .open_node(file.node, &transport, &opener)
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    downloads
+        .export_node(file.node, &out, Conflict::Rename, &transport)
         .await
         .unwrap();
     assert_eq!(transport.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(fs::read(&copy).unwrap(), FILE);
+    assert_eq!(fs::read(out.join("image.png")).unwrap(), FILE);
     assert_eq!(fs::read(&cached).unwrap(), FILE);
 }
 
