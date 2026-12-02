@@ -14,11 +14,37 @@ export type ApiInfo = { source: 'development' | 'saved' | 'none'; apiId: number 
 
 const MY_TELEGRAM = 'https://my.telegram.org';
 
+/** The window size at which the column is drawn at its natural size: the default window. */
+const BASE = { width: 880, height: 580 };
+const MAX_SCALE = 1.75;
+
+/**
+ * How much the centre column is enlarged: 1 up to the base size, then in
+ * proportion to the page area (the smaller of width and height decides),
+ * in steps of 5% so a resize does not redraw at every pixel.
+ */
+function useColumnScale(): number {
+  const measure = () => {
+    const ratio = Math.min(window.innerWidth / BASE.width, window.innerHeight / BASE.height);
+    return Math.min(MAX_SCALE, Math.max(1, Math.floor(ratio * 20) / 20));
+  };
+  const [scale, setScale] = useState(measure);
+  useEffect(() => {
+    const resize = () => setScale(measure());
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  return scale;
+}
+
 /**
  * The frame of the first configuration: sections with their titles on the
  * left, the current page on the right, Indietro and Avanti at the bottom.
+ * The centre column grows with the window (a maximized window shows it
+ * larger, not just surrounded by more empty space).
  */
 export function SetupFrame({ step, title, children, back, next }: { step: number; title: string; children: ReactNode; back?: StepButton; next?: StepButton }) {
+  const scale = useColumnScale();
   return <main className="setup" aria-labelledby="setup-title">
     <nav className="setup-steps" aria-label="Configurazione">
       <p className="section-label">GramVault</p>
@@ -30,7 +56,7 @@ export function SetupFrame({ step, title, children, back, next }: { step: number
       </ol>
     </nav>
     <div className="setup-page">
-      <div className="setup-column">
+      <div className="setup-column" style={scale > 1 ? { zoom: scale } : undefined}>
         <h1 id="setup-title">{title}</h1>
         {children}
         {/* Keyed by page: a click that changes page must never land on the
