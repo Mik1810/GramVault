@@ -11,7 +11,7 @@ Non è un servizio cloud con garanzie di conservazione e non è un backup.
 ## Prima di iniziare
 
 - **Account Telegram personale e canale privato dedicato**: usa un canale nuovo, solo per GramVault. GramVault controlla che sia privato, che tu possa pubblicarci e che non contenga già un altro archivio.
-- **Credenziali API**: durante lo sviluppo l'app usa un `api_id` e un `api_hash` personali, presi da my.telegram.org. L'identità API della versione pubblica sarà documentata nella decisione di distribuzione basata sui termini pubblici ([#46 e analisi](TELEGRAM_TERMS.md)).
+- **Credenziali API**: ognuno usa il proprio `api_id` e `api_hash`, presi da my.telegram.org con il proprio account. Durante lo sviluppo si leggono da un file `.env` locale; nella versione pubblica si inseriranno al primo avvio (#28). La decisione è in [TELEGRAM_TERMS.md](TELEGRAM_TERMS.md#decisione-del-2-dicembre-2026).
 - **Nessuna cifratura applicativa nella v1**: un canale privato non è una chat segreta e Telegram può leggerne i contenuti. Non usare GramVault per dati sensibili.
 - **Spazio su disco**: servono spazio per lo staging dei caricamenti, per la cache dei file scaricati (con un budget LRU configurabile) e per le copie aperte. La cache di TDLib viene limitata a parte. L'uso aggregato è visibile nell'app.
 - **Account**: un account inattivo può essere cancellato da Telegram insieme ai suoi file, dopo 18 mesi con le impostazioni predefinite. Controlla la durata dell'auto-distruzione nelle impostazioni di Telegram.

@@ -78,7 +78,7 @@ Nel canale vedrai quindi i tuoi file più alcuni piccoli documenti tecnici di Gr
 4. **Trascina dentro** file e cartelle, organizzali e ritrovali quando ti servono.
 5. **Cambi PC?** Installa GramVault, accedi, seleziona lo stesso canale: cartelle e nomi vengono ricostruiti dal canale.
 
-Durante lo sviluppo l'app usa credenziali API Telegram personali (api_id/api_hash da [my.telegram.org](https://core.telegram.org/api/obtaining_api_id)). Come verranno gestite nella versione pubblica è ancora da decidere.
+GramVault non include credenziali API. Al primo avvio ognuno inserisce il proprio api_id e api_hash, ottenuti gratuitamente su [my.telegram.org](https://core.telegram.org/api/obtaining_api_id) con il proprio account. Restano solo sul tuo PC. Durante lo sviluppo le stesse credenziali si leggono da un file `.env` locale.
 
 ## Da sapere prima di affidargli i tuoi file
 
@@ -87,7 +87,10 @@ Durante lo sviluppo l'app usa credenziali API Telegram personali (api_id/api_has
 - **Un solo PC alla volta può modificare un archivio.** Puoi consultarlo da un altro PC dopo il recupero, ma non scriverci da due PC insieme.
 - **Non è un'unità di rete.** I file si aprono come copie: se modifichi una copia, ricaricala esplicitamente come nuova versione.
 - **Valgono i limiti di Telegram** sulla dimensione dei file del tuo account; nella prima versione i file più grandi vengono rifiutati, non spezzati.
-- Usare un client non ufficiale significa accettare i [termini delle API di Telegram](https://core.telegram.org/api/terms).
+- **Lo spazio non è garantito.** Telegram non promette di conservare i file per sempre né senza limiti. In particolare cancella gli account rimasti inattivi, con tutti i loro dati: per default dopo 18 mesi, e il periodo si cambia nelle impostazioni di privacy di Telegram. È una regola di Telegram, non di GramVault.
+- **Usa l'API di Telegram.** GramVault è un client non ufficiale: usarlo significa accettare i [termini delle API di Telegram](https://core.telegram.org/api/terms) e i [termini di servizio](https://telegram.org/tos).
+
+GramVault è un progetto indipendente, gratuito e non commerciale. Non è affiliato, approvato o sponsorizzato da Telegram. Telegram è un marchio dei rispettivi proprietari.
 
 ## A che punto siamo
 
@@ -115,4 +118,6 @@ GramVault è scritto in **Rust**: interfaccia con egui, catalogo SQLite, Telegra
 
 ## Licenza
 
-Non ancora definita.
+GramVault è software libero, distribuito con la [GNU Affero General Public License v3.0 o successiva](LICENSE) (`AGPL-3.0-or-later`). Puoi usarlo, studiarlo, modificarlo e ridistribuirlo. Chi distribuisce una versione modificata, anche come servizio in rete, deve pubblicarne il codice sorgente con la stessa licenza.
+
+Le dipendenze mantengono le proprie licenze (MIT, Apache-2.0, Boost 1.0 per TDLib e altre), elencate in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
