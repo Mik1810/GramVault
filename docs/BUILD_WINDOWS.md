@@ -118,6 +118,8 @@ node scripts/verify-msi.mjs target\release\bundle\msi\GramVault_0.1.0_x64_it-IT.
 
 Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta solo i file attesi, con le DLL identiche al manifest. Con `--secret-env` cerca anche l'api_hash di sviluppo in ogni byte del pacchetto e stampa soltanto se l'ha trovato. La CI (Desktop prototype) costruisce e controlla l'MSI quando il bundle TDLib è nella cache del workflow Windows TDLib smoke, poi lo conserva come artefatto `gramvault-windows-x64-msi`.
 
+Le immagini delle pagine dell'installer sono in `apps/desktop/installer/`. `banner.bmp` (493×58) è l'intestazione delle pagine interne, `dialog.bmp` (493×312) l'immagine delle pagine di benvenuto e di fine. Le disegna [scripts/Make-InstallerArt.ps1](../scripts/Make-InstallerArt.ps1) partendo da `icon/gramvault-master.png`. Contengono solo il nome «GramVault», così non vanno tradotte. Si rigenerano con `powershell -File scripts/Make-InstallerArt.ps1` quando cambia l'icona.
+
 Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen per editore sconosciuto.
 
 ## Pubblicazione

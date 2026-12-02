@@ -30,6 +30,8 @@
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "wix": {
         "language": "it-IT",
+        "bannerPath": "installer/banner.bmp",
+        "dialogImagePath": "installer/dialog.bmp",
         "upgradeCode": "6729b2f4-e7d1-46db-8432-eb5da206fdca"
       }
     }
