@@ -160,6 +160,185 @@ async fn move_and_rename_touch_only_their_node_and_cycles_are_refused() {
     assert_eq!(renamed.parent_id, Some(target));
 }
 
+/// Measurement for #27, not a check: renames and moves through the whole
+/// outbox path (validation and intention, signed event, send to the fake
+/// backend, confirmation, application in the catalog).
+///
+///     cargo test --release -p gramvault-app --test fake_remote measure_ -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "measurement (#27), run by hand"]
+async fn measure_rename_and_move_through_the_outbox() {
+    use std::time::{Duration, Instant};
+    fn report(label: &str, mut samples: Vec<Duration>) {
+        samples.sort_unstable();
+        let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        println!(
+            "| {label} | {} | {:.2} | {:.2} | {:.2} |",
+            samples.len(),
+            ms(at(0.5)),
+            ms(at(0.95)),
+            ms(at(0.99))
+        );
+    }
+    let rig = Rig::new().await;
+    let from = folder(&rig, rig.seed.root_id, "from").await;
+    let to = folder(&rig, rig.seed.root_id, "to").await;
+    let mut files = Vec::new();
+    for index in 0..200 {
+        files.push(file(&rig, from, &format!("file-{index:04}.txt")).await);
+    }
+    println!("| Operazione, una alla volta | Operazioni | p50 ms | p95 ms | p99 ms |");
+    println!("| --- | --- | --- | --- | --- |");
+    let (mut queued, mut done) = (Vec::new(), Vec::new());
+    for (index, &node) in files[..100].iter().enumerate() {
+        let start = Instant::now();
+        ops(&rig)
+            .rename(
+                node,
+                LogicalName::new(format!("renamed-{index:04}.txt")).unwrap(),
+            )
+            .await
+            .unwrap();
+        queued.push(start.elapsed());
+        settle(&rig).await;
+        done.push(start.elapsed());
+    }
+    report("rinomina: in coda", queued);
+    report("rinomina: confermata e applicata", done);
+    let (mut queued, mut done) = (Vec::new(), Vec::new());
+    for &node in &files[100..200] {
+        let start = Instant::now();
+        ops(&rig).move_to(node, to).await.unwrap();
+        queued.push(start.elapsed());
+        settle(&rig).await;
+        done.push(start.elapsed());
+    }
+    report("spostamento: in coda", queued);
+    report("spostamento: confermato e applicato", done);
+    // Bursts: renames queued together (a multi-selection), then completed
+    // by one scheduler run. The cost per operation should not grow.
+    println!("\n| Rinomine accodate insieme | Accodare, ms l'una | Completare, ms l'una |");
+    println!("| --- | --- | --- |");
+    // Each burst in a fresh archive, so the history left by earlier
+    // measurements does not weigh on it.
+    for size in [50, 100, 200] {
+        let rig = Rig::new().await;
+        let from = folder(&rig, rig.seed.root_id, "from").await;
+        let mut batch = Vec::new();
+        for index in 0..size {
+            batch.push(file(&rig, from, &format!("file-{index:04}.txt")).await);
+        }
+        let start = Instant::now();
+        for (index, &node) in batch.iter().enumerate() {
+            ops(&rig)
+                .rename(
+                    node,
+                    LogicalName::new(format!("burst-{size}-{index:04}.txt")).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let queued = start.elapsed();
+        let start = Instant::now();
+        settle(&rig).await;
+        let completed = start.elapsed();
+        println!(
+            "| {size} | {:.2} | {:.2} |",
+            queued.as_secs_f64() * 1000.0 / size as f64,
+            completed.as_secs_f64() * 1000.0 / size as f64
+        );
+        assert_eq!(
+            node(&rig, batch[size - 1]).await.name.unwrap().as_str(),
+            format!("burst-{size}-{:04}.txt", size - 1)
+        );
+    }
+
+    // The same steps the scheduler takes, timed one by one, to see which
+    // grows with the queue: prepare (metadata ready), reserve (choose and
+    // freeze the event), send and apply.
+    use gramvault_app::committer::{
+        CommitStep, Committer, EventDocument, EventTransport, SendOutcome,
+    };
+    use gramvault_catalog::outbox::{OperationChange, OperationUpdate};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    /// Confirms at once and keeps nothing: the fake backend rewrites its
+    /// whole state to disk on every send, which would hide the catalog cost.
+    struct Memory(AtomicI64);
+    impl EventTransport for Memory {
+        async fn send_event(&self, document: EventDocument) -> SendOutcome {
+            let id = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+            SendOutcome::Confirmed(RemoteLocator {
+                chat_id: document.chat,
+                message_id: gramvault_protocol::scalars::MessageId::new(id).unwrap(),
+            })
+        }
+    }
+    let memory = Memory(AtomicI64::new(1_000_000));
+    println!(
+        "\n| Coda | Preparare, ms l'una | Riservare, ms l'una | Inviare e applicare, ms l'una |"
+    );
+    println!("| --- | --- | --- | --- |");
+    for size in [50, 100, 200] {
+        let rig = Rig::new().await;
+        let from = folder(&rig, rig.seed.root_id, "from").await;
+        let mut batch = Vec::new();
+        for index in 0..size {
+            batch.push(file(&rig, from, &format!("file-{index:04}.txt")).await);
+        }
+        for (index, &node) in batch.iter().enumerate() {
+            ops(&rig)
+                .rename(
+                    node,
+                    LogicalName::new(format!("step-{index:04}.txt")).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        let handle = rig.catalog.handle();
+        let vault = rig.seed.vault_id;
+        let pending = handle
+            .pending_operations(vault, None, 1000)
+            .await
+            .unwrap()
+            .items;
+        let start = Instant::now();
+        for item in &pending {
+            let op = handle.operation(vault, item.operation_id).await.unwrap();
+            handle
+                .update_operation(OperationUpdate {
+                    vault_id: vault,
+                    operation_id: item.operation_id,
+                    expected_revision: op.revision,
+                    change: OperationChange::MetadataReady,
+                })
+                .await
+                .unwrap();
+        }
+        let prepare = start.elapsed();
+        let committer = Committer::new(handle.clone(), vault);
+        let (mut reserve, mut send_apply) = (Duration::ZERO, Duration::ZERO);
+        loop {
+            let start = Instant::now();
+            if handle.reserve_event(vault, time()).await.unwrap().is_none() {
+                break;
+            }
+            reserve += start.elapsed();
+            let start = Instant::now();
+            let step = committer.advance(time(), 0, &memory).await.unwrap();
+            send_apply += start.elapsed();
+            assert!(matches!(step, CommitStep::Received(_)), "{step:?}");
+        }
+        let per = |d: Duration| d.as_secs_f64() * 1000.0 / size as f64;
+        println!(
+            "| {size} | {:.2} | {:.2} | {:.2} |",
+            per(prepare),
+            per(reserve),
+            per(send_apply)
+        );
+    }
+}
+
 #[tokio::test]
 async fn directory_trash_runs_children_first_resumes_once_and_restores_only_its_items() {
     let rig = Rig::new().await;

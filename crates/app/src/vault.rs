@@ -1182,6 +1182,33 @@ impl LiveVault {
         }))
     }
 
+    /// The confirmed head and the newest complete checkpoint (seq and date),
+    /// for Settings and for automatic checkpoints. Local read only.
+    pub async fn checkpoint_status(&self) -> Result<Value, VaultError> {
+        let head = self.handle().vault(self.vault()).await?.head_seq;
+        let last = self
+            .handle()
+            .checkpoints(self.vault())
+            .await?
+            .into_iter()
+            .filter(|c| c.state == "complete")
+            .max_by_key(|c| c.seq);
+        let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
+        Ok(json!({
+            "head_seq": head,
+            "last_seq": last.as_ref().map(|c| c.seq),
+            "last_at": last.as_ref().map(|c| c.created_at.as_str().to_owned()),
+            "since": since,
+        }))
+    }
+
+    /// Confirmed changes since the newest complete checkpoint (since the
+    /// bootstrap when there is none).
+    pub async fn changes_since_checkpoint(&self) -> Result<u64, VaultError> {
+        let status = self.checkpoint_status().await?;
+        Ok(status["since"].as_u64().unwrap_or(0))
+    }
+
     /// Restores the newest complete checkpoint into a scratch catalog and
     /// compares it with the live catalog. The live catalog is not modified.
     pub async fn verify_restore(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
@@ -1203,9 +1230,12 @@ impl LiveVault {
             scratch.join("backups"),
         )
         .await;
+        let started = Instant::now();
+        let mut restored_in = None;
         let result = match target {
             Ok(target) => {
                 let report = self.restore_into(live, &target.handle(), &[root]).await;
+                restored_in = Some(started.elapsed());
                 let compared = match &report {
                     Ok(_) => self.compare(&target.handle(), &scratch).await,
                     Err(_) => Ok(json!(null)),
@@ -1222,6 +1252,19 @@ impl LiveVault {
             Err(error) => Err(error),
         };
         let _ = std::fs::remove_dir_all(&scratch);
+        // Timing for the checkpoint cadence (#27): reading the checkpoint and
+        // downloading each later event dominate. Counts only, no content.
+        let mut detail = match &result {
+            Ok(report) => json!({
+                "replay_applied": report["replay_applied"],
+                "head_seq": report["head_seq"],
+                "source": report["source"],
+            }),
+            Err(error) => json!({ "error": error.to_string() }),
+        };
+        detail["elapsed_ms"] = json!(started.elapsed().as_millis());
+        detail["restore_ms"] = json!(restored_in.map(|d| d.as_millis()));
+        self.trace(live, "restore_check", detail);
         result
     }
 
@@ -1324,6 +1367,7 @@ impl LiveVault {
             "replay_already_applied": report.replay.already_applied,
             "resolved_operations": report.resolved_operations,
             "still_ambiguous": report.still_ambiguous,
+            "copies_recorded": report.copies_recorded,
             "copies_checked": report.copies_checked,
             "copies_available": report.counts.copies_available,
             "copies_unknown": report.counts.copies_unknown,

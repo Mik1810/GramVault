@@ -218,6 +218,70 @@ pub(crate) fn pending(
     Ok(PendingPage { items, next })
 }
 
+/// What one unconfirmed operation holds: the node it edits and the name it
+/// takes in a folder (the name the node will have there after the edit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingClaim {
+    pub edited: Option<NodeId>,
+    pub place: Option<(NodeId, LogicalName)>,
+}
+
+/// The claims of every operation still waiting for the channel, read in one
+/// pass on the catalog thread (#27: checking a new edit against a queue of
+/// n operations used to take 2n requests to the catalog).
+pub(crate) fn pending_claims(
+    conn: &Connection,
+    vault: VaultId,
+) -> Result<Vec<PendingClaim>, CatalogError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT payload_json FROM operations WHERE vault_id=?1 AND state NOT IN ('complete','failed','cancelled')",
+    )?;
+    let mut rows = stmt.query([vault.as_bytes()])?;
+    let mut claims = Vec::new();
+    while let Some(row) = rows.next()? {
+        let payload: String = row.get(0)?;
+        let intention: Intention =
+            serde_json::from_str(&payload).map_err(|_| CatalogError::Corrupt)?;
+        if intention.command.vault_id != vault {
+            return Err(CatalogError::Corrupt);
+        }
+        let node = |id: NodeId| queries::get_node(conn, vault, id);
+        let (edited, place) = match intention.command.action {
+            Action::CreateFile {
+                parent_id, name, ..
+            }
+            | Action::CreateDirectory {
+                parent_id, name, ..
+            } => (None, Some((parent_id, name))),
+            Action::Rename { node_id, name, .. } => (
+                Some(node_id),
+                node(node_id)?
+                    .and_then(|n| n.parent_id)
+                    .map(|parent| (parent, name)),
+            ),
+            Action::Move {
+                node_id, parent_id, ..
+            } => (
+                Some(node_id),
+                node(node_id)?
+                    .and_then(|n| n.name)
+                    .map(|name| (parent_id, name)),
+            ),
+            Action::Restore {
+                node_id,
+                parent_id,
+                name,
+                ..
+            } => (Some(node_id), Some((parent_id, name))),
+            Action::Trash { node_id, .. }
+            | Action::AddFileVersion { node_id, .. }
+            | Action::Purge { node_id, .. } => (Some(node_id), None),
+        };
+        claims.push(PendingClaim { edited, place });
+    }
+    Ok(claims)
+}
+
 /// The latest closed operations (complete, failed, cancelled), newest first.
 pub(crate) fn recent_closed(
     conn: &Connection,

@@ -41,6 +41,9 @@ pub struct ReconcileReport {
     pub resolved_operations: u64,
     /// Uncertain sends not found yet: kept, never resent blindly.
     pub still_ambiguous: u64,
+    /// Identical copies of a blob left by a repeated data send, registered
+    /// in this pass (#61).
+    pub copies_recorded: u64,
     pub copies_checked: u64,
     pub counts: RecoveryCounts,
 }
@@ -103,6 +106,7 @@ impl Reconciler {
             replay: ReplayReport::default(),
             resolved_operations: 0,
             still_ambiguous: 0,
+            copies_recorded: 0,
             copies_checked: 0,
             counts: RecoveryCounts::default(),
         };
@@ -135,6 +139,8 @@ impl Reconciler {
         let scanner = HistoryScanner::new(self.catalog.clone(), self.vault, self.chat);
         report.scan = Some(scanner.scan(backend, u64::MAX).await?);
         report.replay = scanner.replay(backend, &work.join("events")).await?;
+        // Before the copy check, so the copies just registered are read too.
+        report.copies_recorded = self.catalog.record_duplicate_copies(self.vault).await?;
         report.copies_checked = self.check_copies(backend, copy_checks).await?;
         Ok(())
     }

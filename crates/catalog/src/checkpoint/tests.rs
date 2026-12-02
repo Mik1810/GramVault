@@ -58,12 +58,24 @@ fn records_restore_into_an_empty_catalog_and_orphans_are_refused() {
     let mut target = open(target_dir.path());
     restore_records(&mut target, &seed, 0, snapshot.head_hash, &records).unwrap();
     for sql in [
-        "SELECT node_id,parent_id,kind,name,name_key,revision,current_version_id,deleted_at FROM nodes ORDER BY node_id",
+        // Size and date for sorting (schema 11) are rebuilt identical too.
+        "SELECT node_id,parent_id,kind,name,name_key,revision,current_version_id,deleted_at,sort_size,sort_uploaded FROM nodes ORDER BY node_id",
         "SELECT version_id,node_id,blob_id,created_at FROM versions ORDER BY version_id",
         "SELECT blob_id,sha256,size FROM blobs ORDER BY blob_id",
     ] {
         assert_eq!(rows(&source, sql), rows(&target, sql));
     }
+    let unsorted: i64 = target
+        .query_row(
+            "SELECT count(*) FROM nodes WHERE kind='file' AND (sort_size IS NULL OR sort_uploaded IS NULL)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        unsorted, 0,
+        "every restored file can be sorted by size and date"
+    );
     assert!(
         restore_records(&mut target, &seed, 0, snapshot.head_hash, &records).is_err(),
         "only into an empty catalog"

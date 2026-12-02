@@ -4,7 +4,7 @@ Le API della #9 interrogano esclusivamente SQLite tramite il catalog actor. Non 
 
 ## Elenco di una cartella
 
-`CatalogHandle::children(ChildrenQuery, Option<PageCursor>)` restituisce una `CatalogPage`. La prima richiesta usa cursore `None`; la successiva riutilizza la stessa query e `page.next`. L'ordinamento supportato è unico e fisso: `name_key COLLATE BINARY`, poi `node_id` binario. Non vengono inventati UUID minimi o usati OFFSET.
+`CatalogHandle::children(ChildrenQuery, Option<PageCursor>)` restituisce una `CatalogPage`. La prima richiesta usa cursore `None`; la successiva riutilizza la stessa query e `page.next`. Le cartelle vengono prima dei file, per nome. I file si ordinano per nome (`name_key COLLATE BINARY`, poi `node_id` binario), per tipo, per dimensione o per data di caricamento, nei due versi; a parità di valore decidono nome e `node_id`. Ogni ordine ha un indice parziale: `ix_nodes_children_dirs` per le cartelle, `ix_nodes_children_type` (schema 10), `ix_nodes_children_size` e `ix_nodes_children_uploaded` (schema 11) sulle copie `sort_size` e `sort_uploaded` della versione corrente, mantenute da trigger. Una pagina costa 1–2 ms anche in una cartella da 100.000 file ([GV-26](validation/GV-26.md)). Non vengono inventati UUID minimi o usati OFFSET.
 
 `PageSize` accetta 1–1000 elementi, predefinito 200. La SELECT legge al massimo `limit+1` righe per determinare se esiste una pagina successiva. Al chiamante arrivano al massimo `limit` righe; un `next=None` indica la fine. Non si esegue COUNT(*) a ogni pagina.
 

@@ -88,6 +88,7 @@ enum Request {
     OperationChange(OperationUpdate, Reply<OperationSnapshot>),
     Progress(ProgressUpdate, Reply<()>),
     Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
+    PendingClaims(VaultId, Reply<Vec<crate::outbox::PendingClaim>>),
     RecentClosed(VaultId, u16, Reply<Vec<crate::outbox::OperationSummary>>),
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
@@ -143,6 +144,7 @@ enum Request {
         Reply<Vec<CopyToCheck>>,
     ),
     RecoveryCounts(VaultId, Reply<RecoveryCounts>),
+    RecordDuplicateCopies(VaultId, Reply<u64>),
     CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
     RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
     RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
@@ -212,6 +214,13 @@ impl CatalogHandle {
     ) -> Result<PendingPage, CatalogError> {
         self.call(|r| Request::Pending(vault, after, limit, r))
             .await
+    }
+    /// The node and the name each unconfirmed operation holds, in one call.
+    pub async fn pending_claims(
+        &self,
+        vault: VaultId,
+    ) -> Result<Vec<crate::outbox::PendingClaim>, CatalogError> {
+        self.call(|r| Request::PendingClaims(vault, r)).await
     }
     /// The latest closed operations, newest first.
     pub async fn recent_operations(
@@ -394,6 +403,12 @@ impl CatalogHandle {
     }
     pub async fn recovery_counts(&self, vault: VaultId) -> Result<RecoveryCounts, CatalogError> {
         self.call(|r| Request::RecoveryCounts(vault, r)).await
+    }
+    /// Registers the identical copies a repeated data send left on the
+    /// channel (see `content::record_duplicate_copies`).
+    pub async fn record_duplicate_copies(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::RecordDuplicateCopies(vault, r))
+            .await
     }
     /// Writes every confirmed record, in checkpoint order, to a new file.
     pub async fn checkpoint_records(
@@ -621,6 +636,9 @@ impl Catalog {
                         Request::Pending(v, a, l, r) => {
                             let _ = r.send(outbox::pending(&conn, v, a, l));
                         }
+                        Request::PendingClaims(v, r) => {
+                            let _ = r.send(outbox::pending_claims(&conn, v));
+                        }
                         Request::RecentClosed(v, l, r) => {
                             let _ = r.send(outbox::recent_closed(&conn, v, l));
                         }
@@ -732,6 +750,9 @@ impl Catalog {
                         }
                         Request::RecoveryCounts(v, r) => {
                             let _ = r.send(content::recovery_counts(&conn, v));
+                        }
+                        Request::RecordDuplicateCopies(v, r) => {
+                            let _ = r.send(content::record_duplicate_copies(&conn, v));
                         }
                         Request::CheckpointRecords(v, out, r) => {
                             let _ = r.send(checkpoint::snapshot_records(&mut conn, v, &out));

@@ -175,6 +175,36 @@ pub(crate) fn copies_to_check(
     Ok(items)
 }
 
+/// Records the extra physical copies of a blob left by a repeated data send
+/// (#61): an observed data document of this vault whose operation already
+/// has another data document registered as a copy of a blob is the same
+/// bytes sent again (same operation, same blob in the marker). It becomes
+/// one more copy of that blob, availability `unknown`: the copy check reads
+/// its size, a download its SHA-256. Nothing logical changes and nothing is
+/// deleted from the channel. Returns how many copies were added.
+pub(crate) fn record_duplicate_copies(
+    conn: &Connection,
+    vault: VaultId,
+) -> Result<u64, CatalogError> {
+    let record = queries::vault(conn, vault)?;
+    let added = conn.execute(
+        "INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability)
+         SELECT o.vault_id, min(r.blob_id), o.chat_id, o.message_id, 'unknown'
+         FROM observations o
+         JOIN observations k ON k.vault_id=o.vault_id AND k.chat_id=o.chat_id
+              AND k.marker_type='data' AND k.marker_operation_id=o.marker_operation_id
+              AND k.message_id<>o.message_id
+         JOIN remote_objects r ON r.vault_id=k.vault_id AND r.chat_id=k.chat_id AND r.message_id=k.message_id
+         WHERE o.vault_id=?1 AND o.chat_id=?2 AND o.marker_type='data' AND o.marker_operation_id IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM remote_objects x
+                          WHERE x.vault_id=o.vault_id AND x.chat_id=o.chat_id AND x.message_id=o.message_id)
+         GROUP BY o.message_id
+         HAVING count(DISTINCT r.blob_id)=1",
+        params![vault.as_bytes(), record.chat_id],
+    )?;
+    Ok(added as u64)
+}
+
 /// Aggregate figures for the recovery report (#22).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryCounts {

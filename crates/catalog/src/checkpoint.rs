@@ -257,7 +257,8 @@ fn restore_inner(
     tx.execute_batch(
         // The parent index serves the recursive walk in insert_nodes.
         "CREATE TEMP TABLE staged_nodes(node_id BLOB PRIMARY KEY,parent_id BLOB,kind TEXT NOT NULL,name TEXT,revision INTEGER NOT NULL,current_version_id BLOB,deleted_at TEXT);
-         CREATE INDEX temp.staged_nodes_parent ON staged_nodes(parent_id);",
+         CREATE INDEX temp.staged_nodes_parent ON staged_nodes(parent_id);
+         CREATE TEMP TABLE staged_versions(version_id BLOB PRIMARY KEY,node_id BLOB NOT NULL,blob_id BLOB NOT NULL,created_at TEXT NOT NULL);",
     )?;
     let mut staged = 0_i64;
     let mut root_seen = false;
@@ -303,22 +304,16 @@ fn restore_inner(
                 ])?;
             }
             Record::Version(version) => {
-                // Nodes must exist for the version trigger: flush them first.
-                if staged > 0 {
-                    insert_nodes(&tx, seed, staged, root_seen)?;
-                    staged = 0;
-                }
-                tx.prepare_cached(
-                    "INSERT INTO versions(vault_id,version_id,node_id,blob_id,created_at) VALUES(?1,?2,?3,?4,?5)",
-                )?.execute(
-                    params![
-                        vault.as_bytes(),
+                // Staged, then inserted right after their nodes: the nodes
+                // get size and date of their current version on insert, so
+                // the sort triggers (schema 11) have nothing left to write.
+                tx.prepare_cached("INSERT INTO staged_versions VALUES(?1,?2,?3,?4)")?
+                    .execute(params![
                         VersionId::from_bytes(bytes(version.version_id))?.as_bytes(),
                         NodeId::from_bytes(bytes(version.node_id))?.as_bytes(),
                         BlobId::from_bytes(bytes(version.blob_id))?.as_bytes(),
                         version.created_at.as_str()
-                    ],
-                )?;
+                    ])?;
             }
             Record::RemoteObject(object) => {
                 if object.remote.chat_id.get() != seed.chat_id {
@@ -337,10 +332,7 @@ fn restore_inner(
                 )?;
             }
             Record::AppliedEvent(event) => {
-                if staged > 0 {
-                    insert_nodes(&tx, seed, staged, root_seen)?;
-                    staged = 0;
-                }
+                flush(&tx, seed, &mut staged, root_seen)?;
                 if event.remote.chat_id.get() != seed.chat_id {
                     return Err(CatalogError::InvalidEvent);
                 }
@@ -360,9 +352,7 @@ fn restore_inner(
             }
         }
     }
-    if staged > 0 {
-        insert_nodes(&tx, seed, staged, root_seen)?;
-    }
+    flush(&tx, seed, &mut staged, root_seen)?;
     let violations: i64 =
         tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -375,14 +365,36 @@ fn restore_inner(
     if violations != 0 || u64::try_from(applied).ok() != Some(seq) {
         return Err(CatalogError::InvalidEvent);
     }
-    tx.execute_batch("DROP TABLE temp.staged_nodes")?;
+    tx.execute_batch("DROP TABLE temp.staged_nodes; DROP TABLE temp.staged_versions;")?;
     tx.commit()?;
     queries::integrity(conn)?;
     Ok(())
 }
 
+/// Writes the staged nodes, then the staged versions (a version needs its
+/// node). Called before the applied events and at the end.
+fn flush(
+    tx: &Connection,
+    seed: &VaultSeed,
+    staged: &mut i64,
+    root_seen: bool,
+) -> Result<(), CatalogError> {
+    if *staged > 0 {
+        insert_nodes(tx, seed, *staged, root_seen)?;
+        *staged = 0;
+    }
+    tx.execute(
+        "INSERT INTO versions(vault_id,version_id,node_id,blob_id,created_at)
+         SELECT ?1,version_id,node_id,blob_id,created_at FROM staged_versions",
+        params![seed.vault_id.as_bytes()],
+    )?;
+    tx.execute("DELETE FROM staged_versions", [])?;
+    Ok(())
+}
+
 /// Inserts staged nodes parents first, within the depth policy, and checks
-/// that every staged node was reachable from the root.
+/// that every staged node was reachable from the root. Files get the size
+/// and date of their current version from the staged versions (schema 11).
 fn insert_nodes(
     tx: &Connection,
     seed: &VaultSeed,
@@ -398,9 +410,12 @@ fn insert_nodes(
             SELECT node_id,0 FROM staged_nodes WHERE parent_id IS NULL
             UNION ALL
             SELECT s.node_id,t.depth+1 FROM staged_nodes s JOIN t ON s.parent_id=t.node_id WHERE t.depth<?2)
-         INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision,current_version_id,deleted_at)
-         SELECT ?1,s.node_id,s.parent_id,s.kind,s.name,CASE WHEN s.name IS NULL THEN NULL ELSE gv_name_key(s.name) END,s.revision,s.current_version_id,s.deleted_at
-         FROM t JOIN staged_nodes s ON s.node_id=t.node_id ORDER BY t.depth",
+         INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision,current_version_id,deleted_at,sort_size,sort_uploaded)
+         SELECT ?1,s.node_id,s.parent_id,s.kind,s.name,CASE WHEN s.name IS NULL THEN NULL ELSE gv_name_key(s.name) END,s.revision,s.current_version_id,s.deleted_at,b.size,v.created_at
+         FROM t JOIN staged_nodes s ON s.node_id=t.node_id
+         LEFT JOIN staged_versions v ON v.version_id=s.current_version_id
+         LEFT JOIN blobs b ON b.vault_id=?1 AND b.blob_id=v.blob_id
+         ORDER BY t.depth",
         params![seed.vault_id.as_bytes(), max_depth],
     )?;
     if i64::try_from(inserted).ok() != Some(staged) {

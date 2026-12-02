@@ -302,6 +302,75 @@ fn foreign_vault_and_current_version_of_another_node_are_rejected() {
     queries::integrity(&f.conn).unwrap();
 }
 
+/// Size and upload time of a node's current version as kept on its row.
+fn sort_columns(conn: &Connection, node: NodeId) -> (Option<i64>, Option<String>) {
+    conn.query_row(
+        "SELECT sort_size,sort_uploaded FROM nodes WHERE node_id=?1",
+        params![node.as_bytes()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// Schema 11 (#27): files existing before the upgrade get their size and
+/// date on the node row; new files, and a new current version, keep them
+/// right through the triggers.
+#[test]
+fn migration_11_keeps_size_and_date_on_the_node_row() {
+    let mut f = fresh(10);
+    let mut old = metadata(&f.seed, "old.bin");
+    old.size = 1234;
+    old.created_at = Timestamp::parse("2026-11-01T10:00:00Z").unwrap();
+    transactions::file(&mut f.conn, &old).unwrap();
+    migrations::migrate(
+        &mut f.conn,
+        &f.dir.path().join("backups"),
+        Duration::from_secs(10),
+        0,
+    )
+    .unwrap();
+    assert_eq!(migrations::validate_history(&f.conn).unwrap(), 11);
+    assert_eq!(
+        sort_columns(&f.conn, old.node_id),
+        (Some(1234), Some("2026-11-01T10:00:00Z".into()))
+    );
+    // A file created after the upgrade.
+    let mut new = metadata(&f.seed, "new.bin");
+    new.size = 77;
+    new.sha256 = Hash256::from_bytes([3; 32]);
+    new.created_at = Timestamp::parse("2026-12-01T09:30:00Z").unwrap();
+    transactions::file(&mut f.conn, &new).unwrap();
+    assert_eq!(
+        sort_columns(&f.conn, new.node_id),
+        (Some(77), Some("2026-12-01T09:30:00Z".into()))
+    );
+    // A new current version, its version row inserted after the node update
+    // in the same transaction (the foreign key is deferred).
+    let (blob, version) = (BlobId::new_random(), VersionId::new_random());
+    let tx = f.conn.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,9999)",
+        params![f.seed.vault_id.as_bytes(), blob.as_bytes(), [4_u8; 32]],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE nodes SET current_version_id=?1,revision=revision+1 WHERE node_id=?2",
+        params![version.as_bytes(), old.node_id.as_bytes()],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO versions(vault_id,version_id,node_id,blob_id,created_at) VALUES(?1,?2,?3,?4,'2026-12-01T12:00:00Z')",
+        params![f.seed.vault_id.as_bytes(), version.as_bytes(), old.node_id.as_bytes(), blob.as_bytes()],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        sort_columns(&f.conn, old.node_id),
+        (Some(9999), Some("2026-12-01T12:00:00Z".into()))
+    );
+    queries::integrity(&f.conn).unwrap();
+}
+
 #[test]
 fn migration_upgrade_backs_up_committed_wal_data() {
     let mut f = fresh(1);

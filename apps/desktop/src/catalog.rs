@@ -95,6 +95,8 @@ pub struct View {
     pub path: Vec<Entry>,
     pub entries: Vec<Entry>,
     pub next: Option<OperationId>,
+    /// Entries in the folder, on its first page when there are more pages.
+    pub total: Option<u64>,
 }
 
 pub struct Browser {
@@ -272,10 +274,20 @@ impl Browser {
             open.cursors.push_back((id, cursor));
             id
         });
+        // The first page of a folder longer than one page says how many
+        // entries the folder holds, so the status bar never counts only
+        // the rows loaded so far.
+        let total =
+            if !request.trash && prefix.is_none() && request.cursor.is_none() && next.is_some() {
+                Some(open.reader.child_count(open.source.vault, folder)?)
+            } else {
+                None
+            };
         Ok(View {
             path: path.nodes.into_iter().map(Entry::node).collect(),
             entries: page.items.into_iter().map(Entry::item).collect(),
             next,
+            total,
         })
     }
 }

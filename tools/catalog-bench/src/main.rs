@@ -9,7 +9,7 @@
 mod stage;
 use gramvault_catalog::{
     Catalog, CatalogHandle, CatalogOptions, FileMetadata, VaultSeed,
-    queries::{children::ChildrenQuery, search::SearchQuery},
+    queries::{SortKey, children::ChildrenQuery, search::SearchQuery},
 };
 use gramvault_domain::{
     BlobId, Hash256, LogicalName, NodeId, VaultId, VaultPolicy, VersionId, WriterId,
@@ -234,6 +234,60 @@ pub async fn run(nodes: u64, seed: u64, dir: &Path, runs: usize) {
             .len()
     })
     .await;
+    // Orders chosen by a click on a column header (schema 10): type has its
+    // own index, size and upload date are sorted per page.
+    for (label, sort, descending) in [
+        ("per tipo", SortKey::Type, false),
+        ("per dimensione", SortKey::Size, false),
+        ("per dimensione, decrescente", SortKey::Size, true),
+        ("per data di caricamento", SortKey::Uploaded, false),
+    ] {
+        let query = ChildrenQuery {
+            sort,
+            descending,
+            ..ChildrenQuery::new(vault, data.wide)
+        };
+        measure(
+            &format!("elenco 200 righe, cartella ampia, {label}"),
+            runs,
+            || {
+                let query = query.clone();
+                let handle = handle.clone();
+                async move { handle.children(query, None).await.unwrap().items.len() }
+            },
+        )
+        .await;
+    }
+    // A page deep in the folder, as reached by scrolling: page 251 by size.
+    let by_size = ChildrenQuery {
+        sort: SortKey::Size,
+        ..ChildrenQuery::new(vault, data.wide)
+    };
+    let mut cursor = None;
+    for _ in 0..250 {
+        cursor = handle.children(by_size.clone(), cursor).await.unwrap().next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if let Some(deep) = cursor {
+        measure(
+            "elenco 200 righe, cartella ampia, per dimensione, pagina 251",
+            runs,
+            || {
+                let (query, deep, handle) = (by_size.clone(), deep.clone(), handle.clone());
+                async move {
+                    handle
+                        .children(query, Some(deep))
+                        .await
+                        .unwrap()
+                        .items
+                        .len()
+                }
+            },
+        )
+        .await;
+    }
     measure("elenco 200 righe, radice", runs, || async {
         handle
             .children(ChildrenQuery::new(vault, data.seed.root_id), None)

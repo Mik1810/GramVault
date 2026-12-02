@@ -38,4 +38,4 @@ Riferimento per la #53: come Esplora file di Windows 11 si comporta quando la fi
 | Percorso con tutti i pezzi. | Le prime cartelle vanno in un «…» che apre il loro elenco; la cartella corrente resta e si accorcia con «…» (regola 8). |
 | Finestra minima 720×460. | Invariata: tutte le regole sopra valgono fino a lì. |
 
-Verificato il 1 dicembre alle scale 125, 150 e 175% con Impostazioni, schermata d'avvio, menu e rinomina: [esiti in VALIDATION.md](VALIDATION.md#finestra-che-si-adatta-53). Resta il testo ingrandito di Windows (Accessibilità), in #62.
+Verificato il 1 dicembre alle scale 125, 150 e 175% con Impostazioni, schermata d'avvio, menu e rinomina: [esiti in VALIDATION.md](VALIDATION.md#finestra-che-si-adatta-53). Il testo ingrandito di Windows (Accessibilità) non è richiesto per la v1.

@@ -20,6 +20,8 @@ use uuid::Uuid;
 
 /// Upper bound for the copies re-checked by one reconciliation.
 pub const MAX_COPY_CHECKS: u64 = 10_000;
+/// Upper bound for the automatic checkpoint frequency, in changes.
+pub const MAX_CHECKPOINT_EVERY: u64 = 100_000;
 /// Upper bound for one page of the channel list.
 pub const MAX_CHANNEL_PAGE: usize = 1000;
 /// Telegram's limit for a channel title, in characters.
@@ -161,6 +163,13 @@ pub enum Command {
         destination: PathBuf,
     },
     CreateCheckpoint,
+    /// Automatic checkpoints every `every` confirmed changes since the newest
+    /// complete one; 0 turns them off. Set by the window from Settings.
+    AutoCheckpoint {
+        every: u64,
+    },
+    /// Head, newest complete checkpoint and changes since; local read.
+    CheckpointStatus,
     VerifyRestore,
     Reconcile {
         #[serde(default = "default_copy_checks")]
@@ -197,6 +206,8 @@ pub enum CommandError {
     RelativePath,
     #[error("Controlli delle copie fuori limite.")]
     CopyChecks,
+    #[error("Frequenza dei checkpoint fuori limite.")]
+    CheckpointEvery,
     #[error("La conferma deve indicare il canale e l'hash di genesi.")]
     Confirmation,
     #[error("Lo stato è cambiato: aggiorna la richiesta.")]
@@ -282,6 +293,8 @@ impl Command {
             Self::OpenFile { .. } => "open_file",
             Self::ExportVault { .. } => "export_vault",
             Self::CreateCheckpoint => "create_checkpoint",
+            Self::AutoCheckpoint { .. } => "auto_checkpoint",
+            Self::CheckpointStatus => "checkpoint_status",
             Self::VerifyRestore => "verify_restore",
             Self::Reconcile { .. } => "reconcile",
             Self::Close => "close",
@@ -327,6 +340,9 @@ impl Command {
             }
             Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
                 Err(CommandError::CopyChecks)
+            }
+            Self::AutoCheckpoint { every } if *every > MAX_CHECKPOINT_EVERY => {
+                Err(CommandError::CheckpointEvery)
             }
             Self::Move {
                 node,
@@ -375,6 +391,8 @@ impl Command {
             Self::Answer { .. }
                 | Self::VaultStatus
                 | Self::Transfers
+                | Self::AutoCheckpoint { .. }
+                | Self::CheckpointStatus
                 | Self::CancelOperation { .. }
                 | Self::Close
                 | Self::Logout
@@ -656,6 +674,53 @@ impl ChannelCheck {
     }
 }
 
+/// Label of a checkpoint the driver created by itself.
+pub const AUTO_CHECKPOINT: &str = "auto_checkpoint_done";
+/// How often the driver looks whether a checkpoint is due.
+const CHECKPOINT_LOOK_EVERY: Duration = Duration::from_secs(60);
+/// Wait after a failed automatic checkpoint.
+const CHECKPOINT_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// Automatic checkpoints (#27): one every `every` confirmed changes since the
+/// newest complete checkpoint. Off until the window sends its setting, so a
+/// user who turned them off never gets one at startup.
+#[derive(Debug, Default)]
+pub(crate) struct AutoCheckpoint {
+    every: Option<u64>,
+    looked: Option<Instant>,
+    retry_after: Option<Instant>,
+}
+
+impl AutoCheckpoint {
+    pub(crate) fn set(&mut self, every: u64) {
+        self.every = (every > 0).then_some(every);
+        self.looked = None;
+        self.retry_after = None;
+    }
+
+    /// The frequency to check against now, if it is time to look: on, not
+    /// looked at in the last minute, not waiting after a failure.
+    pub(crate) fn due_to_look(&self, now: Instant) -> Option<u64> {
+        let every = self.every?;
+        if self.retry_after.is_some_and(|at| now < at)
+            || self
+                .looked
+                .is_some_and(|at| now.saturating_duration_since(at) < CHECKPOINT_LOOK_EVERY)
+        {
+            return None;
+        }
+        Some(every)
+    }
+
+    pub(crate) fn looked(&mut self, now: Instant) {
+        self.looked = Some(now);
+    }
+
+    pub(crate) fn failed(&mut self, now: Instant) {
+        self.retry_after = Some(now + CHECKPOINT_RETRY);
+    }
+}
+
 /// Whether a check found something the user should see. A check after a
 /// reconnection that found everything in order stays silent.
 pub(crate) fn check_found_something(report: &Value) -> bool {
@@ -783,6 +848,7 @@ async fn drive<I>(
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
     let mut checks = ChannelCheck::default();
+    let mut auto_checkpoint = AutoCheckpoint::default();
     loop {
         let challenge = live.advance().await?;
         if let Some(available) =
@@ -941,6 +1007,32 @@ async fn drive<I>(
                     }
                 }
             } else if let Some(open) = vault.as_ref()
+                && let Some(every) = auto_checkpoint.due_to_look(now)
+                && work.total() == Some(0)
+                && reads.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                // With nothing queued: a checkpoint once `every` changes have
+                // been confirmed since the newest complete one.
+                auto_checkpoint.looked(now);
+                match open.changes_since_checkpoint().await {
+                    Ok(since) if since >= every => match open.checkpoint(live).await {
+                        Ok(report) => {
+                            tracing::info!(event = "auto_checkpoint", since, every);
+                            sink.background(AUTO_CHECKPOINT, Ok(report));
+                        }
+                        Err(error) => {
+                            auto_checkpoint.failed(Instant::now());
+                            tracing::warn!(event = "auto_checkpoint_failed", error = %error);
+                        }
+                    },
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(event = "auto_checkpoint_look_failed", error = %error)
+                    }
+                }
+            } else if let Some(open) = vault.as_ref()
                 && now.saturating_duration_since(trimmed) >= TRIM_EVERY
                 && !offline(live.session().connection())
                 && live.transfer_progress().is_none()
@@ -976,6 +1068,10 @@ async fn drive<I>(
             Command::Logout => {
                 sink.finished(id, label, Ok(Value::Null));
                 return Ok(Exit::Logout);
+            }
+            Command::AutoCheckpoint { every } => {
+                auto_checkpoint.set(every);
+                sink.finished(id, label, Ok(json!({ "every": every })));
             }
             Command::DownloadFile { node, destination }
             | Command::OpenFile { node, destination } => {
@@ -1171,6 +1267,7 @@ async fn execute(
                 },
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
+                Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,
                 Command::Reconcile { copy_checks } => {
                     open.reconcile(live, copy_checks, "command").await

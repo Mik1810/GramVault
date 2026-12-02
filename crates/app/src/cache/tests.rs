@@ -238,17 +238,7 @@ async fn export_policies_never_lose_an_existing_destination() {
         .await;
     assert!(matches!(result, Err(CacheError::Io)));
     assert_eq!(fs::read(blocked.join("inside")).unwrap(), b"keep");
-    let leftovers = fs::read_dir(&out)
-        .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".gramvault-")
-        })
-        .count();
-    assert_eq!(leftovers, 0, "temporary files are removed");
+    assert_eq!(leftovers(&out), 0, "temporary files are removed");
     for bad in ["CON.txt", "name.", "a:b"] {
         let result = bed
             .cache
@@ -261,6 +251,122 @@ async fn export_policies_never_lose_an_existing_destination() {
             .await;
         assert!(matches!(result, Err(CacheError::InvalidName)), "{bad}");
     }
+}
+
+/// Files left behind by an export (temporary `.gramvault-*.part` files).
+fn leftovers(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".gramvault-")
+        })
+        .count()
+}
+
+/// Real Windows: a file another program holds open without sharing it (as
+/// an editor does) is never replaced or lost; «Scarica» (Rename) and Skip
+/// never touch it. On Linux this is only simulated with a directory.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_destination_held_open_by_another_program_is_kept_intact() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let bed = Bed::new(1 << 20).await;
+    let (_, lease) = bed.published("x", b"new content").await;
+    let out = bed.dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let target = out.join("report.txt");
+    fs::write(&target, b"existing").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&target)
+        .unwrap();
+    let name = LogicalName::new("report.txt").unwrap();
+    let replaced = bed
+        .cache
+        .export(&lease, &out, &name, Conflict::Replace)
+        .await;
+    assert!(matches!(replaced, Err(CacheError::Io)), "{replaced:?}");
+    assert_eq!(
+        bed.cache
+            .export(&lease, &out, &name, Conflict::Rename)
+            .await
+            .unwrap(),
+        ExportOutcome::Written(out.join("report (1).txt"))
+    );
+    assert_eq!(
+        bed.cache
+            .export(&lease, &out, &name, Conflict::Skip)
+            .await
+            .unwrap(),
+        ExportOutcome::Skipped(target.clone())
+    );
+    drop(held);
+    assert_eq!(fs::read(&target).unwrap(), b"existing");
+    assert_eq!(
+        fs::read(out.join("report (1).txt")).unwrap(),
+        b"new content"
+    );
+    assert_eq!(leftovers(&out), 0, "temporary files are removed");
+}
+
+/// Real Windows: a destination deeper than the classic 260-character limit.
+#[cfg(windows)]
+#[tokio::test]
+async fn exports_into_a_folder_beyond_the_260_character_limit() {
+    let bed = Bed::new(1 << 20).await;
+    let (_, lease) = bed.published("x", b"deep bytes").await;
+    let mut out = bed.dir.path().join("long");
+    while out.as_os_str().len() < 300 {
+        out.push("cartella con un nome abbastanza lungo");
+    }
+    fs::create_dir_all(&out).unwrap();
+    let name = LogicalName::new("documento con un nome lungo anche lui.txt").unwrap();
+    let ExportOutcome::Written(written) = bed
+        .cache
+        .export(&lease, &out, &name, Conflict::Rename)
+        .await
+        .unwrap()
+    else {
+        panic!("not written");
+    };
+    assert!(written.as_os_str().len() > 300);
+    assert_eq!(fs::read(&written).unwrap(), b"deep bytes");
+    assert_eq!(leftovers(&out), 0);
+}
+
+/// Real Windows: a directory junction (made without administrator rights)
+/// is refused as an export destination; nothing is written where it points.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_junction_is_refused_as_an_export_destination() {
+    let bed = Bed::new(1 << 20).await;
+    let (_, lease) = bed.published("x", b"bytes").await;
+    let elsewhere = bed.dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let link = bed.dir.path().join("link");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&elsewhere)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J failed");
+    let name = LogicalName::new("a.txt").unwrap();
+    for conflict in [Conflict::Skip, Conflict::Rename, Conflict::Replace] {
+        let result = bed.cache.export(&lease, &link, &name, conflict).await;
+        assert!(
+            matches!(result, Err(CacheError::InvalidDestination)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
 
 #[tokio::test]

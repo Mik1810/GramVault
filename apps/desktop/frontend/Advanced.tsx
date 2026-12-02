@@ -1,8 +1,92 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, DatabaseBackup, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
-import { connectionLabel, downloadDir, labels, offline, purgeRemote, setDownloadDir, setPurgeRemote, type Live } from './live';
+import {
+  autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
+  purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
+} from './live';
+
+const when = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+const count = new Intl.NumberFormat('it-IT', { useGrouping: true });
+
+type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: string | null; since: number };
+
+/**
+ * Automatic checkpoints: a switch, the frequency on a slider (shown only when
+ * on), the newest checkpoint and a button to make one now.
+ */
+function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
+  const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
+  const [drag, setDrag] = useState<number | null>(null);
+  const send = live.send;
+  const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
+  const making = busy === 'create_checkpoint';
+  const failed = live.results.find((item) => item.command === 'create_checkpoint' && !item.ok);
+
+  // Read the status when the page opens, and again after a checkpoint.
+  const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done'].includes(item.command));
+  useEffect(() => {
+    if (open) void send({ command: 'checkpoint_status' });
+  }, [open, send, latest]);
+
+  function change(next: AutoCheckpointSetting) {
+    setSetting(next);
+    setAutoCheckpoint(next);
+    void send(autoCheckpointCommand(next));
+  }
+
+  const step = CHECKPOINT_STEPS.indexOf(setting.every as (typeof CHECKPOINT_STEPS)[number]);
+  const position = drag ?? step;
+  const last = CHECKPOINT_STEPS.length - 1;
+  function select(index: number) {
+    const every = CHECKPOINT_STEPS[Math.round(index)];
+    setDrag(null);
+    if (every !== setting.every) change({ ...setting, every });
+  }
+  return <section className="settings-card checkpoint-card">
+    <div className="settings-switch-head">
+      <h2 id="auto-checkpoint-title"><DatabaseBackup aria-hidden="true" />Checkpoint automatici</h2>
+      <span className="settings-switch-state">{setting.on ? 'Attivato' : 'Disattivato'}</span>
+      <button type="button" role="switch" className="switch" aria-checked={setting.on} aria-labelledby="auto-checkpoint-title"
+        onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
+    </div>
+    <p className="hint">Salva una copia del catalogo sul canale. Su un nuovo PC verranno scaricate solo le modifiche successive al checkpoint.</p>
+    {setting.on && <div className="checkpoint-frequency">
+      <label htmlFor="checkpoint-every">Frequenza</label>
+      <span className="checkpoint-value">{count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche</span>
+      <div className="checkpoint-slider">
+        <div className="checkpoint-track" aria-hidden="true"><i style={{ width: `${position / last * 100}%` }} /></div>
+        <input id="checkpoint-every" type="range" min={0} max={last} step={drag === null ? 1 : 'any'} value={position}
+          aria-valuetext={`${count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche`}
+          onPointerDown={event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setDrag(step);
+          }}
+          onChange={event => drag === null ? select(event.target.valueAsNumber) : setDrag(event.target.valueAsNumber)}
+          onPointerUp={event => { if (event.isPrimary && drag !== null) select(event.currentTarget.valueAsNumber); }}
+          onLostPointerCapture={() => setDrag(null)}
+          onPointerCancel={() => setDrag(null)} />
+        <div className="checkpoint-ticks" aria-hidden="true">{CHECKPOINT_STEPS.map((value, i) =>
+          <span key={value} className={i === Math.round(position) ? 'selected' : undefined}
+            style={{ left: `${i / last * 100}%` }}>{count.format(value)}</span>)}</div>
+      </div>
+      <p className="hint">Il ripristino su un nuovo PC può richiedere qualche minuto.</p>
+    </div>}
+    <div className="settings-row">
+      <span className={failed && !making ? 'error' : 'hint'}>
+        {failed && !making ? `Checkpoint non riuscito: ${failed.error}`
+          : !status ? 'Lettura dell’ultimo checkpoint…'
+            : status.last_seq === null ? `Nessun checkpoint ancora: un ripristino riscaricherebbe tutte le ${count.format(status.since)} modifiche.`
+              : `Ultimo checkpoint: ${status.since === 0 ? 'aggiornato' : `${count.format(status.since)} ${status.since === 1 ? 'modifica' : 'modifiche'} fa`}${status.last_at ? `, il ${when.format(new Date(status.last_at))}` : ''}.`}
+      </span>
+      <button className="action" disabled={!open || (!!busy && !making && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
+        {making ? 'In corso…' : 'Crea ora'}
+      </button>
+    </div>
+  </section>;
+}
 
 const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 
@@ -16,7 +100,6 @@ function size(value: number) {
 const tools: { command: string; extra?: Record<string, unknown>; title: string; text: string }[] = [
   { command: 'vault_status', title: 'Stato dell’archivio', text: 'File, copie verificate e operazioni in attesa. Non invia nulla.' },
   { command: 'drain_uploads', title: 'Completa gli invii', text: 'Termina subito le modifiche in attesa; di solito avviene da solo.' },
-  { command: 'create_checkpoint', title: 'Crea un checkpoint', text: 'Istantanea del catalogo sul canale: ripristini futuri più rapidi.' },
   { command: 'verify_restore', title: 'Verifica il ripristino', text: 'Ricostruisce il catalogo in prova e lo confronta. Non invia nulla.' },
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'Controlla il canale', text: 'Invii incerti, copie mancanti, permessi.' },
 ];
@@ -96,16 +179,17 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
           </div>
         </section>
 
-        <section className="settings-card settings-switch-row">
-          <Trash2 className="settings-switch-icon" aria-hidden="true" />
-          <div className="settings-switch-text">
-            <strong id="purge-remote-title">Eliminazione definitiva dal cestino</strong>
-            <p className="hint">Libera spazio su Telegram: i file eliminati dal cestino vengono cancellati anche dal canale.</p>
+        <section className="settings-card">
+          <div className="settings-switch-head">
+            <h2 id="purge-remote-title"><Trash2 aria-hidden="true" />Eliminazione definitiva dal cestino</h2>
+            <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
+            <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
+              onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
           </div>
-          <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
-          <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
-            onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
+          <p className="hint">Libera spazio su Telegram: i file eliminati dal cestino vengono cancellati anche dal canale.</p>
         </section>
+
+        <CheckpointCard live={live} busy={busy} open={open} />
 
         <section className="settings-card">
           <h2><Repeat aria-hidden="true" />Account e canale</h2>
@@ -145,7 +229,7 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
     </div>
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
-    {(busy && busy !== 'offline' && !tools.some((tool) => tool.command === busy)) || live.notice ? <div className="toast" role="status" aria-live="polite">
+    {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
       <span>{live.notice ?? `${labels[busy!] ?? busy} in corso…`}</span>
     </div> : null}
   </div>;

@@ -223,6 +223,8 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     {lastAnswer && !lastAnswer.ok && <p role="alert" className="start-error">{answerProblem(snapshot.state, lastAnswer.error)}</p>}
     {notice && <p role="alert">{notice}</p>}
     {lastStart?.error && <p role="alert">{lastStart.error}</p>}
+    {/* Catalogs already on this PC stay readable without signing in. */}
+    {offlineLink}
   </Card>;
 
   if (!signedIn) return <Card>

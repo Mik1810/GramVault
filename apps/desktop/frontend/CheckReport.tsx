@@ -11,6 +11,7 @@ export type Check = {
   resolved_operations?: number;
   still_ambiguous?: number;
   copies_checked?: number;
+  copies_recorded?: number;
   copies_available?: number;
   copies_unknown?: number;
   copies_missing?: number;
@@ -85,6 +86,7 @@ function rows(check: Check): Row[] {
     bad: n(check.still_ambiguous) > 0,
   });
   if (n(check.unresolved_events)) list.push({ label: 'Modifiche non applicabili', value: `${check.unresolved_events}`, bad: true });
+  if (n(check.copies_recorded)) list.push({ label: 'Copie doppie trovate', value: `${check.copies_recorded}: stesso file inviato due volte, ora usate come copie di riserva` });
   if (n(check.orphan_data)) list.push({ label: 'File caricati senza modifica', value: `${check.orphan_data}: restano sul canale, non entrano nell’archivio` });
   return list;
 }
