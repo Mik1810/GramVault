@@ -5,7 +5,7 @@
 //      Rust crates and npm packages compiled into the app, of the native
 //      libraries and of the bundled icons.
 // Run from anywhere: node scripts/prepare-msi.mjs. Reads files only; the one
-// command it runs is `cargo metadata`, offline and locked.
+// command it runs is `cargo metadata --locked`.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -105,7 +105,9 @@ for (const [key, value] of npmPackages) {
 }
 
 // Rust crates linked into gramvault-desktop for Windows (normal dependencies).
-const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked', '--offline',
+// --locked keeps the pinned versions; sources of crates used only by other
+// workspace members may still need a download on a fresh CI runner.
+const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked',
   '--filter-platform', 'x86_64-pc-windows-msvc', '--features', 'gramvault-desktop/desktop-ui,gramvault-desktop/custom-protocol',
   '--manifest-path', join(root, 'Cargo.toml')], { cwd: root, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8' }));
 const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
