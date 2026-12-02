@@ -154,8 +154,11 @@ const rtfText = (text) => [...text].map((char) => {
 const paragraphs = readFileSync(join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n').split(/\n\s*\n/)
   .map((block) => block.split('\n').map((line) => line.trim()).filter(Boolean).join(' '))
   .filter(Boolean);
+// One \par per paragraph with a small space after it (\sa120 = 6 pt): an
+// empty paragraph would take the dialog's larger default font and leave a
+// wide gap.
 writeFileSync(join(target, 'LICENSE.rtf'),
-  `{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}}\\f0\\fs17\n${paragraphs.map((text) => `${rtfText(text)}\\par\\par`).join('\n')}\n}\n`);
+  `{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}}\n${paragraphs.map((text) => `\\pard\\sa120\\f0\\fs17 ${rtfText(text)}\\par`).join('\n')}\n}\n`);
 const missing = crates.filter((pkg) => !pkg.license).map((pkg) => pkg.name);
 console.log(JSON.stringify({ dlls: dlls.length, crates: crates.length, npm: npmPackages.length,
   notices: 'target/msi/THIRD_PARTY_NOTICES.txt', crates_without_license_field: missing }));
