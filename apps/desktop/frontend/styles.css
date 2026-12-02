@@ -436,11 +436,19 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 .setup-column h1 { font-size: 22px; font-weight: 600; }
 .setup-column p { color: var(--muted); line-height: 1.45; }
 .setup-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-top: 16px; border-top: 1px solid var(--stroke); }
-.setup-footer .action { min-width: 96px; justify-content: center; }
+.setup-footer .action { display: inline-flex; align-items: center; gap: 8px; min-width: 96px; justify-content: center; }
+.setup-footer .action:disabled[aria-busy='true'] { background: var(--accent-fill); border-color: var(--accent-fill); color: #000000b3; }
+.button-spinner { animation: spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .button-spinner { animation: none; } }
+.setup-loading { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; color: var(--subtle); font-size: 12px; font-weight: 400; }
+.setup-loading svg { width: 13px; height: 13px; animation: spin 1s linear infinite; color: var(--accent); }
 .setup-notes { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.setup-notes li { display: flex; gap: 12px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); line-height: 1.45; }
-.setup-notes svg { width: 18px; height: 18px; margin-top: 1px; color: var(--accent); }
-.setup-howto { display: grid; gap: 4px; margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.45; }
+.setup-notes li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); line-height: 1.45; }
+.setup-notes svg { width: 18px; height: 18px; color: var(--accent); }
+.setup-howto { display: grid; gap: 6px; margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.45; }
+.setup-form-guide { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0 2px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
+.setup-form-guide dt { color: var(--text); font-weight: 600; }
+.setup-form-guide dd { margin: 0; }
 .inline-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; }
 .inline-link svg { width: 13px; height: 13px; }
 .inline-icon { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; color: var(--accent); }

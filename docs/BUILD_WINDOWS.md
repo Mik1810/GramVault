@@ -104,6 +104,8 @@ Il comando esegue due passi:
    - TDLib, OpenSSL e zlib;
    - il runtime Visual C++;
    - le icone dei file.
+
+   Scrive anche `target/msi/LICENSE.rtf`: l'AGPL con i paragrafi interi, per la pagina della licenza dell'installer. Il LICENSE originale va a capo a mano, e l'installer spezzerebbe ogni riga.
 2. `tauri build` costruisce l'MSI con [tauri.msi.conf.json](../apps/desktop/tauri.msi.conf.json). Al primo uso Tauri scarica WiX Toolset 3.14 da GitHub e ne controlla l'hash.
 
 Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt` e `THIRD_PARTY_NOTICES.txt`. Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
@@ -116,7 +118,27 @@ node scripts/verify-msi.mjs target\release\bundle\msi\GramVault_0.1.0_x64_it-IT.
 
 Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta solo i file attesi, con le DLL identiche al manifest. Con `--secret-env` cerca anche l'api_hash di sviluppo in ogni byte del pacchetto e stampa soltanto se l'ha trovato. La CI (Desktop prototype) costruisce e controlla l'MSI quando il bundle TDLib è nella cache del workflow Windows TDLib smoke, poi lo conserva come artefatto `gramvault-windows-x64-msi`.
 
+Le immagini delle pagine dell'installer sono in `apps/desktop/installer/`. `banner.bmp` (493×58) è l'intestazione delle pagine interne, `dialog.bmp` (493×312) l'immagine delle pagine di benvenuto e di fine. Le disegna [scripts/Make-InstallerArt.ps1](../scripts/Make-InstallerArt.ps1) partendo da `icon/gramvault-master.png`. Contengono solo il nome «GramVault», così non vanno tradotte. Si rigenerano con `powershell -File scripts/Make-InstallerArt.ps1` quando cambia l'icona.
+
 Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen per editore sconosciuto.
+
+## Pubblicazione
+
+Si pubblica solo l'MSI: l'eseguibile da solo non parte senza le DLL accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
+
+```bash
+git tag v0.1.0 origin/main
+git push origin v0.1.0
+```
+
+Il workflow fa questi passi, e si ferma al primo che fallisce:
+1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
+2. Ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib.
+3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`) e calcola `SHA256SUMS.txt`.
+4. Registra l'attestazione di provenienza di GitHub per l'MSI.
+5. Crea la release **in bozza** con MSI, checksum e note (installazione, avviso SmartScreen, comando di verifica).
+
+La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine del pacchetto con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 
 ## Esecuzione locale e scelta attuale
 

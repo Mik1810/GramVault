@@ -1,9 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Loader2 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Source } from './CatalogExplorer';
 import { PhoneField } from './PhoneField';
-import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, Welcome, type ApiInfo, type StepButton } from './Setup';
+import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { labels, type Finished, type Live } from './live';
 
 /** One step of the sign-in: a title, why it is asked, the field and a hint. */
@@ -105,6 +105,8 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
   const [refused, setRefused] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [readySource, setReadySource] = useState<Source | null>(null);
+  // Credentials saved: the page stays until Telegram asks the first question.
+  const [connecting, setConnecting] = useState(false);
   const started = useRef(false);
   // Changing channel: never reopen the saved one on its own.
   const autoOpened = useRef(pick);
@@ -122,6 +124,17 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
 
   const signedIn = snapshot?.state === 'Ready' && snapshot.account_verified;
   const busy = snapshot?.busy ?? null;
+  // Each sign-in step starts with an empty field: the phone field reports
+  // its value again after every render, so the number would otherwise
+  // reappear in the code field.
+  const authState = snapshot?.state ?? null;
+  useEffect(() => { setAnswer(''); setAnswerMissing(false); }, [authState]);
+  const phoneChange = useCallback((value: string) => { setAnswer(value); if (value) setAnswerMissing(false); }, []);
+  // The last sign-in question shown: while Telegram checks the answer and
+  // the next state arrives, the setup keeps that page instead of a wait page.
+  const lastPrompt = useRef<string | null>(null);
+  if (snapshot && prompts[snapshot.state]) lastPrompt.current = snapshot.state;
+  if (signedIn) lastPrompt.current = null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
   const lastAnswer = results.find((item) => item.command === 'answer');
   // `Scegli un altro canale` sets aside the question of this result.
@@ -182,6 +195,23 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     return () => { active = false; };
   }, [vault, ready, setup]);
 
+  // The setup never swaps to a page that only waits: the page stays and its
+  // button shows the wait, and only after half a second (short waits show
+  // nothing at all).
+  const promptShown = !!snapshot && !!prompts[snapshot.state];
+  const starting = !!status && !status.running && !status.problem;
+  const signingIn = !!status?.running && !signedIn && !promptShown;
+  const vaultPending = setup && !!vault && !readySource;
+  const slow = useDelayed(connecting || starting || signingIn || vaultPending || (!!busy && busy !== 'list_channels'));
+  const channelsSlow = useDelayed(signedIn && channels === null);
+  /** The button of a page waiting for Telegram: plain at first, then a spinner and what is happening. */
+  const waitButton = (label: string, text: string): StepButton => slow ? { label: text, busy: true } : { label, disabled: true };
+
+  useEffect(() => {
+    if (!connecting) return;
+    if (promptShown || signedIn || (status && !status.running && status.problem)) { setConnecting(false); setPage(null); }
+  }, [connecting, promptShown, signedIn, status]);
+
   // Back on the window (after creating a channel in Telegram, say): the
   // channel list is read again while it is on screen.
   useEffect(() => {
@@ -211,7 +241,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
   function credentialsSaved() {
     setRefused(null);
     setSaved(true);
-    setPage(null);
+    setConnecting(true);
     started.current = true;
     live.start();
   }
@@ -271,9 +301,17 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
 
   if (setup && current === 'credentials') return show(STEP.credentials, 'Credenziali API di Telegram',
     <CredentialsPage info={apiInfo} refused={refused ?? (needsCredentials ? status?.problem ?? null : null)} saved={credentialsSaved} />,
-    { label: 'Avanti', form: CREDENTIALS_FORM }, { label: 'Indietro', run: () => setPage('welcome') });
+    connecting ? waitButton('Avanti', 'Connessione…') : { label: 'Avanti', form: CREDENTIALS_FORM },
+    { label: 'Indietro', run: () => setPage('welcome'), disabled: connecting });
 
-  if (!status || (!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, 'Avvio', <Waiting text="Avvio di GramVault…" />);
+  // The first poll arrives within milliseconds: nothing to show until then.
+  if (!status) return <main className="catalog-launcher" />;
+
+  // Telegram is starting: in the setup, the sign-in page without its field yet.
+  if (setup && ((!status.running && !status.problem) || !snapshot)) return show(STEP.signIn, 'Accedi con Telegram',
+    slow ? <Waiting text="Connessione a Telegram…" /> : null);
+
+  if ((!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, 'Avvio', <Waiting text="Avvio di GramVault…" />);
 
   if (!status.running) return show(STEP.signIn, 'Telegram non è partito',
     <><p role="alert">{status.problem}</p>{offlineLink}</>,
@@ -287,7 +325,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     {prompt.note && <p className="hint start-note">{prompt.note}</p>}
     <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
       {snapshot.state === 'Phone'
-        ? <div className="phone-label"><span>{prompt.label}</span><PhoneField change={(value) => { setAnswer(value); if (value) setAnswerMissing(false); }} disabled={!!busy} /></div>
+        ? <div className="phone-label"><span>{prompt.label}</span><PhoneField change={phoneChange} disabled={!!busy} /></div>
         : <label>{prompt.label}
           <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
             onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />
@@ -300,8 +338,13 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     {lastStart?.error && <p role="alert">{lastStart.error}</p>}
     {/* Catalogs already on this PC stay readable without signing in. */}
     {offlineLink}
-  </>, { label: prompt.submit, form: ANSWER_FORM, disabled: !!busy },
-  setup && snapshot.state === 'Phone' ? { label: 'Indietro', run: () => setPage('credentials') } : undefined);
+  </>, busy ? waitButton(prompt.submit, 'Verifica…') : { label: prompt.submit, form: ANSWER_FORM },
+  setup && snapshot.state === 'Phone' ? { label: 'Indietro', run: () => setPage('credentials'), disabled: !!busy } : undefined);
+
+  // Answer accepted, next state on its way: the setup keeps the last question.
+  const asked = lastPrompt.current ? prompts[lastPrompt.current] : undefined;
+  if (setup && !signedIn && asked && snapshot.state === 'Ready') return show(STEP.signIn, asked.title,
+    <p>{asked.intro}</p>, waitButton(asked.submit, 'Accesso in corso…'));
 
   if (!signedIn) return show(STEP.signIn, 'Connessione', <>
     {snapshot.state === 'Closed' ? <p>La sessione Telegram è chiusa.</p>
@@ -319,12 +362,12 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     <Waiting text="Apertura dell’archivio scelto…" />
   </Card>;
 
-  if (setup && vault && readySource) return show(STEP.ready, 'Tutto pronto', <ReadyPage />,
-    { label: 'Apri GramVault', run: () => ready(readySource) });
+  if (setup && vault) return show(STEP.ready, 'Tutto pronto', <ReadyPage />,
+    readySource ? { label: 'Apri GramVault', run: () => ready(readySource) } : waitButton('Apri GramVault', 'Apertura…'));
 
   // Re-reading the channel list keeps the list on screen instead of a wait card.
   const waiting = busy === 'list_channels' && channels !== null ? null : busy;
-  if (waiting || vault) return show(STEP.archive, busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio',
+  if (!setup && (waiting || vault)) return show(STEP.archive, busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio',
     <Waiting text={busy === 'start' ? 'Ricerca dell’archivio nel canale e apertura del catalogo…'
       : busy === 'create_archive' ? 'Creazione del canale privato e pubblicazione del messaggio che lo identifica…'
         : busy === 'initialize_channel' ? 'Pubblicazione del messaggio che identifica l’archivio…'
@@ -333,14 +376,16 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
   if (adopt) return show(STEP.archive, 'Ricostruire il catalogo?', <>
     <p>Su questo PC non c’è ancora il catalogo di questo archivio. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
     <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso archivio.</p>
-  </>, { label: 'Ricostruisci', disabled: !adopt.genesis_hash, run: () => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash }) },
-  { label: 'Scegli un altro canale', run: showChannels });
+  </>, busy === 'adopt_vault' ? waitButton('Ricostruisci', 'Ricostruzione in corso…')
+    : { label: 'Ricostruisci', disabled: !adopt.genesis_hash || !!busy, run: () => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash }) },
+  { label: 'Scegli un altro canale', run: showChannels, disabled: !!busy });
 
   if (emptyChannel) return show(STEP.archive, 'Il canale è vuoto', <>
     <p>Puoi usarlo come nuovo archivio. GramVault pubblica nel canale un piccolo messaggio che lo identifica come archivio; da lì in poi i messaggi del canale li gestisce l’app.</p>
     <p className="hint">Non scrivere a mano nel canale: un messaggio estraneo non rovina l’archivio, ma rende più difficile ricostruirlo.</p>
-  </>, { label: 'Usa come archivio', run: () => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); } },
-  { label: 'Scegli un altro canale', run: showChannels });
+  </>, busy === 'initialize_channel' ? waitButton('Usa come archivio', 'Preparazione in corso…')
+    : { label: 'Usa come archivio', disabled: !!busy, run: () => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); } },
+  { label: 'Scegli un altro canale', run: showChannels, disabled: !!busy });
 
   const archiveError = lastStart && !lastStart.ok && <p role="alert">{lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'}: {lastStart.error}</p>;
   const retrySaved = lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action" type="button" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>;
@@ -366,16 +411,19 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     <label className="setup-choice">
       <input type="radio" name="archive" checked={choice !== 'new'} disabled={!channels?.length}
         onChange={() => { if (channels?.length) { setChoice(channels[0].chat_id); setConfirmCreate(false); } }} />
-      <span><strong>Usa un canale che hai già</strong>Apre un archivio esistente, o prepara un tuo canale vuoto.</span>
+      <span><strong>Usa un canale che hai già{channelsSlow && <span className="setup-loading" role="status"><Loader2 aria-hidden="true" />caricamento dei canali…</span>}</strong>
+        Apre un archivio esistente, o prepara un tuo canale vuoto.</span>
     </label>
     {choice !== 'new' && channels && <ul className="channel-list setup-choice-detail">{channels.map((channel) => <li key={channel.chat_id}>
       <button type="button" className="action" aria-pressed={choice === channel.chat_id} onClick={() => setChoice(channel.chat_id)}>{channel.title}</button>
     </li>)}</ul>}
-    {channelList}
+    {channels?.length === 0 && channelList}
     {archiveError}
     {retrySaved}
     {notice && <p role="alert">{notice}</p>}
-  </form>, { label: choice !== 'new' ? 'Apri' : confirmCreate ? 'Conferma e crea' : 'Avanti', form: ARCHIVE_FORM, disabled: choice === 'new' && !title.trim() },
+  </form>, busy === 'create_archive' ? waitButton('Avanti', 'Creazione in corso…')
+    : busy === 'start' ? waitButton('Apri', 'Apertura in corso…')
+      : { label: choice !== 'new' ? 'Apri' : confirmCreate ? 'Conferma e crea' : 'Avanti', form: ARCHIVE_FORM, disabled: choice === 'new' && !title.trim() },
   confirmCreate ? { label: 'Annulla', run: () => setConfirmCreate(false) } : undefined);
 
   return <Card>

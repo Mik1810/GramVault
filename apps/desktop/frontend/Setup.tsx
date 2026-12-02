@@ -1,13 +1,30 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Clock, ExternalLink, Info, KeyRound, LockOpen } from 'lucide-react';
+import { Check, Clock, ExternalLink, Info, KeyRound, Loader2, LockOpen } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 /** The sections of the first configuration, in order. */
 export const SETUP_STEPS = ['Benvenuto', 'Credenziali API', 'Accesso', 'Archivio', 'Pronto'] as const;
 export const STEP = { welcome: 0, credentials: 1, signIn: 2, archive: 3, ready: 4 } as const;
 
-/** A footer button: `form` submits that form, otherwise `run` is called. */
-export type StepButton = { label: string; run?: () => void; form?: string; disabled?: boolean };
+/**
+ * A footer button: `form` submits that form, otherwise `run` is called.
+ * `busy` shows a spinner in the button while the page waits for Telegram.
+ */
+export type StepButton = { label: string; run?: () => void; form?: string; disabled?: boolean; busy?: boolean };
+
+/**
+ * True once `active` has stayed true for `delay` ms: short waits show no
+ * spinner at all, only the ones the user would notice.
+ */
+export function useDelayed(active: boolean, delay = 500): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!active) { setShown(false); return; }
+    const timer = window.setTimeout(() => setShown(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [active, delay]);
+  return active && shown;
+}
 
 /** Where the API credentials come from; the hash never reaches the window. */
 export type ApiInfo = { source: 'development' | 'saved' | 'none'; apiId: number | null };
@@ -72,8 +89,10 @@ export function SetupFrame({ step, title, children, back, next }: { step: number
 }
 
 function FooterButton({ button, primary = false }: { button: StepButton; primary?: boolean }) {
-  return <button className={primary ? 'action primary' : 'action'} type={button.form ? 'submit' : 'button'} form={button.form}
-    disabled={button.disabled} onClick={button.run}>{button.label}</button>;
+  return <button className={primary ? 'action primary' : 'action'} type={button.form && !button.busy ? 'submit' : 'button'} form={button.busy ? undefined : button.form}
+    disabled={button.disabled || button.busy} onClick={button.busy ? undefined : button.run} aria-busy={button.busy || undefined}>
+    {button.busy && <Loader2 aria-hidden="true" className="button-spinner" />}{button.label}
+  </button>;
 }
 
 /** What to know before giving anything to GramVault (Telegram API terms §2.2). */
@@ -82,6 +101,7 @@ export function Welcome() {
     <p>Un file explorer per i tuoi file, in un canale privato del tuo account Telegram. Prima di iniziare, tre cose da sapere.</p>
     <ul className="setup-notes">
       <li><Info aria-hidden="true" /><span>GramVault usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</span></li>
+      {/* To rewrite when client-side encryption arrives (planned after v1). */}
       <li><LockOpen aria-hidden="true" /><span>I file restano sui server di Telegram senza cifratura end-to-end: non usarlo per dati sensibili, e tieni una copia di ciò che conta.</span></li>
       <li><Clock aria-hidden="true" /><span>Telegram cancella gli account inattivi con tutti i loro dati, di default dopo 18 mesi. Il periodo si cambia nelle impostazioni di privacy di Telegram: è una regola di Telegram, non di GramVault.</span></li>
     </ul>
@@ -122,9 +142,16 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
   return <form id={CREDENTIALS_FORM} className="telegram-form" onSubmit={submit} noValidate>
     <p>Ogni utente usa le proprie credenziali, gratuite: Telegram le chiede a ogni app che usa la sua API. Si ottengono una volta sola.</p>
     <ol className="setup-howto">
-      <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono.</li>
-      <li>Apri «API development tools» e crea un’app: nome e titolo li scegli tu.</li>
-      <li>Copia qui api_id e api_hash.</li>
+      <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono. Il codice di conferma arriva nell’app Telegram.</li>
+      <li>Apri «API development tools». La prima volta Telegram chiede di creare un’app: compila il modulo così, poi premi «Create application».
+        <dl className="setup-form-guide">
+          <dt>App title</dt><dd>Un nome a tua scelta, per esempio «Il mio archivio».</dd>
+          <dt>Short name</dt><dd>Da 5 a 32 lettere o cifre, senza spazi, per esempio «mioarchivio».</dd>
+          <dt>Platform</dt><dd>Desktop.</dd>
+        </dl>
+        Gli altri campi sono facoltativi: puoi lasciarli vuoti.
+      </li>
+      <li>Nella pagina che si apre copia qui sotto «App api_id» e «App api_hash».</li>
     </ol>
     {info?.source === 'development' && <p className="hint">Questa build legge le credenziali da un file di sviluppo: si cambiano lì.</p>}
     {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />Credenziali salvate su questo PC: api_id {info.apiId ?? 'non leggibile'}. Lascia i campi vuoti per tenerle.</p>}
@@ -137,7 +164,7 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
         <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder="32 caratteri"
           onChange={(event) => setApiHash(event.target.value)} disabled={saving} />
       </label>
-      <p className="hint">Restano solo su questo PC, protette da Windows per il tuo utente.</p>
+      <p className="hint">Le credenziali sono cifrate dal tuo sistema operativo e salvate solo su questo PC.</p>
     </>}
     {(problem ?? refused) && <p role="alert" className="start-error">{problem ?? refused}</p>}
   </form>;

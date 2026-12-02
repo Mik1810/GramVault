@@ -3,7 +3,9 @@
 //      native/artifacts.windows-x64.json (name, size, SHA-256);
 //   2. writes target/msi/THIRD_PARTY_NOTICES.txt with the license texts of the
 //      Rust crates and npm packages compiled into the app, of the native
-//      libraries and of the bundled icons.
+//      libraries and of the bundled icons;
+//   3. writes target/msi/LICENSE.rtf, the AGPL with whole paragraphs, for the
+//      license page of the installer.
 // Run from anywhere: node scripts/prepare-msi.mjs. Reads files only; the one
 // command it runs is `cargo metadata --locked`.
 import { createHash } from 'node:crypto';
@@ -140,6 +142,20 @@ for (const pkg of crates) {
 const target = join(root, 'target/msi');
 mkdirSync(target, { recursive: true });
 writeFileSync(join(target, 'THIRD_PARTY_NOTICES.txt'), `${out.join('\n')}\n`);
+
+// 3. The license page of the installer. LICENSE breaks its lines by hand
+// every ~70 characters; the installer would turn each break into a new
+// paragraph and wrap again, so the RTF it shows joins each paragraph's lines.
+const rtfText = (text) => [...text].map((char) => {
+  if (char === '\\' || char === '{' || char === '}') return `\\${char}`;
+  const code = char.codePointAt(0);
+  return code > 127 ? `\\u${code > 32767 ? code - 65536 : code}?` : char;
+}).join('');
+const paragraphs = readFileSync(join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n').split(/\n\s*\n/)
+  .map((block) => block.split('\n').map((line) => line.trim()).filter(Boolean).join(' '))
+  .filter(Boolean);
+writeFileSync(join(target, 'LICENSE.rtf'),
+  `{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}}\\f0\\fs17\n${paragraphs.map((text) => `${rtfText(text)}\\par\\par`).join('\n')}\n}\n`);
 const missing = crates.filter((pkg) => !pkg.license).map((pkg) => pkg.name);
 console.log(JSON.stringify({ dlls: dlls.length, crates: crates.length, npm: npmPackages.length,
   notices: 'target/msi/THIRD_PARTY_NOTICES.txt', crates_without_license_field: missing }));
