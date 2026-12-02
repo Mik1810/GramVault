@@ -1,18 +1,36 @@
-<div align="center">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
+    <img src="docs/images/banner-light.png" alt="GramVault" width="330">
+  </picture>
+</p>
 
-<h1><img src="docs/images/logo.png" alt="" width="40" align="middle">&nbsp;GramVault</h1>
+<p align="center">
+  A file explorer for your files on Telegram.<br>
+  Folders, search, trash and transfers on top of a private channel of your own account.
+</p>
 
-**A file explorer for your files on Telegram.**
+<p align="center">
+  <a href="https://github.com/Mik1810/GramVault/releases"><img src="https://img.shields.io/github/v/release/Mik1810/GramVault?include_prereleases&label=release&color=4cc2ff" alt="Latest release"></a>
+</p>
 
-[![Latest release](https://img.shields.io/github/v/release/Mik1810/GramVault?include_prereleases&label=release&color=4cc2ff)](https://github.com/Mik1810/GramVault/releases)
+<p align="center">
+  <a href="#getting-started"><b>Getting started</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#features"><b>Features</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#storage-used"><b>Storage</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#privacy"><b>Privacy</b></a>
+</p>
 
-</div>
-
-GramVault turns a private Telegram channel into an organized archive that works like Windows File Explorer: folders, search, trash, uploads and downloads. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
+<br>
 
 <p align="center">
   <img src="docs/images/readme-explorer.png" alt="GramVault file explorer" width="820">
 </p>
+
+GramVault turns a private Telegram channel into an organized archive that works like Windows File Explorer. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
 
 > [!NOTE]
 > GramVault is a pre-release: it works, but it is still young. Always keep an independent copy of the files that matter.
