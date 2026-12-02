@@ -478,7 +478,7 @@ impl RemoteBackend for Slow<'_> {
             .downloads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
-        if self.every > 0 && count % self.every == 0 {
+        if self.every > 0 && count.is_multiple_of(self.every) {
             tokio::time::sleep(self.wait).await;
         }
         self.inner
