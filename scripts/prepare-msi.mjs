@@ -4,8 +4,8 @@
 //   2. writes target/msi/THIRD_PARTY_NOTICES.txt with the license texts of the
 //      Rust crates and npm packages compiled into the app, of the native
 //      libraries and of the bundled icons;
-//   3. writes target/msi/LICENSE.rtf, the AGPL with whole paragraphs, for the
-//      license page of the installer.
+//   3. writes target/msi/LICENSE-installer.txt, the AGPL with one paragraph
+//      per line, for the license page of the installer.
 // Run from anywhere: node scripts/prepare-msi.mjs. Reads files only; the one
 // command it runs is `cargo metadata --locked`.
 import { createHash } from 'node:crypto';
@@ -143,22 +143,15 @@ const target = join(root, 'target/msi');
 mkdirSync(target, { recursive: true });
 writeFileSync(join(target, 'THIRD_PARTY_NOTICES.txt'), `${out.join('\n')}\n`);
 
-// 3. The license page of the installer. LICENSE breaks its lines by hand
-// every ~70 characters; the installer would turn each break into a new
-// paragraph and wrap again, so the RTF it shows joins each paragraph's lines.
-const rtfText = (text) => [...text].map((char) => {
-  if (char === '\\' || char === '{' || char === '}') return `\\${char}`;
-  const code = char.codePointAt(0);
-  return code > 127 ? `\\u${code > 32767 ? code - 65536 : code}?` : char;
-}).join('');
+// 3. The license page of the installer. Tauri wraps the license file in its
+// own RTF and turns every line break into a paragraph with space after it.
+// LICENSE breaks its lines by hand every ~70 characters and separates
+// paragraphs with blank lines, so the installer gets one paragraph per line
+// and no blank lines.
 const paragraphs = readFileSync(join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, '\n').split(/\n\s*\n/)
   .map((block) => block.split('\n').map((line) => line.trim()).filter(Boolean).join(' '))
   .filter(Boolean);
-// One \par per paragraph with a small space after it (\sa120 = 6 pt): an
-// empty paragraph would take the dialog's larger default font and leave a
-// wide gap.
-writeFileSync(join(target, 'LICENSE.rtf'),
-  `{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss Segoe UI;}}\n${paragraphs.map((text) => `\\pard\\sa120\\f0\\fs17 ${rtfText(text)}\\par`).join('\n')}\n}\n`);
+writeFileSync(join(target, 'LICENSE-installer.txt'), `${paragraphs.join('\n')}\n`);
 const missing = crates.filter((pkg) => !pkg.license).map((pkg) => pkg.name);
 console.log(JSON.stringify({ dlls: dlls.length, crates: crates.length, npm: npmPackages.length,
   notices: 'target/msi/THIRD_PARTY_NOTICES.txt', crates_without_license_field: missing }));
