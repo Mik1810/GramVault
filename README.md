@@ -1,123 +1,124 @@
-# GramVault
+<div align="center">
 
-**Un file explorer per i tuoi file su Telegram.**
+<h1><img src="docs/images/logo.png" alt="" width="40" align="middle">&nbsp;GramVault</h1>
 
-GramVault è un'applicazione desktop per Windows che trasforma un canale Telegram privato in un archivio ordinato. Ci sono cartelle, ricerca, cestino e ripristino, e si naviga come nell'Esplora file. I tuoi file restano su Telegram; GramVault aggiunge l'organizzazione che lì non c'è.
+**A file explorer for your files on Telegram.**
 
-> **Stato:** in sviluppo, non ancora utilizzabile. Non esiste ancora una versione da scaricare: questa pagina descrive cosa farà la prima release e a che punto siamo.
+[![Latest release](https://img.shields.io/github/v/release/Mik1810/GramVault?include_prereleases&label=release&color=4cc2ff)](https://github.com/Mik1810/GramVault/releases)
 
----
+</div>
 
-## L'idea
+GramVault turns a private Telegram channel into an organized archive that works like Windows File Explorer: folders, search, trash, uploads and downloads. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
 
-Telegram permette di inviare documenti a un canale privato e di ritrovarli da qualsiasi dispositivo. Molti lo usano già come magazzino personale per PDF, foto, archivi e backup leggeri. Il problema è che un canale è una lunga lista di messaggi in ordine cronologico: niente cartelle, nessun modo di rinominare o spostare un file, e ritrovare qualcosa dopo qualche centinaio di invii diventa faticoso.
+<p align="center">
+  <img src="docs/images/readme-explorer.png" alt="GramVault file explorer" width="820">
+</p>
 
-GramVault mette sopra quel canale un vero file system virtuale:
+> [!NOTE]
+> GramVault is a pre-release: it works, but it is still young. Always keep an independent copy of the files that matter.
 
-- i file vengono caricati nel canale come normali documenti, **byte per byte, senza conversioni**;
-- cartelle, nomi e spostamenti vivono in un catalogo locale veloce, sul tuo PC;
-- ogni modifica viene registrata anche nel canale stesso, così l'organizzazione **si può ricostruire da zero** su un PC nuovo partendo solo da Telegram.
+## Why
 
-## Cosa potrai fare
+Many people already use a private Telegram channel as storage for PDFs, photos, archives and light backups. Telegram keeps them and makes them reachable from any device, but a channel is just a long list of messages in the order they were sent. There are no folders, nothing can be renamed or moved, and after a few hundred files finding something becomes tedious.
+
+GramVault puts a real file system on top of that channel:
+
+- files are uploaded as regular Telegram documents, **byte for byte, with no conversion or compression**;
+- folders, names and moves live in a catalog on your PC, so browsing is instant even with tens of thousands of files;
+- every change is also recorded in the channel, so the archive **can be rebuilt from scratch on another PC** from Telegram alone.
+
+## Features
 
 | | |
 | --- | --- |
-| 📁 **Cartelle** | Cartelle annidate, breadcrumb, albero laterale e tabella con nome, dimensione e stato |
-| ⬆️ **Importare** | Trascinare file o intere directory; l'import è riprendibile se si interrompe |
-| ⬇️ **Scaricare e aprire** | Scaricare file o cartelle intere, oppure aprire un file direttamente con il programma associato |
-| ✏️ **Riorganizzare** | Rinominare e spostare senza ricaricare nulla: cambia solo il catalogo |
-| 🔎 **Cercare** | Ricerca rapida in tutto l'archivio per inizio del nome, anche offline |
-| ♻️ **Deduplicare** | Lo stesso file caricato due volte occupa spazio su Telegram una volta sola |
-| 🗑️ **Cestino** | Eliminazione logica con ripristino; niente viene cancellato da Telegram in automatico |
-| 📶 **Offline** | Sfogliare l'archivio e aprire i file già in cache anche senza connessione |
-| 🔁 **Recupero** | Su un PC nuovo, ricollegarsi al canale e ritrovare tutte le cartelle com'erano |
-| 📋 **Coda trasferimenti** | Avanzamento, annullamento e ripresa dopo un crash o un riavvio |
+| 📁 **Folders** | Nested folders, address bar, folder tree and columns for name, type, size and date |
+| ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload file and Upload folder |
+| ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
+| ✏️ **Reorganize** | Rename and move without uploading anything again: only the catalog changes |
+| 🔎 **Search** | Instant search by name prefix across the whole archive |
+| ♻️ **No duplicates** | The same content uploaded twice takes space on Telegram only once |
+| 🗑️ **Trash** | Delete and restore; permanent deletion from the channel is an option you turn on |
+| 🔁 **New PC** | Connect to the same channel from a new PC and find folders and names as they were |
+| 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
+| 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
 
-## Come funziona, in breve
+## Getting started
 
-```mermaid
-flowchart LR
-    subgraph PC["Il tuo PC"]
-        UI["GramVault<br/>(explorer)"]
-        DB[("Catalogo locale<br/>cartelle e nomi")]
-        Cache[("Cache dei file<br/>già scaricati")]
-    end
-    subgraph TG["Telegram — canale privato"]
-        Files["📄 Documenti<br/>(i tuoi file)"]
-        Log["🧾 Registro delle modifiche<br/>+ checkpoint"]
-    end
-    UI <--> DB
-    UI <--> Cache
-    UI -- "upload / download" --> Files
-    UI -- "ogni modifica" --> Log
-    Log -. "ricostruzione su un PC nuovo" .-> DB
+1. **Download** `GramVault-<version>-x64.msi` from [Releases](https://github.com/Mik1810/GramVault/releases) and open it. It installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
+2. **Follow the setup.** On first launch GramVault walks you through five steps: what to know, API credentials, Telegram sign-in, archive, done.
+
+   <img src="docs/images/readme-setup-welcome.png" alt="First-launch setup" width="720">
+
+3. **API credentials.** Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and personal: you create them once on [my.telegram.org](https://my.telegram.org), under "API development tools", and the setup tells you what to enter in each field. GramVault ships no credentials of its own.
+4. **Sign in** with your phone number, the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
+5. **Archive.** Create a new private channel just for GramVault, or pick one you already have: an existing GramVault archive is rebuilt, an empty channel is prepared.
+
+   <img src="docs/images/readme-setup-archive.png" alt="Choosing the archive" width="720">
+
+From then on, drag files and folders into the window. On later launches GramVault reopens the archive by itself.
+
+## Storage used
+
+### On Telegram
+
+Each file becomes one document in your channel, only once even if you upload it several times. Telegram states no limit on total storage; the limit is per file: 2 GB, or 4 GB with Telegram Premium. GramVault currently accepts files up to 2,000 MiB and refuses larger ones instead of splitting them.
+
+Next to your files the channel holds small GramVault control documents:
+
+- one per change (new folder, rename, move, trash and so on), about 0.5 to 1 KB each;
+- a checkpoint every 500 changes, a copy of the catalog that makes recovery on another PC fast: about 0.5 KB per item, for example 5 MB for 10,000 files.
+
+> [!IMPORTANT]
+> Do not delete the control documents: they are what rebuilds the archive.
+
+### On your PC
+
+Everything lives in `%LOCALAPPDATA%\GramVault`.
+
+| What | Space |
+| --- | --- |
+| Catalog (folders, names, state) | about 1 MB per 1,000 items |
+| Downloaded and verified files, reopened without downloading again | up to 1 GB; the least used go first |
+| Telegram's temporary copies | about 256 MB, cleaned every 10 minutes; "Free up space" in Settings empties them |
+| Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; free space at least equal to the file is needed |
+
+Downloaded files go to your Windows Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB.
+
+## Privacy
+
+GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it only talks to Telegram, from your PC.
+
+- **What goes to Telegram:** your files, as they are, and the control documents with the structure of the archive (file and folder names, sizes, SHA-256 fingerprints). Everything goes into the private channel you chose, in your account.
+- **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted by Windows for your user account, so another user or another PC cannot read them.
+- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault`.
+- **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
+
+> [!WARNING]
+> **No end-to-end encryption.** A private channel is not a secret chat: files sit on Telegram's servers like any other cloud content, and Telegram can technically read them. Do not use GramVault for sensitive data.
+>
+> **Inactive accounts.** Telegram deletes accounts that stay inactive, with all their data and therefore the channel too: after 18 months by default. You can change the period in Telegram under Settings, Privacy and Security. This is Telegram's rule, not GramVault's.
+
+## Good to know
+
+- **It is not a backup.** If you lose the Telegram account or the channel, you lose the files too. Keep an independent copy of what matters; GramVault can export the whole archive to a folder, with a verifiable list.
+- **One PC at a time edits an archive.** You can open it from another PC, but not edit it from two PCs together.
+- **It is not a network drive.** Files open as copies: if you edit one, upload it again.
+- **Do not write in the channel by hand.** A foreign message does not break the archive, but it makes rebuilding it slower.
+
+## Verify the package
+
+Every MSI is built by GitHub Actions from this repository, and GitHub records its origin. With the [GitHub CLI](https://cli.github.com/) you can check it before opening it:
+
+```
+gh attestation verify GramVault-<version>-x64.msi -R Mik1810/GramVault
 ```
 
-1. Quando importi un file, GramVault ne calcola l'impronta (SHA-256) e lo carica nel canale come documento.
-2. Ogni operazione (crea cartella, rinomina, sposta, cestina…) diventa un piccolo evento numerato e concatenato al precedente, pubblicato nel canale solo dopo che Telegram ha confermato l'upload dei dati.
-3. Il catalogo sul PC si aggiorna solo quando l'evento è confermato. Così la navigazione è immediata e l'archivio remoto resta sempre la fonte di verità.
-4. Periodicamente GramVault salva nel canale un'istantanea completa (checkpoint), che rende veloce il recupero su una nuova installazione.
+The SHA-256 of each file is shown next to the file on the release page.
 
-Nel canale vedrai quindi i tuoi file più alcuni piccoli documenti tecnici di GramVault. Non cancellarli: servono a ricostruire l'archivio.
+## License
 
-## Download e utilizzo
+GramVault is free software, released under the [GNU Affero General Public License v3.0 or later](LICENSE). You can use, study, modify and redistribute it; whoever distributes a modified version, including as a network service, must publish its source code under the same license. The licenses of the bundled components are listed in `THIRD_PARTY_NOTICES.txt`, installed with the app.
 
-> La prima versione non è ancora pubblicata. Quando sarà pronta la troverai nella pagina **Releases** di questo repository.
+---
 
-**Requisiti previsti**
-
-- Windows a 64 bit.
-- Un account Telegram personale (non serve un bot).
-- Un canale privato dedicato, in cui il tuo account può pubblicare. Puoi crearne uno nuovo apposta.
-
-**Come si userà**
-
-1. **Scarica** il pacchetto Windows dalla pagina Releases e verifica il checksum pubblicato accanto.
-2. **Accedi** con il tuo numero di telefono, il codice ricevuto da Telegram ed eventualmente la password di verifica in due passaggi. La sessione resta salvata in modo protetto da Windows: al riavvio non serve rifare il login.
-3. **Scegli il canale** da usare come archivio. GramVault controlla che sia privato e che tu possa scriverci, e non inizializza mai un canale che contiene già un altro archivio senza chiedertelo.
-4. **Trascina dentro** file e cartelle, organizzali e ritrovali quando ti servono.
-5. **Cambi PC?** Installa GramVault, accedi, seleziona lo stesso canale: cartelle e nomi vengono ricostruiti dal canale.
-
-GramVault non include credenziali API. Al primo avvio ognuno inserisce il proprio api_id e api_hash, ottenuti gratuitamente su [my.telegram.org](https://core.telegram.org/api/obtaining_api_id) con il proprio account. Restano solo sul tuo PC. Durante lo sviluppo le stesse credenziali si leggono da un file `.env` locale.
-
-## Da sapere prima di affidargli i tuoi file
-
-- **Non è cifrato end-to-end.** Un canale privato non è una chat segreta: Telegram può leggerne i contenuti. La prima versione non aggiunge cifratura propria, quindi non usarla per dati sensibili.
-- **Non è un backup.** Se perdi l'account o il canale, perdi anche i file. Tieni una copia indipendente di ciò che conta.
-- **Un solo PC alla volta può modificare un archivio.** Puoi consultarlo da un altro PC dopo il recupero, ma non scriverci da due PC insieme.
-- **Non è un'unità di rete.** I file si aprono come copie: se modifichi una copia, ricaricala esplicitamente come nuova versione.
-- **Valgono i limiti di Telegram** sulla dimensione dei file del tuo account; nella prima versione i file più grandi vengono rifiutati, non spezzati.
-- **Lo spazio non è garantito.** Telegram non promette di conservare i file per sempre né senza limiti. In particolare cancella gli account rimasti inattivi, con tutti i loro dati: per default dopo 18 mesi, e il periodo si cambia nelle impostazioni di privacy di Telegram. È una regola di Telegram, non di GramVault.
-- **Usa l'API di Telegram.** GramVault è un client non ufficiale: usarlo significa accettare i [termini delle API di Telegram](https://core.telegram.org/api/terms) e i [termini di servizio](https://telegram.org/tos).
-
-GramVault è un progetto indipendente, gratuito e non commerciale. Non è affiliato, approvato o sponsorizzato da Telegram. Telegram è un marchio dei rispettivi proprietari.
-
-## A che punto siamo
-
-| Fase | Contenuto | Stato |
-| --- | --- | --- |
-| Fondamenta | Decisioni di progetto, toolchain Windows, libreria Telegram (TDLib) compilata e verificata | ✅ Fatto |
-| Prototipo Telegram | Login con verifica in due passaggi, scelta del canale, upload/download reali verificati con SHA-256 | ✅ Prove reali concluse |
-| Catalogo locale | Modello di cartelle e file, database SQLite, coda delle operazioni | ⏳ Da fare |
-| Formato remoto | Schema wire, parser rigoroso e fixture; integrazione e replay da implementare | ✅ Formato definito |
-| Trasferimenti | Import/export, cache, deduplicazione, ripresa dopo crash | ⏳ Da fare |
-| Recupero | Ricostruzione completa su un PC nuovo | ⏳ Da fare |
-| App desktop | Interfaccia explorer completa | ⏳ Da fare |
-| Prima release | Test su Windows pulito, pacchetto e guida utente | ⏳ Da fare |
-
-L'avanzamento dettagliato è nelle [issue](https://github.com/Mik1810/GramVault/issues).
-
-Dopo la prima versione si valuteranno: file più grandi del limite Telegram, cifratura lato client, cronologia delle versioni, ricerca nei contenuti, più PC in scrittura e montaggio come unità di Windows.
-
-## Per chi sviluppa
-
-GramVault è scritto in **Rust**: interfaccia con egui, catalogo SQLite, Telegram tramite [TDLib](https://github.com/tdlib/td). Per contribuire o compilare:
-
-- [PLAN.md](PLAN.md): architettura, scelte e roadmap.
-- [docs/BUILD_WINDOWS.md](docs/BUILD_WINDOWS.md): toolchain, compilazione di TDLib e ambiente WSL.
-
-## Licenza
-
-GramVault è software libero, distribuito con la [GNU Affero General Public License v3.0 o successiva](LICENSE) (`AGPL-3.0-or-later`). Puoi usarlo, studiarlo, modificarlo e ridistribuirlo. Chi distribuisce una versione modificata, anche come servizio in rete, deve pubblicarne il codice sorgente con la stessa licenza.
-
-Le dipendenze mantengono le proprie licenze (MIT, Apache-2.0, Boost 1.0 per TDLib e altre), elencate in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+<p align="center"><sub><i>GramVault uses the Telegram API and is an independent project: it is not affiliated with, endorsed or sponsored by Telegram. Using it means accepting the <a href="https://core.telegram.org/api/terms">Telegram API Terms of Service</a> and the <a href="https://telegram.org/tos">Telegram Terms of Service</a>. Telegram is a trademark of its respective owners.</i></sub></p>
