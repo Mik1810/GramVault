@@ -1,5 +1,12 @@
 # GramVault — registro delle dipendenze
 
+GramVault è distribuito con licenza AGPL-3.0-or-later ([LICENSE](../LICENSE), decisione del 2 dicembre 2026 in [TELEGRAM_TERMS.md](TELEGRAM_TERMS.md#decisione-del-2-dicembre-2026)). Le licenze adottate finora (MIT, Apache-2.0, Zlib, BSL-1.0, public domain di SQLite) sono compatibili. gperf è solo uno strumento di build e non finisce nel pacchetto. Ogni nuova dipendenza deve avere una licenza compatibile con l'AGPL.
+
+## Pacchetto MSI (#28)
+
+- **WiX Toolset 3.14** (`wix314-binaries.zip` da `wixtoolset/wix3`): strumento di build che Tauri scarica al primo `npm run desktop:msi` e verifica con l'hash che conosce. Serve solo a costruire l'installer e non finisce nel pacchetto.
+- Gli avvisi di terze parti del pacchetto sono generati da `scripts/prepare-msi.mjs`. Crate con licenza MPL-2.0 collegati all'app: cssparser, cssparser-macros, dtoa-short, option-ext, selectors. La MPL-2.0 è compatibile con l'AGPL-3.0 (Secondary License, §3.3). Cinque crate non includono un file di licenza (alloc-stdlib, selectors, webview2-com, webview2-com-macros, webview2-com-sys): negli avvisi c'è la licenza dichiarata nel manifest.
+
 ## Adozione GV-24 — prefisso internazionale nell'accesso
 
 - libphonenumber-js 1.13.17 (versione esatta in `package.json`), licenza MIT. Dal sottoinsieme `libphonenumber-js/min` si usano solo l'elenco dei paesi e i prefissi internazionali, per il campo del numero nella schermata di accesso. Non valida né invia il numero: lo controlla Telegram. I nomi dei paesi in italiano vengono da `Intl.DisplayNames` del browser.

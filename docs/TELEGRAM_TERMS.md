@@ -6,21 +6,49 @@ Analisi del 30 novembre 2026 per [#46](https://github.com/Mik1810/GramVault/issu
 
 GramVault è un client desktop Windows con TDLib, account utente e canale privato dedicato. Organizza documenti tramite un catalogo SQLite locale e documenti di controllo nel canale. Il maintainer ha scelto di valutare la distribuzione sulle fonti pubbliche. Il contatto con Telegram è escluso dal lavoro della #46.
 
-La decisione finale sulla distribuzione a terzi resta da registrare. Il presente documento prepara quella decisione e non attesta l'approvazione del prodotto da parte di Telegram. I dubbi interpretativi vengono conservati nella valutazione e non costituiscono una richiesta obbligatoria di chiarimento esterno.
+La decisione del maintainer è registrata il 2 dicembre 2026 nella sezione [Decisione](#decisione-del-2-dicembre-2026). Il documento non attesta l'approvazione del prodotto da parte di Telegram.
 
 | Voce | Stato |
 | --- | --- |
 | Sviluppo e prove personali | Percorso già in corso |
 | Contatto con Telegram | Escluso per scelta del maintainer |
-| Modalità di distribuzione e pubblico destinatario | Da scegliere prima della release |
-| Identità API della release | Da definire e verificare sul pacchetto |
-| Valutazione finale dei punti contrattuali | Da registrare dal maintainer con esito e motivazione |
+| Modalità di distribuzione e pubblico destinatario | Pubblica e gratuita, per chiunque scarichi il pacchetto |
+| Identità API della release | Credenziali proprie di ogni utente, inserite al primo avvio |
+| Licenza | AGPL-3.0-or-later |
+| Valutazione finale dei punti contrattuali | Registrata il 2 dicembre 2026 |
+
+## Decisione del 2 dicembre 2026
+
+Decisione del maintainer per la v1, con le motivazioni.
+
+**Distribuzione.** Repository e pacchetti sono pubblici: chiunque può scaricare e usare GramVault. Il progetto è gratuito e non commerciale. Non ci sono pagamenti, abbonamenti, pubblicità, donazioni legate a funzioni o raccolta di dati, quindi il §3.2 sulla monetizzazione non ha nulla da dichiarare.
+
+**Licenza.** [AGPL-3.0-or-later](../LICENSE). Chi ridistribuisce una versione modificata, anche come servizio, deve pubblicarne il sorgente. La licenza non vieta di vendere copie: nessuna licenza libera lo fa. Rende però difficile chiudere o rivendere il progetto come prodotto proprietario. È compatibile con le dipendenze adottate (MIT, Apache-2.0, BSL-1.0 di TDLib, licenze compatibili delle librerie native elencate in [DEPENDENCIES.md](DEPENDENCIES.md)).
+
+**Identità API (§2.1).** Il pacchetto non contiene api_id né api_hash. Al primo avvio ogni utente inserisce le proprie credenziali, ottenute su my.telegram.org con il proprio numero. Così ogni installazione usa un'identità API dell'utente, come richiede il §2.1, e un eventuale limite o blocco riguarda solo quella identità. L'api_hash resta nel profilo locale protetto con DPAPI. Il file `.env` resta solo per lo sviluppo. Altri progetti simili seguono la stessa strada: tg-drive (AGPL-3.0, `td auth setup`), TeleDrive (Apache-2.0) e Telegram-Drive (credenziali nel gestore di credenziali del sistema). Teldrive include invece credenziali pubbliche, che il §2.1 e il limite `API_ID_PUBLISHED_FLOOD` sconsigliano.
+
+**Funzioni fondamentali (§1.3, §1.4).** Valutato soddisfatto. GramVault non sostituisce un client di messaggistica e non toglie né altera funzioni di Telegram: usa un canale privato dell'utente come contenitore. I file restano normali documenti, visibili e scaricabili anche dai client ufficiali. GramVault non interferisce con il funzionamento di Telegram e rispetta le attese richieste (FLOOD_WAIT).
+
+**Messaggi sponsorizzati (§3.3).** Rischio residuo accettato. GramVault legge solo il canale privato scelto dall'utente. Secondo la documentazione pubblicitaria di Telegram gli annunci compaiono nei canali pubblici con almeno 1.000 iscritti, quindi nel perimetro di GramVault non ci sono annunci da mostrare. Se Telegram chiedesse il supporto, il §4 concede 10 giorni per adeguarsi.
+
+**Trasparenza e marchio (§2.2–§2.4).** L'app e la guida dichiarano in modo visibile che GramVault usa l'API di Telegram, che non è un'app ufficiale e che non è affiliata a Telegram. Il nome non contiene «Telegram» e il logo di Telegram non compare nell'icona, nel pacchetto o nell'interfaccia.
+
+**Privacy.** I file vanno sui server di Telegram senza cifratura end-to-end: la guida lo dice prima del primo caricamento. Telegram cancella gli account inattivi con tutti i dati, per default dopo 18 mesi e con un periodo configurabile dall'utente in Telegram. La guida chiarisce che è una regola di Telegram, non di GramVault. GramVault non ha server propri, non raccoglie telemetria e non riceve dati degli utenti: un report diventa un trattamento solo se l'utente lo allega volontariamente a una issue.
+
+**Requisiti residui.** Ogni requisito tecnico ha un owner:
+
+| Requisito | Issue |
+| --- | --- |
+| Configurazione guidata delle credenziali al primo avvio al posto del `.env`, api_hash protetto con DPAPI (fatto il 2 dicembre) | #28 |
+| LICENSE e notice delle dipendenze nel pacchetto | #28 |
+| Icona, nome e schermata iniziale conformi ai §2.2–§2.4 | #28 |
+| Guida: uso dell'API di Telegram, credenziali, privacy, account inattivi, licenza | #29 |
 
 ## Flussi verificabili nel progetto
 
 | Passaggio | Dati e destinazione | Riferimenti locali |
 | --- | --- | --- |
-| Avvio | TDLib caricata da DLL locale. Credenziali API lette da un file locale, configurabile tramite `GRAMVAULT_ENV_FILE` | `apps/desktop/src/live.rs`, `crates/platform/src/credentials.rs` |
+| Avvio | TDLib caricata da DLL locale. Credenziali API inserite dall'utente nella configurazione guidata e salvate cifrate con DPAPI (`telegram-api.protected`); in sviluppo un file `.env` locale, configurabile tramite `GRAMVAULT_ENV_FILE` | `apps/desktop/src/live.rs`, `crates/platform/src/credentials.rs` |
 | Autenticazione | Telefono, codice ed eventuale password 2FA consegnati a TDLib per l'accesso a Telegram. Il profilo persistente consente il riavvio | `crates/app/src/live_session.rs`, `crates/app/src/profile.rs` |
 | Sessione | Database e file TDLib sotto il profilo locale. La chiave del database è protetta con DPAPI su Windows | `crates/app/src/profile.rs`, `crates/platform/src/secrets.rs` |
 | Scelta archivio | Account e canale selezionati e controllati prima delle scritture. Bootstrap pubblicato e riletto | `docs/validation/BOOTSTRAP_DISCOVERY.md` |
@@ -38,15 +66,15 @@ I termini API richiedono protezione dei dati, identità API propria, trasparenza
 
 | Tema | Valutazione per GramVault | Azione per la release |
 | --- | --- | --- |
-| Client specializzato, §1.3 | L'explorer offre una parte delle funzioni Telegram. L'applicazione della clausola a questo perimetro resta incerta | Registrare la valutazione del maintainer e le eventuali modifiche richieste |
+| Client specializzato, §1.3 | L'explorer offre una parte delle funzioni Telegram, senza toglierne o alterarne nessuna. Valutato soddisfatto il 2 dicembre 2026 | Nessuna modifica richiesta |
 | Documenti accessibili | I payload sono documenti ordinari. La ricostruzione di albero e versioni richiede il protocollo GramVault | Descrivere entrambi i comportamenti nella guida |
-| Annunci, §3.3 | Il testo riguarda i canali in generale. La documentazione pubblicitaria descrive invece quelli pubblici con almeno 1.000 iscritti | Valutare l'obbligo di supporto anche mantenendo il perimetro privato |
+| Annunci, §3.3 | Il testo riguarda i canali in generale. La documentazione pubblicitaria descrive invece quelli pubblici con almeno 1.000 iscritti | Rischio residuo accettato il 2 dicembre 2026, perimetro solo privato |
 | Identità e marchio | Il nome GramVault evita il marchio Telegram. La presentazione dell'app e l'identità API del pacchetto richiedono verifica | Checklist #28 e documentazione #29 |
 | Consenso operativo | Il prodotto deve rendere comprensibili invii, creazione canale e operazioni distruttive | Verificare i flussi utente prima della release |
 
 L'assenza attesa di annunci nel canale privato non risolve, da sola, l'interpretazione dell'obbligo di supporto. Questa è una valutazione prudenziale del progetto. [Telegram Ad Platform](https://ads.telegram.org/getting-started)
 
-Le credenziali ottenute per lo sviluppo personale restano configurate localmente. Per la release va documentata l'identità API scelta e la responsabilità della sua gestione. Chiedere agli utenti credenziali proprie non dimostra di per sé la conformità del prodotto. La documentazione ufficiale richiede un API ID proprio prima della pubblicazione e descrive monitoraggio e limitazioni contro gli abusi. [Creazione di un'app Telegram](https://core.telegram.org/api/obtaining_api_id)
+Le credenziali ottenute per lo sviluppo personale restano configurate localmente. Per la release l'identità API è dell'utente (vedi la decisione sopra). Chiedere agli utenti credenziali proprie non dimostra di per sé la conformità del prodotto. La documentazione ufficiale richiede un API ID proprio prima della pubblicazione e descrive monitoraggio e limitazioni contro gli abusi. [Creazione di un'app Telegram](https://core.telegram.org/api/obtaining_api_id)
 
 Il §5.2(e) dei termini Bot Platform cita servizi esterni come i siti di cloud storage tra gli usi vietati. Il suo perimetro riguarda Bot Platform, bot e Mini App. GramVault usa TDLib con account utente. La valutazione del progetto è che questa clausola non basti, da sola, a stabilire l'ammissibilità di GramVault. Un eventuale passaggio ai bot richiederebbe una nuova analisi. [Termini Bot Platform](https://telegram.org/tos/bot-developers)
 
@@ -64,9 +92,9 @@ Logout, pulizia della cache, cestino logico e cancellazione remota hanno effetti
 
 - **#28, pacchetto**. Verificare identità API, esclusione dei file personali, licenze e notice delle revisioni effettivamente distribuite, comprese le dipendenze native. Il registro è in [DEPENDENCIES.md](DEPENDENCIES.md).
 - **#29, guida**. Documentare integrazione Telegram, autenticazione, dati locali e remoti, limiti di conservazione, export, logout e assistenza. Preparare l'informativa per il perimetro di release scelto.
-- **#46, decisione**. Registrare data, versione del prodotto, pubblico destinatario, modalità di distribuzione, identità API, valutazione dei dubbi e condizioni tecniche residue. L'esito può essere procedere entro un perimetro motivato, rinviare o limitare la distribuzione. Un'eventuale accettazione del rischio non modifica i termini di Telegram.
+- **#46, decisione**. Registrata il 2 dicembre 2026 per la v1: distribuzione pubblica e gratuita, AGPL-3.0-or-later, credenziali API dell'utente, rischio residuo del §3.3 accettato. L'accettazione del rischio non modifica i termini di Telegram.
 
-La #46 si chiude quando il maintainer ha registrato questa decisione e ogni requisito residuo ha un owner nelle issue collegate. Il criterio non richiede un contatto o una risposta di Telegram. La chiusura della #46 resta distinta dalla verifica tecnica del pacchetto di #28.
+La #46 è chiusa con questa decisione: ogni requisito residuo ha un owner in #28 o #29. Il criterio non richiedeva un contatto o una risposta di Telegram. La verifica tecnica del pacchetto resta in #28.
 
 ## Fonti e limiti della verifica
 

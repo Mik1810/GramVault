@@ -5,6 +5,7 @@
 use crate::bridge::{CommandBus, CommandId, Submit};
 use gramvault_app::driver::{self, Command, DriverSink, Exit, QuietSink, Snapshot};
 use gramvault_app::live_session::LiveSession;
+use gramvault_platform::credentials::{self, Credentials, PROTECTED_FILE};
 use serde::Serialize;
 use serde_json::Value;
 use std::ffi::OsString;
@@ -16,13 +17,48 @@ use uuid::Uuid;
 
 /// Commands waiting behind the one being executed; more answers `Busy`.
 const QUEUE: usize = 8;
-/// File name looked up in the data folder when no credential path is set.
+/// Plain development file looked up in the data folder when no credential
+/// path is set. Releases save the credentials entered at first launch in
+/// `credentials::PROTECTED_FILE` instead.
 pub const API_FILE: &str = "telegram-api.env";
+
+/// Where the API credentials come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiSource {
+    /// A plain dotenv file for development (`GRAMVAULT_ENV_FILE` or `API_FILE`).
+    Development(PathBuf),
+    /// Entered by the user and protected with DPAPI.
+    Saved(PathBuf),
+}
+
+impl ApiSource {
+    fn read(&self) -> Result<Credentials, String> {
+        match self {
+            Self::Development(path) => credentials::read_file(path)
+                .map_err(|error| format!("Credenziali API non utilizzabili: {error}")),
+            Self::Saved(path) => credentials::read_protected(path).map_err(|_| {
+                "Le credenziali API salvate non sono leggibili da questo utente di Windows: inseriscile di nuovo."
+                    .to_owned()
+            }),
+        }
+    }
+}
+
+/// What the setup and Settings show about the credentials. The hash never
+/// leaves the core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiInfo {
+    /// `development`, `saved` or `none`.
+    pub source: &'static str,
+    pub api_id: Option<i32>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveConfig {
     pub dll: PathBuf,
-    pub env_file: PathBuf,
+    /// None: the user has not entered credentials yet.
+    pub api: Option<ApiSource>,
     pub data_root: PathBuf,
     pub profile_id: Uuid,
     /// No session folder existed: the first start asks for the phone number.
@@ -59,17 +95,24 @@ pub fn resolve(
             )
         },
     )?;
-    let env_file = absolute_file(
-        var("GRAMVAULT_ENV_FILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| data_root.join(API_FILE)),
-        |path| {
-            format!(
-                "Credenziali API non trovate in {}. Imposta GRAMVAULT_ENV_FILE o copia lì il file con api_id e api_hash.",
-                path.display()
-            )
-        },
-    )?;
+    let api = match var("GRAMVAULT_ENV_FILE") {
+        Some(path) => Some(ApiSource::Development(absolute_file(
+            PathBuf::from(path),
+            |path| {
+                format!(
+                    "Credenziali API non trovate in {} (GRAMVAULT_ENV_FILE).",
+                    path.display()
+                )
+            },
+        )?)),
+        None if data_root.join(API_FILE).is_file() => {
+            Some(ApiSource::Development(data_root.join(API_FILE)))
+        }
+        None if data_root.join(PROTECTED_FILE).is_file() => {
+            Some(ApiSource::Saved(data_root.join(PROTECTED_FILE)))
+        }
+        None => None,
+    };
     let (profile_id, new_profile) = match var("GRAMVAULT_PROFILE_ID") {
         Some(value) => {
             let id = value
@@ -98,7 +141,7 @@ pub fn resolve(
     };
     Ok(LiveConfig {
         dll,
-        env_file,
+        api,
         data_root: data_root.to_owned(),
         profile_id,
         new_profile,
@@ -239,6 +282,8 @@ pub struct LiveStatus {
     pub snapshot: Option<Snapshot>,
     /// Why the session cannot start or why it stopped.
     pub problem: Option<String>,
+    /// No usable API credentials: the setup asks for them before starting.
+    pub needs_credentials: bool,
     pub new_profile: bool,
     /// Bytes moving to or from Telegram right now, updated by the session
     /// itself so it advances while a long command runs.
@@ -312,12 +357,11 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
 
 async fn session(
     config: LiveConfig,
+    credentials: Credentials,
     mut commands: tokio::sync::mpsc::Receiver<(CommandId, Command)>,
     sink: &mut dyn DriverSink<CommandId>,
     status: Arc<Mutex<LiveStatus>>,
 ) -> Result<(), String> {
-    let credentials = gramvault_platform::credentials::read_file(&config.env_file)
-        .map_err(|error| format!("Credenziali API non utilizzabili: {error}"))?;
     let mut live = LiveSession::open(
         config.dll,
         &config.data_root,
@@ -383,16 +427,37 @@ impl LiveCore {
             return self.status();
         }
         let emit = Arc::new(emit);
+        let refuse = |status: LiveStatus| {
+            *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
+            emit.state(&status);
+            status
+        };
         let config = match self.config() {
             Ok(config) => config,
             Err(problem) => {
-                let status = LiveStatus {
+                return refuse(LiveStatus {
                     problem: Some(problem),
                     ..LiveStatus::default()
-                };
-                *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
-                emit.state(&status);
-                return status;
+                });
+            }
+        };
+        let credentials = match config.api.as_ref().map(ApiSource::read) {
+            Some(Ok(credentials)) => credentials,
+            Some(Err(problem)) => {
+                // Saved credentials nobody can read are entered again; a
+                // development file is fixed where it is.
+                let saved = matches!(config.api, Some(ApiSource::Saved(_)));
+                return refuse(LiveStatus {
+                    problem: Some(problem),
+                    needs_credentials: saved,
+                    ..LiveStatus::default()
+                });
+            }
+            None => {
+                return refuse(LiveStatus {
+                    needs_credentials: true,
+                    ..LiveStatus::default()
+                });
             }
         };
         let (bus, queue) = CommandBus::new(QUEUE);
@@ -401,6 +466,7 @@ impl LiveCore {
             running: true,
             snapshot: None,
             problem: None,
+            needs_credentials: false,
             new_profile: config.new_profile,
             transfer: None,
         };
@@ -419,7 +485,13 @@ impl LiveCore {
                     .build()
                     .map_err(|_| "Impossibile avviare il runtime della sessione.".to_owned())
                     .and_then(|runtime| {
-                        runtime.block_on(session(config, receiver, &mut sink, progress))
+                        runtime.block_on(session(
+                            config,
+                            credentials,
+                            receiver,
+                            &mut sink,
+                            progress,
+                        ))
                     });
                 sink.update(|status| {
                     status.transfer = None;
@@ -450,6 +522,67 @@ impl LiveCore {
             return Ok(Submit::Closed);
         };
         Ok(current.bus.submit(command))
+    }
+
+    /// Where the credentials come from and the api_id, for setup and Settings.
+    pub fn api_info(&self) -> ApiInfo {
+        let api = self.config().ok().and_then(|config| config.api);
+        let source = match api {
+            Some(ApiSource::Development(_)) => "development",
+            Some(ApiSource::Saved(_)) => "saved",
+            None => "none",
+        };
+        ApiInfo {
+            source,
+            api_id: api
+                .and_then(|api| api.read().ok())
+                .map(|credentials| credentials.api_id()),
+        }
+    }
+
+    /// Saves the credentials typed in the setup, protected with DPAPI. A
+    /// session not yet signed in is stopped so the next start uses them; a
+    /// signed-in one must log out first.
+    pub fn save_credentials(&self, api_id: &str, api_hash: &str) -> Result<(), String> {
+        let credentials = Credentials::new(api_id, api_hash).map_err(|error| {
+            match error {
+                credentials::CredentialError::MissingOrInvalidId => {
+                    "api_id deve essere un numero intero positivo."
+                }
+                _ => "api_hash deve avere 32 caratteri: cifre e lettere da a a f.",
+            }
+            .to_owned()
+        })?;
+        let data_root = self
+            .data_root
+            .as_deref()
+            .ok_or("Cartella dati di GramVault non disponibile.")?;
+        if let Ok(LiveConfig {
+            api: Some(ApiSource::Development(path)),
+            ..
+        }) = self.config()
+        {
+            return Err(format!(
+                "Questa build legge le credenziali dal file di sviluppo {}: modificale lì.",
+                path.display()
+            ));
+        }
+        let status = self.status();
+        if status.running
+            && status
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.state == "Ready")
+        {
+            return Err("Esci da Telegram prima di cambiare le credenziali API.".into());
+        }
+        if !self.stop(Duration::from_secs(15)) {
+            return Err("Telegram non si è chiuso in tempo: riprova tra poco.".into());
+        }
+        credentials::store_protected(&data_root.join(PROTECTED_FILE), &credentials)
+            .map_err(|_| "Impossibile salvare le credenziali su questo PC.".to_owned())?;
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = LiveStatus::default();
+        Ok(())
     }
 
     /// Closes the queue so the driver closes the vault and TDLib (keeping the

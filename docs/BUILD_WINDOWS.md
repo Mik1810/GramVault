@@ -89,6 +89,35 @@ bash scripts/dev-wsl.sh run --locked --manifest-path tools/tdlib-smoke/Cargo.tom
 
 Il codice di login e l'eventuale password 2FA vengono richiesti solo dal flusso di autorizzazione dell'applicazione. Non si inventano credenziali e non si considera superato lo spike autenticato usando soltanto un client non autenticato.
 
+## Pacchetto MSI
+
+Dalla cartella `apps/desktop`, con il bundle TDLib fissato in `.local/tdlib` (compilato con Build-TdLib.ps1 o ripristinato dalla CI):
+
+```powershell
+npm run desktop:msi
+```
+
+Il comando esegue due passi:
+1. [scripts/prepare-msi.mjs](../scripts/prepare-msi.mjs) controlla le DLL di `.local/tdlib/bin` contro [native/artifacts.windows-x64.json](../native/artifacts.windows-x64.json) (nome, dimensione, SHA-256). Poi scrive `target/msi/THIRD_PARTY_NOTICES.txt` con i testi di licenza di:
+   - i crate Rust collegati all'app per Windows (`cargo metadata --locked`);
+   - i pacchetti npm di produzione;
+   - TDLib, OpenSSL e zlib;
+   - il runtime Visual C++;
+   - le icone dei file.
+2. `tauri build` costruisce l'MSI con [tauri.msi.conf.json](../apps/desktop/tauri.msi.conf.json). Al primo uso Tauri scarica WiX Toolset 3.14 da GitHub e ne controlla l'hash.
+
+Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt` e `THIRD_PARTY_NOTICES.txt`. Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
+
+Controllo del contenuto, senza installare:
+
+```powershell
+node scripts/verify-msi.mjs target\release\bundle\msi\GramVault_0.1.0_x64_it-IT.msi --secret-env .env
+```
+
+Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta solo i file attesi, con le DLL identiche al manifest. Con `--secret-env` cerca anche l'api_hash di sviluppo in ogni byte del pacchetto e stampa soltanto se l'ha trovato. La CI (Desktop prototype) costruisce e controlla l'MSI quando il bundle TDLib è nella cache del workflow Windows TDLib smoke, poi lo conserva come artefatto `gramvault-windows-x64-msi`.
+
+Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen per editore sconosciuto.
+
 ## Esecuzione locale e scelta attuale
 
 L'utente ha scelto di proseguire con sviluppo/test in WSL e verifica nativa Windows CI, mantenendo Smart App Control attivo. Windows Sandbox resta un'opzione futura, non un prerequisito dello sviluppo e non è stato attivato. Una configurazione locale di prova `.local/GramVault-native-smoke.wsb` è disponibile sul PC: rete e clipboard disabilitate, solo bundle binario condiviso in lettura, nessun `.env`. Prima di usarla, verificare nuovamente i percorsi e concordare l'attivazione del componente Windows e l'eventuale riavvio. Per distribuire il client sul sistema principale mantenendo Smart App Control, valutare separatamente una firma riconosciuta.

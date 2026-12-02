@@ -1,0 +1,69 @@
+// Checks the files an MSI installs (#28) without installing it:
+//   node scripts/verify-msi.mjs <installer.msi> [--secret-env <path-to-.env>]
+// The MSI is unpacked with an administrative extraction (msiexec /a) into a
+// temporary folder. Every file must be on the allowlist: the executable, the
+// pinned DLLs with their exact SHA-256, LICENSE.txt and the notices. With
+// --secret-env, the api_hash in that file is searched in every installed byte
+// (ASCII and UTF-16); only "found" or "absent" is printed, never the value.
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const [msi, flag, secretEnv] = process.argv.slice(2);
+const fail = (message) => { console.error(`verify-msi: ${message}`); process.exitCode = 1; throw new Error(message); };
+if (!msi || (flag && flag !== '--secret-env') || (flag && !secretEnv)) {
+  console.error('Usage: node scripts/verify-msi.mjs <installer.msi> [--secret-env <path>]');
+  process.exit(2);
+}
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function walk(dir) {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? walk(path) : [path];
+  });
+}
+
+const work = mkdtempSync(join(tmpdir(), 'gramvault-msi-'));
+try {
+  execFileSync('msiexec', ['/a', resolve(msi), '/qn', `TARGETDIR=${work}`], { stdio: 'inherit' });
+  const files = walk(work).map((path) => ({ path, name: relative(work, path).replace(/\\/g, '/') }))
+    .filter((file) => !file.name.toLowerCase().endsWith('.msi'));
+  const manifest = JSON.parse(readFileSync(join(root, 'native/artifacts.windows-x64.json'), 'utf8'));
+  const pinned = new Map(manifest.files.map((file) => [file.name.toLowerCase(), file]));
+  const allowed = new Set(['gramvault-desktop.exe', 'license.txt', 'third_party_notices.txt', ...pinned.keys()]);
+  const installed = new Map();
+  for (const file of files) {
+    const base = file.name.split('/').pop().toLowerCase();
+    if (installed.has(base)) fail(`${base} appears twice`);
+    installed.set(base, file);
+    if (!allowed.has(base)) fail(`unexpected file in the package: ${file.name}`);
+  }
+  for (const name of allowed) if (!installed.has(name)) fail(`missing from the package: ${name}`);
+  // All files sit in one folder: the DLLs beside the executable.
+  const folders = new Set(files.map((file) => dirname(file.name)));
+  if (folders.size !== 1) fail(`files spread over several folders: ${[...folders].join(', ')}`);
+  for (const [name, pin] of pinned) {
+    const bytes = readFileSync(installed.get(name).path);
+    if (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256) fail(`${name} differs from the pinned manifest`);
+  }
+  if (!readFileSync(installed.get('license.txt').path, 'utf8').includes('GNU AFFERO GENERAL PUBLIC LICENSE')) fail('LICENSE.txt is not the AGPL');
+  let secret = 'not checked';
+  if (secretEnv) {
+    const hash = /^\s*TELEGRAM_API_HASH\s*=\s*"?([0-9a-fA-F]{32})"?\s*$/m.exec(readFileSync(secretEnv, 'utf8'))?.[1];
+    if (!hash) fail('no TELEGRAM_API_HASH in the given file');
+    const needles = [hash.toLowerCase(), hash.toUpperCase()].flatMap((text) => [Buffer.from(text, 'ascii'), Buffer.from(text, 'utf16le')]);
+    const found = files.some((file) => { const bytes = readFileSync(file.path); return needles.some((needle) => bytes.includes(needle)); });
+    if (found) fail('the developer api_hash was found inside the package');
+    secret = 'absent';
+  }
+  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, api_hash: secret }));
+} catch (error) {
+  if (!process.exitCode) { console.error(`verify-msi: ${error.message}`); process.exitCode = 1; }
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

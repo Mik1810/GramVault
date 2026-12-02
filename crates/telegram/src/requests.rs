@@ -7,8 +7,15 @@ pub enum ErrorClass {
     Permission,
     Authentication,
     Parameters,
+    /// Telegram refused the app's api_id/api_hash (`API_ID_INVALID`,
+    /// `API_ID_PUBLISHED_FLOOD`): the user must enter other credentials.
+    ApiCredentials,
     Other,
 }
+
+/// Fixed descriptions that name the API credentials. They are matched
+/// exactly, so no text from the user or the server is ever kept.
+const API_CREDENTIAL_ERRORS: [&str; 2] = ["API_ID_INVALID", "API_ID_PUBLISHED_FLOOD"];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -104,8 +111,9 @@ pub(crate) fn result(value: Value) -> Result<Response, Error> {
             .and_then(|v| i32::try_from(v).ok())
             .ok_or(Error::InvalidEnvelope)?;
         // Require a description but never retain, display or log it.
-        value["message"].as_str().ok_or(Error::InvalidEnvelope)?;
+        let message = value["message"].as_str().ok_or(Error::InvalidEnvelope)?;
         let class = match code {
+            400 if API_CREDENTIAL_ERRORS.contains(&message) => ErrorClass::ApiCredentials,
             429 | 500..=599 => ErrorClass::Retry,
             401 => ErrorClass::Authentication,
             403 => ErrorClass::Permission,
@@ -146,5 +154,29 @@ mod tests {
             assert_eq!(error, Error::TdLib { code, class });
             assert!(!format!("{error:?} {error}").contains("secret"));
         }
+    }
+
+    #[test]
+    fn refused_api_credentials_are_recognised_only_by_exact_description() {
+        for message in API_CREDENTIAL_ERRORS {
+            let error = result(json!({"@type":"error","code":400,"message":message})).unwrap_err();
+            assert_eq!(
+                error,
+                Error::TdLib {
+                    code: 400,
+                    class: ErrorClass::ApiCredentials
+                }
+            );
+            assert!(error.to_string().contains("ApiCredentials"));
+        }
+        let other =
+            result(json!({"@type":"error","code":400,"message":"API_ID_INVALID x"})).unwrap_err();
+        assert_eq!(
+            other,
+            Error::TdLib {
+                code: 400,
+                class: ErrorClass::Parameters
+            }
+        );
     }
 }

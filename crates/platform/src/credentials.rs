@@ -1,10 +1,15 @@
+use crate::secrets::{Protector, SystemProtector};
 use std::fmt;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_ENV_BYTES: u64 = 64 * 1024;
+
+/// File in the data folder with the API credentials entered at first launch,
+/// protected with DPAPI for the current Windows user (#28).
+pub const PROTECTED_FILE: &str = "telegram-api.protected";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CredentialError {
@@ -15,6 +20,9 @@ pub enum CredentialError {
     DuplicateField,
     MissingOrInvalidId,
     MissingOrInvalidHash,
+    Unwritable,
+    /// Damaged, or protected by another Windows user or PC.
+    Protection,
 }
 
 impl fmt::Display for CredentialError {
@@ -30,6 +38,10 @@ impl fmt::Display for CredentialError {
             Self::MissingOrInvalidHash => {
                 "TELEGRAM_API_HASH must contain 32 hexadecimal characters"
             }
+            Self::Unwritable => "the credential file could not be written",
+            Self::Protection => {
+                "the protected credentials are damaged or belong to another Windows user"
+            }
         };
         f.write_str(message)
     }
@@ -42,7 +54,31 @@ pub struct Credentials {
     api_hash: String,
 }
 
+fn valid_id(text: &str) -> Result<i32, CredentialError> {
+    text.parse::<i32>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or(CredentialError::MissingOrInvalidId)
+}
+
+fn valid_hash(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl Credentials {
+    /// Values typed by the user; spaces around them are ignored.
+    pub fn new(api_id: &str, api_hash: &str) -> Result<Self, CredentialError> {
+        let api_id = valid_id(api_id.trim())?;
+        let api_hash = api_hash.trim();
+        if !valid_hash(api_hash) {
+            return Err(CredentialError::MissingOrInvalidHash);
+        }
+        Ok(Self {
+            api_id,
+            api_hash: api_hash.to_ascii_lowercase(),
+        })
+    }
+
     pub fn api_id(&self) -> i32 {
         self.api_id
     }
@@ -77,17 +113,14 @@ fn parse(text: &str) -> Result<Credentials, CredentialError> {
             return Err(CredentialError::DuplicateField);
         }
     }
-    let api_id = id
-        .and_then(|value| value.parse::<i32>().ok())
-        .filter(|value| *value > 0)
-        .ok_or(CredentialError::MissingOrInvalidId)?;
+    let api_id = valid_id(id.as_deref().unwrap_or_default())?;
     let api_hash = hash
-        .filter(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|value| valid_hash(value))
         .ok_or(CredentialError::MissingOrInvalidHash)?;
     Ok(Credentials { api_id, api_hash })
 }
 
-pub fn read_file(path: &Path) -> Result<Credentials, CredentialError> {
+fn read_bytes(path: &Path) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     if !path.is_absolute() {
         return Err(CredentialError::AbsolutePathRequired);
     }
@@ -99,12 +132,72 @@ pub fn read_file(path: &Path) -> Result<Credentials, CredentialError> {
     if bytes.len() as u64 > MAX_ENV_BYTES {
         return Err(CredentialError::TooLarge);
     }
+    Ok(bytes)
+}
+
+pub fn read_file(path: &Path) -> Result<Credentials, CredentialError> {
+    let bytes = read_bytes(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| CredentialError::Syntax)?;
     parse(text)
 }
 
 pub fn validate_file(path: &Path) -> Result<(), CredentialError> {
     read_file(path).map(|_| ())
+}
+
+/// Credentials saved by [`store_protected`]; readable only by the same
+/// Windows user on the same PC.
+pub fn read_protected(path: &Path) -> Result<Credentials, CredentialError> {
+    read_protected_with(path, &SystemProtector)
+}
+
+/// Replaces the saved credentials atomically. Only ciphertext reaches disk.
+pub fn store_protected(path: &Path, credentials: &Credentials) -> Result<(), CredentialError> {
+    store_protected_with(path, credentials, &SystemProtector)
+}
+
+fn read_protected_with(
+    path: &Path,
+    protector: &impl Protector,
+) -> Result<Credentials, CredentialError> {
+    let blob = read_bytes(path)?;
+    if blob.is_empty() {
+        return Err(CredentialError::Protection);
+    }
+    let plain = protector
+        .unprotect(&blob)
+        .map_err(|_| CredentialError::Protection)?;
+    let text = std::str::from_utf8(&plain).map_err(|_| CredentialError::Protection)?;
+    parse(text)
+}
+
+fn store_protected_with(
+    path: &Path,
+    credentials: &Credentials,
+    protector: &impl Protector,
+) -> Result<(), CredentialError> {
+    if !path.is_absolute() {
+        return Err(CredentialError::AbsolutePathRequired);
+    }
+    let text = Zeroizing::new(format!(
+        "TELEGRAM_API_ID={}\nTELEGRAM_API_HASH={}\n",
+        credentials.api_id, credentials.api_hash
+    ));
+    let blob = protector
+        .protect(text.as_bytes())
+        .map_err(|_| CredentialError::Protection)?;
+    let parent = path.parent().ok_or(CredentialError::Unwritable)?;
+    std::fs::create_dir_all(parent).map_err(|_| CredentialError::Unwritable)?;
+    let mut temp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|_| CredentialError::Unwritable)?;
+    temp.write_all(&blob)
+        .map_err(|_| CredentialError::Unwritable)?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|_| CredentialError::Unwritable)?;
+    temp.persist(path)
+        .map_err(|_| CredentialError::Unwritable)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -162,6 +255,97 @@ mod tests {
             ))
             .unwrap_err(),
             CredentialError::DuplicateField
+        );
+    }
+
+    struct TestProtector;
+    // Deterministic test double only, never available through SystemProtector.
+    impl Protector for TestProtector {
+        fn protect(&self, bytes: &[u8]) -> Result<Vec<u8>, crate::secrets::SecretError> {
+            Ok(std::iter::once(0x42)
+                .chain(bytes.iter().map(|b| b ^ 0xa5))
+                .collect())
+        }
+        fn unprotect(
+            &self,
+            bytes: &[u8],
+        ) -> Result<Zeroizing<Vec<u8>>, crate::secrets::SecretError> {
+            if bytes.first() != Some(&0x42) {
+                return Err(crate::secrets::SecretError::Protection);
+            }
+            Ok(Zeroizing::new(
+                bytes[1..].iter().map(|b| b ^ 0xa5).collect(),
+            ))
+        }
+    }
+
+    #[test]
+    fn typed_values_are_trimmed_and_validated() {
+        let typed =
+            Credentials::new(" 12345 ", &format!(" {} ", TEST_HASH.to_uppercase())).unwrap();
+        assert_eq!(typed.api_id(), 12345);
+        assert_eq!(typed.api_hash(), TEST_HASH);
+        assert_eq!(
+            Credentials::new("0", TEST_HASH).unwrap_err(),
+            CredentialError::MissingOrInvalidId
+        );
+        assert_eq!(
+            Credentials::new("abc", TEST_HASH).unwrap_err(),
+            CredentialError::MissingOrInvalidId
+        );
+        assert_eq!(
+            Credentials::new("12345", "short").unwrap_err(),
+            CredentialError::MissingOrInvalidHash
+        );
+    }
+
+    #[test]
+    fn protected_file_round_trips_and_holds_no_plaintext() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nested").join(PROTECTED_FILE);
+        let saved = Credentials::new("12345", TEST_HASH).unwrap();
+        store_protected_with(&path, &saved, &TestProtector).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes
+                .windows(TEST_HASH.len())
+                .any(|w| w == TEST_HASH.as_bytes())
+        );
+        let loaded = read_protected_with(&path, &TestProtector).unwrap();
+        assert_eq!(loaded.api_id(), 12345);
+        assert_eq!(loaded.api_hash(), TEST_HASH);
+        // Saving again replaces the previous credentials.
+        let other = Credentials::new("777", &"f".repeat(32)).unwrap();
+        store_protected_with(&path, &other, &TestProtector).unwrap();
+        assert_eq!(
+            read_protected_with(&path, &TestProtector).unwrap().api_id(),
+            777
+        );
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            read_protected_with(&path, &TestProtector).unwrap_err(),
+            CredentialError::Protection
+        );
+        assert_eq!(
+            store_protected_with(Path::new("relative"), &saved, &TestProtector).unwrap_err(),
+            CredentialError::AbsolutePathRequired
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn real_windows_dpapi_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(PROTECTED_FILE);
+        store_protected(&path, &Credentials::new("12345", TEST_HASH).unwrap()).unwrap();
+        assert_eq!(read_protected(&path).unwrap().api_hash(), TEST_HASH);
+        let mut blob = std::fs::read(&path).unwrap();
+        let last = blob.len() - 1;
+        blob[last] ^= 0x80;
+        std::fs::write(&path, &blob).unwrap();
+        assert_eq!(
+            read_protected(&path).unwrap_err(),
+            CredentialError::Protection
         );
     }
 

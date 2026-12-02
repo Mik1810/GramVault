@@ -43,9 +43,38 @@ impl DatabaseKey {
     }
 }
 
-trait Protector {
+pub(crate) trait Protector {
     fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretError>;
     fn unprotect(&self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError>;
+}
+
+/// DPAPI of the current Windows user; elsewhere nothing can protect a secret.
+pub(crate) struct SystemProtector;
+
+impl Protector for SystemProtector {
+    fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretError> {
+        #[cfg(windows)]
+        {
+            dpapi::UserProtector.protect(plaintext)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = plaintext;
+            Err(SecretError::Unsupported)
+        }
+    }
+
+    fn unprotect(&self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+        #[cfg(windows)]
+        {
+            dpapi::UserProtector.unprotect(ciphertext)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ciphertext;
+            Err(SecretError::Unsupported)
+        }
+    }
 }
 
 pub struct SystemSecrets;

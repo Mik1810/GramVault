@@ -78,7 +78,7 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
   </main>;
 }
 
-type Screen = { kind: 'start'; pick: boolean; chat?: number } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
+type Screen = { kind: 'start'; pick: boolean; chat?: number; credentials?: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
   | { kind: 'offline' } | { kind: 'demo' };
 
 function CatalogLauncher() {
@@ -88,11 +88,18 @@ function CatalogLauncher() {
   // After "Esci da Telegram" the session is gone: back to sign-in.
   const loggedOut = live.results.find((item) => item.command === 'logout' && item.ok);
   const seenLogout = useRef(loggedOut);
+  // "Cambia credenziali API" logs out, then the setup opens on the credentials.
+  const credentialsNext = useRef(false);
   useEffect(() => {
     if (!loggedOut || loggedOut === seenLogout.current) return;
     seenLogout.current = loggedOut;
-    setScreen({ kind: 'start', pick: false });
+    setScreen({ kind: 'start', pick: false, credentials: credentialsNext.current });
+    credentialsNext.current = false;
   }, [loggedOut]);
+  const changeCredentials = useCallback(() => {
+    credentialsNext.current = true;
+    void live.send({ command: 'logout' }).then((queued) => { if (!queued) credentialsNext.current = false; });
+  }, [live]);
   // The session thread has ended (logout, or closed elsewhere): an open
   // archive can no longer be edited, so go back to the start screen, which
   // starts a new session and asks for sign-in when needed.
@@ -107,13 +114,13 @@ function CatalogLauncher() {
       demo={() => setScreen({ kind: 'demo' })} back={() => setScreen({ kind: 'start', pick: false })} />;
     case 'advanced': return <Advanced live={live}
       back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
-      changeChannel={() => setScreen({ kind: 'start', pick: true })} />;
+      changeChannel={() => setScreen({ kind: 'start', pick: true })} changeCredentials={changeCredentials} />;
     case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
       settings={() => setScreen({ kind: 'advanced', source: screen.source })}
       archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
         create={() => setScreen({ kind: 'start', pick: true })} />} />;
-    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat}
-      offline={() => setScreen({ kind: 'offline' })} />;
+    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat}
+      credentialsFirst={screen.credentials} offline={() => setScreen({ kind: 'offline' })} />;
   }
 }
 export function App() {

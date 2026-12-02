@@ -11,6 +11,15 @@ pub fn open_with_default_app(path: &Path) -> io::Result<()> {
     imp::open(path)
 }
 
+/// The only web page GramVault opens: where users create their API
+/// credentials. A constant, so no page can make the app open another one.
+pub const MY_TELEGRAM: &str = "https://my.telegram.org";
+
+/// Opens [`MY_TELEGRAM`] in the default browser.
+pub fn open_my_telegram() -> io::Result<()> {
+    imp::open(Path::new(MY_TELEGRAM))
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {
