@@ -6,7 +6,7 @@
     "publisher": "GramVault",
     "copyright": "GramVault contributors, AGPL-3.0-or-later",
     "shortDescription": "Un file explorer per i tuoi file su Telegram",
-    "licenseFile": "../../LICENSE",
+    "licenseFile": "../../target/msi/LICENSE.rtf",
     "resources": {
       "../../.local/tdlib/bin/tdjson.dll": "tdjson.dll",
       "../../.local/tdlib/bin/libcrypto-3-x64.dll": "libcrypto-3-x64.dll",

@@ -1,13 +1,30 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Clock, ExternalLink, Info, KeyRound, LockOpen } from 'lucide-react';
+import { Check, Clock, ExternalLink, Info, KeyRound, Loader2, LockOpen } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 /** The sections of the first configuration, in order. */
 export const SETUP_STEPS = ['Benvenuto', 'Credenziali API', 'Accesso', 'Archivio', 'Pronto'] as const;
 export const STEP = { welcome: 0, credentials: 1, signIn: 2, archive: 3, ready: 4 } as const;
 
-/** A footer button: `form` submits that form, otherwise `run` is called. */
-export type StepButton = { label: string; run?: () => void; form?: string; disabled?: boolean };
+/**
+ * A footer button: `form` submits that form, otherwise `run` is called.
+ * `busy` shows a spinner in the button while the page waits for Telegram.
+ */
+export type StepButton = { label: string; run?: () => void; form?: string; disabled?: boolean; busy?: boolean };
+
+/**
+ * True once `active` has stayed true for `delay` ms: short waits show no
+ * spinner at all, only the ones the user would notice.
+ */
+export function useDelayed(active: boolean, delay = 500): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!active) { setShown(false); return; }
+    const timer = window.setTimeout(() => setShown(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [active, delay]);
+  return active && shown;
+}
 
 /** Where the API credentials come from; the hash never reaches the window. */
 export type ApiInfo = { source: 'development' | 'saved' | 'none'; apiId: number | null };
@@ -72,8 +89,10 @@ export function SetupFrame({ step, title, children, back, next }: { step: number
 }
 
 function FooterButton({ button, primary = false }: { button: StepButton; primary?: boolean }) {
-  return <button className={primary ? 'action primary' : 'action'} type={button.form ? 'submit' : 'button'} form={button.form}
-    disabled={button.disabled} onClick={button.run}>{button.label}</button>;
+  return <button className={primary ? 'action primary' : 'action'} type={button.form && !button.busy ? 'submit' : 'button'} form={button.busy ? undefined : button.form}
+    disabled={button.disabled || button.busy} onClick={button.busy ? undefined : button.run} aria-busy={button.busy || undefined}>
+    {button.busy && <Loader2 aria-hidden="true" className="button-spinner" />}{button.label}
+  </button>;
 }
 
 /** What to know before giving anything to GramVault (Telegram API terms §2.2). */

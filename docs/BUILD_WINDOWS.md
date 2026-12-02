@@ -104,6 +104,8 @@ Il comando esegue due passi:
    - TDLib, OpenSSL e zlib;
    - il runtime Visual C++;
    - le icone dei file.
+
+   Scrive anche `target/msi/LICENSE.rtf`: l'AGPL con i paragrafi interi, per la pagina della licenza dell'installer. Il LICENSE originale va a capo a mano, e l'installer spezzerebbe ogni riga.
 2. `tauri build` costruisce l'MSI con [tauri.msi.conf.json](../apps/desktop/tauri.msi.conf.json). Al primo uso Tauri scarica WiX Toolset 3.14 da GitHub e ne controlla l'hash.
 
 Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt` e `THIRD_PARTY_NOTICES.txt`. Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
