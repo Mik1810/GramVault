@@ -45,16 +45,13 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
     if (every !== setting.every) change({ ...setting, every });
   }
   return <section className="settings-card checkpoint-card">
-    <div className="settings-switch-line">
-      <DatabaseBackup className="settings-switch-icon" aria-hidden="true" />
-      <div className="settings-switch-text">
-        <strong id="auto-checkpoint-title">Checkpoint automatici</strong>
-        <p className="hint">Salva una copia del catalogo sul canale. Su un nuovo PC verranno scaricate solo le modifiche successive al checkpoint.</p>
-      </div>
+    <div className="settings-switch-head">
+      <h2 id="auto-checkpoint-title"><DatabaseBackup aria-hidden="true" />Checkpoint automatici</h2>
       <span className="settings-switch-state">{setting.on ? 'Attivato' : 'Disattivato'}</span>
       <button type="button" role="switch" className="switch" aria-checked={setting.on} aria-labelledby="auto-checkpoint-title"
         onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
     </div>
+    <p className="hint">Salva una copia del catalogo sul canale. Su un nuovo PC verranno scaricate solo le modifiche successive al checkpoint.</p>
     {setting.on && <div className="checkpoint-frequency">
       <label htmlFor="checkpoint-every">Frequenza</label>
       <span className="checkpoint-value">{count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche</span>
@@ -182,15 +179,14 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
           </div>
         </section>
 
-        <section className="settings-card settings-switch-row">
-          <Trash2 className="settings-switch-icon" aria-hidden="true" />
-          <div className="settings-switch-text">
-            <strong id="purge-remote-title">Eliminazione definitiva dal cestino</strong>
-            <p className="hint">Libera spazio su Telegram: i file eliminati dal cestino vengono cancellati anche dal canale.</p>
+        <section className="settings-card">
+          <div className="settings-switch-head">
+            <h2 id="purge-remote-title"><Trash2 aria-hidden="true" />Eliminazione definitiva dal cestino</h2>
+            <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
+            <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
+              onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
           </div>
-          <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
-          <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
-            onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
+          <p className="hint">Libera spazio su Telegram: i file eliminati dal cestino vengono cancellati anche dal canale.</p>
         </section>
 
         <CheckpointCard live={live} busy={busy} open={open} />
