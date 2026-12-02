@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["msi"],
+    "publisher": "GramVault",
+    "copyright": "GramVault contributors, AGPL-3.0-or-later",
+    "shortDescription": "Un file explorer per i tuoi file su Telegram",
+    "licenseFile": "../../LICENSE",
+    "resources": {
+      "../../.local/tdlib/bin/tdjson.dll": "tdjson.dll",
+      "../../.local/tdlib/bin/libcrypto-3-x64.dll": "libcrypto-3-x64.dll",
+      "../../.local/tdlib/bin/libssl-3-x64.dll": "libssl-3-x64.dll",
+      "../../.local/tdlib/bin/legacy.dll": "legacy.dll",
+      "../../.local/tdlib/bin/zlib1.dll": "zlib1.dll",
+      "../../.local/tdlib/bin/concrt140.dll": "concrt140.dll",
+      "../../.local/tdlib/bin/msvcp140.dll": "msvcp140.dll",
+      "../../.local/tdlib/bin/msvcp140_1.dll": "msvcp140_1.dll",
+      "../../.local/tdlib/bin/msvcp140_2.dll": "msvcp140_2.dll",
+      "../../.local/tdlib/bin/msvcp140_atomic_wait.dll": "msvcp140_atomic_wait.dll",
+      "../../.local/tdlib/bin/msvcp140_codecvt_ids.dll": "msvcp140_codecvt_ids.dll",
+      "../../.local/tdlib/bin/vccorlib140.dll": "vccorlib140.dll",
+      "../../.local/tdlib/bin/vcruntime140.dll": "vcruntime140.dll",
+      "../../.local/tdlib/bin/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "../../.local/tdlib/bin/vcruntime140_threads.dll": "vcruntime140_threads.dll",
+      "../../LICENSE": "LICENSE.txt",
+      "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "wix": {
+        "language": "it-IT",
+        "upgradeCode": "6729b2f4-e7d1-46db-8432-eb5da206fdca"
+      }
+    }
+  }
+}

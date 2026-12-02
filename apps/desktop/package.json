@@ -12,7 +12,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build --no-bundle -- --locked"
+    "desktop:build": "tauri build --no-bundle -- --locked",
+    "desktop:msi": "node ../../scripts/prepare-msi.mjs && tauri build --config tauri.msi.conf.json --bundles msi -- --locked"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
