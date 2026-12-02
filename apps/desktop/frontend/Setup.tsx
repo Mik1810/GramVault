@@ -141,10 +141,19 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
   return <form id={CREDENTIALS_FORM} className="telegram-form" onSubmit={submit} noValidate>
     <p>Ogni utente usa le proprie credenziali, gratuite: Telegram le chiede a ogni app che usa la sua API. Si ottengono una volta sola.</p>
     <ol className="setup-howto">
-      <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono.</li>
-      <li>Apri «API development tools» e crea un’app: nome e titolo li scegli tu.</li>
-      <li>Copia qui api_id e api_hash.</li>
+      <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono. Il codice di conferma arriva nell’app Telegram.</li>
+      <li>Apri «API development tools». La prima volta Telegram chiede di creare un’app: compila il modulo così, poi premi «Create application».
+        <dl className="setup-form-guide">
+          <dt>App title</dt><dd>Un nome a tua scelta, per esempio «Il mio archivio». Non usare la parola «Telegram».</dd>
+          <dt>Short name</dt><dd>Da 5 a 32 lettere o cifre, senza spazi, per esempio «mioarchivio».</dd>
+          <dt>URL</dt><dd>Lascialo vuoto.</dd>
+          <dt>Platform</dt><dd>Desktop.</dd>
+          <dt>Description</dt><dd>Facoltativa, per esempio «Archivio personale di file».</dd>
+        </dl>
+      </li>
+      <li>Nella pagina che si apre copia qui sotto «App api_id» e «App api_hash».</li>
     </ol>
+    <p className="hint">Se il sito risponde solo «ERROR», aspetta qualche minuto e riprova, anche da un altro browser: succede su my.telegram.org e non dipende da GramVault.</p>
     {info?.source === 'development' && <p className="hint">Questa build legge le credenziali da un file di sviluppo: si cambiano lì.</p>}
     {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />Credenziali salvate su questo PC: api_id {info.apiId ?? 'non leggibile'}. Lascia i campi vuoti per tenerle.</p>}
     {info?.source !== 'development' && <>

@@ -120,6 +120,24 @@ Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta so
 
 Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen per editore sconosciuto.
 
+## Pubblicazione
+
+Si pubblica solo l'MSI: l'eseguibile da solo non parte senza le DLL accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
+
+```bash
+git tag v0.1.0 origin/main
+git push origin v0.1.0
+```
+
+Il workflow fa questi passi, e si ferma al primo che fallisce:
+1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
+2. Ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib.
+3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`) e calcola `SHA256SUMS.txt`.
+4. Registra l'attestazione di provenienza di GitHub per l'MSI.
+5. Crea la release **in bozza** con MSI, checksum e note (installazione, avviso SmartScreen, comando di verifica).
+
+La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine del pacchetto con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
+
 ## Esecuzione locale e scelta attuale
 
 L'utente ha scelto di proseguire con sviluppo/test in WSL e verifica nativa Windows CI, mantenendo Smart App Control attivo. Windows Sandbox resta un'opzione futura, non un prerequisito dello sviluppo e non è stato attivato. Una configurazione locale di prova `.local/GramVault-native-smoke.wsb` è disponibile sul PC: rete e clipboard disabilitate, solo bundle binario condiviso in lettura, nessun `.env`. Prima di usarla, verificare nuovamente i percorsi e concordare l'attivazione del componente Windows e l'eventuale riavvio. Per distribuire il client sul sistema principale mantenendo Smart App Control, valutare separatamente una firma riconosciuta.

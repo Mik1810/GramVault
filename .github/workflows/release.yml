@@ -1,0 +1,109 @@
+name: Release
+
+# A version tag on main (v0.1.0, say) builds the Windows installer and
+# prepares a DRAFT release with it. Nothing becomes public here: the
+# maintainer reviews the draft and publishes it from the Releases page.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write      # create the draft release
+  id-token: write      # sign the build provenance
+  attestations: write  # store the build provenance
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-msi:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag is on main and matches every version
+        shell: pwsh
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "$env:TAG is not on main" }
+          $version = $env:TAG.Substring(1)
+          $cargo = [regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $tauri = (Get-Content apps/desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $npm = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          if (@($cargo, $tauri, $npm) | Where-Object { $_ -ne $version }) {
+            throw "Tag $env:TAG differs from the versions: Cargo $cargo, tauri.conf.json $tauri, package.json $npm"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      # The pinned TDLib bundle comes from the "Windows TDLib smoke" cache; a
+      # release never rebuilds it (~70 minutes) and stops if it is missing.
+      - name: Restore pinned native bundle
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local/tdlib
+            native/artifacts.windows-x64.json
+          key: tdlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/Build-TdLib.ps1') }}
+          fail-on-cache-miss: true
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Build Windows installer
+        working-directory: apps/desktop
+        run: npm run desktop:msi
+      - name: Verify installer contents
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/release/bundle/msi/*.msi
+          if ($msi.Count -ne 1) { throw "expected one MSI, found $($msi.Count)" }
+          node scripts/verify-msi.mjs $msi.FullName
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $msi.FullName "dist/GramVault-$env:VERSION-x64.msi"
+          Push-Location dist
+          Get-ChildItem *.msi | ForEach-Object { "$((Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.msi
+      - name: Create draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sums = Get-Content dist/SHA256SUMS.txt -Raw
+          $notes = @"
+          GramVault $env:VERSION per Windows 10 e 11 a 64 bit.
+
+          **Installazione:** scarica ``GramVault-$env:VERSION-x64.msi`` e aprilo. Installa per tutti gli utenti in ``Program Files\GramVault`` e chiede i permessi di amministratore. Al primo avvio la configurazione guidata chiede le tue credenziali API di Telegram (api_id e api_hash da my.telegram.org) e l'accesso.
+
+          **Pacchetto non firmato:** Windows SmartScreen può avvisare che l'editore è sconosciuto. Prima di aprirlo puoi verificare che sia stato costruito da questo repository:
+
+          ``````
+          gh attestation verify GramVault-$env:VERSION-x64.msi -R $env:GITHUB_REPOSITORY
+          ``````
+
+          SHA-256:
+
+          ``````
+          $sums
+          ``````
+
+          GramVault usa l'API di Telegram, è gratuito e open source (AGPL-3.0-or-later) e non è affiliato a Telegram.
+          "@
+          Set-Content dist/notes.md $notes -Encoding utf8
+          gh release create $env:TAG dist/*.msi dist/SHA256SUMS.txt --draft --verify-tag --title "GramVault $env:VERSION" --notes-file dist/notes.md

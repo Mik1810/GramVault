@@ -445,7 +445,10 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 .setup-notes { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .setup-notes li { display: flex; gap: 12px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); line-height: 1.45; }
 .setup-notes svg { width: 18px; height: 18px; margin-top: 1px; color: var(--accent); }
-.setup-howto { display: grid; gap: 4px; margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.45; }
+.setup-howto { display: grid; gap: 6px; margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.45; }
+.setup-form-guide { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0 2px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
+.setup-form-guide dt { color: var(--text); font-weight: 600; }
+.setup-form-guide dd { margin: 0; }
 .inline-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; }
 .inline-link svg { width: 13px; height: 13px; }
 .inline-icon { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; color: var(--accent); }
