@@ -134,9 +134,9 @@ git push origin v0.1.0
 Il workflow fa questi passi, e si ferma al primo che fallisce:
 1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
 2. Ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib.
-3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`) e calcola `SHA256SUMS.txt`.
+3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`).
 4. Registra l'attestazione di provenienza di GitHub per l'MSI.
-5. Crea la release **in bozza** con MSI, checksum e note (installazione, avviso SmartScreen, comando di verifica).
+5. Crea la release **in bozza** con l'MSI e le note (installazione, avviso SmartScreen, comando di verifica). Lo SHA-256 dell'MSI lo mostra GitHub accanto al file, quindi non serve un file di checksum.
 
 La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine del pacchetto con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 
