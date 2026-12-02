@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "fs2",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-catalog"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fs2",
  "gramvault-domain",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-catalog-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gramvault-app",
  "gramvault-catalog",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "gramvault-app",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gramvault-app",
  "gramvault-catalog",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-domain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "dotenvy",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gramvault-domain",
  "serde",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "gramvault-telegram"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "gramvault-domain",

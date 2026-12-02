@@ -105,7 +105,7 @@ Il comando esegue due passi:
    - il runtime Visual C++;
    - le icone dei file.
 
-   Scrive anche `target/msi/LICENSE.rtf`: l'AGPL con i paragrafi interi, per la pagina della licenza dell'installer. Il LICENSE originale va a capo a mano, e l'installer spezzerebbe ogni riga.
+   Scrive anche `target/msi/LICENSE-installer.txt`: l'AGPL con un paragrafo per riga e nessuna riga vuota, per la pagina della licenza dell'installer. Tauri avvolge il file in un suo RTF e trasforma ogni a capo in un paragrafo spaziato. Con il LICENSE originale, che va a capo a mano e separa i paragrafi con righe vuote, ogni riga si spezzerebbe e gli spazi raddoppierebbero.
 2. `tauri build` costruisce l'MSI con [tauri.msi.conf.json](../apps/desktop/tauri.msi.conf.json). Al primo uso Tauri scarica WiX Toolset 3.14 da GitHub e ne controlla l'hash.
 
 Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt` e `THIRD_PARTY_NOTICES.txt`. Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
@@ -134,9 +134,9 @@ git push origin v0.1.0
 Il workflow fa questi passi, e si ferma al primo che fallisce:
 1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
 2. Ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib.
-3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`) e calcola `SHA256SUMS.txt`.
+3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`).
 4. Registra l'attestazione di provenienza di GitHub per l'MSI.
-5. Crea la release **in bozza** con MSI, checksum e note (installazione, avviso SmartScreen, comando di verifica).
+5. Crea la release **in bozza** con l'MSI e le note (installazione, avviso SmartScreen, comando di verifica). Lo SHA-256 dell'MSI lo mostra GitHub accanto al file, quindi non serve un file di checksum.
 
 La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine del pacchetto con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 

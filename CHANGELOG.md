@@ -1,8 +1,20 @@
 # Changelog
 
-Il formato segue le sezioni di [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Non esiste ancora una versione pubblicata.
+Il formato segue le sezioni di [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Le versioni sono pubblicate nelle [Releases](https://github.com/Mik1810/GramVault/releases).
 
-## Non rilasciato
+## 0.1.1 — 2 dicembre 2026
+
+### Corretto
+
+- Installer: la pagina della licenza mostra i paragrafi interi con uno spazio uniforme, invece di righe spezzate e spazi doppi.
+
+### Modificato
+
+- Release: niente file `SHA256SUMS.txt` e niente blocco SHA-256 nelle note. GitHub mostra da sé lo SHA-256 dei file allegati, e resta l'attestazione di provenienza.
+
+## 0.1.0 — 2 dicembre 2026
+
+Prima pre-release: installer MSI per Windows, configurazione guidata con le credenziali API dell'utente, licenza AGPL-3.0-or-later. Le voci seguenti, scritte durante lo sviluppo, verranno riordinate con la guida utente (#29).
 
 ### Aggiunto
 
