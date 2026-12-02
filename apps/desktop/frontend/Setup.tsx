@@ -19,29 +19,29 @@ const MY_TELEGRAM = 'https://my.telegram.org';
  * left, the current page on the right, Indietro and Avanti at the bottom.
  */
 export function SetupFrame({ step, title, children, back, next }: { step: number; title: string; children: ReactNode; back?: StepButton; next?: StepButton }) {
-  return <main className="catalog-launcher">
-    <section className="setup" aria-labelledby="setup-title">
-      <nav className="setup-steps" aria-label="Configurazione">
-        <p className="section-label">GramVault</p>
-        <ol>
-          {SETUP_STEPS.map((name, index) => <li key={name} className={index === step ? 'current' : index < step ? 'done' : undefined}
-            aria-current={index === step ? 'step' : undefined}>
-            <span className="setup-number" aria-hidden="true">{index < step ? <Check /> : index + 1}</span>{name}
-          </li>)}
-        </ol>
-      </nav>
-      <div className="setup-page">
-        <div className="setup-body">
+  return <main className="setup" aria-labelledby="setup-title">
+    <nav className="setup-steps" aria-label="Configurazione">
+      <p className="section-label">GramVault</p>
+      <ol>
+        {SETUP_STEPS.map((name, index) => <li key={name} className={index === step ? 'current' : index < step ? 'done' : undefined}
+          aria-current={index === step ? 'step' : undefined} title={name}>
+          <span className="setup-number" aria-hidden="true">{index < step ? <Check /> : index + 1}</span><span className="setup-name">{name}</span>
+        </li>)}
+      </ol>
+    </nav>
+    <div className="setup-page">
+      <div className="setup-body">
+        <div className="setup-content">
           <h1 id="setup-title">{title}</h1>
           {children}
         </div>
-        <footer className="setup-footer">
-          {back ? <FooterButton button={back} /> : <span />}
-          <span className="hint">Passo {step + 1} di {SETUP_STEPS.length}</span>
-          {next ? <FooterButton button={next} primary /> : <span />}
-        </footer>
       </div>
-    </section>
+      <footer className="setup-footer">
+        {back ? <FooterButton button={back} /> : <span />}
+        <span className="hint">Passo {step + 1} di {SETUP_STEPS.length}</span>
+        {next ? <FooterButton button={next} primary /> : <span />}
+      </footer>
+    </div>
   </main>;
 }
 

@@ -262,7 +262,9 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     </Card>;
   }
 
-  const offlineLink = <button className="link-button" onClick={offline}>Sfoglia i cataloghi senza connessione</button>;
+  // Read-only browsing of catalogs already on this PC; a first configuration
+  // has none, so the setup does not offer it.
+  const offlineLink = setup ? null : <button className="link-button" onClick={offline}>Sfoglia i cataloghi senza connessione</button>;
 
   if (setup && current === 'welcome') return show(STEP.welcome, 'Benvenuto in GramVault', <Welcome />,
     { label: 'Avanti', run: () => setPage('credentials') });
