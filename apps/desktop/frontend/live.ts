@@ -11,7 +11,12 @@ export type Snapshot = {
   task: string | null;
 };
 export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
-export type Status = { running: boolean; snapshot: Snapshot | null; problem: string | null; newProfile: boolean; transfer: Transfer | null };
+export type Status = {
+  running: boolean; snapshot: Snapshot | null; problem: string | null;
+  /** No usable API credentials: the setup asks for them. */
+  needsCredentials: boolean;
+  newProfile: boolean; transfer: Transfer | null;
+};
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
 export type Command = { command: string; [field: string]: unknown };
 /** Files dropped from the system shell; x and y are physical pixels. */

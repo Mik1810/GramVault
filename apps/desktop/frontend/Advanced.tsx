@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, DatabaseBackup, Download, HardDrive, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, DatabaseBackup, Download, HardDrive, KeyRound, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
+import { loadApiInfo, type ApiInfo } from './Setup';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
@@ -104,8 +105,10 @@ const tools: { command: string; extra?: Record<string, unknown>; title: string; 
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'Controlla il canale', text: 'Invii incerti, copie mancanti, permessi.' },
 ];
 
-export function Advanced({ live, back, changeChannel }: { live: Live; back: () => void; changeChannel: () => void }) {
+export function Advanced({ live, back, changeChannel, changeCredentials }: { live: Live; back: () => void; changeChannel: () => void; changeCredentials: () => void }) {
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [confirmCredentials, setConfirmCredentials] = useState(false);
+  const [api, setApi] = useState<ApiInfo | null>(null);
   const [systemDir, setSystemDir] = useState<string | null>(null);
   const [folder, setFolder] = useState(() => downloadDir() ?? '');
   const [saved, setSaved] = useState(false);
@@ -117,6 +120,7 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
 
   useEffect(() => {
     void invoke<string | null>('default_download_dir').then(setSystemDir, () => setSystemDir(null));
+    void loadApiInfo().then(setApi, () => setApi(null));
   }, []);
 
   // Disk usage is read once when the page opens with the vault open.
@@ -200,6 +204,14 @@ export function Advanced({ live, back, changeChannel }: { live: Live; back: () =
               : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}><LogOut aria-hidden="true" />Esci da Telegram</button>}
           </div>
           <p className="hint">{confirmLogout ? 'L’uscita elimina la sessione da questo PC: al prossimo avvio servirà di nuovo il login.' : 'La sessione resta salvata su questo PC, protetta per il tuo utente Windows.'}</p>
+          <div className="settings-row">
+            <span className="hint">{api?.source === 'development' ? 'Credenziali API dal file di sviluppo.'
+              : api?.apiId ? `Credenziali API: api_id ${api.apiId}, salvate su questo PC.` : 'Credenziali API salvate su questo PC.'}</span>
+            {api?.source === 'saved' && (confirmCredentials
+              ? <button className="action danger" disabled={!!busy} onClick={() => { setConfirmCredentials(false); changeCredentials(); }}><LogOut aria-hidden="true" />Esci e cambia</button>
+              : <button className="action" disabled={!!busy} onClick={() => setConfirmCredentials(true)}><KeyRound aria-hidden="true" />Cambia credenziali API</button>)}
+          </div>
+          {confirmCredentials && <p className="hint">Per cambiare le credenziali serve uscire da Telegram: poi le inserisci e rifai l’accesso. Archivio e file non cambiano.</p>}
         </section>
       </div>
 

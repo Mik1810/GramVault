@@ -1,6 +1,6 @@
 use crate::bridge::{CommandId, Submit};
 use crate::catalog::{Browser, Source, View, ViewRequest};
-use crate::live::{Inbox, InboxView, LiveCore, LiveStatus};
+use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus};
 use gramvault_app::driver::Command;
 use gramvault_catalog::CatalogError;
 use serde::Serialize;
@@ -180,6 +180,32 @@ pub fn default_download_dir() -> Option<String> {
 pub fn live_start(state: tauri::State<'_, LiveState>) -> LiveView {
     state.core.start(state.inbox.clone());
     view(&state)
+}
+
+#[tauri::command]
+pub fn api_credentials(state: tauri::State<'_, LiveState>) -> ApiInfo {
+    state.core.api_info()
+}
+
+/// my.telegram.org in the default browser, for the credentials page.
+#[tauri::command]
+pub fn open_my_telegram() -> Result<(), String> {
+    gramvault_platform::open::open_my_telegram().map_err(|_| {
+        format!(
+            "Apri {} nel browser.",
+            gramvault_platform::open::MY_TELEGRAM
+        )
+    })
+}
+
+/// Blocks while a session not yet signed in closes, so it runs off the UI thread.
+#[tauri::command]
+pub async fn save_api_credentials(
+    state: tauri::State<'_, LiveState>,
+    api_id: String,
+    api_hash: String,
+) -> Result<(), String> {
+    state.core.save_credentials(&api_id, &api_hash)
 }
 
 #[tauri::command]

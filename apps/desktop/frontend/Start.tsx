@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Loader2 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Source } from './CatalogExplorer';
 import { PhoneField } from './PhoneField';
+import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { labels, type Finished, type Live } from './live';
 
 /** One step of the sign-in: a title, why it is asked, the field and a hint. */
@@ -11,7 +12,7 @@ const prompts: Record<string, { title: string; intro: string; note?: string; lab
     title: 'Accedi con Telegram',
     intro: 'I tuoi file, in un canale privato del tuo account Telegram.',
     note: 'Accedi una volta: la sessione resta su questo PC.',
-    label: 'Numero di telefono', type: 'tel', hint: 'Telegram ti invierà un codice per confermare l’accesso.', submit: 'Continua',
+    label: 'Numero di telefono', type: 'tel', hint: 'Telegram ti invierà un codice per confermare l’accesso.', submit: 'Avanti',
   },
   Code: {
     title: 'Inserisci il codice',
@@ -26,7 +27,7 @@ const prompts: Record<string, { title: string; intro: string; note?: string; lab
   EmailAddress: {
     title: 'Email di accesso',
     intro: 'Telegram chiede un indirizzo email per proteggere l’accesso.',
-    label: 'Indirizzo email', type: 'email', hint: 'Riceverai lì un codice di conferma.', submit: 'Continua',
+    label: 'Indirizzo email', type: 'email', hint: 'Riceverai lì un codice di conferma.', submit: 'Avanti',
   },
   EmailCode: {
     title: 'Codice via email',
@@ -34,11 +35,15 @@ const prompts: Record<string, { title: string; intro: string; note?: string; lab
     label: 'Codice', type: 'text', hint: 'Controlla anche la cartella dello spam.', submit: 'Accedi',
   },
 };
+
+const API_REFUSED = 'Telegram non accetta queste credenziali API. Controlla api_id e api_hash su my.telegram.org, oppure crea una nuova app.';
+
 /**
  * A refused answer, in the user's words. TDLib's description is redacted on
  * purpose (it may echo the input), so the step and the error code decide.
  */
 function answerProblem(state: string, error: string | null): string {
+  if (error?.includes('ApiCredentials')) return API_REFUSED;
   if (error?.includes('TDLib error 429')) return 'Troppi tentativi: aspetta qualche minuto e riprova.';
   if (!error?.includes('TDLib error 400')) return error ? `Telegram non ha accettato la risposta: ${error}` : 'Telegram non ha accettato la risposta.';
   switch (state) {
@@ -59,8 +64,10 @@ type ChannelRow = { chat_id: number; title: string };
 type Adopt = { chat_id: number; genesis_hash: string | null };
 
 const archiveCommands = ['start', 'adopt_vault', 'create_archive', 'initialize_channel'];
+const ANSWER_FORM = 'start-answer';
+const ARCHIVE_FORM = 'setup-archive';
 
-function Card({ children }: { children: React.ReactNode }) {
+function Card({ children }: { children: ReactNode }) {
   return <main className="catalog-launcher"><section className="catalog-card start-card">
     <p className="section-label">GramVault</p>
     {children}
@@ -75,26 +82,39 @@ function Waiting({ text }: { text: string }) {
  * From launch to an open vault with as few questions as possible: the
  * session starts by itself, sign-in asks one value at a time, the saved
  * channel is reopened without asking, otherwise the user picks a channel.
+ * The first configuration (no credentials, sign-in, first archive) runs in
+ * the setup frame with its sections; reopening and changing archive stay
+ * single cards.
  */
-export function Start({ live, ready, offline, pick = false, chat }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number }) {
+export function Start({ live, ready, offline, pick = false, chat, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; credentialsFirst?: boolean }) {
   const { status, results, notice } = live;
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
   const snapshot = status?.running ? status.snapshot ?? null : null;
   const [answer, setAnswer] = useState('');
+  const [answerMissing, setAnswerMissing] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   // The last archive result seen when the user picked: only a newer one
   // tells that the archive picked is the one now open.
   const [baseline, setBaseline] = useState<Finished | undefined>(undefined);
   const [title, setTitle] = useState('GramVault');
   const [confirmCreate, setConfirmCreate] = useState(false);
+  const [choice, setChoice] = useState<'new' | number>('new');
+  // Pages of the setup before the session: welcome and credentials.
+  const [page, setPage] = useState<'welcome' | 'credentials' | null>(credentialsFirst ? 'credentials' : null);
+  const [apiInfo, setApiInfo] = useState<ApiInfo | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [readySource, setReadySource] = useState<Source | null>(null);
   const started = useRef(false);
   // Changing channel: never reopen the saved one on its own.
   const autoOpened = useRef(pick);
   const listed = useRef(false);
+  const handledRefusal = useRef<Finished | undefined>(undefined);
+  const setupLatch = useRef(false);
 
   // Start the Telegram session once when the window opens.
   useEffect(() => {
-    if (!started.current && status && !status.running && !status.problem) {
+    if (!started.current && status && !status.running && !status.problem && !status.needsCredentials) {
       started.current = true;
       live.start();
     }
@@ -112,10 +132,28 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
   const listing = live.lastOk.list_channels?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
   const channels = listing?.channels ?? null;
   const notOwned = listing?.not_owned ?? 0;
+  const needsCredentials = !!status?.needsCredentials && !saved;
 
   // While changing channel the archive still open does not count: only the
   // successful result of the pick does.
   const vaultOpen = !!snapshot?.vault_open && (!pick || (picked !== null && !!lastStart?.ok && lastStart !== baseline && !busy));
+
+  // The first configuration keeps its frame until the archive is open.
+  if (!pick && chat === undefined && (credentialsFirst || needsCredentials || (snapshot && prompts[snapshot.state])
+    || (signedIn && !snapshot?.saved_selection && !vaultOpen))) setupLatch.current = true;
+  const setup = setupLatch.current;
+  const current = page ?? (needsCredentials ? (status?.problem ? 'credentials' : 'welcome') : null);
+
+  useEffect(() => {
+    if (current === 'credentials') void loadApiInfo().then(setApiInfo, () => setApiInfo(null));
+  }, [current]);
+
+  // Telegram refused the credentials at sign-in: back to their page.
+  useEffect(() => {
+    if (!lastAnswer || lastAnswer.ok || lastAnswer === handledRefusal.current || !lastAnswer.error?.includes('ApiCredentials')) return;
+    handledRefusal.current = lastAnswer;
+    if (setup) { setRefused(API_REFUSED); setPage('credentials'); }
+  }, [lastAnswer, setup]);
 
   // Reopen the saved channel on its own; list channels when there is none.
   useEffect(() => {
@@ -129,17 +167,20 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     }
   }, [signedIn, busy, vaultOpen, snapshot, live, pick, lastStart]);
 
-  // The vault is open: hand over to Explorer with its catalog.
+  // The vault is open: hand over to Explorer with its catalog. The setup
+  // shows its last page first.
   const vault = vaultOpen ? snapshot?.selection?.vault_id ?? null : null;
   useEffect(() => {
     if (!vault) return;
     let active = true;
     void invoke<Source[]>('catalog_sources').then((list) => {
       const source = list.find((item) => item.vault === vault);
-      if (active && source) ready(source);
+      if (!active || !source) return;
+      if (setup) setReadySource(source);
+      else ready(source);
     }, () => undefined);
     return () => { active = false; };
-  }, [vault, ready]);
+  }, [vault, ready, setup]);
 
   // Back on the window (after creating a channel in Telegram, say): the
   // channel list is read again while it is on screen.
@@ -161,8 +202,18 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
 
   function submitAnswer(event: FormEvent) {
     event.preventDefault();
-    if (!snapshot) return;
+    if (!snapshot || busy) return;
+    if (!answer.trim()) { setAnswerMissing(true); return; }
     void live.send({ command: 'answer', generation: snapshot.generation, value: answer }).then((queued) => { if (queued) setAnswer(''); });
+  }
+
+  /** Credentials saved (or kept): start, or restart, the session. */
+  function credentialsSaved() {
+    setRefused(null);
+    setSaved(true);
+    setPage(null);
+    started.current = true;
+    live.start();
   }
 
   /** Records a pick; the window waits for its result before switching. */
@@ -186,55 +237,77 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     void live.send({ command: 'create_archive', title: title.trim() });
   }
 
+  function submitArchive(event: FormEvent) {
+    if (choice === 'new') { createArchive(event); return; }
+    event.preventDefault();
+    choose(choice);
+  }
+
   function showChannels() {
     setSetAside(lastStart);
     listed.current = true;
     void live.send({ command: 'list_channels', offset: 0, limit: 200 });
   }
 
+  /** One page: a setup section, or a single card outside the setup. */
+  function show(step: number, heading: string, body: ReactNode, next?: StepButton, back?: StepButton) {
+    if (setup) return <SetupFrame step={step} title={heading} next={next} back={back}>{body}</SetupFrame>;
+    return <Card>
+      <h1>{heading}</h1>
+      {body}
+      {(next || back) && <div className="actions">
+        {next && <button className="action primary" type={next.form ? 'submit' : 'button'} form={next.form} disabled={next.disabled} onClick={next.run}>{next.label}</button>}
+        {back && <button className="action" type="button" disabled={back.disabled} onClick={back.run}>{back.label}</button>}
+      </div>}
+    </Card>;
+  }
+
   const offlineLink = <button className="link-button" onClick={offline}>Sfoglia i cataloghi senza connessione</button>;
 
-  if (!status || (!status.running && !status.problem)) return <Card><h1>Avvio</h1><Waiting text="Avvio di GramVault…" /></Card>;
+  if (setup && current === 'welcome') return show(STEP.welcome, 'Benvenuto in GramVault', <Welcome />,
+    { label: 'Avanti', run: () => setPage('credentials') });
 
-  if (!status.running) return <Card>
-    <h1>Telegram non è partito</h1>
-    <p role="alert">{status.problem}</p>
-    <div className="actions"><button className="action primary" onClick={live.start}>Riprova</button></div>
-    {offlineLink}
-  </Card>;
+  if (setup && current === 'credentials') return show(STEP.credentials, 'Credenziali API di Telegram',
+    <CredentialsPage info={apiInfo} refused={refused ?? (needsCredentials ? status?.problem ?? null : null)} saved={credentialsSaved} />,
+    { label: 'Avanti', form: CREDENTIALS_FORM }, { label: 'Indietro', run: () => setPage('welcome') });
 
-  if (!snapshot) return <Card><h1>Connessione</h1><Waiting text="Connessione a Telegram…" />{offlineLink}</Card>;
+  if (!status || (!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, 'Avvio', <Waiting text="Avvio di GramVault…" />);
+
+  if (!status.running) return show(STEP.signIn, 'Telegram non è partito',
+    <><p role="alert">{status.problem}</p>{offlineLink}</>,
+    { label: 'Riprova', run: live.start }, setup ? { label: 'Credenziali', run: () => setPage('credentials') } : undefined);
+
+  if (!snapshot) return show(STEP.signIn, 'Connessione', <><Waiting text="Connessione a Telegram…" />{offlineLink}</>);
 
   const prompt = prompts[snapshot.state];
-  if (prompt) return <Card>
-    <h1>{prompt.title}</h1>
+  if (prompt) return show(STEP.signIn, prompt.title, <>
     <p>{snapshot.state === 'Code' && snapshot.code_delivery ? `Telegram ti ha inviato un codice di accesso ${deliveries[snapshot.code_delivery] ?? ''}.`.replace(' .', '.') : prompt.intro}</p>
     {prompt.note && <p className="hint start-note">{prompt.note}</p>}
-    <form className="telegram-form" onSubmit={submitAnswer}>
+    <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
       {snapshot.state === 'Phone'
-        ? <div className="phone-label"><span>{prompt.label}</span><PhoneField change={setAnswer} disabled={!!busy} /></div>
+        ? <div className="phone-label"><span>{prompt.label}</span><PhoneField change={(value) => { setAnswer(value); if (value) setAnswerMissing(false); }} disabled={!!busy} /></div>
         : <label>{prompt.label}
           <input type={prompt.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-            onChange={(event) => setAnswer(event.target.value)} disabled={!!busy} autoFocus />
+            onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />
         </label>}
       <p className="hint">{prompt.hint}</p>
-      <div className="actions"><button className="action primary" disabled={!!busy || !answer.trim()}>{prompt.submit}</button></div>
     </form>
+    {answerMissing && <p role="alert" className="start-error">Compila il campo «{prompt.label}».</p>}
     {lastAnswer && !lastAnswer.ok && <p role="alert" className="start-error">{answerProblem(snapshot.state, lastAnswer.error)}</p>}
     {notice && <p role="alert">{notice}</p>}
     {lastStart?.error && <p role="alert">{lastStart.error}</p>}
     {/* Catalogs already on this PC stay readable without signing in. */}
     {offlineLink}
-  </Card>;
+  </>, { label: prompt.submit, form: ANSWER_FORM, disabled: !!busy },
+  setup && snapshot.state === 'Phone' ? { label: 'Indietro', run: () => setPage('credentials') } : undefined);
 
-  if (!signedIn) return <Card>
-    <h1>Connessione</h1>
+  if (!signedIn) return show(STEP.signIn, 'Connessione', <>
     {snapshot.state === 'Closed' ? <p>La sessione Telegram è chiusa.</p>
       : prompts[snapshot.state] === undefined && !['Parameters', 'Ready'].includes(snapshot.state)
         ? <p>Telegram chiede un passaggio che GramVault non gestisce. Completalo da un’app Telegram ufficiale, poi riavvia GramVault.</p>
         : <Waiting text="Connessione a Telegram…" />}
     {offlineLink}
-  </Card>;
+  </>);
 
   // An archive picked in the navigation pane: one loading card until it is
   // open, unless its result needs an answer (rebuild, empty channel, error).
@@ -244,36 +317,64 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
     <Waiting text="Apertura dell’archivio scelto…" />
   </Card>;
 
+  if (setup && vault && readySource) return show(STEP.ready, 'Tutto pronto', <ReadyPage />,
+    { label: 'Apri GramVault', run: () => ready(readySource) });
+
   // Re-reading the channel list keeps the list on screen instead of a wait card.
   const waiting = busy === 'list_channels' && channels !== null ? null : busy;
-  if (waiting || vault) return <Card>
-    <h1>{busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio'}</h1>
+  if (waiting || vault) return show(STEP.archive, busy === 'create_archive' ? 'Creazione dell’archivio' : busy === 'initialize_channel' ? 'Preparazione del canale' : 'Apertura dell’archivio',
     <Waiting text={busy === 'start' ? 'Ricerca dell’archivio nel canale e apertura del catalogo…'
       : busy === 'create_archive' ? 'Creazione del canale privato e pubblicazione del messaggio che lo identifica…'
         : busy === 'initialize_channel' ? 'Pubblicazione del messaggio che identifica l’archivio…'
-          : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />
-  </Card>;
+          : busy ? `${labels[busy] ?? busy}…` : 'Apertura di Esplora file…'} />);
 
-  if (adopt) return <Card>
-    <h1>Ricostruire il catalogo?</h1>
+  if (adopt) return show(STEP.archive, 'Ricostruire il catalogo?', <>
     <p>Su questo PC non c’è ancora il catalogo di questo archivio. GramVault può ricostruirlo leggendo il canale: non invia e non cancella nulla.</p>
     <p className="hint">Fallo solo se GramVault non è aperto su un altro PC con lo stesso archivio.</p>
-    <div className="actions">
-      <button className="action primary" disabled={!adopt.genesis_hash}
-        onClick={() => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash })}>Ricostruisci</button>
-      <button className="action" onClick={showChannels}>Scegli un altro canale</button>
-    </div>
-  </Card>;
+  </>, { label: 'Ricostruisci', disabled: !adopt.genesis_hash, run: () => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash }) },
+  { label: 'Scegli un altro canale', run: showChannels });
 
-  if (emptyChannel) return <Card>
-    <h1>Il canale è vuoto</h1>
+  if (emptyChannel) return show(STEP.archive, 'Il canale è vuoto', <>
     <p>Puoi usarlo come nuovo archivio. GramVault pubblica nel canale un piccolo messaggio che lo identifica come archivio; da lì in poi i messaggi del canale li gestisce l’app.</p>
     <p className="hint">Non scrivere a mano nel canale: un messaggio estraneo non rovina l’archivio, ma rende più difficile ricostruirlo.</p>
-    <div className="actions">
-      <button className="action primary" onClick={() => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); }}>Usa come archivio</button>
-      <button className="action" onClick={showChannels}>Scegli un altro canale</button>
-    </div>
-  </Card>;
+  </>, { label: 'Usa come archivio', run: () => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); } },
+  { label: 'Scegli un altro canale', run: showChannels });
+
+  const archiveError = lastStart && !lastStart.ok && <p role="alert">{lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'}: {lastStart.error}</p>;
+  const retrySaved = lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action" type="button" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>;
+  const createHint = confirmCreate
+    ? <p className="hint">GramVault crea sul tuo account Telegram un canale privato chiamato «{title.trim()}» e ci pubblica un piccolo messaggio che lo identifica come archivio. Il canale resta tuo: puoi vederlo anche dall’app Telegram.</p>
+    : <p className="hint">Un canale privato tutto nuovo, solo per i tuoi file.</p>;
+  const channelList = channels === null ? <Waiting text="Caricamento dei canali…" />
+    : channels.length === 0 ? <p>Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario{notOwned ? ` (altri ${notOwned} esclusi)` : ''}.</p>
+      : null;
+
+  if (setup) return show(STEP.archive, 'Scegli l’archivio', <form id={ARCHIVE_FORM} className="telegram-form" onSubmit={submitArchive}>
+    <p>Il canale privato dove GramVault terrà i tuoi file.</p>
+    <label className="setup-choice">
+      <input type="radio" name="archive" checked={choice === 'new'} onChange={() => setChoice('new')} />
+      <span><strong>Crea un nuovo archivio</strong>Consigliato: un canale dedicato solo a GramVault.</span>
+    </label>
+    {choice === 'new' && <div className="setup-choice-detail">
+      <label>Nome del canale
+        <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
+      </label>
+      {createHint}
+    </div>}
+    <label className="setup-choice">
+      <input type="radio" name="archive" checked={choice !== 'new'} disabled={!channels?.length}
+        onChange={() => { if (channels?.length) { setChoice(channels[0].chat_id); setConfirmCreate(false); } }} />
+      <span><strong>Usa un canale che hai già</strong>Apre un archivio esistente, o prepara un tuo canale vuoto.</span>
+    </label>
+    {choice !== 'new' && channels && <ul className="channel-list setup-choice-detail">{channels.map((channel) => <li key={channel.chat_id}>
+      <button type="button" className="action" aria-pressed={choice === channel.chat_id} onClick={() => setChoice(channel.chat_id)}>{channel.title}</button>
+    </li>)}</ul>}
+    {channelList}
+    {archiveError}
+    {retrySaved}
+    {notice && <p role="alert">{notice}</p>}
+  </form>, { label: choice !== 'new' ? 'Apri' : confirmCreate ? 'Conferma e crea' : 'Avanti', form: ARCHIVE_FORM, disabled: choice === 'new' && !title.trim() },
+  confirmCreate ? { label: 'Annulla', run: () => setConfirmCreate(false) } : undefined);
 
   return <Card>
     <h1>Il tuo archivio</h1>
@@ -281,23 +382,19 @@ export function Start({ live, ready, offline, pick = false, chat }: { live: Live
       <label>Crea un nuovo archivio
         <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
       </label>
-      {confirmCreate
-        ? <p className="hint">GramVault crea sul tuo account Telegram un canale privato chiamato «{title.trim()}» e ci pubblica un piccolo messaggio che lo identifica come archivio. Il canale resta tuo: puoi vederlo anche dall’app Telegram.</p>
-        : <p className="hint">Un canale privato tutto nuovo, solo per i tuoi file.</p>}
+      {createHint}
       <div className="actions">
         <button className="action primary" disabled={!title.trim()}>{confirmCreate ? 'Conferma e crea' : 'Crea archivio'}</button>
         {confirmCreate && <button type="button" className="action" onClick={() => setConfirmCreate(false)}>Annulla</button>}
       </div>
     </form>
     <h2 className="start-subtitle">Oppure usa un canale che hai già</h2>
-    {lastStart && !lastStart.ok && <p role="alert">{lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'}: {lastStart.error}</p>}
-    {lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action primary" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>}
+    {archiveError}
+    {retrySaved}
     {notice && <p role="alert">{notice}</p>}
-    {channels === null ? <Waiting text="Caricamento dei canali…" />
-      : channels.length === 0 ? <p>Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario{notOwned ? ` (altri ${notOwned} esclusi)` : ''}.</p>
-        : <ul className="channel-list">{channels.map((channel) => <li key={channel.chat_id}>
-          <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
-        </li>)}</ul>}
+    {channelList ?? <ul className="channel-list">{channels?.map((channel) => <li key={channel.chat_id}>
+      <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
+    </li>)}</ul>}
     {offlineLink}
   </Card>;
 }

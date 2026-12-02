@@ -39,7 +39,7 @@ Decisione del maintainer per la v1, con le motivazioni.
 
 | Requisito | Issue |
 | --- | --- |
-| Configurazione guidata delle credenziali al primo avvio al posto del `.env`, api_hash protetto con DPAPI | #28 |
+| Configurazione guidata delle credenziali al primo avvio al posto del `.env`, api_hash protetto con DPAPI (fatto il 2 dicembre) | #28 |
 | LICENSE e notice delle dipendenze nel pacchetto | #28 |
 | Icona, nome e schermata iniziale conformi ai §2.2–§2.4 | #28 |
 | Guida: uso dell'API di Telegram, credenziali, privacy, account inattivi, licenza | #29 |
@@ -48,7 +48,7 @@ Decisione del maintainer per la v1, con le motivazioni.
 
 | Passaggio | Dati e destinazione | Riferimenti locali |
 | --- | --- | --- |
-| Avvio | TDLib caricata da DLL locale. Credenziali API lette da un file locale, configurabile tramite `GRAMVAULT_ENV_FILE` | `apps/desktop/src/live.rs`, `crates/platform/src/credentials.rs` |
+| Avvio | TDLib caricata da DLL locale. Credenziali API inserite dall'utente nella configurazione guidata e salvate cifrate con DPAPI (`telegram-api.protected`); in sviluppo un file `.env` locale, configurabile tramite `GRAMVAULT_ENV_FILE` | `apps/desktop/src/live.rs`, `crates/platform/src/credentials.rs` |
 | Autenticazione | Telefono, codice ed eventuale password 2FA consegnati a TDLib per l'accesso a Telegram. Il profilo persistente consente il riavvio | `crates/app/src/live_session.rs`, `crates/app/src/profile.rs` |
 | Sessione | Database e file TDLib sotto il profilo locale. La chiave del database è protetta con DPAPI su Windows | `crates/app/src/profile.rs`, `crates/platform/src/secrets.rs` |
 | Scelta archivio | Account e canale selezionati e controllati prima delle scritture. Bootstrap pubblicato e riletto | `docs/validation/BOOTSTRAP_DISCOVERY.md` |

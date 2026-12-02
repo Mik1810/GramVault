@@ -35,7 +35,10 @@ fn defaults_find_the_dll_beside_the_executable_and_a_new_profile() {
     let at = layout();
     let config = resolve(vars(&[]), &at.exe, &at.data).unwrap();
     assert_eq!(config.dll, at.exe.join("tdjson.dll"));
-    assert_eq!(config.env_file, at.data.join(API_FILE));
+    assert_eq!(
+        config.api,
+        Some(ApiSource::Development(at.data.join(API_FILE)))
+    );
     assert!(config.new_profile);
     assert!(!config.profile_id.is_nil());
 }
@@ -80,11 +83,14 @@ fn missing_files_and_bad_values_are_explained_without_starting() {
     );
 
     let at = layout();
-    std::fs::remove_file(at.data.join(API_FILE)).unwrap();
     assert!(
-        resolve(vars(&[]), &at.exe, &at.data)
-            .unwrap_err()
-            .contains("GRAMVAULT_ENV_FILE")
+        resolve(
+            vars(&[("GRAMVAULT_ENV_FILE", &missing(&at))]),
+            &at.exe,
+            &at.data
+        )
+        .unwrap_err()
+        .contains("GRAMVAULT_ENV_FILE")
     );
 
     let at = layout();
@@ -100,6 +106,91 @@ fn missing_files_and_bad_values_are_explained_without_starting() {
     let nil = Uuid::nil().to_string();
     assert!(resolve(vars(&[("GRAMVAULT_PROFILE_ID", &nil)]), &at.exe, &at.data).is_err());
     assert!(resolve(vars(&[]), &at.exe, Path::new("relative")).is_err());
+}
+
+fn missing(at: &Layout) -> String {
+    at.data.join("absent.env").to_string_lossy().into_owned()
+}
+
+#[test]
+fn credentials_come_from_development_files_first_then_the_saved_ones() {
+    let at = layout();
+    std::fs::remove_file(at.data.join(API_FILE)).unwrap();
+    assert_eq!(resolve(vars(&[]), &at.exe, &at.data).unwrap().api, None);
+
+    std::fs::write(at.data.join(PROTECTED_FILE), b"ciphertext").unwrap();
+    assert_eq!(
+        resolve(vars(&[]), &at.exe, &at.data).unwrap().api,
+        Some(ApiSource::Saved(at.data.join(PROTECTED_FILE)))
+    );
+
+    let explicit = at.data.join("dev.env");
+    std::fs::write(&explicit, b"").unwrap();
+    let path = explicit.to_string_lossy().into_owned();
+    assert_eq!(
+        resolve(vars(&[("GRAMVAULT_ENV_FILE", &path)]), &at.exe, &at.data)
+            .unwrap()
+            .api,
+        Some(ApiSource::Development(explicit))
+    );
+}
+
+#[test]
+fn without_credentials_the_setup_is_asked_for_and_nothing_runs() {
+    let at = layout();
+    std::fs::remove_file(at.data.join(API_FILE)).unwrap();
+    let core = LiveCore::new(Some(at.data.clone()), Some(at.exe.clone()));
+    let status = core.start(Recorder::default());
+    assert!(!status.running);
+    assert!(status.needs_credentials);
+    assert_eq!(status.problem, None);
+    assert_eq!(
+        core.api_info(),
+        ApiInfo {
+            source: "none",
+            api_id: None
+        }
+    );
+    // Values are checked before anything is written.
+    assert!(
+        core.save_credentials("abc", "")
+            .unwrap_err()
+            .contains("api_id")
+    );
+    assert!(
+        core.save_credentials("12345", "xyz")
+            .unwrap_err()
+            .contains("api_hash")
+    );
+    assert!(!at.data.join(PROTECTED_FILE).exists());
+}
+
+#[test]
+fn a_development_file_is_never_replaced_by_the_setup() {
+    let at = layout();
+    let core = LiveCore::new(Some(at.data.clone()), Some(at.exe.clone()));
+    let problem = core
+        .save_credentials("12345", "0123456789abcdef0123456789abcdef")
+        .unwrap_err();
+    assert!(problem.contains("file di sviluppo"));
+    assert!(!at.data.join(PROTECTED_FILE).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn saved_credentials_are_used_by_the_next_start() {
+    let at = layout();
+    std::fs::remove_file(at.data.join(API_FILE)).unwrap();
+    let core = LiveCore::new(Some(at.data.clone()), Some(at.exe.clone()));
+    core.save_credentials("12345", "0123456789abcdef0123456789abcdef")
+        .unwrap();
+    assert_eq!(
+        core.api_info(),
+        ApiInfo {
+            source: "saved",
+            api_id: Some(12345)
+        }
+    );
 }
 
 #[test]

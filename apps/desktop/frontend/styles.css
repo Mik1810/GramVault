@@ -415,6 +415,44 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 .phone-label { display: grid; gap: 6px; color: var(--muted); }
 .start-note { margin-top: -6px; }
 .start-error { margin: 4px 0 0; padding: 8px 10px; border-left: 3px solid var(--danger); background: #ff6b6b14; border-radius: 4px; color: var(--text); }
+
+/* First configuration: sections on the left, page on the right, Indietro and Avanti below. */
+.setup {
+  display: grid; grid-template-columns: 196px minmax(0, 1fr); width: min(100%, 780px); height: min(100%, 520px); min-height: 400px;
+  background: var(--chrome); border: 1px solid var(--stroke); border-radius: 8px; box-shadow: 0 16px 40px #00000059; overflow: hidden;
+}
+.setup-steps { display: grid; align-content: start; gap: 14px; padding: 22px 0; background: var(--pane); border-right: 1px solid var(--stroke); }
+.setup-steps .section-label { padding: 0 20px; }
+.setup-steps ol { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.setup-steps li { display: flex; align-items: center; gap: 10px; padding: 9px 20px 9px 17px; border-left: 3px solid transparent; color: var(--subtle); }
+.setup-steps li.current { border-left-color: var(--accent); background: var(--selected); color: var(--text); font-weight: 600; }
+.setup-steps li.done { color: var(--muted); }
+.setup-number { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border: 1px solid var(--stroke-strong); border-radius: 50%; font-size: 11px; font-weight: 400; }
+.setup-steps li.current .setup-number { border-color: var(--accent); color: var(--accent); }
+.setup-steps li.done .setup-number { border-color: var(--accent-fill); background: var(--accent-fill); color: #000000; }
+.setup-number svg { width: 13px; height: 13px; stroke-width: 2.4; }
+.setup-page { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; }
+.setup-body { display: grid; align-content: start; gap: 14px; padding: 26px 28px; overflow-y: auto; }
+.setup-body h1 { font-size: 20px; font-weight: 600; }
+.setup-body p { color: var(--muted); line-height: 1.45; }
+.setup-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--stroke); background: var(--pane); }
+.setup-footer .action { min-width: 96px; justify-content: center; }
+.setup-notes { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.setup-notes li { display: flex; gap: 12px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); line-height: 1.45; }
+.setup-notes svg { width: 18px; height: 18px; margin-top: 1px; color: var(--accent); }
+.setup-howto { display: grid; gap: 4px; margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.45; }
+.inline-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; }
+.inline-link svg { width: 13px; height: 13px; }
+.inline-icon { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; color: var(--accent); }
+label.setup-choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); }
+label.setup-choice:has(input:checked) { border-color: var(--accent); }
+label.setup-choice input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; padding: 0; border: 0; background: none; accent-color: var(--accent-fill); }
+.setup-choice strong { display: block; margin-bottom: 2px; color: var(--text); font-weight: 600; }
+.setup-choice-detail { margin-left: 32px; }
+@media (max-width: 640px) {
+  .setup { grid-template-columns: 1fr; }
+  .setup-steps { display: none; }
+}
 .phone-field { position: relative; display: flex; gap: 8px; }
 .phone-field > input {
   flex: 1; min-width: 0; height: 32px; padding: 0 10px; background: #ffffff0f; border: 1px solid var(--stroke); border-bottom-color: #ffffff8a;
