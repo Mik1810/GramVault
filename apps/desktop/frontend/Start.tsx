@@ -255,7 +255,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     return <Card>
       <h1>{heading}</h1>
       {body}
-      {(next || back) && <div className="actions">
+      {(next || back) && <div className="actions" key={heading}>
         {next && <button className="action primary" type={next.form ? 'submit' : 'button'} form={next.form} disabled={next.disabled} onClick={next.run}>{next.label}</button>}
         {back && <button className="action" type="button" disabled={back.disabled} onClick={back.run}>{back.label}</button>}
       </div>}

@@ -429,12 +429,13 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 .setup-steps li.current .setup-number { border-color: var(--accent); color: var(--accent); }
 .setup-steps li.done .setup-number { border-color: var(--accent-fill); background: var(--accent-fill); color: #000000; }
 .setup-number svg { width: 13px; height: 13px; stroke-width: 2.4; }
-.setup-page { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; }
-.setup-body { min-height: 0; padding: 32px 36px; overflow-y: auto; }
-.setup-content { display: grid; align-content: start; gap: 14px; max-width: 640px; }
-.setup-body h1 { font-size: 22px; font-weight: 600; }
-.setup-body p { color: var(--muted); line-height: 1.45; }
-.setup-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px; border-top: 1px solid var(--stroke); background: var(--chrome); }
+/* The page is one column centred in the window; Indietro and Avanti sit
+   right under the text, at its width. */
+.setup-page { display: grid; place-items: safe center; min-width: 0; min-height: 0; padding: 32px 36px; overflow-y: auto; }
+.setup-column { display: grid; align-content: start; gap: 14px; width: min(100%, 600px); }
+.setup-column h1 { font-size: 22px; font-weight: 600; }
+.setup-column p { color: var(--muted); line-height: 1.45; }
+.setup-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-top: 16px; border-top: 1px solid var(--stroke); }
 .setup-footer .action { min-width: 96px; justify-content: center; }
 .setup-notes { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .setup-notes li { display: flex; gap: 12px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); line-height: 1.45; }
@@ -453,7 +454,7 @@ label.setup-choice input { flex: none; width: 16px; height: 16px; margin: 2px 0 
   .setup { grid-template-columns: 60px minmax(0, 1fr); }
   .setup-steps .section-label, .setup-name { display: none; }
   .setup-steps li { justify-content: center; padding: 9px 0; }
-  .setup-body { padding: 24px; }
+  .setup-page { padding: 24px; }
 }
 .phone-field { position: relative; display: flex; gap: 8px; }
 .phone-field > input {

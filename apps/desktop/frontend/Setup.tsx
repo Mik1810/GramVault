@@ -30,17 +30,17 @@ export function SetupFrame({ step, title, children, back, next }: { step: number
       </ol>
     </nav>
     <div className="setup-page">
-      <div className="setup-body">
-        <div className="setup-content">
-          <h1 id="setup-title">{title}</h1>
-          {children}
-        </div>
+      <div className="setup-column">
+        <h1 id="setup-title">{title}</h1>
+        {children}
+        {/* Keyed by page: a click that changes page must never land on the
+            next page's button (a submit) reused in place by React. */}
+        <footer className="setup-footer" key={`${step}:${title}`}>
+          {back ? <FooterButton button={back} /> : <span />}
+          <span className="hint">Passo {step + 1} di {SETUP_STEPS.length}</span>
+          {next ? <FooterButton button={next} primary /> : <span />}
+        </footer>
       </div>
-      <footer className="setup-footer">
-        {back ? <FooterButton button={back} /> : <span />}
-        <span className="hint">Passo {step + 1} di {SETUP_STEPS.length}</span>
-        {next ? <FooterButton button={next} primary /> : <span />}
-      </footer>
     </div>
   </main>;
 }
