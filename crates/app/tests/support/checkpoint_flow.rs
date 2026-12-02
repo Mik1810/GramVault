@@ -403,6 +403,238 @@ async fn the_restored_catalog_replaces_the_old_one_only_when_closed() {
     drop(dir);
 }
 
+/// Reads through the fake backend, counting requests and adding a fixed
+/// latency to each read plus a longer wait every `every` downloads, like a
+/// server that asks to slow down.
+struct Slow<'a> {
+    inner: &'a Fake,
+    latency: std::time::Duration,
+    every: u64,
+    wait: std::time::Duration,
+    downloads: std::sync::atomic::AtomicU64,
+    reads: std::sync::atomic::AtomicU64,
+}
+
+impl<'a> Slow<'a> {
+    fn new(inner: &'a Fake, latency_ms: u64, every: u64, wait_ms: u64) -> Self {
+        Self {
+            inner,
+            latency: std::time::Duration::from_millis(latency_ms),
+            every,
+            wait: std::time::Duration::from_millis(wait_ms),
+            downloads: 0.into(),
+            reads: 0.into(),
+        }
+    }
+
+    async fn pause(&self) {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !self.latency.is_zero() {
+            tokio::time::sleep(self.latency).await;
+        }
+    }
+
+    /// Time the latency and the waits added, in seconds.
+    fn added(&self) -> f64 {
+        let reads = self.reads.load(std::sync::atomic::Ordering::Relaxed);
+        let downloads = self.downloads.load(std::sync::atomic::Ordering::Relaxed);
+        let waits = downloads.checked_div(self.every).unwrap_or(0);
+        (self.latency * reads as u32 + self.wait * waits as u32).as_secs_f64()
+    }
+}
+
+impl RemoteBackend for Slow<'_> {
+    async fn send_document(&self, document: Document) -> SendOutcome {
+        self.inner.send_document(document).await
+    }
+
+    async fn fetch_message(
+        &self,
+        locator: RemoteLocator,
+    ) -> Result<gramvault_app::remote::RemoteMessage, RemoteError> {
+        self.pause().await;
+        self.inner.fetch_message(locator).await
+    }
+
+    async fn history_page(
+        &self,
+        chat: ChatId,
+        before: Option<gramvault_protocol::scalars::MessageId>,
+        limit: u16,
+    ) -> Result<Vec<gramvault_app::remote::RemoteMessage>, RemoteError> {
+        self.pause().await;
+        self.inner.history_page(chat, before, limit).await
+    }
+
+    async fn download_document(
+        &self,
+        locator: RemoteLocator,
+        staging: PathBuf,
+        max_bytes: u64,
+    ) -> Result<(), RemoteError> {
+        self.pause().await;
+        let count = self
+            .downloads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if self.every > 0 && count % self.every == 0 {
+            tokio::time::sleep(self.wait).await;
+        }
+        self.inner
+            .download_document(locator, staging, max_bytes)
+            .await
+    }
+
+    async fn observe_updates(
+        &self,
+        offset: usize,
+        limit: u16,
+    ) -> Result<Vec<RemoteUpdate>, RemoteError> {
+        self.inner.observe_updates(offset, limit).await
+    }
+
+    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
+        self.inner.cancel(chat, temporary_message_id).await
+    }
+}
+
+/// An archive, a checkpoint, then `events` renames after it.
+async fn after_checkpoint(events: usize) -> (Rig, gramvault_app::recovery::CheckpointReport) {
+    let rig = Rig::new().await;
+    let folder = archive(&rig).await;
+    let checkpoint = create_checkpoint(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work"),
+        &CheckpointOptions::default(),
+    )
+    .await
+    .unwrap();
+    let ops = FileOps::new(rig.catalog.handle(), rig.seed.vault_id);
+    for index in 0..events {
+        ops.rename(
+            folder,
+            LogicalName::new(format!("name-{index:04}")).unwrap(),
+        )
+        .await
+        .unwrap();
+        settle(&rig).await;
+    }
+    (rig, checkpoint)
+}
+
+/// Measurement for #27, not a check: restores in the difficult cases (a gap
+/// in the events, a missing checkpoint part, a slow server), on the fake
+/// backend with simulated latency and waits.
+///
+///     cargo test --release -p gramvault-app --test fake_remote measure_restore -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement (#27), run by hand"]
+async fn measure_restore_in_difficult_cases() {
+    use std::time::Instant;
+    const EVENTS: usize = 400;
+    async fn run(
+        label: &str,
+        rig: &Rig,
+        backend: &Slow<'_>,
+        candidates: &[RemoteLocator],
+    ) -> gramvault_app::recovery::RestoreReport {
+        let restored = target();
+        let start = Instant::now();
+        let report = restore(
+            &restored.catalog.handle(),
+            &rig.seed,
+            backend,
+            candidates,
+            &restored.dir.path().join("work"),
+            &CheckpointBudget::default(),
+        )
+        .await
+        .unwrap();
+        let total = start.elapsed().as_secs_f64();
+        let source = match report.source {
+            RestoreSource::Checkpoint { seq, .. } => format!("checkpoint (seq {seq})"),
+            RestoreSource::Bootstrap => "bootstrap".to_owned(),
+        };
+        println!(
+            "| {label} | {source} | {} | {} | {} | {} | {:.2} | {:.2} | {:.2} |",
+            report.head_seq,
+            report.unresolved_events,
+            backend.downloads.load(std::sync::atomic::Ordering::Relaxed),
+            backend.reads.load(std::sync::atomic::Ordering::Relaxed),
+            total,
+            backend.added(),
+            total - backend.added(),
+        );
+        report
+    }
+    println!(
+        "| Caso | Partenza | Head | Eventi non risolti | Download | Letture | Totale s | Attese simulate s | Resto s |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+
+    let (rig, checkpoint) = after_checkpoint(EVENTS).await;
+    let full = head(&rig).await;
+    let report = run(
+        "normale",
+        &rig,
+        &Slow::new(&rig.fake, 0, 0, 0),
+        &[checkpoint.root],
+    )
+    .await;
+    assert_eq!(report.head_seq, full);
+    // 20 ms per read and a 1 s wait every 100 downloads.
+    let report = run(
+        "server lento: 20 ms a lettura, 1 s ogni 100 download",
+        &rig,
+        &Slow::new(&rig.fake, 20, 100, 1000),
+        &[checkpoint.root],
+    )
+    .await;
+    assert_eq!(report.head_seq, full);
+    // The event in the middle disappears from the channel.
+    let lost_seq = checkpoint.seq as i64 + EVENTS as i64 / 2;
+    let lost = Connection::open(rig.path("catalog.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT message_id FROM applied_events WHERE seq=?1",
+            [lost_seq],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    rig.fake.delete(RemoteLocator {
+        chat_id: rig.chat(),
+        message_id: gramvault_protocol::scalars::MessageId::new(lost).unwrap(),
+    });
+    let report = run(
+        "evento mancante a metà",
+        &rig,
+        &Slow::new(&rig.fake, 0, 0, 0),
+        &[checkpoint.root],
+    )
+    .await;
+    assert_eq!(report.head_seq, lost_seq as u64 - 1);
+
+    // A part of the checkpoint disappears: back to the bootstrap.
+    let (rig, checkpoint) = after_checkpoint(EVENTS).await;
+    let root = ValidatedCheckpointRoot::parse(
+        &read_remote(&rig.fake, rig.path("root-copy"), checkpoint.root).await,
+    )
+    .unwrap();
+    rig.fake.delete(root.root.parts[0].remote);
+    let report = run(
+        "parte del checkpoint mancante",
+        &rig,
+        &Slow::new(&rig.fake, 0, 0, 0),
+        &[checkpoint.root],
+    )
+    .await;
+    assert_eq!(report.source, RestoreSource::Bootstrap);
+    assert_eq!(report.head_seq, head(&rig).await);
+}
+
 #[tokio::test]
 async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     let rig = Rig::new().await;
