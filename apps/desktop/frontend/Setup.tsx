@@ -101,6 +101,7 @@ export function Welcome() {
     <p>Un file explorer per i tuoi file, in un canale privato del tuo account Telegram. Prima di iniziare, tre cose da sapere.</p>
     <ul className="setup-notes">
       <li><Info aria-hidden="true" /><span>GramVault usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</span></li>
+      {/* To rewrite when client-side encryption arrives (planned after v1). */}
       <li><LockOpen aria-hidden="true" /><span>I file restano sui server di Telegram senza cifratura end-to-end: non usarlo per dati sensibili, e tieni una copia di ciò che conta.</span></li>
       <li><Clock aria-hidden="true" /><span>Telegram cancella gli account inattivi con tutti i loro dati, di default dopo 18 mesi. Il periodo si cambia nelle impostazioni di privacy di Telegram: è una regola di Telegram, non di GramVault.</span></li>
     </ul>
@@ -144,16 +145,14 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
       <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono. Il codice di conferma arriva nell’app Telegram.</li>
       <li>Apri «API development tools». La prima volta Telegram chiede di creare un’app: compila il modulo così, poi premi «Create application».
         <dl className="setup-form-guide">
-          <dt>App title</dt><dd>Un nome a tua scelta, per esempio «Il mio archivio». Non usare la parola «Telegram».</dd>
+          <dt>App title</dt><dd>Un nome a tua scelta, per esempio «Il mio archivio».</dd>
           <dt>Short name</dt><dd>Da 5 a 32 lettere o cifre, senza spazi, per esempio «mioarchivio».</dd>
-          <dt>URL</dt><dd>Lascialo vuoto.</dd>
           <dt>Platform</dt><dd>Desktop.</dd>
-          <dt>Description</dt><dd>Facoltativa, per esempio «Archivio personale di file».</dd>
         </dl>
+        Gli altri campi sono facoltativi: puoi lasciarli vuoti.
       </li>
       <li>Nella pagina che si apre copia qui sotto «App api_id» e «App api_hash».</li>
     </ol>
-    <p className="hint">Se il sito risponde solo «ERROR», aspetta qualche minuto e riprova, anche da un altro browser: succede su my.telegram.org e non dipende da GramVault.</p>
     {info?.source === 'development' && <p className="hint">Questa build legge le credenziali da un file di sviluppo: si cambiano lì.</p>}
     {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />Credenziali salvate su questo PC: api_id {info.apiId ?? 'non leggibile'}. Lascia i campi vuoti per tenerle.</p>}
     {info?.source !== 'development' && <>
@@ -165,7 +164,7 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
         <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder="32 caratteri"
           onChange={(event) => setApiHash(event.target.value)} disabled={saving} />
       </label>
-      <p className="hint">Restano solo su questo PC, protette da Windows per il tuo utente.</p>
+      <p className="hint">Le credenziali sono cifrate dal tuo sistema operativo e salvate solo su questo PC.</p>
     </>}
     {(problem ?? refused) && <p role="alert" className="start-error">{problem ?? refused}</p>}
   </form>;
