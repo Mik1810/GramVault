@@ -289,6 +289,7 @@ export const en = {
   archives: {
     fallback: 'Archive',
     newTitle: 'New archive',
+    dialogHint: 'GramVault creates a private channel on your Telegram account and posts a small message that marks it as an archive. The channel stays yours: you can see it in Telegram too.',
     loading: 'Loading archives…',
     new: 'New archive…',
   },

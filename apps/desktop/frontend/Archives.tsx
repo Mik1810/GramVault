@@ -68,9 +68,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
  * private channel on Telegram, so the dialog says so before anything is sent.
  */
 function NewArchiveDialog({ close, create }: { close: () => void; create: (name: string) => void }) {
-  const [name, setName] = useState('GramVault');
-  const field = useRef<HTMLInputElement>(null);
-  useEffect(() => { field.current?.select(); }, []);
+  const [name, setName] = useState('');
   useEffect(() => {
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
     window.addEventListener('keydown', key);
@@ -82,9 +80,9 @@ function NewArchiveDialog({ close, create }: { close: () => void; create: (name:
       onSubmit={(event) => { event.preventDefault(); if (trimmed) create(trimmed); }}>
       <h2 id="new-archive-title">{t('archives.newTitle')}</h2>
       <label>{t('archive.channelName')}
-        <input ref={field} value={name} maxLength={128} spellCheck={false} autoFocus onChange={(event) => setName(event.target.value)} />
+        <input value={name} placeholder="GramVault" maxLength={128} spellCheck={false} autoFocus onChange={(event) => setName(event.target.value)} />
       </label>
-      <p className="hint">{t('archive.createConfirmHint', { title: trimmed || 'GramVault' })}</p>
+      <p className="hint">{t('archives.dialogHint')}</p>
       <div className="dialog-actions">
         <button type="button" className="action" onClick={close}>{t('common.cancel')}</button>
         <button className="action primary" disabled={!trimmed}>{t('archive.createArchive')}</button>

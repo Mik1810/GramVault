@@ -282,6 +282,7 @@ export const it: Messages = {
   archives: {
     fallback: 'Archivio',
     newTitle: 'Nuovo archivio',
+    dialogHint: 'GramVault crea un canale privato sul tuo account Telegram e ci pubblica un piccolo messaggio che lo identifica come archivio. Il canale resta tuo: puoi vederlo anche dall’app Telegram.',
     loading: 'Caricamento degli archivi…',
     new: 'Nuovo archivio…',
   },
