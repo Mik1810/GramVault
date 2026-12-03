@@ -392,6 +392,9 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .settings-card { display: grid; align-content: start; gap: 10px; padding: 14px; background: var(--chrome); border: 1px solid var(--stroke); border-radius: 8px; }
 .settings-card h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
 .settings-card h2 svg { color: var(--accent); }
+/* Title and hint on the left, the picker centred on both lines at the right. */
+.language-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; }
+.language-card > div { display: grid; gap: 10px; }
 .inline-form { display: flex; gap: 8px; }
 .inline-form input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; background: #ffffff0f; border: 1px solid var(--stroke); border-bottom-color: #ffffff8a; border-radius: 4px; color: var(--text); }
 .inline-form input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }

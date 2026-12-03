@@ -13,12 +13,12 @@ import {
 /** The app's language; the choice is kept between launches. */
 function LanguageCard() {
   const { t } = useI18n();
-  return <section className="settings-card">
-    <div className="settings-switch-head">
+  return <section className="settings-card language-card">
+    <div>
       <h2><Languages aria-hidden="true" />{t('language.title')}</h2>
-      <LanguagePicker />
+      <p className="hint">{t('language.hint')}</p>
     </div>
-    <p className="hint">{t('language.hint')}</p>
+    <LanguagePicker />
   </section>;
 }
 
