@@ -1,5 +1,6 @@
 import { Archive, Check, ChevronDown, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { t } from './i18n';
 import { blocking, type Live } from './live';
 
 type ChannelRow = { chat_id: number; title: string };
@@ -35,9 +36,9 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
     return () => { window.removeEventListener('keydown', key); window.removeEventListener('pointerdown', click); };
   }, [expanded]);
 
-  const title = channels?.find((channel) => channel.chat_id === current)?.title ?? 'Archivio';
+  const title = channels?.find((channel) => channel.chat_id === current)?.title ?? t('archives.fallback');
   return <div className="archive-switcher" ref={box}>
-    <button className="archive-current" aria-haspopup="menu" aria-expanded={expanded} title="Cambia archivio"
+    <button className="archive-current" aria-haspopup="menu" aria-expanded={expanded} title={t('common.switchArchive')}
       onClick={() => {
         // Channels created meanwhile in Telegram appear on every opening.
         if (!expanded && !snapshot?.busy) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
@@ -46,7 +47,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
       <Archive aria-hidden="true" /><span className="archive-name" title={title}>{title}</span><ChevronDown aria-hidden="true" />
     </button>
     {expanded && <div className="archive-menu" role="menu">
-      {channels === null ? <p className="hint">Caricamento degli archivi…</p>
+      {channels === null ? <p className="hint">{t('archives.loading')}</p>
         : channels.map((channel) => <button key={channel.chat_id} role="menuitem" disabled={!!busy}
           aria-current={channel.chat_id === current || undefined}
           onClick={() => { setExpanded(false); if (channel.chat_id !== current) open(channel.chat_id); }}>
@@ -54,7 +55,7 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
           <span className="archive-name" title={channel.title}>{channel.title}</span>
         </button>)}
       <button role="menuitem" className="archive-new" disabled={!!busy} onClick={() => { setExpanded(false); create(); }}>
-        <Plus aria-hidden="true" /><span>Nuovo archivio…</span>
+        <Plus aria-hidden="true" /><span>{t('archives.new')}</span>
       </button>
     </div>}
   </div>;

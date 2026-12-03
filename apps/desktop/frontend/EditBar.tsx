@@ -5,6 +5,7 @@ import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
+import { folderName } from './Explorer';
 import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
@@ -16,8 +17,8 @@ export function downloadItem(entry: Entry) {
 
 type Kind = 'folder';
 
-const fields: Record<Kind, { label: string; placeholder: string; submit: string }> = {
-  folder: { label: 'Nome della nuova cartella', placeholder: 'Nuova cartella', submit: 'Crea' },
+const fields: Record<Kind, () => { label: string; placeholder: string; submit: string }> = {
+  folder: () => ({ label: t('commands.newFolderLabel'), placeholder: t('commands.newFolder'), submit: t('commands.create') }),
 };
 
 /** Commands whose progress is a transfer bar. */
@@ -362,32 +363,32 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
     return () => window.removeEventListener('keydown', key);
   });
 
-  const field = kind ? fields[kind] : null;
+  const field = kind ? fields[kind]() : null;
   const file = single?.kind === 'file' ? single : undefined;
   return <>
-    <Commands label="Comandi">
-      <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />Nuova cartella</button>
-      <button className="command" disabled={!!busy} onClick={() => void upload(false)} title="Oppure trascina i file nella finestra"><Upload aria-hidden="true" />Carica file</button>
-      <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />Carica cartella</button>
+    <Commands label={t('commands.label')}>
+      <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />{t('commands.newFolder')}</button>
+      <button className="command" disabled={!!busy} onClick={() => void upload(false)} title={t('commands.uploadFilesTip')}><Upload aria-hidden="true" />{t('commands.uploadFiles')}</button>
+      <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />{t('commands.uploadFolder')}</button>
       <span className="separator" />
       <button className="command" disabled={!!busy || !files.length} onClick={download}
-        title={files.length > 1 ? `Scarica i ${files.length} file selezionati, uno dopo l’altro` : undefined}><Download aria-hidden="true" />Scarica</button>
+        title={files.length > 1 ? t('commands.downloadMany', { count: files.length }) : undefined}><Download aria-hidden="true" />{t('commands.download')}</button>
       <button className="command" disabled={!!busy || !file} onClick={() => file && void live.send(openCommand(file.id))}
-        title="Salva il file nella cartella dei download e lo apre da lì; se c'è già e non è cambiato, apre quello"><ExternalLink aria-hidden="true" />Apri</button>
+        title={t('commands.openTip')}><ExternalLink aria-hidden="true" />{t('commands.open')}</button>
       <span className="separator" />
-      <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} data-tip="Rinomina (F2)"><PencilLine aria-hidden="true" /><span className="sr-only">Rinomina</span></button>
-      <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} data-tip="Elimina (Canc)"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
+      <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} data-tip={t('commands.renameTip')}><PencilLine aria-hidden="true" /><span className="sr-only">{t('commands.rename')}</span></button>
+      <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} data-tip={t('commands.deleteTip')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
       <span className="separator" />
-      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />Esporta</button>
+      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />{t('commands.export')}</button>
     </Commands>
     {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}
         <input value={value} onChange={(event) => setValue(event.target.value)} placeholder={field.placeholder} spellCheck={false} maxLength={1024} autoFocus />
       </label>
-      {kind === 'folder' && <p className="hint">Dentro «{folder.name}».</p>}
+      {kind === 'folder' && <p className="hint">{t('commands.inside', { folder: t('common.quoted', { name: folderName(folder) }) })}</p>}
       <div className="actions">
         <button className="action primary" disabled={!!busy || !value.trim()}>{field.submit}</button>
-        <button type="button" className="action" onClick={() => setKind(null)}>Annulla</button>
+        <button type="button" className="action" onClick={() => setKind(null)}>{t('common.cancel')}</button>
       </div>
     </form>}
     <Status live={live} />
@@ -403,7 +404,7 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   const ask = (chosen: Entry[] | null) => setConfirm(chosen
     ? {
       nodes: chosen.map((entry) => entry.id),
-      name: chosen.length === 1 ? chosen[0].name : `${chosen.length} elementi selezionati`,
+      name: chosen.length === 1 ? chosen[0].name : t('trash.selectedItems', { count: chosen.length }),
       folder: chosen.some((entry) => entry.kind === 'folder'),
     }
     : { nodes: null, name: null, folder: false });
@@ -411,36 +412,36 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   // setting the trash keeps everything restorable and offers only Ripristina.
   const purging = purgeRemote();
   // One line in the command row: the name shortens, the warning stays.
-  const detail = 'Gli elementi escono dall’archivio e i loro file vengono cancellati anche dal canale Telegram: non si possono più recuperare, nemmeno ricostruendo l’archivio.';
-  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label="Conferma eliminazione definitiva" title={detail}>
+  const detail = t('trash.detail');
+  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label={t('trash.confirmLabel')} title={detail}>
     <p>{confirm.name !== null ? <>
-      <strong>Eliminare per sempre&nbsp;</strong>
-      <span className="confirm-name">{confirm.nodes && confirm.nodes.length > 1 ? confirm.name : `«${confirm.name}»`}{confirm.folder ? (confirm.nodes && confirm.nodes.length > 1 ? ', cartelle comprese' : ' e il suo contenuto') : ''}</span>
+      <strong>{t('trash.deleteForever')}&nbsp;</strong>
+      <span className="confirm-name">{confirm.nodes && confirm.nodes.length > 1 ? confirm.name : t('common.quoted', { name: confirm.name })}{confirm.folder ? (confirm.nodes && confirm.nodes.length > 1 ? t('trash.withFolders') : t('trash.withContent')) : ''}</span>
       <span className="confirm-note">?&nbsp;</span>
-    </> : <strong>Svuotare il cestino per sempre?&nbsp;</strong>}
-      <span className="confirm-note">Anche da Telegram, senza recupero.</span></p>
+    </> : <strong>{t('trash.emptyForever')}&nbsp;</strong>}
+      <span className="confirm-note">{t('trash.note')}</span></p>
     <div className="actions">
       <button className="action danger" autoFocus onClick={() => {
         void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes, delete_remote: true } : { command: 'purge', delete_remote: true });
         setConfirm(null);
-      }}>Elimina definitivamente</button>
-      <button className="action" onClick={() => setConfirm(null)}>Annulla</button>
+      }}>{t('trash.purge')}</button>
+      <button className="action" onClick={() => setConfirm(null)}>{t('common.cancel')}</button>
     </div>
   </div>;
   return <>
-    <Commands label="Comandi del cestino">
+    <Commands label={t('trash.commands')}>
       <button className="command" disabled={!!busy || !targets.length} onClick={() => void live.send({ command: 'restore', nodes: targets.map((entry) => entry.id) })}
-        title="Rimette gli elementi nella cartella e con il nome originali; non sovrascrive mai.">
-        <RotateCcw aria-hidden="true" />Ripristina
+        title={t('trash.restoreTip')}>
+        <RotateCcw aria-hidden="true" />{t('trash.restore')}
       </button>
       {purging && <>
         <button className="command danger" disabled={!!busy || !targets.length} onClick={() => ask(targets)}
-          title="Cancella l’elemento per sempre, anche dal canale Telegram. Chiede conferma.">
-          <XCircle aria-hidden="true" />Elimina definitivamente
+          title={t('trash.purgeTip')}>
+          <XCircle aria-hidden="true" />{t('trash.purge')}
         </button>
         <button className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
-          title="Cancella per sempre tutto il contenuto del cestino, anche dal canale Telegram. Chiede conferma.">
-          <Trash2 aria-hidden="true" />Svuota cestino
+          title={t('trash.emptyTip')}>
+          <Trash2 aria-hidden="true" />{t('trash.empty')}
         </button>
       </>}
     </Commands>

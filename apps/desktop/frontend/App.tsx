@@ -7,7 +7,7 @@ import { Advanced } from './Advanced';
 import { Start } from './Start';
 import { useLive } from './live';
 import { folderEntries, folderPath } from './demo';
-import { locale, sorter } from './i18n';
+import { locale, sorter, t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
 
 const collator = sorter({ numeric: true, sensitivity: 'base' });
@@ -65,16 +65,16 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
   return <main className="catalog-launcher">
     <section className="catalog-card">
       <p className="section-label">GramVault</p>
-      <h1>Senza connessione</h1>
-      <p>Puoi sfogliare i cataloghi salvati su questo PC in sola lettura. Per modificare o scaricare serve Telegram.</p>
-      {error ? <p role="alert">{error}</p> : sources === null ? <p role="status">Ricerca dei cataloghi locali…</p>
-        : sources.length === 0 ? <p>Nessun catalogo su questo PC.</p>
+      <h1>{t('offline.title')}</h1>
+      <p>{t('offline.text')}</p>
+      {error ? <p role="alert">{error}</p> : sources === null ? <p role="status">{t('offline.searching')}</p>
+        : sources.length === 0 ? <p>{t('offline.none')}</p>
         : <ul>{sources.map((source) => <li key={`${source.account}:${source.vault}`}>
-          <button className="action" onClick={() => open(source)}>Archivio {source.vault.slice(0, 8)}</button>
+          <button className="action" onClick={() => open(source)}>{t('offline.archive', { id: source.vault.slice(0, 8) })}</button>
         </li>)}</ul>}
       <div className="actions">
-        <button className="action primary" onClick={back}>Torna a Telegram</button>
-        <button className="action" onClick={demo}>Apri l’archivio dimostrativo</button>
+        <button className="action primary" onClick={back}>{t('offline.back')}</button>
+        <button className="action" onClick={demo}>{t('offline.demo')}</button>
       </div>
     </section>
   </main>;

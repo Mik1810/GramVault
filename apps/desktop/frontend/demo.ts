@@ -35,7 +35,7 @@ export type FileEntry = DemoFile | CatalogFile;
 export type Entry = Folder | FileEntry;
 
 const entries: Entry[] = [
-  { id: 'root', parentId: null, name: 'Archivio', modified: '2025-03-20T11:38:00Z', kind: 'folder' },
+  { id: 'root', parentId: null, name: '', modified: '2025-03-20T11:38:00Z', kind: 'folder' },
   { id: 'docs', parentId: 'root', name: 'Documenti', modified: '2025-03-20T11:38:00Z', kind: 'folder' },
   { id: 'uni', parentId: 'docs', name: 'Università', modified: '2025-03-20T11:38:00Z', kind: 'folder' },
   { id: 'notes', parentId: 'uni', name: 'Appunti', modified: '2025-03-14T10:24:00Z', kind: 'folder' },
