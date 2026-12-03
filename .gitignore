@@ -10,6 +10,11 @@ target/
 **/tdlib-db/
 **/tdlib-files/
 
+# Guide website: dependencies, build output and cache.
+/site/node_modules/
+/site/.vitepress/dist/
+/site/.vitepress/cache/
+
 # Local editor settings.
 /.vscode/
 
