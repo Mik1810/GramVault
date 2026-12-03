@@ -93,7 +93,9 @@ function columnWidths(live: boolean): CSSProperties {
     if (!context) return {};
     context.font = `13px ${getComputedStyle(document.documentElement).fontFamily}`;
     const text = (...values: string[]) => Math.max(...values.map((value) => context.measureText(value).width));
-    const PAD = 20, ARROW = 21, ICON = 14 + 5, EDGE = 3;
+    // EDGE absorbs the sub-pixel differences between the canvas measure and
+    // each row's text at display scales above 100% (seen at 125%).
+    const PAD = 20, ARROW = 21, ICON = 14 + 5, EDGE = 6;
     const fit = (header: string, sortable: boolean, ...values: string[]) =>
       Math.ceil(Math.max(text(header) + (sortable ? ARROW : 0), text(...values)) + PAD + EDGE);
     const column = (key: 'type' | 'size' | 'uploaded' | 'copy' | 'modified') => t(`explorer.columns.${key}`);
