@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, Code, DatabaseBackup, Download, FileText, HardDrive, Info, KeyRound, LogOut, Repeat, Scale, ShieldCheck, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, LogOut, Repeat, Scale, ShieldCheck, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
@@ -7,6 +7,15 @@ import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
+
+/** The rows of the About card: web pages open in the browser, license files beside the app. */
+const aboutRows = [
+  { item: 'guide', Icon: BookOpen, title: 'Guida', text: 'Come usare GramVault, sul sito', web: true },
+  { item: 'privacy', Icon: ShieldCheck, title: 'Privacy', text: 'Cosa resta sul PC e cosa va su Telegram', web: true },
+  { item: 'source', Icon: Code, title: 'Codice sorgente', text: 'Il progetto su GitHub', web: true },
+  { item: 'license', Icon: Scale, title: 'Licenza', text: 'Software libero, GNU AGPL v3.0 o successiva', web: false },
+  { item: 'notices', Icon: FileText, title: 'Avvisi di terze parti', text: 'Licenze dei componenti inclusi', web: false },
+];
 
 /**
  * Version, the Telegram notice, the license, and links to the guide, the
@@ -26,16 +35,15 @@ function AboutCard() {
     <h2><Info aria-hidden="true" />Informazioni</h2>
     <div className="about-version"><strong>GramVault {version ?? ''}</strong>{preRelease && <span className="about-tag">pre-release</span>}</div>
     <p className="hint">Usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</p>
-    <div className="about-buttons">
-      <button type="button" className="action" onClick={() => open('guide')}><BookOpen aria-hidden="true" />Guida</button>
-      <button type="button" className="action" onClick={() => open('privacy')}><ShieldCheck aria-hidden="true" />Privacy</button>
-      <button type="button" className="action" onClick={() => open('source')}><Code aria-hidden="true" />Codice sorgente</button>
-    </div>
-    <p className="hint about-license">Software libero con licenza GNU AGPL v3.0 o successiva. Include componenti di terze parti, ciascuno con la propria licenza.</p>
-    <div className="about-buttons">
-      <button type="button" className="action" onClick={() => open('license')}><Scale aria-hidden="true" />Licenza</button>
-      <button type="button" className="action" onClick={() => open('notices')}><FileText aria-hidden="true" />Avvisi di terze parti</button>
-    </div>
+    <ul className="about-rows">
+      {aboutRows.map(({ item, Icon, title, text, web }) => <li key={item}>
+        <button type="button" onClick={() => open(item)}>
+          <Icon aria-hidden="true" className="about-icon" />
+          <span className="about-text"><strong>{title}</strong><span>{text}</span></span>
+          {web ? <ExternalLink aria-hidden="true" className="about-end" /> : <ChevronRight aria-hidden="true" className="about-end" />}
+        </button>
+      </li>)}
+    </ul>
     {problem && <p className="error">{problem}</p>}
   </section>;
 }
