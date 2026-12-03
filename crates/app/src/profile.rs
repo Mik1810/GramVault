@@ -1,7 +1,7 @@
 //! A pre-auth profile has a stable ID; account identity is bound only after getMe.
 use crate::session::{Selection, Session};
 use gramvault_platform::lock::WriterLock;
-use gramvault_platform::secrets::{DatabaseKey, SystemSecrets};
+use gramvault_platform::secrets::{DatabaseKey, SecretError, SystemSecrets};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub enum ProfileError {
     AccountMismatch,
     #[error("profile secret is unavailable or corrupt")]
     Secret,
+    #[error("no system keyring is available to protect the session")]
+    Keyring,
     #[error("profile update could not be saved")]
     Write,
     #[error("logout has not been confirmed closed")]
@@ -134,12 +136,14 @@ pub struct ProfileRuntime {
 }
 
 impl ProfileRuntime {
-    /// Windows DPAPI only. WSL tests exercise storage without substituting an
-    /// unprotected production key store for the Windows application.
+    /// DPAPI on Windows, the system keyring on Linux; never an unprotected key.
     pub fn open(data_root: &Path, profile_id: Uuid) -> Result<Self, ProfileError> {
         let storage = ProfileStorage::open(data_root, profile_id)?;
-        let key = SystemSecrets::load_or_create(&storage.key_path()?)
-            .map_err(|_| ProfileError::Secret)?;
+        let key =
+            SystemSecrets::load_or_create(&storage.key_path()?).map_err(|error| match error {
+                SecretError::Unsupported => ProfileError::Keyring,
+                _ => ProfileError::Secret,
+            })?;
         Ok(Self {
             storage,
             key: Some(key),

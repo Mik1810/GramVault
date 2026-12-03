@@ -37,9 +37,12 @@ impl ApiSource {
         match self {
             Self::Development(path) => credentials::read_file(path)
                 .map_err(|error| UserError::new(Code::DevCredentials).detail(error)),
-            Self::Saved(path) => credentials::read_protected(path).map_err(|_| {
-                UserError::new(Code::CredentialsUnreadable)
-                    .detail("saved credentials cannot be decrypted by this Windows user")
+            Self::Saved(path) => credentials::read_protected(path).map_err(|error| match error {
+                credentials::CredentialError::Keyring => {
+                    UserError::new(Code::KeyringUnavailable).detail(error)
+                }
+                _ => UserError::new(Code::CredentialsUnreadable)
+                    .detail("saved credentials cannot be decrypted by this user"),
             }),
         }
     }
@@ -74,6 +77,27 @@ fn absolute_file(path: PathBuf, missing: UserError) -> Result<PathBuf, UserError
     }
 }
 
+/// TDLib's file name on this system.
+#[cfg(windows)]
+pub const TDJSON: &str = "tdjson.dll";
+#[cfg(not(windows))]
+pub const TDJSON: &str = "libtdjson.so";
+
+/// Where TDLib is when no variable names it: beside the executable (the MSI
+/// and development builds), or on Linux in the package's own library folder,
+/// `/usr/lib/gramvault` for `/usr/bin/gramvault-desktop`.
+fn default_tdjson(exe_dir: &Path) -> PathBuf {
+    let beside = exe_dir.join(TDJSON);
+    if cfg!(windows) || beside.is_file() {
+        return beside;
+    }
+    exe_dir
+        .parent()
+        .map(|prefix| prefix.join("lib").join("gramvault").join(TDJSON))
+        .filter(|packaged| packaged.is_file())
+        .unwrap_or(beside)
+}
+
 /// Finds TDLib, the API credentials and the session profile. Explicit
 /// variables win; otherwise the DLL sits next to the executable, the
 /// credentials in the data folder and the profile is the only one there.
@@ -89,9 +113,10 @@ pub fn resolve(
     let dll = absolute_file(
         var("GRAMVAULT_TDJSON")
             .map(PathBuf::from)
-            .unwrap_or_else(|| exe_dir.join("tdjson.dll")),
-        UserError::new(Code::InstallBroken)
-            .detail("tdjson.dll not found beside the executable or at GRAMVAULT_TDJSON"),
+            .unwrap_or_else(|| default_tdjson(exe_dir)),
+        UserError::new(Code::InstallBroken).detail(format!(
+            "{TDJSON} not found beside the executable, in the package library folder or at GRAMVAULT_TDJSON"
+        )),
     )?;
     let api = match var("GRAMVAULT_ENV_FILE") {
         Some(path) => Some(ApiSource::Development(absolute_file(
@@ -562,8 +587,15 @@ impl LiveCore {
         if !self.stop(Duration::from_secs(15)) {
             return Err(UserError::new(Code::TelegramNotClosed));
         }
-        credentials::store_protected(&data_root.join(PROTECTED_FILE), &credentials)
-            .map_err(|error| UserError::new(Code::CredentialsNotSaved).detail(error))?;
+        credentials::store_protected(&data_root.join(PROTECTED_FILE), &credentials).map_err(
+            |error| {
+                let code = match error {
+                    credentials::CredentialError::Keyring => Code::KeyringUnavailable,
+                    _ => Code::CredentialsNotSaved,
+                };
+                UserError::new(code).detail(error)
+            },
+        )?;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = LiveStatus::default();
         Ok(())
     }

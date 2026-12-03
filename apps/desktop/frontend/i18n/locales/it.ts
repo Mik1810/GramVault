@@ -711,6 +711,7 @@ export const it: Messages = {
     sessions_ambiguous: 'Su questo PC sono salvate più sessioni Telegram, quindi GramVault non sa quale usare.',
     credentials_unreadable: 'Le credenziali API salvate non sono leggibili da questo utente di Windows: inseriscile di nuovo.',
     session_unreadable: 'La sessione Telegram salvata non è leggibile: accedi di nuovo.',
+    keyring_unavailable: 'Non c’è un portachiavi di sistema. GramVault ne ha bisogno, per esempio GNOME Keyring o KWallet, per proteggere sessione e credenziali.',
     already_running: 'GramVault è già aperto.',
     telegram_start_failed: 'Telegram non si è avviato.',
     session_stopped: 'La sessione Telegram si è interrotta.',

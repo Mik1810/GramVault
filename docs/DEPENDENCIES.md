@@ -2,6 +2,14 @@
 
 GramVault è distribuito con licenza AGPL-3.0-or-later ([LICENSE](../LICENSE), decisione del 2 dicembre 2026 in [TELEGRAM_TERMS.md](TELEGRAM_TERMS.md#decisione-del-2-dicembre-2026)). Le licenze adottate finora (MIT, Apache-2.0, Zlib, BSL-1.0, public domain di SQLite) sono compatibili. gperf è solo uno strumento di build e non finisce nel pacchetto. Ogni nuova dipendenza deve avere una licenza compatibile con l'AGPL.
 
+## Adozione #60 — segreti su Linux
+
+Solo per il target Linux (`cfg(target_os = "linux")` in `crates/platform`): non entrano nella build Windows né negli avvisi dell'MSI, che `prepare-msi.mjs` filtra sulla piattaforma Windows.
+
+- **secret-service =6.0.0**, licenza MIT OR Apache-2.0, MSRV 1.89.0, senza feature predefinite e con `rt-default` e `crypto-rust`. Parla con il portachiavi di sistema (Secret Service: GNOME Keyring, KWallet) su D-Bus tramite zbus, in Rust puro: non serve libdbus. Conserva una chiave casuale di 256 bit dell'utente. Le chiamate sincrone girano su un thread a parte, fuori dal runtime della sessione.
+- **chacha20poly1305 =0.11.0** (RustCrypto), licenza Apache-2.0 OR MIT, MSRV 1.85. Cifra con XChaCha20-Poly1305, sotto quella chiave, il file della chiave del database TDLib e quello delle credenziali API: su disco resta solo testo cifrato, come con DPAPI su Windows.
+- Le transitive (zbus e le sue dipendenze, aead, chacha20, poly1305) sono fissate in Cargo.lock. Verifica: clippy e test su Linux (WSL) e su Windows. La prova con un portachiavi reale è nella prova in WSLg della #60.
+
 ## Pacchetto MSI (#28)
 
 - **WiX Toolset 3.14** (`wix314-binaries.zip` da `wixtoolset/wix3`): strumento di build che Tauri scarica al primo `npm run desktop:msi` e verifica con l'hash che conosce. Serve solo a costruire l'installer e non finisce nel pacchetto.

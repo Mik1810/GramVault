@@ -736,6 +736,7 @@ export const en = {
     sessions_ambiguous: 'More than one Telegram session is saved on this PC, so GramVault cannot pick one.',
     credentials_unreadable: 'The saved API credentials cannot be read by this Windows user: enter them again.',
     session_unreadable: 'The saved Telegram session cannot be read: sign in again.',
+    keyring_unavailable: 'No system keyring is available. GramVault needs one, such as GNOME Keyring or KWallet, to protect your session and credentials.',
     already_running: 'GramVault is already open.',
     telegram_start_failed: 'Telegram did not start.',
     session_stopped: 'The Telegram session stopped.',
