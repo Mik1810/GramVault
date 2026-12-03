@@ -8,6 +8,7 @@ Solo per il target Linux (`cfg(target_os = "linux")` in `crates/platform`): non 
 
 - **secret-service =6.0.0**, licenza MIT OR Apache-2.0, MSRV 1.89.0, senza feature predefinite e con `rt-default` e `crypto-rust`. Parla con il portachiavi di sistema (Secret Service: GNOME Keyring, KWallet) su D-Bus tramite zbus, in Rust puro: non serve libdbus. Conserva una chiave casuale di 256 bit dell'utente. Le chiamate sincrone girano su un thread a parte, fuori dal runtime della sessione.
 - **chacha20poly1305 =0.11.0** (RustCrypto), licenza Apache-2.0 OR MIT, MSRV 1.85. Cifra con XChaCha20-Poly1305, sotto quella chiave, il file della chiave del database TDLib e quello delle credenziali API: su disco resta solo testo cifrato, come con DPAPI su Windows.
+- **Tauri =2.12.5 e rfd =0.18.0 anche per Linux**, nell'app desktop con la feature `desktop-ui`. Le stesse versioni di Windows. Tauri su Linux usa WebKitGTK 4.1 e GTK 3 di sistema. rfd usa il backend `xdg-portal`, con `wayland`: il selettore di file passa per l'XDG Desktop Portal su D-Bus (ashpd, zbus). Il backend GTK di rfd 0.18 avrebbe collegato `gtk-sys` 0.19 accanto al 0.18 di Tauri, e Cargo lo rifiuta.
 - Le transitive (zbus e le sue dipendenze, aead, chacha20, poly1305) sono fissate in Cargo.lock. Verifica: clippy e test su Linux (WSL) e su Windows. La prova con un portachiavi reale è nella prova in WSLg della #60.
 
 ## Pacchetto MSI (#28)

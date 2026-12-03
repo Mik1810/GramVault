@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
 import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
+import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import {
@@ -206,7 +207,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
   }
 
   const custom = folder.trim();
-  const invalid = custom !== '' && !/^([a-zA-Z]:\\|\\\\)/.test(custom);
+  const invalid = custom !== '' && !absolutePath(custom);
 
   return <div className="settings">
     <header className="settings-header">
@@ -222,13 +223,13 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           <h2><Download aria-hidden="true" />{t('settings.download.title')}</h2>
           <p className="hint">{systemDir ? t('settings.download.hintWith', { path: systemDir }) : t('settings.download.hint')}</p>
           <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (!invalid) saveFolder(folder); }}>
-            <input aria-label={t('settings.download.label')} value={folder} placeholder={systemDir ?? 'C:\\Users\\…\\Downloads'} spellCheck={false}
+            <input aria-label={t('settings.download.label')} value={folder} placeholder={systemDir ?? examplePath} spellCheck={false}
               onChange={(event) => { setFolder(event.target.value); setSaved(false); }} />
             <button type="button" className="action" onClick={() => void invoke<string | null>('pick_folder', { title: t('pickers.downloads') }).then((picked) => { if (picked) saveFolder(picked); }, () => undefined)}>{t('settings.download.browse')}</button>
             <button className="action primary" disabled={invalid}>{t('settings.download.save')}</button>
           </form>
           <div className="settings-row">
-            <span className={invalid ? 'error' : 'hint'}>{invalid ? t('settings.download.invalid') : saved ? t('settings.download.saved') : custom ? t('settings.download.custom') : t('settings.download.default')}</span>
+            <span className={invalid ? 'error' : 'hint'}>{invalid ? t('settings.download.invalid', { example: examplePath }) : saved ? t('settings.download.saved') : custom ? t('settings.download.custom') : t('settings.download.default')}</span>
             {custom && <button className="link-button" onClick={() => saveFolder('')}>{t('settings.download.useDefault')}</button>}
           </div>
         </section>

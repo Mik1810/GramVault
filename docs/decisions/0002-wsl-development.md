@@ -10,7 +10,7 @@ Questa scelta cambia il workflow di sviluppo, non il perimetro del prodotto stab
 
 ## Separazione degli ambienti
 
-- Sorgenti condivisi nel repository; output WSL in .local/target-linux e Windows in .local/target-windows.
+- Sorgenti condivisi nel repository; output WSL sul file system Linux, in `~/.cache/gramvault/target-linux` (scrivere su `/mnt/c` è molto più lento; dal 3 dicembre 2026, #60), e Windows in .local/target-windows.
 - WSL usa la propria installazione Rust/Linux; gli strumenti Windows locali al progetto restano in .local/cargo e .local/rustup. Non condividere la directory dei toolchain fra i due sistemi.
 - Nei componenti domain/protocol/catalog mantenere i test indipendenti da Windows. platform e telegram hanno confini espliciti e prove native dove necessarie.
 - Non sostituire il target MSVC con Windows GNU per far passare un controllo più facile. Cross-compilazione completa futura va dimostrata con toolchain, SDK, linking e test reali.

@@ -1,6 +1,7 @@
 /* GramVault desktop, modelled on Windows 11 File Explorer (dark). */
 :root {
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  /* Windows fonts first; on Linux the usual desktop fonts. */
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans', Ubuntu, Cantarell, system-ui, sans-serif;
   font-size: 13px;
   color: #ffffff;
   background: #191919;
@@ -380,7 +381,7 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .error-details summary svg { width: 14px; height: 14px; transition: transform 120ms ease; }
 .error-details[open] summary svg { transform: rotate(90deg); }
 .error-details-body { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; }
-.error-details-body code { flex: 1; min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--subtle); font: 11px/1.4 Consolas, 'Cascadia Mono', monospace; background: #ffffff0a; border: 1px solid var(--stroke); border-radius: 4px; user-select: text; }
+.error-details-body code { flex: 1; min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--subtle); font: 11px/1.4 Consolas, 'Cascadia Mono', 'DejaVu Sans Mono', 'Ubuntu Mono', monospace; background: #ffffff0a; border: 1px solid var(--stroke); border-radius: 4px; user-select: text; }
 .error-copy { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 26px; padding: 0 8px; color: var(--text); font: inherit; background: #ffffff0f; border: 1px solid var(--stroke); border-radius: 4px; }
 .error-copy:hover { background: #ffffff17; }
 .error-copy svg { width: 14px; height: 14px; }

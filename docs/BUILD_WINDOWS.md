@@ -20,7 +20,7 @@ bash scripts/dev-wsl.sh check --locked --manifest-path tools/tdlib-smoke/Cargo.t
 bash scripts/dev-wsl.sh clippy --locked --manifest-path tools/tdlib-smoke/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
-Output in .local/target-linux. Il cargo check cross-target verifica il codice Windows ma non linka o esegue l'eseguibile. I test del dominio e del protocollo saranno eseguiti sul target host Linux dopo la creazione del workspace; lo smoke test DLL rifiuta di fingere un'esecuzione Windows se avviato su Linux.
+Output in `~/.cache/gramvault/target-linux`, sul file system Linux (`GRAMVAULT_LINUX_TARGET` per cambiarlo). Il cargo check cross-target verifica il codice Windows ma non linka o esegue l'eseguibile. I test del dominio e del protocollo saranno eseguiti sul target host Linux dopo la creazione del workspace; lo smoke test DLL rifiuta di fingere un'esecuzione Windows se avviato su Linux.
 
 ## Preparare Rust su Windows
 

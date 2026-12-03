@@ -3,20 +3,20 @@
     windows_subsystem = "windows"
 )]
 
-#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 #[allow(dead_code)]
 mod bridge;
 
-#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 mod catalog;
 
-#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 mod live;
 
-#[cfg(all(windows, feature = "desktop-ui"))]
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod ipc;
 
-#[cfg(all(windows, feature = "desktop-ui"))]
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
     let app = tauri::Builder::default()
@@ -57,8 +57,8 @@ fn main() -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(windows, feature = "desktop-ui")))]
+#[cfg(not(all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 fn main() {
-    eprintln!("Avvia il prototipo desktop su Windows con npm run desktop:dev da apps/desktop.");
+    eprintln!("Build the desktop app with the desktop-ui feature, on Windows or Linux: npm run desktop:dev from apps/desktop.");
     std::process::exit(1);
 }

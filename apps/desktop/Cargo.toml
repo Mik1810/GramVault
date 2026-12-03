@@ -25,6 +25,13 @@ tauri = { version = "=2.12.5", optional = true, default-features = false, featur
 # Native Windows file and folder pickers for uploads and the download folder.
 rfd = { version = "=0.18.0", optional = true, default-features = false }
 
+# Linux (#60): the same app on WebKitGTK. The pickers go through the XDG
+# desktop portal over D-Bus: rfd's GTK backend would link a second GTK
+# version beside Tauri's.
+[target.'cfg(target_os = "linux")'.dependencies]
+tauri = { version = "=2.12.5", optional = true, default-features = false, features = ["wry", "compression"] }
+rfd = { version = "=0.18.0", optional = true, default-features = false, features = ["xdg-portal", "wayland"] }
+
 [build-dependencies]
 tauri-build = { version = "=2.7.4", optional = true , features = [] }
 

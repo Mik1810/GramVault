@@ -133,7 +133,21 @@ fn picker_failed(error: impl std::fmt::Display) -> UserError {
     UserError::new(Code::PickerFailed).detail(error)
 }
 
-/// Windows' own picker for files or folders to upload; empty when cancelled.
+/// Shows the system's own file or folder picker over the window, on a
+/// worker thread: Windows' dialog, or on Linux the XDG desktop portal's.
+async fn picker<T: Send + 'static>(
+    window: tauri::Window,
+    title: String,
+    pick: impl FnOnce(rfd::FileDialog) -> T + Send + 'static,
+) -> Result<T, UserError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pick(rfd::FileDialog::new().set_parent(&window).set_title(title))
+    })
+    .await
+    .map_err(picker_failed)
+}
+
+/// The system's picker for files or folders to upload; empty when cancelled.
 /// The title comes from the window, already in the user's language.
 #[tauri::command]
 pub async fn pick_upload(
@@ -141,8 +155,7 @@ pub async fn pick_upload(
     folders: bool,
     title: String,
 ) -> Result<Vec<String>, UserError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let dialog = rfd::FileDialog::new().set_parent(&window).set_title(title);
+    picker(window, title, move |dialog| {
         paths(if folders {
             dialog.pick_folders()
         } else {
@@ -150,24 +163,20 @@ pub async fn pick_upload(
         })
     })
     .await
-    .map_err(picker_failed)
 }
 
-/// Windows' own picker for one folder (download or export destination).
+/// The system's picker for one folder (download or export destination).
 #[tauri::command]
 pub async fn pick_folder(
     window: tauri::Window,
     title: String,
 ) -> Result<Option<String>, UserError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        rfd::FileDialog::new()
-            .set_parent(&window)
-            .set_title(title)
+    picker(window, title, |dialog| {
+        dialog
             .pick_folder()
             .map(|path| path.to_string_lossy().into_owned())
     })
     .await
-    .map_err(picker_failed)
 }
 
 /// The system Downloads folder, shown as the default in Settings.
