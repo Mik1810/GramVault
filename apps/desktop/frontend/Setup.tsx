@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Check, Clock, ExternalLink, Info, KeyRound, Languages, Loader2, LockOpen } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { useI18n } from './i18n';
+import { rich, useI18n } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 
@@ -123,6 +123,7 @@ export const CREDENTIALS_FORM = 'setup-credentials';
  * when both fields are left empty; the hash is never shown again.
  */
 export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null; refused: string | null; saved: () => void }) {
+  const { t } = useI18n();
   const [apiId, setApiId] = useState('');
   const [apiHash, setApiHash] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -139,8 +140,8 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
     event.preventDefault();
     if (saving) return;
     if (keep && info) { saved(); return; }
-    if (!/^\d+$/.test(apiId.trim()) || Number(apiId.trim()) <= 0) { setProblem('api_id è un numero: copialo da my.telegram.org.'); return; }
-    if (!/^[0-9a-fA-F]{32}$/.test(apiHash.trim())) { setProblem('api_hash ha 32 caratteri, cifre e lettere da a a f.'); return; }
+    if (!/^\d+$/.test(apiId.trim()) || Number(apiId.trim()) <= 0) { setProblem(t('setup.credentials.idInvalid')); return; }
+    if (!/^[0-9a-fA-F]{32}$/.test(apiHash.trim())) { setProblem(t('setup.credentials.hashInvalid')); return; }
     setSaving(true);
     invoke('save_api_credentials', { apiId, apiHash }).then(() => { setApiHash(''); saved(); },
       (reason: unknown) => setProblem(errorText(toUserError(reason))))
@@ -148,31 +149,32 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
   }
 
   return <form id={CREDENTIALS_FORM} className="telegram-form" onSubmit={submit} noValidate>
-    <p>Ogni utente usa le proprie credenziali, gratuite: Telegram le chiede a ogni app che usa la sua API. Si ottengono una volta sola.</p>
+    <p>{t('setup.credentials.intro')}</p>
     <ol className="setup-howto">
-      <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono. Il codice di conferma arriva nell’app Telegram.</li>
-      <li>Apri «API development tools». La prima volta Telegram chiede di creare un’app: compila il modulo così, poi premi «Create application».
+      <li>{rich('setup.credentials.step1', { link: <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> })}</li>
+      <li>{t('setup.credentials.step2')}
         <dl className="setup-form-guide">
-          <dt>App title</dt><dd>Un nome a tua scelta, per esempio «Il mio archivio».</dd>
-          <dt>Short name</dt><dd>Da 5 a 32 lettere o cifre, senza spazi, per esempio «mioarchivio».</dd>
-          <dt>Platform</dt><dd>Desktop.</dd>
+          <dt>App title</dt><dd>{t('setup.credentials.appTitle')}</dd>
+          <dt>Short name</dt><dd>{t('setup.credentials.shortName')}</dd>
+          <dt>Platform</dt><dd>{t('setup.credentials.platform')}</dd>
         </dl>
-        Gli altri campi sono facoltativi: puoi lasciarli vuoti.
+        {t('setup.credentials.optional')}
       </li>
-      <li>Nella pagina che si apre copia qui sotto «App api_id» e «App api_hash».</li>
+      <li>{t('setup.credentials.step3')}</li>
     </ol>
-    {info?.source === 'development' && <p className="hint">Questa build legge le credenziali da un file di sviluppo: si cambiano lì.</p>}
-    {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />Credenziali salvate su questo PC: api_id {info.apiId ?? 'non leggibile'}. Lascia i campi vuoti per tenerle.</p>}
+    {info?.source === 'development' && <p className="hint">{t('setup.credentials.development')}</p>}
+    {/* The api_id is passed as text: an identifier, not a quantity to group. */}
+    {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />{t('setup.credentials.saved', { id: info.apiId === null ? t('setup.credentials.unreadable') : String(info.apiId) })}</p>}
     {info?.source !== 'development' && <>
       <label>api_id
         <input value={apiId} inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={12} placeholder="1234567"
           onChange={(event) => setApiId(event.target.value)} disabled={saving} autoFocus />
       </label>
       <label>api_hash
-        <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder="32 caratteri"
+        <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder={t('setup.credentials.hashPlaceholder')}
           onChange={(event) => setApiHash(event.target.value)} disabled={saving} />
       </label>
-      <p className="hint">Le credenziali sono cifrate dal tuo sistema operativo e salvate solo su questo PC.</p>
+      <p className="hint">{t('setup.credentials.protected')}</p>
     </>}
     {(problem ?? refused) && <p role="alert" className="start-error">{problem ?? refused}</p>}
   </form>;
@@ -180,11 +182,12 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
 
 /** Last page: the archive is open. */
 export function ReadyPage() {
+  const { t } = useI18n();
   return <>
-    <p>L’archivio è collegato. Trascina file e cartelle nella finestra per caricarli, oppure usa Carica.</p>
+    <p>{t('setup.ready.intro')}</p>
     <ul className="setup-notes">
-      <li><Check aria-hidden="true" /><span>Al prossimo avvio GramVault riapre da solo questo archivio.</span></li>
-      <li><Info aria-hidden="true" /><span>Credenziali, uscita da Telegram e cambio di archivio sono nelle Impostazioni.</span></li>
+      <li><Check aria-hidden="true" /><span>{t('setup.ready.reopen')}</span></li>
+      <li><Info aria-hidden="true" /><span>{t('setup.ready.settings')}</span></li>
     </ul>
   </>;
 }

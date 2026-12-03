@@ -1,7 +1,7 @@
 // Translations (#76). No library: one t() with {placeholders} and plurals,
 // one dictionary per language compiled into the app, and a type that makes
 // every language define every key. English is the reference.
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { en } from './locales/en';
 import { it } from './locales/it';
 
@@ -80,6 +80,18 @@ function format(language: Language, entry: Entry, params?: Params): string {
 export function t(key: Key, params?: Params): string {
   const entry = lookup(current, key) ?? lookup('en', key);
   return entry === undefined ? key : format(current, entry, params);
+}
+
+/**
+ * Like t(), with React nodes for some placeholders: `{link}` in the text
+ * becomes the button given as `link`. The sentence stays whole in the
+ * dictionary, so each language puts the node where its grammar wants it.
+ */
+export function rich(key: Key, nodes: Record<string, ReactNode>, params?: Params): ReactNode[] {
+  return t(key, params).split(/(\{\w+\})/).map((part, index) => {
+    const name = /^\{(\w+)\}$/.exec(part)?.[1];
+    return name !== undefined && name in nodes ? <Fragment key={index}>{nodes[name]}</Fragment> : part;
+  });
 }
 
 /** The current language and its locale for Intl (dates, numbers, sorting). */

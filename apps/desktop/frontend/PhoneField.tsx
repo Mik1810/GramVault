@@ -34,7 +34,7 @@ function Flag({ code }: { code: CountryCode }) {
  * or the number as typed when it already starts with "+".
  */
 export function PhoneField({ change, disabled }: { change: (value: string) => void; disabled: boolean }) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const [country, setCountry] = useState(defaultCountry);
   const [number, setNumber] = useState('');
   const [open, setOpen] = useState(false);
@@ -70,27 +70,27 @@ export function PhoneField({ change, disabled }: { change: (value: string) => vo
 
   return <div className="phone-field" ref={box}>
     <button type="button" className="phone-prefix" disabled={disabled} aria-haspopup="listbox" aria-expanded={open}
-      aria-label={`Prefisso: ${country.name} +${country.dial}`} onClick={() => setOpen((value) => !value)}>
+      aria-label={t('phone.prefix', { country: countryList().find((item) => item.code === country.code)?.name ?? country.name, dial: country.dial })} onClick={() => setOpen((value) => !value)}>
       <Flag code={country.code} /><span>+{country.dial}</span><ChevronDown aria-hidden="true" />
     </button>
-    <input ref={numberField} type="tel" inputMode="tel" aria-label="Numero di telefono" value={number} autoComplete="off" spellCheck={false}
-      maxLength={32} placeholder="Numero" disabled={disabled} autoFocus onChange={(event) => setNumber(event.target.value)} />
+    <input ref={numberField} type="tel" inputMode="tel" aria-label={t('signIn.phone.label')} value={number} autoComplete="off" spellCheck={false}
+      maxLength={32} placeholder={t('phone.number')} disabled={disabled} autoFocus onChange={(event) => setNumber(event.target.value)} />
     {open && <div className="phone-menu">
       <label className="phone-search"><Search aria-hidden="true" />
-        <input value={query} placeholder="Cerca paese o prefisso" aria-label="Cerca paese o prefisso" autoFocus
+        <input value={query} placeholder={t('phone.search')} aria-label={t('phone.search')} autoFocus
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); }
             if (event.key === 'Enter' && shown[0]) { event.preventDefault(); pick(shown[0]); }
           }} />
       </label>
-      <ul role="listbox" aria-label="Paesi">
+      <ul role="listbox" aria-label={t('phone.countries')}>
         {shown.map((item) => <li key={item.code}>
           <button type="button" role="option" aria-selected={item.code === country.code} onClick={() => pick(item)}>
             <Flag code={item.code} /><span className="phone-country">{item.name}</span><span className="phone-dial">+{item.dial}</span>
           </button>
         </li>)}
-        {shown.length === 0 && <li className="hint">Nessun paese trovato</li>}
+        {shown.length === 0 && <li className="hint">{t('phone.none')}</li>}
       </ul>
     </div>}
   </div>;
