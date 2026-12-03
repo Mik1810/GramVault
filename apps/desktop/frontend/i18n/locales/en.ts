@@ -135,8 +135,6 @@ export const en = {
     loadingChannels: 'Loading channels…',
     noChannels: 'No channel created by this account. Only the channels you own are listed.',
     noChannelsExcluded: 'No channel created by this account. Only the channels you own are listed ({count} others excluded).',
-    yourArchive: 'Your archive',
-    orExisting: 'Or use a channel you already have',
     createArchive: 'Create archive',
     confirmCreate: 'Confirm and create',
     cancel: 'Cancel',
@@ -290,6 +288,7 @@ export const en = {
   /** The archive switcher at the top of the navigation pane. */
   archives: {
     fallback: 'Archive',
+    newTitle: 'New archive',
     loading: 'Loading archives…',
     new: 'New archive…',
   },
@@ -587,8 +586,7 @@ export const en = {
       now: 'Create now',
     },
     account: {
-      title: 'Account and channel',
-      changeChannel: 'Change channel',
+      title: 'Account',
       confirmLogout: 'Confirm sign-out',
       logout: 'Sign out of Telegram',
       logoutHint: 'Signing out deletes the session from this PC: next time you will need to sign in again.',

@@ -133,8 +133,6 @@ export const it: Messages = {
     loadingChannels: 'Caricamento dei canali…',
     noChannels: 'Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario.',
     noChannelsExcluded: 'Nessun canale creato da questo account. Sono elencati solo i canali di cui sei il proprietario (altri {count} esclusi).',
-    yourArchive: 'Il tuo archivio',
-    orExisting: 'Oppure usa un canale che hai già',
     createArchive: 'Crea archivio',
     confirmCreate: 'Conferma e crea',
     cancel: 'Annulla',
@@ -283,6 +281,7 @@ export const it: Messages = {
   },
   archives: {
     fallback: 'Archivio',
+    newTitle: 'Nuovo archivio',
     loading: 'Caricamento degli archivi…',
     new: 'Nuovo archivio…',
   },
@@ -569,8 +568,7 @@ export const it: Messages = {
       now: 'Crea ora',
     },
     account: {
-      title: 'Account e canale',
-      changeChannel: 'Cambia canale',
+      title: 'Account',
       confirmLogout: 'Conferma uscita',
       logout: 'Esci da Telegram',
       logoutHint: 'L’uscita elimina la sessione da questo PC: al prossimo avvio servirà di nuovo il login.',

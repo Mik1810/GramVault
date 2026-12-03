@@ -78,9 +78,10 @@ function Waiting({ text }: { text: string }) {
  * channel is reopened without asking, otherwise the user picks a channel.
  * The first configuration (no credentials, sign-in, first archive) runs in
  * the setup frame with its sections; reopening and changing archive stay
- * single cards.
+ * single cards. `chat` opens an archive picked in the navigation pane;
+ * `create` creates one named in the New archive dialog.
  */
-export function Start({ live, ready, offline, pick = false, chat, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; credentialsFirst?: boolean }) {
+export function Start({ live, ready, offline, pick = false, chat, create, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; create?: string; credentialsFirst?: boolean }) {
   const { status, results, notice } = live;
   const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
@@ -169,7 +170,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     if (snapshot?.saved_selection && !autoOpened.current) {
       autoOpened.current = true;
       void live.send({ command: 'start' });
-    } else if (chat === undefined && (pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
+    } else if (chat === undefined && create === undefined && (pick || !snapshot?.saved_selection || (lastStart && !lastStart.ok)) && !listed.current) {
       listed.current = true;
       void live.send({ command: 'list_channels', offset: 0, limit: 200 });
     }
@@ -223,6 +224,15 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     if (chat === undefined || chatPicked.current || !signedIn || busy) return;
     chatPicked.current = true;
     choose(chat);
+  });
+
+  // An archive named in the New archive dialog is created without another click.
+  const createSent = useRef(false);
+  useEffect(() => {
+    if (create === undefined || createSent.current || !signedIn || busy) return;
+    createSent.current = true;
+    pickArchive(0);
+    void live.send({ command: 'create_archive', title: create, description: t('archive.channelDescription') });
   });
 
   function submitAnswer(event: FormEvent) {
@@ -353,9 +363,9 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
   // An archive picked in the navigation pane: one loading card until it is
   // open, unless its result needs an answer (rebuild, empty channel, error).
   const awaitingPick = picked === null || lastStart === baseline;
-  if (chat !== undefined && (awaitingPick || busy || vault || (lastStart?.ok && !adopt && !emptyChannel))) return <Card>
-    <h1>{t('archive.opening')}</h1>
-    <Waiting text={t('archive.openingPicked')} />
+  if ((chat !== undefined || create !== undefined) && (awaitingPick || busy || vault || (lastStart?.ok && !adopt && !emptyChannel))) return <Card>
+    <h1>{create !== undefined ? t('archive.creating') : t('archive.opening')}</h1>
+    <Waiting text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')} />
   </Card>;
 
   if (setup && vault) return show(STEP.ready, t('setup.ready.title'), <ReadyPage />,
@@ -393,7 +403,9 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     : channels.length === 0 ? <p>{notOwned ? t('archive.noChannelsExcluded', { count: notOwned }) : t('archive.noChannels')}</p>
       : null;
 
-  if (setup) return show(STEP.archive, t('archive.chooseTitle'), <form id={ARCHIVE_FORM} className="telegram-form" onSubmit={submitArchive}>
+  // The same page in the first configuration and when an archive could not
+  // be opened (outside the setup it is a single card, with the offline link).
+  return show(STEP.archive, t('archive.chooseTitle'), <form id={ARCHIVE_FORM} className="telegram-form" onSubmit={submitArchive}>
     <p>{t('archive.chooseIntro')}</p>
     <label className="setup-choice">
       <input type="radio" name="archive" checked={choice === 'new'} onChange={() => setChoice('new')} />
@@ -418,30 +430,9 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     {archiveError}
     {retrySaved}
     {notice && <p role="alert">{notice}</p>}
+    {!setup && offlineLink}
   </form>, busy === 'create_archive' ? waitButton(t('setup.next'), t('archive.creatingNow'))
     : busy === 'start' ? waitButton(t('archive.open'), t('archive.openingNow'))
       : { label: choice !== 'new' ? t('archive.open') : confirmCreate ? t('archive.confirmCreate') : t('setup.next'), form: ARCHIVE_FORM, disabled: choice === 'new' && !title.trim() },
   confirmCreate ? { label: t('archive.cancel'), run: () => setConfirmCreate(false) } : undefined);
-
-  return <Card>
-    <h1>{t('archive.yourArchive')}</h1>
-    <form className="telegram-form" onSubmit={createArchive}>
-      <label>{t('archive.createNew')}
-        <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
-      </label>
-      {createHint}
-      <div className="actions">
-        <button className="action primary" disabled={!title.trim()}>{confirmCreate ? t('archive.confirmCreate') : t('archive.createArchive')}</button>
-        {confirmCreate && <button type="button" className="action" onClick={() => setConfirmCreate(false)}>{t('archive.cancel')}</button>}
-      </div>
-    </form>
-    <h2 className="start-subtitle">{t('archive.orExisting')}</h2>
-    {archiveError}
-    {retrySaved}
-    {notice && <p role="alert">{notice}</p>}
-    {channelList ?? <ul className="channel-list">{channels?.map((channel) => <li key={channel.chat_id}>
-      <button className="action" aria-pressed={picked === channel.chat_id} onClick={() => choose(channel.chat_id)}>{channel.title}</button>
-    </li>)}</ul>}
-    {offlineLink}
-  </Card>;
 }

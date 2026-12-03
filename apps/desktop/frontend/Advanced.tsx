@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Repeat, Scale, ShieldCheck, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
@@ -165,7 +165,7 @@ const tools: { command: string; extra?: Record<string, unknown>; title: Key; tex
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
 ];
 
-export function Advanced({ live, back, changeChannel, changeCredentials }: { live: Live; back: () => void; changeChannel: () => void; changeCredentials: () => void }) {
+export function Advanced({ live, back, changeCredentials }: { live: Live; back: () => void; changeCredentials: () => void }) {
   // The whole page redraws when the language changes here.
   const { t } = useI18n();
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -258,9 +258,8 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
         <CheckpointCard live={live} busy={busy} open={open} />
 
         <section className="settings-card">
-          <h2><Repeat aria-hidden="true" />{t('settings.account.title')}</h2>
+          <h2><UserRound aria-hidden="true" />{t('settings.account.title')}</h2>
           <div className="actions">
-            <button className="action" disabled={!!busy} onClick={changeChannel}>{t('settings.account.changeChannel')}</button>
             {confirmLogout
               ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}><LogOut aria-hidden="true" />{t('settings.account.confirmLogout')}</button>
               : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}><LogOut aria-hidden="true" />{t('settings.account.logout')}</button>}

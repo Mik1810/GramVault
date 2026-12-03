@@ -4,7 +4,7 @@
 
 The window works like File Explorer:
 
-- **Folder tree** on the left, with **Transfers** *(Trasferimenti)*, **Trash** *(Cestino)* and **Settings** *(Impostazioni)* below it. The menu at the top of the tree switches between your archives.
+- **Folder tree** on the left, with **Transfers** *(Trasferimenti)*, **Trash** *(Cestino)* and **Settings** *(Impostazioni)* below it. The menu at the top of the tree switches between your archives; **New archive…** *(Nuovo archivio…)* asks for a name and creates a new private channel for it.
 - **Address bar** at the top: click any folder in the path to go back to it. When the window is narrow, the first folders collapse into a **…** menu.
 - **File list** with **Name** *(Nome)*, **Type** *(Tipo)*, **Size** *(Dimensione)*, **Uploaded** *(Caricato il)* and **Copy** *(Copia)*, the state of the file in the channel. Folders always come first.
 - **Details** *(Dettagli)* on the right, opened with the button at the top right: type, size, version and dates of the selected item.

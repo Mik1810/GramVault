@@ -9,13 +9,14 @@ type ChannelRow = { chat_id: number; title: string };
  * The open archive at the top of the navigation pane, with the other
  * archives of the account (one per channel) and a way to create a new one.
  */
-export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (chat: number) => void; create: () => void }) {
+export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (chat: number) => void; create: (name: string) => void }) {
   const snapshot = live.status?.snapshot ?? null;
   const current = (snapshot?.selection ?? snapshot?.saved_selection)?.chat_id ?? null;
   // Reading the list itself must not grey out the menu.
   const busy = blocking(live);
   const channels = (live.lastOk.list_channels?.result as { channels?: ChannelRow[] } | undefined)?.channels ?? null;
   const [expanded, setExpanded] = useState(false);
+  const [naming, setNaming] = useState(false);
   const asked = useRef(false);
   const box = useRef<HTMLDivElement>(null);
 
@@ -54,9 +55,40 @@ export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (cha
           {channel.chat_id === current ? <Check aria-hidden="true" /> : <span className="archive-spacer" />}
           <span className="archive-name" title={channel.title}>{channel.title}</span>
         </button>)}
-      <button role="menuitem" className="archive-new" disabled={!!busy} onClick={() => { setExpanded(false); create(); }}>
+      <button role="menuitem" className="archive-new" disabled={!!busy} onClick={() => { setExpanded(false); setNaming(true); }}>
         <Plus aria-hidden="true" /><span>{t('archives.new')}</span>
       </button>
     </div>}
+    {naming && <NewArchiveDialog close={() => setNaming(false)} create={(name) => { setNaming(false); create(name); }} />}
+  </div>;
+}
+
+/**
+ * The name of a new archive, over the explorer. Creating one makes a real
+ * private channel on Telegram, so the dialog says so before anything is sent.
+ */
+function NewArchiveDialog({ close, create }: { close: () => void; create: (name: string) => void }) {
+  const [name, setName] = useState('GramVault');
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => { field.current?.select(); }, []);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [close]);
+  const trimmed = name.trim();
+  return <div className="dialog-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="new-archive-title"
+      onSubmit={(event) => { event.preventDefault(); if (trimmed) create(trimmed); }}>
+      <h2 id="new-archive-title">{t('archives.newTitle')}</h2>
+      <label>{t('archive.channelName')}
+        <input ref={field} value={name} maxLength={128} spellCheck={false} autoFocus onChange={(event) => setName(event.target.value)} />
+      </label>
+      <p className="hint">{t('archive.createConfirmHint', { title: trimmed || 'GramVault' })}</p>
+      <div className="dialog-actions">
+        <button type="button" className="action" onClick={close}>{t('common.cancel')}</button>
+        <button className="action primary" disabled={!trimmed}>{t('archive.createArchive')}</button>
+      </div>
+    </form>
   </div>;
 }

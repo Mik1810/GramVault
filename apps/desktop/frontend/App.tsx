@@ -80,7 +80,7 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
   </main>;
 }
 
-type Screen = { kind: 'start'; pick: boolean; chat?: number; credentials?: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
+type Screen = { kind: 'start'; pick: boolean; chat?: number; create?: string; credentials?: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
   | { kind: 'offline' } | { kind: 'demo' };
 
 function CatalogLauncher() {
@@ -116,12 +116,12 @@ function CatalogLauncher() {
       demo={() => setScreen({ kind: 'demo' })} back={() => setScreen({ kind: 'start', pick: false })} />;
     case 'advanced': return <Advanced live={live}
       back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
-      changeChannel={() => setScreen({ kind: 'start', pick: true })} changeCredentials={changeCredentials} />;
+      changeCredentials={changeCredentials} />;
     case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
       settings={() => setScreen({ kind: 'advanced', source: screen.source })}
       archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
-        create={() => setScreen({ kind: 'start', pick: true })} />} />;
-    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat}
+        create={(name) => setScreen({ kind: 'start', pick: true, create: name })} />} />;
+    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
       credentialsFirst={screen.credentials} offline={() => setScreen({ kind: 'offline' })} />;
   }
 }

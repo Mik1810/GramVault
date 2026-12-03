@@ -210,6 +210,15 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .archive-current svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
 .archive-menu { position: absolute; z-index: 8; top: 38px; left: 0; right: 0; display: grid; gap: 1px; padding: 4px; background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 6px; box-shadow: 0 8px 24px #00000080; }
 .archive-menu { grid-template-columns: minmax(0, 1fr); }
+/* New archive: a small dialog over the explorer, as Windows' own. */
+.dialog-backdrop { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: #00000073; }
+.dialog { display: grid; gap: 12px; width: min(400px, 100%); padding: 20px; background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 8px; box-shadow: 0 16px 40px #00000099; }
+.dialog h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.dialog label { display: grid; gap: 6px; color: var(--muted); }
+.dialog input { height: 32px; padding: 0 10px; color: var(--text); background: #ffffff0f; border: 1px solid var(--stroke); border-bottom-color: #ffffff8a; border-radius: 4px; font: inherit; }
+.dialog input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }
+.dialog .hint { margin: 0; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .archive-menu button { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; height: 32px; padding: 0 8px; border-radius: 4px; text-align: left; overflow: hidden; }
 .archive-menu button:hover:not(:disabled) { background: var(--hover); }
 .archive-new span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

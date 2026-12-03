@@ -22,9 +22,10 @@ A checkpoint is a full copy of the catalog saved in the channel. It makes rebuil
 - The slider sets how often: every 100, 200, 500, 1,000 or 2,000 changes. More frequent checkpoints make recovery faster and use a little more space in the channel.
 - The card shows when the latest checkpoint was made. **Create now** *(Crea ora)* saves one immediately.
 
-## Account and channel
+## Account
 
-- **Change channel** *(Cambia canale)* opens another archive, or creates a new one. The menu at the top of the folder tree does the same and lists the archives you have opened before.
+To open another archive or create a new one, use the menu at the top of the folder tree (see [Files and folders](./files)).
+
 - **Sign out of Telegram** *(Esci da Telegram)* ends the session on this PC, after a confirmation. Your archive and files stay in the channel; you sign in again on the next launch.
 - **Change API credentials** *(Cambia credenziali API)* signs out and reopens the credentials page of the setup. The card also shows the `api_id` in use.
 
