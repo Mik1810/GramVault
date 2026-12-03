@@ -1,9 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Clock, ExternalLink, Info, KeyRound, Loader2, LockOpen } from 'lucide-react';
+import { Check, Clock, ExternalLink, Info, KeyRound, Languages, Loader2, LockOpen } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { rich, useI18n } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
+import { LanguagePicker } from './i18n/LanguagePicker';
 
-/** The sections of the first configuration, in order. */
-export const SETUP_STEPS = ['Benvenuto', 'Credenziali API', 'Accesso', 'Archivio', 'Pronto'] as const;
+/** The sections of the first configuration, in order (their names are in the dictionary). */
+export const SETUP_STEPS = ['welcome', 'credentials', 'signIn', 'archive', 'ready'] as const;
 export const STEP = { welcome: 0, credentials: 1, signIn: 2, archive: 3, ready: 4 } as const;
 
 /**
@@ -29,7 +32,6 @@ export function useDelayed(active: boolean, delay = 500): boolean {
 /** Where the API credentials come from; the hash never reaches the window. */
 export type ApiInfo = { source: 'development' | 'saved' | 'none'; apiId: number | null };
 
-const MY_TELEGRAM = 'https://my.telegram.org';
 
 /** The window size at which the column is drawn at its natural size: the default window. */
 const BASE = { width: 880, height: 580 };
@@ -62,14 +64,18 @@ function useColumnScale(): number {
  */
 export function SetupFrame({ step, title, children, back, next }: { step: number; title: string; children: ReactNode; back?: StepButton; next?: StepButton }) {
   const scale = useColumnScale();
+  const { t } = useI18n();
   return <main className="setup" aria-labelledby="setup-title">
-    <nav className="setup-steps" aria-label="Configurazione">
+    <nav className="setup-steps" aria-label={t('setup.navigation')}>
       <p className="section-label">GramVault</p>
       <ol>
-        {SETUP_STEPS.map((name, index) => <li key={name} className={index === step ? 'current' : index < step ? 'done' : undefined}
-          aria-current={index === step ? 'step' : undefined} title={name}>
-          <span className="setup-number" aria-hidden="true">{index < step ? <Check /> : index + 1}</span><span className="setup-name">{name}</span>
-        </li>)}
+        {SETUP_STEPS.map((id, index) => {
+          const name = t(`setup.steps.${id}`);
+          return <li key={id} className={index === step ? 'current' : index < step ? 'done' : undefined}
+            aria-current={index === step ? 'step' : undefined} title={name}>
+            <span className="setup-number" aria-hidden="true">{index < step ? <Check /> : index + 1}</span><span className="setup-name">{name}</span>
+          </li>;
+        })}
       </ol>
     </nav>
     <div className="setup-page">
@@ -80,7 +86,7 @@ export function SetupFrame({ step, title, children, back, next }: { step: number
             next page's button (a submit) reused in place by React. */}
         <footer className="setup-footer" key={`${step}:${title}`}>
           {back ? <FooterButton button={back} /> : <span />}
-          <span className="hint">Passo {step + 1} di {SETUP_STEPS.length}</span>
+          <span className="hint">{t('setup.stepOf', { step: step + 1, total: SETUP_STEPS.length })}</span>
           {next ? <FooterButton button={next} primary /> : <span />}
         </footer>
       </div>
@@ -97,13 +103,15 @@ function FooterButton({ button, primary = false }: { button: StepButton; primary
 
 /** What to know before giving anything to GramVault (Telegram API terms §2.2). */
 export function Welcome() {
+  const { t } = useI18n();
   return <>
-    <p>Un file explorer per i tuoi file, in un canale privato del tuo account Telegram. Prima di iniziare, tre cose da sapere.</p>
+    <div className="setup-language"><Languages aria-hidden="true" /><span>{t('language.label')}</span><LanguagePicker /></div>
+    <p>{t('setup.welcome.intro')}</p>
     <ul className="setup-notes">
-      <li><Info aria-hidden="true" /><span>GramVault usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</span></li>
+      <li><Info aria-hidden="true" /><span>{t('setup.welcome.telegram')}</span></li>
       {/* To rewrite when client-side encryption arrives (planned after v1). */}
-      <li><LockOpen aria-hidden="true" /><span>I file restano sui server di Telegram senza cifratura end-to-end: non usarlo per dati sensibili, e tieni una copia di ciò che conta.</span></li>
-      <li><Clock aria-hidden="true" /><span>Telegram cancella gli account inattivi con tutti i loro dati, di default dopo 18 mesi. Il periodo si cambia nelle impostazioni di privacy di Telegram: è una regola di Telegram, non di GramVault.</span></li>
+      <li><LockOpen aria-hidden="true" /><span>{t('setup.welcome.encryption')}</span></li>
+      <li><Clock aria-hidden="true" /><span>{t('setup.welcome.inactive')}</span></li>
     </ul>
   </>;
 }
@@ -115,6 +123,7 @@ export const CREDENTIALS_FORM = 'setup-credentials';
  * when both fields are left empty; the hash is never shown again.
  */
 export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null; refused: string | null; saved: () => void }) {
+  const { t } = useI18n();
   const [apiId, setApiId] = useState('');
   const [apiHash, setApiHash] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -124,47 +133,48 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
   useEffect(() => { setProblem(null); }, [apiId, apiHash]);
 
   function openMyTelegram() {
-    invoke('open_my_telegram').catch((reason: unknown) => setProblem(typeof reason === 'string' ? reason : `Apri ${MY_TELEGRAM} nel browser.`));
+    invoke('open_my_telegram').catch((reason: unknown) => setProblem(errorText(toUserError(reason))));
   }
 
   function submit(event: FormEvent) {
     event.preventDefault();
     if (saving) return;
     if (keep && info) { saved(); return; }
-    if (!/^\d+$/.test(apiId.trim()) || Number(apiId.trim()) <= 0) { setProblem('api_id è un numero: copialo da my.telegram.org.'); return; }
-    if (!/^[0-9a-fA-F]{32}$/.test(apiHash.trim())) { setProblem('api_hash ha 32 caratteri, cifre e lettere da a a f.'); return; }
+    if (!/^\d+$/.test(apiId.trim()) || Number(apiId.trim()) <= 0) { setProblem(t('setup.credentials.idInvalid')); return; }
+    if (!/^[0-9a-fA-F]{32}$/.test(apiHash.trim())) { setProblem(t('setup.credentials.hashInvalid')); return; }
     setSaving(true);
     invoke('save_api_credentials', { apiId, apiHash }).then(() => { setApiHash(''); saved(); },
-      (reason: unknown) => setProblem(typeof reason === 'string' ? reason : 'Impossibile salvare le credenziali.'))
+      (reason: unknown) => setProblem(errorText(toUserError(reason))))
       .finally(() => setSaving(false));
   }
 
   return <form id={CREDENTIALS_FORM} className="telegram-form" onSubmit={submit} noValidate>
-    <p>Ogni utente usa le proprie credenziali, gratuite: Telegram le chiede a ogni app che usa la sua API. Si ottengono una volta sola.</p>
+    <p>{t('setup.credentials.intro')}</p>
     <ol className="setup-howto">
-      <li>Accedi a <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> con il tuo numero di telefono. Il codice di conferma arriva nell’app Telegram.</li>
-      <li>Apri «API development tools». La prima volta Telegram chiede di creare un’app: compila il modulo così, poi premi «Create application».
+      <li>{rich('setup.credentials.step1', { link: <button type="button" className="link-button inline-link" onClick={openMyTelegram}>my.telegram.org<ExternalLink aria-hidden="true" /></button> })}</li>
+      <li>{t('setup.credentials.step2')}
         <dl className="setup-form-guide">
-          <dt>App title</dt><dd>Un nome a tua scelta, per esempio «Il mio archivio».</dd>
-          <dt>Short name</dt><dd>Da 5 a 32 lettere o cifre, senza spazi, per esempio «mioarchivio».</dd>
-          <dt>Platform</dt><dd>Desktop.</dd>
+          <dt>App title</dt><dd>{t('setup.credentials.appTitle')}</dd>
+          <dt>Short name</dt><dd>{t('setup.credentials.shortName')}</dd>
+          <dt>Platform</dt><dd>{t('setup.credentials.platform')}</dd>
         </dl>
-        Gli altri campi sono facoltativi: puoi lasciarli vuoti.
+        {t('setup.credentials.optional')}
       </li>
-      <li>Nella pagina che si apre copia qui sotto «App api_id» e «App api_hash».</li>
+      <li>{t('setup.credentials.step3')}</li>
     </ol>
-    {info?.source === 'development' && <p className="hint">Questa build legge le credenziali da un file di sviluppo: si cambiano lì.</p>}
-    {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />Credenziali salvate su questo PC: api_id {info.apiId ?? 'non leggibile'}. Lascia i campi vuoti per tenerle.</p>}
+    {info?.source === 'development' && <p className="hint">{t('setup.credentials.development')}</p>}
+    {/* The api_id is passed as text: an identifier, not a quantity to group. */}
+    {info?.source === 'saved' && <p className="hint"><KeyRound aria-hidden="true" className="inline-icon" />{t('setup.credentials.saved', { id: info.apiId === null ? t('setup.credentials.unreadable') : String(info.apiId) })}</p>}
     {info?.source !== 'development' && <>
       <label>api_id
         <input value={apiId} inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={12} placeholder="1234567"
           onChange={(event) => setApiId(event.target.value)} disabled={saving} autoFocus />
       </label>
       <label>api_hash
-        <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder="32 caratteri"
+        <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder={t('setup.credentials.hashPlaceholder')}
           onChange={(event) => setApiHash(event.target.value)} disabled={saving} />
       </label>
-      <p className="hint">Le credenziali sono cifrate dal tuo sistema operativo e salvate solo su questo PC.</p>
+      <p className="hint">{t('setup.credentials.protected')}</p>
     </>}
     {(problem ?? refused) && <p role="alert" className="start-error">{problem ?? refused}</p>}
   </form>;
@@ -172,11 +182,12 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
 
 /** Last page: the archive is open. */
 export function ReadyPage() {
+  const { t } = useI18n();
   return <>
-    <p>L’archivio è collegato. Trascina file e cartelle nella finestra per caricarli, oppure usa Carica.</p>
+    <p>{t('setup.ready.intro')}</p>
     <ul className="setup-notes">
-      <li><Check aria-hidden="true" /><span>Al prossimo avvio GramVault riapre da solo questo archivio.</span></li>
-      <li><Info aria-hidden="true" /><span>Credenziali, uscita da Telegram e cambio di archivio sono nelle Impostazioni.</span></li>
+      <li><Check aria-hidden="true" /><span>{t('setup.ready.reopen')}</span></li>
+      <li><Info aria-hidden="true" /><span>{t('setup.ready.settings')}</span></li>
     </ul>
   </>;
 }

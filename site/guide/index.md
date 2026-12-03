@@ -2,8 +2,8 @@
 
 GramVault is a desktop app for Windows that turns a private Telegram channel into an organized archive. You browse it like File Explorer: folders, search, trash, uploads and downloads. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
 
-::: info The app is in Italian for now
-GramVault's interface is currently in Italian, and an English version is planned. In this guide every button and menu has its English name followed by the current Italian label in italics, for example **Upload file** *(Carica file)*.
+::: info English and Italian
+GramVault speaks English and Italian. It starts in the language of Windows, and you can change it on the Welcome page of the setup or in **Settings**. This guide uses the English names of buttons and menus.
 :::
 
 ## Why

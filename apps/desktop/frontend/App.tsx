@@ -7,8 +7,10 @@ import { Advanced } from './Advanced';
 import { Start } from './Start';
 import { useLive } from './live';
 import { folderEntries, folderPath } from './demo';
+import { locale, sorter, t } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
 
-const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
+const collator = sorter({ numeric: true, sensitivity: 'base' });
 
 function demoFolders(id: string) {
   return folderEntries(id).filter((entry) => entry.kind === 'folder');
@@ -20,8 +22,8 @@ function DemoExplorer({ switchArchive }: { switchArchive?: () => void }) {
   const [expanded, setExpanded] = useState(() => new Set(['root', 'docs']));
   const [query, setQuery] = useState('');
   const [ascending, setAscending] = useState(true);
-  const prefix = query.trim().normalize('NFC').toLocaleLowerCase('it');
-  const shown = folderEntries(folderId).filter((entry) => entry.name.normalize('NFC').toLocaleLowerCase('it').startsWith(prefix)).sort((left, right) => {
+  const prefix = query.trim().normalize('NFC').toLocaleLowerCase(locale());
+  const shown = folderEntries(folderId).filter((entry) => entry.name.normalize('NFC').toLocaleLowerCase(locale()).startsWith(prefix)).sort((left, right) => {
     if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1;
     return collator.compare(left.name, right.name) * (ascending ? 1 : -1);
   });
@@ -56,29 +58,29 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
   useEffect(() => {
     let active = true;
     void invoke<Source[]>('catalog_sources').then((list) => { if (active) setSources(list); },
-      (reason: unknown) => { if (active) setError(typeof reason === 'string' ? reason : 'Impossibile trovare i cataloghi locali.'); });
+      (reason: unknown) => { if (active) setError(errorText(toUserError(reason))); });
     return () => { active = false; };
   }, []);
 
   return <main className="catalog-launcher">
     <section className="catalog-card">
       <p className="section-label">GramVault</p>
-      <h1>Senza connessione</h1>
-      <p>Puoi sfogliare i cataloghi salvati su questo PC in sola lettura. Per modificare o scaricare serve Telegram.</p>
-      {error ? <p role="alert">{error}</p> : sources === null ? <p role="status">Ricerca dei cataloghi locali…</p>
-        : sources.length === 0 ? <p>Nessun catalogo su questo PC.</p>
+      <h1>{t('offline.title')}</h1>
+      <p>{t('offline.text')}</p>
+      {error ? <p role="alert">{error}</p> : sources === null ? <p role="status">{t('offline.searching')}</p>
+        : sources.length === 0 ? <p>{t('offline.none')}</p>
         : <ul>{sources.map((source) => <li key={`${source.account}:${source.vault}`}>
-          <button className="action" onClick={() => open(source)}>Archivio {source.vault.slice(0, 8)}</button>
+          <button className="action" onClick={() => open(source)}>{t('offline.archive', { id: source.vault.slice(0, 8) })}</button>
         </li>)}</ul>}
       <div className="actions">
-        <button className="action primary" onClick={back}>Torna a Telegram</button>
-        <button className="action" onClick={demo}>Apri l’archivio dimostrativo</button>
+        <button className="action primary" onClick={back}>{t('offline.back')}</button>
+        <button className="action" onClick={demo}>{t('offline.demo')}</button>
       </div>
     </section>
   </main>;
 }
 
-type Screen = { kind: 'start'; pick: boolean; chat?: number; credentials?: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
+type Screen = { kind: 'start'; pick: boolean; chat?: number; create?: string; credentials?: boolean } | { kind: 'explorer'; source: Source } | { kind: 'advanced'; source: Source | null }
   | { kind: 'offline' } | { kind: 'demo' };
 
 function CatalogLauncher() {
@@ -114,12 +116,12 @@ function CatalogLauncher() {
       demo={() => setScreen({ kind: 'demo' })} back={() => setScreen({ kind: 'start', pick: false })} />;
     case 'advanced': return <Advanced live={live}
       back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
-      changeChannel={() => setScreen({ kind: 'start', pick: true })} changeCredentials={changeCredentials} />;
+      changeCredentials={changeCredentials} />;
     case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
       settings={() => setScreen({ kind: 'advanced', source: screen.source })}
       archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
-        create={() => setScreen({ kind: 'start', pick: true })} />} />;
-    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat}
+        create={(name) => setScreen({ kind: 'start', pick: true, create: name })} />} />;
+    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
       credentialsFirst={screen.credentials} offline={() => setScreen({ kind: 'offline' })} />;
   }
 }

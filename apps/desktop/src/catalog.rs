@@ -60,9 +60,11 @@ impl Entry {
         Self {
             id: node.id,
             parent_id: node.parent_id,
+            // Only the root has no name: the window shows it in the user's
+            // language.
             name: node
                 .name
-                .map_or_else(|| "Archivio".into(), |name| name.as_str().to_owned()),
+                .map_or_else(String::new, |name| name.as_str().to_owned()),
             kind: match node.kind {
                 NodeKind::Directory => "folder",
                 NodeKind::File => "file",

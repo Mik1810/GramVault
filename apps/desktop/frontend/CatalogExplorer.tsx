@@ -7,6 +7,8 @@ import { Explorer, folderAt } from './Explorer';
 import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from './downloads';
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
+import { sorter, t } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
 
@@ -18,7 +20,7 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null; total: number | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null; total: number | null };
 
-const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
+const collator = sorter({ numeric: true, sensitivity: 'base' });
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false, sort: 'name', descending: false });
@@ -60,7 +62,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     onDrop((drop) => {
       const { folder, editable: canDrop } = target.current;
       if (!canDrop || !folder) {
-        setDropNotice('Per caricare file serve l’archivio aperto con Telegram connesso.');
+        setDropNotice(t('explorer.dropNeedsArchive'));
         window.setTimeout(() => setDropNotice(null), 5000);
         return;
       }
@@ -92,7 +94,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         setLoadingMore(false);
       }, (reason: unknown) => {
         if (!active) return;
-        setError(typeof reason === 'string' ? reason : 'Impossibile leggere il catalogo locale.');
+        setError(errorText(toUserError(reason)));
         setLoading(false);
         setLoadingMore(false);
       });
@@ -158,12 +160,12 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   }
 
   if (!view) return <main className="catalog-launcher"><section className="catalog-card">
-    <h1>Archivio locale</h1>
-    {error ? <p role="alert">{error}</p> : <p role="status">Apertura del catalogo in sola lettura…</p>}
+    <h1>{t('explorer.localArchive')}</h1>
+    {error ? <p role="alert">{error}</p> : <p role="status">{t('explorer.openingReadOnly')}</p>}
     <div className="actions">
-      {error && <button className="action" onClick={first}>Ricarica</button>}
-      {switchArchive && <button className="action" onClick={switchArchive}>Cambia archivio</button>}
-      {settings && <button className="action" onClick={settings}>Impostazioni</button>}
+      {error && <button className="action" onClick={first}>{t('common.reload')}</button>}
+      {switchArchive && <button className="action" onClick={switchArchive}>{t('common.switchArchive')}</button>}
+      {settings && <button className="action" onClick={settings}>{t('common.settings')}</button>}
     </div>
   </section></main>;
 

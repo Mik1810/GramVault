@@ -7,6 +7,7 @@
 //! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
+use crate::user_error::UserError;
 use crate::vault::{Batch, LiveVault};
 use gramvault_domain::NodeId;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
@@ -25,7 +26,12 @@ pub const MAX_CHECKPOINT_EVERY: u64 = 100_000;
 /// Upper bound for one page of the channel list.
 pub const MAX_CHANNEL_PAGE: usize = 1000;
 /// Telegram's limit for a channel title, in characters.
-const MAX_TITLE: usize = 128;
+pub(crate) const MAX_TITLE: usize = 128;
+/// Telegram's limit for a channel description, in characters.
+pub(crate) const MAX_DESCRIPTION: usize = 255;
+/// Description of a new archive's channel when the window sends none.
+const DEFAULT_DESCRIPTION: &str =
+    "GramVault archive: the messages in this channel are managed by the app.";
 /// `loadChats` rounds of 200 chats at most for one channel list.
 const CHANNEL_LOADS: usize = 50;
 /// How often an idle driver republishes a changed snapshot.
@@ -53,6 +59,10 @@ pub enum Command {
     /// empty archive: publishes the bootstrap and opens the catalog.
     CreateArchive {
         title: String,
+        /// The channel description, written by the window in the user's
+        /// language; the English default without it.
+        #[serde(default)]
+        description: Option<String>,
     },
     /// Makes an empty channel owned by the account a new archive.
     InitializeChannel {
@@ -198,67 +208,59 @@ fn default_copy_checks() -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
-    #[error("Pagina dei canali fuori limite (1–1000).")]
+    #[error("channel page size out of range (1-1000)")]
     Page,
-    #[error("Selezione del canale non valida.")]
+    #[error("invalid channel selection")]
     Channel,
-    #[error("Usa un percorso assoluto.")]
+    #[error("path is not absolute")]
     RelativePath,
-    #[error("Controlli delle copie fuori limite.")]
+    #[error("copy checks out of range")]
     CopyChecks,
-    #[error("Frequenza dei checkpoint fuori limite.")]
+    #[error("checkpoint frequency out of range")]
     CheckpointEvery,
-    #[error("La conferma deve indicare il canale e l'hash di genesi.")]
+    #[error("confirmation needs the channel and the genesis hash")]
     Confirmation,
-    #[error("Lo stato è cambiato: aggiorna la richiesta.")]
+    #[error("authentication state changed since the request")]
     StaleChallenge,
-    #[error("Telegram non chiede un dato in questo momento.")]
+    #[error("Telegram is not asking for input now")]
     NotAsked,
-    #[error("Questo passaggio va completato su un altro dispositivo Telegram.")]
+    #[error("this sign-in step needs another Telegram device")]
     Unsupported,
-    #[error("Il valore inserito è vuoto o troppo lungo.")]
+    #[error("answer is empty or too long")]
     Value,
-    #[error("Nessun vault aperto: aprilo o prendilo in carico.")]
+    #[error("no vault is open")]
     NoVault,
-    #[error("Il nome è vuoto o troppo lungo.")]
+    #[error("name is empty or too long")]
     Name,
-    #[error("Una cartella non può essere spostata dentro se stessa.")]
+    #[error("a folder cannot move into itself")]
     MoveIntoItself,
-    #[error("Nessun elemento selezionato.")]
+    #[error("nothing selected")]
     NoSelection,
-    #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
+    #[error("TDLib has no usable connection")]
     Offline,
-    #[error("Trascina da 1 a 1000 elementi alla volta.")]
+    #[error("dropped items out of range (1-1000)")]
     DroppedItems,
-    #[error("Cartella Download non trovata: indica dove salvare.")]
+    #[error("system Downloads folder not found")]
     NoDownloads,
-    #[error("Nessun canale salvato: scegline uno.")]
+    #[error("no channel saved in the profile")]
     NoSavedChannel,
-    #[error(
-        "In questo canale ci sono altri messaggi e nessun archivio GramVault: scegli un canale vuoto o creane uno nuovo."
-    )]
+    #[error("channel has other messages and no vault bootstrap")]
     NoVaultInChannel,
-    #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
+    #[error("channel announces more than one vault")]
     ManyVaults,
-    #[error(
-        "Telegram è raggiungibile ma sta ancora sincronizzando gli aggiornamenti: riprova tra poco."
-    )]
+    #[error("TDLib still catching up with updates after the wait limit")]
     StillSyncing,
-    #[error("Interrotto: è stato aperto un altro vault.")]
+    #[error("interrupted: another vault was opened")]
     VaultChanged,
-    #[error("Il nome dell'archivio è vuoto o troppo lungo (al massimo 128 caratteri).")]
+    #[error("archive title empty or longer than 128 characters")]
     ArchiveTitle,
-    #[error(
-        "In questo canale ci sono già altri messaggi: un nuovo archivio va creato in un canale vuoto."
-    )]
+    #[error("channel description longer than 255 characters")]
+    ArchiveDescription,
+    #[error("channel is not empty")]
     ChannelNotEmpty,
-    #[error(
-        "Questo canale contiene già un archivio GramVault: aprilo invece di crearne uno nuovo."
-    )]
+    #[error("channel already holds a vault")]
     ChannelHasArchive,
-    #[error(
-        "La pubblicazione dell'archivio non è ancora confermata da Telegram: riprova tra poco, senza nuovi invii."
-    )]
+    #[error("bootstrap publication not yet confirmed by Telegram")]
     PublicationPending,
 }
 
@@ -319,10 +321,16 @@ impl Command {
             {
                 Err(CommandError::Channel)
             }
-            Self::CreateArchive { title }
+            Self::CreateArchive { title, .. }
                 if title.trim().is_empty() || title.trim().chars().count() > MAX_TITLE =>
             {
                 Err(CommandError::ArchiveTitle)
+            }
+            Self::CreateArchive {
+                description: Some(description),
+                ..
+            } if description.trim().chars().count() > MAX_DESCRIPTION => {
+                Err(CommandError::ArchiveDescription)
             }
             Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
                 Err(CommandError::Channel)
@@ -556,11 +564,11 @@ impl Snapshot {
 pub trait DriverSink<I> {
     fn state(&mut self, snapshot: &Snapshot);
     /// The command `id` finished. `Ok` carries a report without secrets.
-    fn finished(&mut self, id: I, label: &'static str, outcome: Result<Value, String>);
+    fn finished(&mut self, id: I, label: &'static str, outcome: Result<Value, UserError>);
     /// The open catalog changed (after `finished`): views must reload.
     fn catalog_changed(&mut self) {}
     /// Work started by the driver itself (completing pending uploads).
-    fn background(&mut self, _label: &'static str, _outcome: Result<Value, String>) {}
+    fn background(&mut self, _label: &'static str, _outcome: Result<Value, UserError>) {}
 }
 
 /// Work left in the open vault: queued operations and interrupted jobs.
@@ -788,13 +796,9 @@ pub enum Exit {
     Closed,
 }
 
-fn error_text(error: impl fmt::Display) -> String {
-    error.to_string()
-}
-
 /// The nodes an edit applies to: `node`, the selected `nodes`, or both,
 /// each once and in order.
-fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, String> {
+fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, UserError> {
     let mut seen = std::collections::HashSet::new();
     let all: Vec<NodeId> = node
         .into_iter()
@@ -802,7 +806,7 @@ fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, St
         .filter(|id| seen.insert(*id))
         .collect();
     if all.is_empty() {
-        return Err("nessun elemento selezionato".into());
+        return Err(CommandError::NoSelection.into());
     }
     Ok(all)
 }
@@ -950,7 +954,7 @@ async fn drive<I>(
                             shown = show
                         );
                         if show {
-                            sink.background(kind.label(), outcome.map_err(error_text));
+                            sink.background(kind.label(), outcome.map_err(UserError::from));
                         }
                         if changed {
                             sink.catalog_changed();
@@ -1003,7 +1007,7 @@ async fn drive<I>(
                     )) => step_wait = Duration::from_secs(2),
                     Err(error) => {
                         background.record(Instant::now(), false);
-                        sink.background(BACKGROUND_DRAIN, Err(error_text(error)));
+                        sink.background(BACKGROUND_DRAIN, Err(UserError::from(error)));
                     }
                 }
             } else if let Some(open) = vault.as_ref()
@@ -1051,13 +1055,13 @@ async fn drive<I>(
         };
         let label = command.label();
         if let Err(error) = command.validate() {
-            sink.finished(id, label, Err(error.to_string()));
+            sink.finished(id, label, Err(UserError::from(error)));
             continue;
         }
         // Offline, nothing is queued: an edit would only wait for the network
         // while the UI showed it as done.
         if command.needs_connection() && offline(live.session().connection()) {
-            sink.finished(id, label, Err(CommandError::Offline.to_string()));
+            sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
             continue;
         }
         match command {
@@ -1077,7 +1081,7 @@ async fn drive<I>(
             | Command::OpenFile { node, destination } => {
                 let open = label == "open_file";
                 let Some(destination) = destination.or_else(downloads_dir) else {
-                    sink.finished(id, label, Err(CommandError::NoDownloads.to_string()));
+                    sink.finished(id, label, Err(UserError::from(CommandError::NoDownloads)));
                     continue;
                 };
                 let read = Read {
@@ -1124,7 +1128,7 @@ async fn drive<I>(
                         sink.finished(
                             read.id,
                             read.label,
-                            Err(CommandError::VaultChanged.to_string()),
+                            Err(UserError::from(CommandError::VaultChanged)),
                         );
                     }
                 }
@@ -1150,11 +1154,13 @@ async fn execute(
     vault: &mut Option<LiveVault>,
     challenge: Challenge,
     command: Command,
-) -> Result<Value, String> {
+) -> Result<Value, UserError> {
     match command {
         Command::Answer { generation, value } => {
-            let input = auth_input(challenge, generation, value).map_err(error_text)?;
-            live.answer(challenge, input).await.map_err(error_text)?;
+            let input = auth_input(challenge, generation, value).map_err(UserError::from)?;
+            live.answer(challenge, input)
+                .await
+                .map_err(UserError::from)?;
             Ok(Value::Null)
         }
         Command::ListChannels { offset, limit } => {
@@ -1166,14 +1172,14 @@ async fn execute(
                 if live.channels_complete() {
                     break;
                 }
-                live.load_more_channels().await.map_err(error_text)?;
+                live.load_more_channels().await.map_err(UserError::from)?;
             }
             live.observe_until(Duration::from_millis(300), |_| false)
                 .await
-                .map_err(error_text)?;
+                .map_err(UserError::from)?;
             let channels = live
                 .channel_page(offset, limit)
-                .map_err(error_text)?
+                .map_err(UserError::from)?
                 .into_iter()
                 .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
                 .collect::<Vec<_>>();
@@ -1183,20 +1189,25 @@ async fn execute(
         }
         Command::SelectChannel { chat_id, vault_id } => {
             if let Some(open) = vault.take() {
-                open.close(live).await.map_err(error_text)?;
+                open.close(live).await.map_err(UserError::from)?;
             }
             live.select_channel(chat_id, vault_id)
                 .await
-                .map_err(error_text)?;
+                .map_err(UserError::from)?;
             Ok(Value::Null)
         }
         Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
-        Command::CreateArchive { title } => {
+        Command::CreateArchive { title, description } => {
             connected(live).await?;
+            let description = description
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(DEFAULT_DESCRIPTION);
             let chat = live
-                .create_channel(title.trim())
+                .create_channel(title.trim(), description)
                 .await
-                .map_err(error_text)?;
+                .map_err(UserError::from)?;
             initialize(live, data_root, vault, chat).await
         }
         Command::InitializeChannel { chat_id } => {
@@ -1205,7 +1216,7 @@ async fn execute(
         }
         Command::OpenVault | Command::AdoptVault { .. } => {
             if let Some(open) = vault.take() {
-                open.close(live).await.map_err(error_text)?;
+                open.close(live).await.map_err(UserError::from)?;
             }
             let (opened, mut report) = match command {
                 Command::AdoptVault {
@@ -1218,8 +1229,8 @@ async fn execute(
                     .await
                     .map(|opened| (opened, json!({}))),
             }
-            .map_err(error_text)?;
-            let status = opened.status(live).await.map_err(error_text);
+            .map_err(UserError::from)?;
+            let status = opened.status(live).await.map_err(UserError::from);
             *vault = Some(opened);
             report["vault"] = status?;
             Ok(report)
@@ -1227,7 +1238,7 @@ async fn execute(
         command => {
             let open = vault
                 .as_ref()
-                .ok_or_else(|| CommandError::NoVault.to_string())?;
+                .ok_or_else(|| UserError::from(CommandError::NoVault))?;
             match command {
                 Command::VaultStatus => open.status(live).await,
                 Command::Transfers => open.transfers().await,
@@ -1272,9 +1283,9 @@ async fn execute(
                 Command::Reconcile { copy_checks } => {
                     open.reconcile(live, copy_checks, "command").await
                 }
-                _ => return Err(CommandError::NotAsked.to_string()),
+                _ => return Err(UserError::from(CommandError::NotAsked)),
             }
-            .map_err(error_text)
+            .map_err(UserError::from)
         }
     }
 }
@@ -1354,7 +1365,7 @@ async fn advance_read<I>(
     sink: &mut dyn DriverSink<I>,
 ) -> Option<Read<I>> {
     let outcome = match vault {
-        None => Err(CommandError::NoVault.to_string()),
+        None => Err(UserError::from(CommandError::NoVault)),
         Some(open) => {
             let result = match &mut read.job {
                 Job::Download {
@@ -1377,7 +1388,7 @@ async fn advance_read<I>(
                 Err(crate::vault::VaultError::Download(
                     crate::transfers::DownloadError::InProgress,
                 )) => return Some(read),
-                result => result.map_err(error_text),
+                result => result.map_err(UserError::from),
             }
         }
     };
@@ -1412,15 +1423,18 @@ const DISCOVERY_PAGES: usize = 100;
 /// Reads the channel without saving the choice and returns the only vault
 /// announced by a bootstrap caption. The bootstrap itself is validated later,
 /// when the vault is opened.
-async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<ChannelState, String> {
+async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<ChannelState, UserError> {
     live.select_probe_channel(chat_id, Uuid::new_v4())
         .await
-        .map_err(error_text)?;
+        .map_err(UserError::from)?;
     let mut found = std::collections::BTreeSet::new();
     let mut before = 0;
     let (mut messages, mut creations) = (0, 0);
     for _ in 0..DISCOVERY_PAGES {
-        let page = live.inspect_bootstrap(before).await.map_err(error_text)?;
+        let page = live
+            .inspect_bootstrap(before)
+            .await
+            .map_err(UserError::from)?;
         messages += page.scanned_messages;
         creations += page.channel_creations;
         found.extend(
@@ -1451,7 +1465,7 @@ pub(crate) fn channel_state(
     found: &std::collections::BTreeSet<Uuid>,
     messages: usize,
     creations: usize,
-) -> Result<ChannelState, String> {
+) -> Result<ChannelState, UserError> {
     if found.is_empty() {
         return Ok(if messages == creations && creations <= 1 {
             ChannelState::Empty
@@ -1470,9 +1484,9 @@ async fn initialize(
     data_root: &Path,
     vault: &mut Option<LiveVault>,
     chat: i64,
-) -> Result<Value, String> {
+) -> Result<Value, UserError> {
     if let Some(open) = vault.take() {
-        open.close(live).await.map_err(error_text)?;
+        open.close(live).await.map_err(UserError::from)?;
     }
     // A retry for the same channel keeps the prospective vault of the first
     // attempt, whose draft and send attempt are recorded locally.
@@ -1484,24 +1498,29 @@ async fn initialize(
         ChannelState::Empty => {
             live.select_channel(chat, previous.unwrap_or_else(Uuid::new_v4))
                 .await
-                .map_err(error_text)?;
+                .map_err(UserError::from)?;
             let draft = live
                 .prepare_bootstrap(data_root)
                 .await
-                .map_err(error_text)?;
+                .map_err(UserError::from)?;
             draft.genesis_hash.to_string()
         }
         ChannelState::Archive(found) if previous == Some(found) => {
             // Our own bootstrap is already there: finish the publication.
-            live.select_channel(chat, found).await.map_err(error_text)?;
-            let report = live.check_bootstrap(data_root).await.map_err(error_text)?;
+            live.select_channel(chat, found)
+                .await
+                .map_err(UserError::from)?;
+            let report = live
+                .check_bootstrap(data_root)
+                .await
+                .map_err(UserError::from)?;
             report
                 .genesis_hash
-                .ok_or_else(|| CommandError::ChannelHasArchive.to_string())?
+                .ok_or_else(|| UserError::from(CommandError::ChannelHasArchive))?
                 .to_string()
         }
-        ChannelState::Archive(_) => return Err(CommandError::ChannelHasArchive.to_string()),
-        ChannelState::Occupied => return Err(CommandError::ChannelNotEmpty.to_string()),
+        ChannelState::Archive(_) => return Err(UserError::from(CommandError::ChannelHasArchive)),
+        ChannelState::Occupied => return Err(UserError::from(CommandError::ChannelNotEmpty)),
     };
     let mut attempts = 0;
     loop {
@@ -1511,27 +1530,29 @@ async fn initialize(
                 attempts += 1;
                 live.wait_for_input(tokio::time::sleep(Duration::from_secs(2)))
                     .await
-                    .map_err(error_text)?;
+                    .map_err(UserError::from)?;
             }
             Err(crate::live_session::BootstrapError::PublicationPending) => {
-                return Err(CommandError::PublicationPending.to_string());
+                return Err(UserError::from(CommandError::PublicationPending));
             }
-            Err(error) => return Err(error_text(error)),
+            Err(error) => return Err(UserError::from(error)),
         }
     }
-    let opened = LiveVault::open(live, data_root).await.map_err(error_text)?;
-    let status = opened.status(live).await.map_err(error_text);
+    let opened = LiveVault::open(live, data_root)
+        .await
+        .map_err(UserError::from)?;
+    let status = opened.status(live).await.map_err(UserError::from);
     *vault = Some(opened);
     Ok(json!({ "opened": true, "created": true, "vault": status? }))
 }
 
 /// Exactly one vault per channel can be started without asking.
-pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<Uuid, String> {
+pub(crate) fn vault_choice(found: &std::collections::BTreeSet<Uuid>) -> Result<Uuid, UserError> {
     let mut ids = found.iter();
     match (ids.next(), ids.next()) {
         (Some(id), None) => Ok(*id),
-        (None, _) => Err(CommandError::NoVaultInChannel.to_string()),
-        (Some(_), Some(_)) => Err(CommandError::ManyVaults.to_string()),
+        (None, _) => Err(UserError::from(CommandError::NoVaultInChannel)),
+        (Some(_), Some(_)) => Err(UserError::from(CommandError::ManyVaults)),
     }
 }
 
@@ -1543,7 +1564,7 @@ const SYNC_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// Channel requests need a ready connection; right after launch TDLib is
 /// often still connecting or updating, so wait instead of failing.
-async fn connected(live: &mut LiveSession) -> Result<(), String> {
+async fn connected(live: &mut LiveSession) -> Result<(), UserError> {
     let started = Instant::now();
     let mut no_network = None::<Instant>;
     loop {
@@ -1554,17 +1575,17 @@ async fn connected(live: &mut LiveSession) -> Result<(), String> {
         // Only a lasting lack of network is reported as offline.
         if connection == crate::session::Connection::WaitingForNetwork {
             if no_network.get_or_insert_with(Instant::now).elapsed() > CONNECT_WAIT {
-                return Err(CommandError::Offline.to_string());
+                return Err(UserError::from(CommandError::Offline));
             }
         } else {
             no_network = None;
         }
         if started.elapsed() > SYNC_WAIT {
-            return Err(CommandError::StillSyncing.to_string());
+            return Err(UserError::from(CommandError::StillSyncing));
         }
         live.wait_for_input(tokio::time::sleep(Duration::from_millis(250)))
             .await
-            .map_err(error_text)?;
+            .map_err(UserError::from)?;
     }
 }
 
@@ -1573,10 +1594,10 @@ async fn start(
     data_root: &Path,
     vault: &mut Option<LiveVault>,
     chat_id: Option<i64>,
-) -> Result<Value, String> {
+) -> Result<Value, UserError> {
     connected(live).await?;
     if let Some(open) = vault.take() {
-        open.close(live).await.map_err(error_text)?;
+        open.close(live).await.map_err(UserError::from)?;
     }
     let (chat, vault_id) = match chat_id {
         Some(chat) => match discover_vault(live, chat).await? {
@@ -1585,19 +1606,19 @@ async fn start(
             ChannelState::Empty => {
                 return Ok(json!({ "opened": false, "empty_channel": { "chat_id": chat } }));
             }
-            ChannelState::Occupied => return Err(CommandError::NoVaultInChannel.to_string()),
+            ChannelState::Occupied => return Err(UserError::from(CommandError::NoVaultInChannel)),
         },
         None => live
             .saved_selection()
             .map(|selection| (selection.chat_id, selection.vault_id))
-            .ok_or_else(|| CommandError::NoSavedChannel.to_string())?,
+            .ok_or_else(|| UserError::from(CommandError::NoSavedChannel))?,
     };
     live.select_channel(chat, vault_id)
         .await
-        .map_err(error_text)?;
+        .map_err(UserError::from)?;
     match LiveVault::open(live, data_root).await {
         Ok(opened) => {
-            let status = opened.status(live).await.map_err(error_text);
+            let status = opened.status(live).await.map_err(UserError::from);
             *vault = Some(opened);
             Ok(json!({ "opened": true, "vault": status? }))
         }
@@ -1606,7 +1627,10 @@ async fn start(
         Err(crate::vault::VaultError::Bootstrap(
             crate::live_session::BootstrapError::NoLocalCatalog,
         )) => {
-            let report = live.check_bootstrap(data_root).await.map_err(error_text)?;
+            let report = live
+                .check_bootstrap(data_root)
+                .await
+                .map_err(UserError::from)?;
             Ok(json!({
                 "opened": false,
                 "needs_adopt": {
@@ -1615,7 +1639,7 @@ async fn start(
                 },
             }))
         }
-        Err(error) => Err(error_text(error)),
+        Err(error) => Err(UserError::from(error)),
     }
 }
 

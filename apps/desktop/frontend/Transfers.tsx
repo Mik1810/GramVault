@@ -1,8 +1,10 @@
 import { ArrowRightLeft, CheckCircle2, Clock3, Download, FilePlus2, FolderPlus, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { cancelQueued, useDownloads, type DownloadItem } from './downloads';
-import { failureReasons, remaining } from './EditBar';
+import { failureReason, operationKind, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
+import { dateFormat, numberFormat, t } from './i18n';
+import { errorText, type UserError } from './i18n/errors';
 
 type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
@@ -11,27 +13,24 @@ type Entry = {
 };
 type Listing = { active: Entry[]; recent: Entry[] };
 
-const kinds: Record<string, { label: string; Icon: typeof Upload }> = {
-  upload: { label: 'Caricamento', Icon: Upload },
-  create_folder: { label: 'Nuova cartella', Icon: FolderPlus },
-  rename: { label: 'Rinomina', Icon: PencilLine },
-  move: { label: 'Spostamento', Icon: ArrowRightLeft },
-  trash: { label: 'Cestino', Icon: Trash2 },
-  restore: { label: 'Ripristino', Icon: RotateCcw },
-  new_version: { label: 'Nuova versione', Icon: FilePlus2 },
-  purge: { label: 'Eliminazione definitiva', Icon: XCircle },
+const kindIcons: Record<string, typeof Upload> = {
+  upload: Upload, create_folder: FolderPlus, rename: PencilLine, move: ArrowRightLeft,
+  trash: Trash2, restore: RotateCcw, new_version: FilePlus2, purge: XCircle,
 };
 
-const stages: Record<string, string> = {
-  queued: 'In coda', preparing: 'Preparazione del file', uploading: 'Invio a Telegram', confirming: 'Conferma sul canale',
-  checking: 'Verifica sul canale', retry: 'Nuovo tentativo', complete: 'Confermata', failed: 'Non riuscita', cancelled: 'Annullata',
-};
+const stageNames = ['queued', 'preparing', 'uploading', 'confirming', 'checking', 'retry', 'complete', 'failed', 'cancelled'] as const;
 
-const mega = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+/** A stage of a queued operation, in the current language. */
+function stageLabel(stage: string): string {
+  const known = stageNames.find((name) => name === stage);
+  return known ? t(`transfers.stages.${known}`) : stage;
+}
+
+const mega = numberFormat({ maximumFractionDigits: 1 });
 function size(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : bytes >= 1e6 ? `${mega.format(bytes / 1e6)} MB` : `${mega.format(bytes / 1e3)} KB`;
 }
-const when = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const when = dateFormat({ day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 /** How often the list is read again while the page is open. */
 const REFRESH_MS = 2000;
@@ -66,7 +65,7 @@ function useTimeLeft(id: string | null, sent: Transfer | null): number | null {
 
 function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer | null }) {
   const left = useTimeLeft(sent ? entry.id : null, sent);
-  const kind = kinds[entry.kind] ?? { label: entry.kind, Icon: Clock3 };
+  const kind = { label: operationKind(entry.kind), Icon: kindIcons[entry.kind] ?? Clock3 };
   const total = entry.bytes_total ?? 0;
   // While TDLib sends the file, the live counter is newer than the catalog's.
   const bytesDone = sent ? sent.done : entry.bytes_done;
@@ -75,18 +74,18 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   const failed = entry.stage === 'failed' || entry.stage === 'cancelled';
   const StateIcon = done ? CheckCircle2 : failed ? XCircle : Loader2;
   const stage = sent ? 'uploading' : entry.stage;
-  let detail = stages[stage] ?? stage;
+  let detail = stageLabel(stage);
   if (sent && percent !== null) {
     const eta = left === null ? '' : remaining(left);
-    detail = `${detail} · ${size(bytesDone ?? 0)} di ${size(total)}${eta ? ` · ${eta}` : ''}`;
+    detail = [detail, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) }), eta].filter(Boolean).join(' · ');
   }
-  if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = `Nuovo tentativo tra ${Math.ceil(entry.retry_in_ms / 1000)} s`;
-  if (entry.stage === 'failed' && entry.reason) detail = `Non riuscita: ${failureReasons[entry.reason] ?? entry.reason}`;
+  if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = t('transfers.retryIn', { seconds: Math.ceil(entry.retry_in_ms / 1000) });
+  if (entry.stage === 'failed' && entry.reason) detail = t('transfers.failedReason', { reason: failureReason(entry.reason) });
   return <li className="transfer-row" data-state={done ? 'done' : failed ? 'failed' : 'active'}>
     <span className="transfer-kind" title={kind.label} aria-label={kind.label} role="img"><kind.Icon aria-hidden="true" /></span>
     <div className="transfer-main">
       <div className="transfer-title">
-        <span className="transfer-name" title={entry.name ?? undefined}>{entry.name ?? 'Elemento'}{entry.to && entry.to !== entry.name ? ` → ${entry.to}` : ''}</span>
+        <span className="transfer-name" title={entry.name ?? undefined}>{entry.name ?? t('transfers.item')}{entry.to && entry.to !== entry.name ? ` → ${entry.to}` : ''}</span>
         {total > 0 && <span className="transfer-meta">{size(total)}</span>}
       </div>
       {percent !== null && !done && !failed && stage === 'uploading' && <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
@@ -97,9 +96,9 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
     <div className="transfer-side">
       <time className="transfer-time" dateTime={entry.at}>{when.format(new Date(entry.at))}</time>
       {failed && <button className="action" onClick={() => void live.send({ command: 'retry_operation', operation: entry.id })}
-        title="Mette di nuovo in coda la stessa modifica, controllata sullo stato attuale dell’archivio">Riprova</button>}
+        title={t('transfers.retryTip')}>{t('transfers.retry')}</button>}
       {(cancellable.has(stage) || (entry.kind === 'upload' && entry.stage === 'checking')) && <button className="action" onClick={() => void live.send({ command: 'cancel_operation', operation: entry.id })}
-        title="Ferma l’invio prima della conferma sul canale; un file già arrivato sul canale non viene toccato">Annulla</button>}
+        title={t('transfers.cancelTip')}>{t('transfers.cancel')}</button>}
     </div>
   </li>;
 }
@@ -111,22 +110,22 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
  */
 function DownloadRow({ item, state, received, error, saved, at }: {
   item: DownloadItem; state: 'running' | 'queued' | 'done' | 'failed';
-  received?: Transfer | null; error?: string | null; saved?: string | null; at?: string;
+  received?: Transfer | null; error?: UserError | null; saved?: string | null; at?: string;
 }) {
   const left = useTimeLeft(state === 'running' && received ? `download:${item.id}` : null, received ?? null);
   const total = received?.total ?? item.bytes ?? 0;
   const percent = state === 'running' && received && received.total > 0 ? Math.min(100, Math.floor((received.done / received.total) * 100)) : null;
   const StateIcon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'queued' ? Clock3 : Loader2;
-  let detail = state === 'queued' ? 'In coda: parte quando finisce il download precedente'
-    : state === 'done' ? `Scaricato${saved ? ` in ${saved}` : ''}`
-      : state === 'failed' ? `Non riuscito: ${error ?? 'errore sconosciuto'}`
-        : 'Download e verifica';
+  let detail = state === 'queued' ? t('transfers.downloadQueued')
+    : state === 'done' ? (saved ? t('transfers.downloadedIn', { path: saved }) : t('transfers.downloaded'))
+      : state === 'failed' ? t('transfers.downloadFailed', { error: errorText(error) })
+        : t('transfers.downloading');
   if (percent !== null && received) {
     const eta = left === null ? '' : remaining(left);
-    detail = `${detail} · ${size(received.done)} di ${size(received.total)}${eta ? ` · ${eta}` : ''}`;
+    detail = [detail, t('transfers.sizeOf', { done: size(received.done), total: size(received.total) }), eta].filter(Boolean).join(' · ');
   }
   return <li className="transfer-row" data-state={state === 'done' ? 'done' : state === 'failed' ? 'failed' : 'active'}>
-    <span className="transfer-kind" title="Download" aria-label="Download" role="img"><Download aria-hidden="true" /></span>
+    <span className="transfer-kind" title={t('transfers.download')} aria-label={t('transfers.download')} role="img"><Download aria-hidden="true" /></span>
     <div className="transfer-main">
       <div className="transfer-title">
         <span className="transfer-name" title={item.name}>{item.name}</span>
@@ -139,7 +138,7 @@ function DownloadRow({ item, state, received, error, saved, at }: {
     </div>
     <div className="transfer-side">
       {at && <time className="transfer-time" dateTime={at}>{when.format(new Date(at))}</time>}
-      {state === 'queued' && <button className="action" onClick={() => cancelQueued(item.id)} title="Toglie il file dalla coda dei download">Annulla</button>}
+      {state === 'queued' && <button className="action" onClick={() => cancelQueued(item.id)} title={t('transfers.removeTip')}>{t('transfers.cancel')}</button>}
     </div>
   </li>;
 }
@@ -162,7 +161,7 @@ export function Transfers({ live }: { live: Live }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!listing) return <div className="table-empty"><Loader2 className="spinning" aria-hidden="true" /><p>Lettura dei trasferimenti…</p></div>;
+  if (!listing) return <div className="table-empty"><Loader2 className="spinning" aria-hidden="true" /><p>{t('transfers.reading')}</p></div>;
   const task = live.status?.snapshot?.task;
   // TDLib's live upload counter names no operation: give it to the one
   // upload being sent, matched by size when several are.
@@ -181,9 +180,9 @@ export function Transfers({ live }: { live: Live }) {
   ].sort((a, b) => b.at.localeCompare(a.at));
   return <div className="transfers">
     <section>
-      <h2>In corso</h2>
-      {otherTask && <p className="hint">{otherTask === 'export_vault' ? 'Export in corso in sottofondo.' : 'Apertura di un file in corso.'}</p>}
-      {activeCount === 0 && !otherTask ? <p className="hint">Nessuna operazione in attesa: tutto è confermato sul canale.</p>
+      <h2>{t('transfers.active')}</h2>
+      {otherTask && <p className="hint">{otherTask === 'export_vault' ? t('transfers.exporting') : t('transfers.openingFile')}</p>}
+      {activeCount === 0 && !otherTask ? <p className="hint">{t('transfers.none')}</p>
         : <ul>
           {queue.current && <DownloadRow item={queue.current} state="running" received={received} />}
           {queue.queued.map((item) => <DownloadRow key={item.id} item={item} state="queued" />)}
@@ -191,9 +190,9 @@ export function Transfers({ live }: { live: Live }) {
         </ul>}
     </section>
     <section>
-      <h2>Recenti</h2>
-      {recent.length === 0 ? <p className="hint">Nessuna operazione conclusa.</p> : <ul>{recent.map((item) => item.row)}</ul>}
+      <h2>{t('transfers.recent')}</h2>
+      {recent.length === 0 ? <p className="hint">{t('transfers.noneRecent')}</p> : <ul>{recent.map((item) => item.row)}</ul>}
     </section>
-    {running === 'transfers' && <span className="sr-only">Aggiornamento</span>}
+    {running === 'transfers' && <span className="sr-only">{t('transfers.updating')}</span>}
   </div>;
 }

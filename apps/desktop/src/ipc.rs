@@ -2,6 +2,7 @@ use crate::bridge::{CommandId, Submit};
 use crate::catalog::{Browser, Source, View, ViewRequest};
 use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus};
 use gramvault_app::driver::Command;
+use gramvault_app::user_error::{Code, UserError};
 use gramvault_catalog::CatalogError;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -28,36 +29,23 @@ impl CatalogState {
 async fn read<T: Send + 'static>(
     state: &CatalogState,
     operation: impl FnOnce(&mut Browser) -> Result<T, CatalogError> + Send + 'static,
-) -> Result<T, String> {
-    let browser = state
-        .0
-        .clone()
-        .ok_or_else(|| "Cartella dati di GramVault non disponibile.".to_owned())?;
+) -> Result<T, UserError> {
+    let browser = state.0.clone().ok_or_else(|| {
+        UserError::new(Code::DataFolderUnavailable).detail("the data folder is unknown")
+    })?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut browser = browser.lock().map_err(|_| CatalogError::Worker)?;
         operation(&mut browser)
     })
     .await
-    .map_err(|_| "Lettura del catalogo interrotta.".to_owned())?
-    .map_err(|error| {
-        match error {
-            CatalogError::StaleCursor | CatalogError::InvalidCursor => {
-                "Il catalogo è cambiato. Ricarica dalla prima pagina."
-            }
-            CatalogError::NotFound => "Il catalogo o la cartella non è più disponibile.",
-            CatalogError::MigrationHistory
-            | CatalogError::NewerSchema { .. }
-            | CatalogError::ForeignDatabase => {
-                "Il formato del catalogo non è compatibile con questa build."
-            }
-            _ => "Impossibile leggere il catalogo locale.",
-        }
-        .to_owned()
-    })
+    .map_err(|error| UserError::new(Code::Unexpected).detail(error))?
+    .map_err(UserError::from)
 }
 
 #[tauri::command]
-pub async fn catalog_sources(state: tauri::State<'_, CatalogState>) -> Result<Vec<Source>, String> {
+pub async fn catalog_sources(
+    state: tauri::State<'_, CatalogState>,
+) -> Result<Vec<Source>, UserError> {
     read(&state, Browser::sources).await
 }
 
@@ -65,7 +53,7 @@ pub async fn catalog_sources(state: tauri::State<'_, CatalogState>) -> Result<Ve
 pub async fn catalog_view(
     state: tauri::State<'_, CatalogState>,
     request: ViewRequest,
-) -> Result<View, String> {
+) -> Result<View, UserError> {
     read(&state, move |browser| browser.view(request)).await
 }
 
@@ -141,24 +129,36 @@ fn paths(picked: Option<Vec<PathBuf>>) -> Vec<String> {
         .collect()
 }
 
+fn picker_failed(error: impl std::fmt::Display) -> UserError {
+    UserError::new(Code::PickerFailed).detail(error)
+}
+
 /// Windows' own picker for files or folders to upload; empty when cancelled.
+/// The title comes from the window, already in the user's language.
 #[tauri::command]
-pub async fn pick_upload(window: tauri::Window, folders: bool) -> Result<Vec<String>, String> {
+pub async fn pick_upload(
+    window: tauri::Window,
+    folders: bool,
+    title: String,
+) -> Result<Vec<String>, UserError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dialog = rfd::FileDialog::new().set_parent(&window);
+        let dialog = rfd::FileDialog::new().set_parent(&window).set_title(title);
         paths(if folders {
-            dialog.set_title("Cartelle da caricare").pick_folders()
+            dialog.pick_folders()
         } else {
-            dialog.set_title("File da caricare").pick_files()
+            dialog.pick_files()
         })
     })
     .await
-    .map_err(|_| "Selezione interrotta.".to_owned())
+    .map_err(picker_failed)
 }
 
 /// Windows' own picker for one folder (download or export destination).
 #[tauri::command]
-pub async fn pick_folder(window: tauri::Window, title: String) -> Result<Option<String>, String> {
+pub async fn pick_folder(
+    window: tauri::Window,
+    title: String,
+) -> Result<Option<String>, UserError> {
     tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
             .set_parent(&window)
@@ -167,7 +167,7 @@ pub async fn pick_folder(window: tauri::Window, title: String) -> Result<Option<
             .map(|path| path.to_string_lossy().into_owned())
     })
     .await
-    .map_err(|_| "Selezione interrotta.".to_owned())
+    .map_err(picker_failed)
 }
 
 /// The system Downloads folder, shown as the default in Settings.
@@ -189,12 +189,11 @@ pub fn api_credentials(state: tauri::State<'_, LiveState>) -> ApiInfo {
 
 /// my.telegram.org in the default browser, for the credentials page.
 #[tauri::command]
-pub fn open_my_telegram() -> Result<(), String> {
-    gramvault_platform::open::open_my_telegram().map_err(|_| {
-        format!(
-            "Apri {} nel browser.",
-            gramvault_platform::open::MY_TELEGRAM
-        )
+pub fn open_my_telegram() -> Result<(), UserError> {
+    gramvault_platform::open::open_my_telegram().map_err(|error| {
+        UserError::new(Code::OpenBrowserFailed)
+            .with("url", gramvault_platform::open::MY_TELEGRAM)
+            .detail(error)
     })
 }
 
@@ -207,7 +206,7 @@ pub fn app_version() -> &'static str {
 /// What the About card opens: one of the fixed web pages, or one of the two
 /// license files the installer puts beside the executable.
 #[tauri::command]
-pub fn open_about(item: String) -> Result<(), String> {
+pub fn open_about(item: String) -> Result<(), UserError> {
     use gramvault_platform::open::{WebPage, open_web_page, open_with_default_app};
     let page = match item.as_str() {
         "guide" => Some(WebPage::Guide),
@@ -216,19 +215,27 @@ pub fn open_about(item: String) -> Result<(), String> {
         _ => None,
     };
     if let Some(page) = page {
-        return open_web_page(page).map_err(|_| format!("Apri {} nel browser.", page.url()));
+        return open_web_page(page).map_err(|error| {
+            UserError::new(Code::OpenBrowserFailed)
+                .with("url", page.url())
+                .detail(error)
+        });
     }
     let file = match item.as_str() {
         "license" => "LICENSE.txt",
         "notices" => "THIRD_PARTY_NOTICES.txt",
-        _ => return Err("Elemento non valido.".into()),
+        _ => return Err(UserError::new(Code::InvalidRequest).detail("unknown About item")),
     };
     let path = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(file)))
         .filter(|path| path.is_file())
-        .ok_or_else(|| format!("{file} è incluso nella versione installata."))?;
-    open_with_default_app(&path).map_err(|_| format!("Impossibile aprire {file}."))
+        .ok_or_else(|| UserError::new(Code::InstalledOnly).with("file", file))?;
+    open_with_default_app(&path).map_err(|error| {
+        UserError::new(Code::OpenFailed)
+            .with("file", file)
+            .detail(error)
+    })
 }
 
 /// Blocks while a session not yet signed in closes, so it runs off the UI thread.
@@ -237,7 +244,7 @@ pub async fn save_api_credentials(
     state: tauri::State<'_, LiveState>,
     api_id: String,
     api_hash: String,
-) -> Result<(), String> {
+) -> Result<(), UserError> {
     state.core.save_credentials(&api_id, &api_hash)
 }
 
@@ -250,7 +257,7 @@ pub fn live_poll(state: tauri::State<'_, LiveState>) -> LiveView {
 pub fn live_submit(
     state: tauri::State<'_, LiveState>,
     command: Command,
-) -> Result<SubmitReply, String> {
+) -> Result<SubmitReply, UserError> {
     let outcome = state.core.submit(command)?;
     Ok(SubmitReply {
         accepted: match outcome {

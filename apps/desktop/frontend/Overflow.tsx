@@ -1,4 +1,5 @@
 import { MoreHorizontal } from 'lucide-react';
+import { t } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 
 /**
@@ -181,7 +182,7 @@ export function Commands({ label, children }: { label: string; children: ReactNo
   const hidden = useOverflow(box, list, 'end', 40);
   return <div className="commands-box" ref={box}>
     <div className="commands" role="toolbar" aria-label={label} ref={list}>{children}</div>
-    {hidden > 0 && <More label="Altri comandi" items={(done) => {
+    {hidden > 0 && <More label={t('commands.more')} items={(done) => {
       const moved = Array.from(list.current?.children ?? []).filter((item): item is HTMLButtonElement => item instanceof HTMLButtonElement && item.hasAttribute('data-overflow'));
       // Each entry presses the hidden command itself, so it keeps its own handler.
       return moved.map((command, index) => <button key={index} type="button" role="menuitem" disabled={command.disabled}

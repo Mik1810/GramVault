@@ -40,7 +40,7 @@ GramVault never sends logs anywhere. If you open an issue on GitHub, attaching t
 
 ## Removing everything
 
-- **Sign out of Telegram** *(Esci da Telegram)* in Settings ends the session on this PC.
+- **Sign out of Telegram** in Settings ends the session on this PC.
 - Uninstalling GramVault removes the app but keeps `%LOCALAPPDATA%\GramVault` and the files in the channel, so a reinstall picks up where you left off.
 - To remove everything from the PC, uninstall GramVault and delete `%LOCALAPPDATA%\GramVault`.
 - The files and control documents in the channel stay in your Telegram account until you delete the channel in Telegram.

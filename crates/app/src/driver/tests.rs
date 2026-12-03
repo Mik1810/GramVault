@@ -386,16 +386,13 @@ fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
     let mut found = std::collections::BTreeSet::new();
     assert_eq!(
         vault_choice(&found),
-        Err(CommandError::NoVaultInChannel.to_string())
+        Err(CommandError::NoVaultInChannel.into())
     );
     let first = Uuid::new_v4();
     found.insert(first);
     assert_eq!(vault_choice(&found), Ok(first));
     found.insert(Uuid::new_v4());
-    assert_eq!(
-        vault_choice(&found),
-        Err(CommandError::ManyVaults.to_string())
-    );
+    assert_eq!(vault_choice(&found), Err(CommandError::ManyVaults.into()));
 }
 
 #[test]
@@ -521,6 +518,20 @@ fn archive_commands_are_checked_before_anything_is_sent() {
         "a".repeat(129)
     );
     assert_eq!(parse(&long).validate(), Err(CommandError::ArchiveTitle));
+    // The window sends the channel description in the user's language.
+    assert!(
+        parse(r#"{"command":"create_archive","title":"x","description":"Archivio GramVault"}"#)
+            .validate()
+            .is_ok()
+    );
+    let long = format!(
+        r#"{{"command":"create_archive","title":"x","description":"{}"}}"#,
+        "a".repeat(256)
+    );
+    assert_eq!(
+        parse(&long).validate(),
+        Err(CommandError::ArchiveDescription)
+    );
     assert_eq!(
         parse(r#"{"command":"initialize_channel","chat_id":5}"#).validate(),
         Err(CommandError::Channel)

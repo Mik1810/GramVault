@@ -3,16 +3,16 @@
 ## How to upload
 
 - **Drag** files or whole folders from File Explorer into the window. Drop them on a folder in the list or in the tree to upload them there; drop them on an empty area to upload into the folder you are in.
-- **Upload file** *(Carica file)* opens the Windows file picker; you can pick several files.
-- **Upload folder** *(Carica cartella)* uploads a folder with everything inside it, subfolders included.
+- **Upload files** opens the Windows file picker; you can pick several files.
+- **Upload folder** uploads a folder with everything inside it, subfolders included.
 
 GramVault adds the files to a queue and returns control right away: you can keep browsing while they upload. The progress bar shows the bytes sent, the speed and the estimated time.
 
 ## What happens to a file
 
-1. **Preparing** *(Preparazione del file)*: GramVault makes a working copy of the file and computes its SHA-256 fingerprint. This way the bytes sent are exactly the ones you picked, even if the original changes meanwhile.
-2. **Sending to Telegram** *(Invio a Telegram)*: the file is uploaded to the channel as a regular document.
-3. **Confirming in the channel** *(Conferma sul canale)*: GramVault records the new file in the channel's change log. Only then is the file part of the archive. This step can take a minute or two after the bytes reach 100%.
+1. **Preparing the file**: GramVault makes a working copy of the file and computes its SHA-256 fingerprint. This way the bytes sent are exactly the ones you picked, even if the original changes meanwhile.
+2. **Sending to Telegram**: the file is uploaded to the channel as a regular document.
+3. **Confirming on the channel**: GramVault records the new file in the channel's change log. Only then is the file part of the archive. This step can take a minute or two after the bytes reach 100%.
 
 The working copy is deleted as soon as Telegram confirms the upload.
 

@@ -7,9 +7,10 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
+import { dateFormat, language, numberFormat, t } from './i18n';
 
-const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
-const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
+const quantity = numberFormat({ maximumFractionDigits: 1 });
 
 export function size(bytes: FileEntry['bytes']): string {
   if (bytes === null) return '—';
@@ -26,12 +27,17 @@ function EntryIcon({ entry }: { entry: Entry }) {
   return <img className="entry-icon file-type-icon" src={fileIcon(entry.name)} alt="" aria-hidden="true" draggable={false} />;
 }
 
-const day = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+const day = dateFormat({ day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 /** Upload time of a file's current version, in local time. */
 function uploaded(entry: Entry): string {
   if (entry.kind !== 'file' || !('uploadedAt' in entry) || !entry.uploadedAt) return '';
   return day.format(new Date(entry.uploadedAt)).replace(',', '');
+}
+
+/** A folder's name; the root has none and is shown as the archive. */
+export function folderName(folder: Folder): string {
+  return folder.name || t('explorer.root');
 }
 
 type Column = 'name' | 'type' | 'size' | 'uploaded';
@@ -42,66 +48,71 @@ function SortHeader({ label, column, current, descending, sortBy }: { label: str
   const Arrow = descending ? ArrowDown : ArrowUp;
   return <th scope="col" className="sortable" aria-sort={active ? (descending ? 'descending' : 'ascending') : undefined}>
     {sortBy ? <button className="sort" data-active={active} onClick={() => sortBy(column)}
-      title={`Ordina per ${label.toLowerCase()}; le cartelle restano in cima`}>{label}{active && <Arrow aria-hidden="true" />}</button>
+      title={t('explorer.sortBy', { column: label.toLowerCase() })}>{label}{active && <Arrow aria-hidden="true" />}</button>
       : <span className="sort">{label}</span>}
   </th>;
 }
 
 function kindLabel(entry: Entry) {
-  if (entry.kind === 'folder') return 'Cartella di file';
+  if (entry.kind === 'folder') return t('explorer.folderType');
   const ext = entry.name.includes('.') ? entry.name.split('.').at(-1)!.toUpperCase() : '';
-  return ext ? `File ${ext}` : 'File';
+  return ext ? t('explorer.fileType', { ext }) : t('explorer.file');
 }
 
 /** Hover text of a row, as File Explorer's: full name, type, size and date. */
 function infoTip(entry: Entry): string {
-  const lines = [entry.name, `Tipo: ${kindLabel(entry)}`];
+  const lines = [entry.name, t('explorer.tipType', { type: kindLabel(entry) })];
   if (entry.kind === 'file') {
-    lines.push(`Dimensione: ${size(entry.bytes)}`);
+    lines.push(t('explorer.tipSize', { size: size(entry.bytes) }));
     const when = uploaded(entry);
-    if (when) lines.push(`Caricato il: ${when}`);
+    if (when) lines.push(t('explorer.tipUploaded', { date: when }));
   }
   return lines.join('\n');
 }
 
-const statusLabels: Record<FileEntry['status'], string> = {
-  verified: 'Verificato', pending: 'In attesa', available: 'Sul canale',
-  unknown: 'Da verificare', inaccessible: 'Inaccessibile', missing: 'Mancante',
-};
+const statuses: FileEntry['status'][] = ['verified', 'pending', 'available', 'unknown', 'inaccessible', 'missing'];
+const statusLabel = (status: FileEntry['status']) => t(`explorer.status.${status}`);
 
 function FileStatus({ status }: { status: FileEntry['status'] }) {
   const positive = status === 'verified' || status === 'available';
   const Icon = positive ? CheckCircle2 : Clock3;
-  return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabels[status]}</span>;
+  return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabel(status)}</span>;
 }
 
 /**
  * The narrowest width of each column after Nome that fits its longest
  * possible value and its header with the sort arrow, measured in the
  * window's font: nothing wraps or is cut, and Nome gets the rest.
- * Returned as CSS variables for the table; computed once.
+ * Returned as CSS variables for the table; computed once per language,
+ * since the headers and values change with it.
  */
-let measuredColumns: { live: CSSProperties; demo: CSSProperties } | null = null;
+let measuredColumns: { language: string; live: CSSProperties; demo: CSSProperties } | null = null;
 function columnWidths(live: boolean): CSSProperties {
-  if (!measuredColumns) {
+  if (measuredColumns?.language !== language()) {
     const context = document.createElement('canvas').getContext('2d');
     if (!context) return {};
     context.font = `13px ${getComputedStyle(document.documentElement).fontFamily}`;
     const text = (...values: string[]) => Math.max(...values.map((value) => context.measureText(value).width));
-    const PAD = 20, ARROW = 21, ICON = 14 + 5, EDGE = 3;
+    // EDGE absorbs the sub-pixel differences between the canvas measure and
+    // each row's text at display scales above 100% (seen at 125%).
+    const PAD = 20, ARROW = 21, ICON = 14 + 5, EDGE = 6;
     const fit = (header: string, sortable: boolean, ...values: string[]) =>
       Math.ceil(Math.max(text(header) + (sortable ? ARROW : 0), text(...values)) + PAD + EDGE);
-    const type = (header: boolean) => fit('Tipo', header, 'Cartella di file', 'File SQLITE');
-    const bytes = (header: boolean) => fit('Dimensione', header, '999,9 MB', '999,9 GB', '999,9 KB');
-    const date = fit('Caricato il', true, '00/00/00 00:00');
-    const copy = Math.ceil(Math.max(text('Copia'), ICON + text(...Object.values(statusLabels))) + PAD + EDGE);
+    const column = (key: 'type' | 'size' | 'uploaded' | 'copy' | 'modified') => t(`explorer.columns.${key}`);
+    const big = quantity.format(999.9);
+    const type = (header: boolean) => fit(column('type'), header, t('explorer.folderType'), t('explorer.fileType', { ext: 'SQLITE' }));
+    const bytes = (header: boolean) => fit(column('size'), header, `${big} MB`, `${big} GB`, `${big} KB`);
+    // The widest date this locale writes: two-digit fields and an AM/PM mark if it uses one.
+    const date = fit(column('uploaded'), true, day.format(new Date(2028, 11, 28, 23, 58)).replace(',', ''), day.format(new Date(2028, 11, 28, 11, 58)).replace(',', ''));
+    const copy = Math.ceil(Math.max(text(column('copy')), ICON + text(...statuses.map(statusLabel))) + PAD + EDGE);
     const vars = (widths: number[]) => Object.fromEntries([
       ...widths.map((width, index) => [`--column-${index + 2}`, `${width}px`]),
       ['--table-min', `${widths.reduce((sum, width) => sum + width, 0) + 160}px`],
     ]) as CSSProperties;
     measuredColumns = {
+      language: language(),
       live: vars([type(true), bytes(true), date, copy]),
-      demo: vars([fit('Ultima modifica', false, '00/00/00 00:00'), type(false), bytes(false), copy]),
+      demo: vars([fit(column('modified'), false, '28/12/28 23:58 PM'), type(false), bytes(false), copy]),
     };
   }
   return live ? measuredColumns.live : measuredColumns.demo;
@@ -161,7 +172,7 @@ function usePointerDrag(moveTo: Move | undefined, chosen: (entry: Entry) => stri
     if (!moveTo || event.button !== 0 || event.ctrlKey || event.shiftKey || event.metaKey) return;
     dragged.current = false;
     const ids = chosen(entry);
-    setDrag({ ids, name: ids.length > 1 ? `${ids.length} elementi` : entry.name, x: event.clientX, y: event.clientY, moving: false, over: null });
+    setDrag({ ids, name: ids.length > 1 ? t('explorer.dragItems', { count: ids.length }) : entry.name, x: event.clientX, y: event.clientY, moving: false, over: null });
   }
 
   /** True once after a drag ended, so the trailing click does not select. */
@@ -191,11 +202,11 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   return (
     <li>
       <div className="tree-row" data-active={tree.active === folder.id} data-drop={tree.highlight === folder.id}>
-        <button className="tree-location" data-folder-id={folder.id} title={folder.name} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
-          {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folder.name}</span>
+        <button className="tree-location" data-folder-id={folder.id} title={folderName(folder)} aria-current={tree.active === folder.id ? 'location' : undefined} onClick={() => tree.navigate(folder.id)}>
+          {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folderName(folder)}</span>
         </button>
         {/* Aligned with Cestino; the expand arrow sits on the right, like the archive menu's. */}
-        {branches.length > 0 && <button className="tree-toggle" aria-label={`${isOpen ? 'Comprimi' : 'Espandi'} ${folder.name}`} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
+        {branches.length > 0 && <button className="tree-toggle" aria-label={t(isOpen ? 'explorer.collapse' : 'explorer.expand', { name: folderName(folder) })} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
           <ExpandIcon aria-hidden="true" />
         </button>}
       </div>
@@ -206,25 +217,25 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
 
 function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void }) {
   return (
-    <aside className="details" aria-label="Dettagli">
-      {many > 1 ? <div className="detail-empty"><File aria-hidden="true" /><p>{many} elementi selezionati.</p>
-        <button className="action" onClick={clear}>Deseleziona</button></div> : entry ? <>
+    <aside className="details" aria-label={t('explorer.details')}>
+      {many > 1 ? <div className="detail-empty"><File aria-hidden="true" /><p>{t('explorer.selected', { count: many })}</p>
+        <button className="action" onClick={clear}>{t('explorer.deselect')}</button></div> : entry ? <>
         <div className="detail-top">
           <EntryIcon entry={entry} />
-          <button className="icon-button" aria-label="Deseleziona" onClick={clear}><X aria-hidden="true" /></button>
+          <button className="icon-button" aria-label={t('explorer.deselect')} onClick={clear}><X aria-hidden="true" /></button>
         </div>
         <h2>{entry.name}</h2>
         <dl>
-          <div><dt>Tipo</dt><dd>{kindLabel(entry)}</dd></div>
+          <div><dt>{t('explorer.columns.type')}</dt><dd>{kindLabel(entry)}</dd></div>
           {entry.kind === 'file' && <>
-            <div><dt>Dimensione</dt><dd>{size(entry.bytes)}</dd></div>
-            {'version' in entry ? <div><dt>Versione</dt><dd>{entry.version}</dd></div> : <div><dt>Revisione</dt><dd>{entry.revision}</dd></div>}
-            <div><dt>{'version' in entry ? 'Integrità' : 'Copia'}</dt><dd><FileStatus status={entry.status} /></dd></div>
+            <div><dt>{t('explorer.columns.size')}</dt><dd>{size(entry.bytes)}</dd></div>
+            {'version' in entry ? <div><dt>{t('explorer.version')}</dt><dd>{entry.version}</dd></div> : <div><dt>{t('explorer.revision')}</dt><dd>{entry.revision}</dd></div>}
+            <div><dt>{'version' in entry ? t('explorer.integrity') : t('explorer.copy')}</dt><dd><FileStatus status={entry.status} /></dd></div>
           </>}
         </dl>
-        {locate && <button className="action wide" onClick={locate}><FolderOpen aria-hidden="true" />Vai alla cartella</button>}
-        {entry.kind === 'file' && <button className="action wide" disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />Scarica</button>}
-      </> : <div className="detail-empty"><File aria-hidden="true" /><p>Seleziona un elemento per vederne i dettagli.</p></div>}
+        {locate && <button className="action wide" onClick={locate}><FolderOpen aria-hidden="true" />{t('explorer.goToFolder')}</button>}
+        {entry.kind === 'file' && <button className="action wide" disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />{t('explorer.download')}</button>}
+      </> : <div className="detail-empty"><File aria-hidden="true" /><p>{t('explorer.selectHint')}</p></div>}
     </aside>
   );
 }
@@ -308,7 +319,7 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     const text = next?.trim() ?? '';
     done(text && text !== name ? text : null);
   }
-  return <input ref={field} className="rename-field" aria-label="Nuovo nome" value={value} maxLength={1024} spellCheck={false}
+  return <input ref={field} className="rename-field" aria-label={t('explorer.newName')} value={value} maxLength={1024} spellCheck={false}
     onChange={(event) => setValue(event.target.value)}
     onKeyDown={(event) => {
       event.stopPropagation();
@@ -472,24 +483,24 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
     else activate?.(entry.id);
   }
 
-  const searchLabel = live ? 'Cerca nell’archivio' : `Cerca in ${current.name}`;
+  const searchLabel = live ? t('explorer.searchArchive') : t('explorer.searchIn', { folder: folderName(current) });
   const SortIcon = ascending ? ArrowUp : ArrowDown;
   return (
     <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`}>
       <header className="addressbar">
         <Tooltips />
-        <button className="icon-button" aria-label="Indietro" data-tip="Indietro (Alt+←)" disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Avanti" data-tip="Avanti (Alt+→)" disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Cartella superiore" data-tip="Cartella superiore" disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
-        <button className="icon-button" aria-label="Aggiorna" data-tip="Aggiorna" disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
-        <nav className="breadcrumbs" aria-label="Percorso" ref={crumbBox}>
-          {crumbsHidden > 0 && !trashView && !transfers?.active && <More label="Cartelle superiori" className="crumb-more" items={(done) => path.slice(0, crumbsHidden).map((folder) =>
-            <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon className="folder-icon" aria-hidden="true" />{folder.name}</button>)} />}
+        <button className="icon-button" aria-label={t('explorer.back')} data-tip={t('explorer.backTip')} disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
+        <button className="icon-button" aria-label={t('explorer.forward')} data-tip={t('explorer.forwardTip')} disabled={!history.current.forward.length} onClick={() => go('forward')}><ArrowRight aria-hidden="true" /></button>
+        <button className="icon-button" aria-label={t('explorer.up')} data-tip={t('explorer.up')} disabled={!current.parentId || trashView} onClick={() => current.parentId && navigate(current.parentId)}><ArrowUp aria-hidden="true" /></button>
+        <button className="icon-button" aria-label={t('explorer.refresh')} data-tip={t('explorer.refresh')} disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
+        <nav className="breadcrumbs" aria-label={t('explorer.path')} ref={crumbBox}>
+          {crumbsHidden > 0 && !trashView && !transfers?.active && <More label={t('explorer.parents')} className="crumb-more" items={(done) => path.slice(0, crumbsHidden).map((folder) =>
+            <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon className="folder-icon" aria-hidden="true" />{folderName(folder)}</button>)} />}
           <div className="crumbs" ref={crumbList}>
-            {transfers?.active ? <span><h1 aria-current="location">Trasferimenti</h1></span> : trashView ? <span><h1 aria-current="location">Cestino</h1></span> : path.map((folder, index) => <span key={folder.id}>
+            {transfers?.active ? <span><h1 aria-current="location">{t('explorer.transfers')}</h1></span> : trashView ? <span><h1 aria-current="location">{t('explorer.trash')}</h1></span> : path.map((folder, index) => <span key={folder.id}>
               {index > 0 && <ChevronRight aria-hidden="true" />}
-              {folder.id === current.id ? <h1 aria-current="location">{folder.name}</h1>
-                : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folder.name}</button>}
+              {folder.id === current.id ? <h1 aria-current="location">{folderName(folder)}</h1>
+                : <button data-folder-id={folder.id} data-drop={highlight === folder.id} onClick={() => navigate(folder.id)}>{folderName(folder)}</button>}
             </span>)}
           </div>
         </nav>
@@ -500,49 +511,49 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
       </header>
 
       <div className="commandbar">
-        {editor ?? <Commands label="Comandi">
-          <button className="command" disabled><FolderPlus aria-hidden="true" />Nuova cartella</button>
-          <button className="command" disabled><Upload aria-hidden="true" />Carica</button>
+        {editor ?? <Commands label={t('commands.label')}>
+          <button className="command" disabled><FolderPlus aria-hidden="true" />{t('commands.newFolder')}</button>
+          <button className="command" disabled><Upload aria-hidden="true" />{t('commands.upload')}</button>
           <span className="separator" />
-          <button className="command" disabled><Download aria-hidden="true" />Scarica</button>
-          <button className="command icon-only" disabled data-tip="Elimina"><Trash2 aria-hidden="true" /><span className="sr-only">Elimina</span></button>
-          <button className="command" disabled><Share2 aria-hidden="true" />Esporta</button>
+          <button className="command" disabled><Download aria-hidden="true" />{t('commands.download')}</button>
+          <button className="command icon-only" disabled data-tip={t('commands.delete')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
+          <button className="command" disabled><Share2 aria-hidden="true" />{t('commands.export')}</button>
         </Commands>}
-        <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />Dettagli</button>
+        <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />{t('explorer.details')}</button>
       </div>
 
       <aside className="sidebar">
         {archives}
-        <nav className="folder-nav" aria-label="Cartelle">
+        <nav className="folder-nav" aria-label={t('explorer.folders')}>
           <ul><FolderBranch folder={root} active={trashView || transfers?.active ? '' : current.id} highlight={highlight} {...tree} /></ul>
           {transfers && <button className="trash" aria-current={transfers.active ? 'page' : undefined} onClick={transfers.open}>
-            <ArrowUpDown aria-hidden="true" />Trasferimenti{transfers.count > 0 && <span className="nav-badge" aria-label={`${transfers.count} in attesa`}>{transfers.count}</span>}
+            <ArrowUpDown aria-hidden="true" />{t('explorer.transfers')}{transfers.count > 0 && <span className="nav-badge" aria-label={t('explorer.waiting', { count: transfers.count })}>{transfers.count}</span>}
           </button>}
-          <button className="trash" disabled={!openTrash} aria-current={trashView && !transfers?.active ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />Cestino</button>
+          <button className="trash" disabled={!openTrash} aria-current={trashView && !transfers?.active ? 'page' : undefined} onClick={openTrash}><Trash2 aria-hidden="true" />{t('explorer.trash')}</button>
         </nav>
         <div className="sidebar-footer">
-          <div className="mode-indicator" data-connection={connection}><span /> {mode ?? (live ? 'Sola lettura' : 'Archivio dimostrativo')}</div>
-          {settings && <button className="nav-button" onClick={settings}><Settings aria-hidden="true" />Impostazioni</button>}
-          {switchArchive && <button className="nav-button" onClick={switchArchive}>Cambia archivio</button>}
+          <div className="mode-indicator" data-connection={connection}><span /> {mode ?? (live ? t('explorer.readOnly') : t('explorer.demo'))}</div>
+          {settings && <button className="nav-button" onClick={settings}><Settings aria-hidden="true" />{t('common.settings')}</button>}
+          {switchArchive && <button className="nav-button" onClick={switchArchive}>{t('common.switchArchive')}</button>}
         </div>
       </aside>
 
-      <main className="file-pane" aria-label="Contenuto cartella" data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
+      <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" ref={rows.frame} aria-busy={loading || loadingMore || undefined}>
           <table style={columnWidths(!!live)}>
             <thead><tr>
               {live ? <>
-                <SortHeader label="Nome" column="name" current={sortKey} descending={descending} sortBy={sortBy} />
-                <SortHeader label="Tipo" column="type" current={sortKey} descending={descending} sortBy={sortBy} />
-                <SortHeader label="Dimensione" column="size" current={sortKey} descending={descending} sortBy={sortBy} />
-                <SortHeader label="Caricato il" column="uploaded" current={sortKey} descending={descending} sortBy={sortBy} />
-                <th scope="col">Copia</th>
+                <SortHeader label={t('explorer.columns.name')} column="name" current={sortKey} descending={descending} sortBy={sortBy} />
+                <SortHeader label={t('explorer.columns.type')} column="type" current={sortKey} descending={descending} sortBy={sortBy} />
+                <SortHeader label={t('explorer.columns.size')} column="size" current={sortKey} descending={descending} sortBy={sortBy} />
+                <SortHeader label={t('explorer.columns.uploaded')} column="uploaded" current={sortKey} descending={descending} sortBy={sortBy} />
+                <th scope="col">{t('explorer.columns.copy')}</th>
               </> : <>
-                <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>Nome <SortIcon aria-hidden="true" /></button> : <span className="sort">Nome <SortIcon aria-hidden="true" /></span>}</th>
-                <th scope="col">Ultima modifica</th>
-                <th scope="col">Tipo</th>
-                <th scope="col">Dimensione</th>
-                <th scope="col">Stato</th>
+                <th scope="col" aria-sort={ascending ? 'ascending' : 'descending'}>{sort ? <button className="sort" onClick={sort}>{t('explorer.columns.name')} <SortIcon aria-hidden="true" /></button> : <span className="sort">{t('explorer.columns.name')} <SortIcon aria-hidden="true" /></span>}</th>
+                <th scope="col">{t('explorer.columns.modified')}</th>
+                <th scope="col">{t('explorer.columns.type')}</th>
+                <th scope="col">{t('explorer.columns.size')}</th>
+                <th scope="col">{t('explorer.columns.status')}</th>
               </>}
             </tr></thead>
             <tbody>
@@ -573,7 +584,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
               {rows.end < shown.length && <tr className="spacer" aria-hidden="true" style={{ height: (shown.length - rows.end) * ROW }}><td colSpan={5} /></tr>}
             </tbody>
           </table>
-          {loading ? <p className="table-empty" role="status">Lettura del catalogo…</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>Ricarica</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? 'Nessun risultato' : trashView ? 'Il cestino è vuoto' : 'Questa cartella è vuota'}</p>{editor && !trashView && !query.trim() && <p className="hint">Trascina qui file o cartelle per caricarli sul canale.</p>}</div>}
+          {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
         </div>}
       </main>
 
@@ -581,12 +592,12 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">
-        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{quantity.format(total ?? shown.length)} {(total ?? shown.length) === 1 ? 'elemento' : 'elementi'}{count > 0 && ` · ${count === 1 ? '1 elemento selezionato' : `${count} elementi selezionati`}`}</>}</span>
-        {loadingMore && <span role="status">Lettura degli altri elementi…</span>}
+        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{t('explorer.items', { count: total ?? shown.length })}{count > 0 && ` · ${t('explorer.selected', { count })}`}</>}</span>
+        {loadingMore && <span role="status">{t('explorer.readingMore')}</span>}
       </footer>
 
       {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
-        {drag.over && !drag.ids.includes(drag.over) ? 'Sposta in' : 'Sposta'} · {drag.name}
+        {drag.over && !drag.ids.includes(drag.over) ? t('explorer.moveTo') : t('explorer.move')} · {drag.name}
       </div>}
     </div>
   );
