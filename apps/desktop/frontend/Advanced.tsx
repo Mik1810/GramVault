@@ -1,12 +1,26 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, LogOut, Repeat, Scale, ShieldCheck, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Repeat, Scale, ShieldCheck, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
+import { useI18n } from './i18n';
+import { LanguagePicker } from './i18n/LanguagePicker';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
+
+/** The app's language; the choice is kept between launches. */
+function LanguageCard() {
+  const { t } = useI18n();
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2><Languages aria-hidden="true" />{t('language.title')}</h2>
+      <LanguagePicker />
+    </div>
+    <p className="hint">{t('language.hint')}</p>
+  </section>;
+}
 
 /** The rows of the About card: web pages open in the browser, license files beside the app. */
 const aboutRows = [
@@ -253,6 +267,8 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
           </div>
           {confirmCredentials && <p className="hint">Per cambiare le credenziali serve uscire da Telegram: poi le inserisci e rifai l’accesso. Archivio e file non cambiano.</p>}
         </section>
+
+        <LanguageCard />
 
         <AboutCard />
       </div>

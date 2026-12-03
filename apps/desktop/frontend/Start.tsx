@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Source } from './CatalogExplorer';
 import { PhoneField } from './PhoneField';
+import { useI18n } from './i18n';
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { labels, type Finished, type Live } from './live';
 
@@ -88,6 +89,7 @@ function Waiting({ text }: { text: string }) {
  */
 export function Start({ live, ready, offline, pick = false, chat, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; credentialsFirst?: boolean }) {
   const { status, results, notice } = live;
+  const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
   const snapshot = status?.running ? status.snapshot ?? null : null;
   const [answer, setAnswer] = useState('');
@@ -296,8 +298,8 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
   // has none, so the setup does not offer it.
   const offlineLink = setup ? null : <button className="link-button" onClick={offline}>Sfoglia i cataloghi senza connessione</button>;
 
-  if (setup && current === 'welcome') return show(STEP.welcome, 'Benvenuto in GramVault', <Welcome />,
-    { label: 'Avanti', run: () => setPage('credentials') });
+  if (setup && current === 'welcome') return show(STEP.welcome, t('setup.welcome.title'), <Welcome />,
+    { label: t('setup.next'), run: () => setPage('credentials') });
 
   if (setup && current === 'credentials') return show(STEP.credentials, 'Credenziali API di Telegram',
     <CredentialsPage info={apiInfo} refused={refused ?? (needsCredentials ? status?.problem ?? null : null)} saved={credentialsSaved} />,

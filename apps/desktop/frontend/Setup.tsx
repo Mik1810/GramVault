@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Clock, ExternalLink, Info, KeyRound, Loader2, LockOpen } from 'lucide-react';
+import { Check, Clock, ExternalLink, Info, KeyRound, Languages, Loader2, LockOpen } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useI18n } from './i18n';
+import { LanguagePicker } from './i18n/LanguagePicker';
 
-/** The sections of the first configuration, in order. */
-export const SETUP_STEPS = ['Benvenuto', 'Credenziali API', 'Accesso', 'Archivio', 'Pronto'] as const;
+/** The sections of the first configuration, in order (their names are in the dictionary). */
+export const SETUP_STEPS = ['welcome', 'credentials', 'signIn', 'archive', 'ready'] as const;
 export const STEP = { welcome: 0, credentials: 1, signIn: 2, archive: 3, ready: 4 } as const;
 
 /**
@@ -62,14 +64,18 @@ function useColumnScale(): number {
  */
 export function SetupFrame({ step, title, children, back, next }: { step: number; title: string; children: ReactNode; back?: StepButton; next?: StepButton }) {
   const scale = useColumnScale();
+  const { t } = useI18n();
   return <main className="setup" aria-labelledby="setup-title">
-    <nav className="setup-steps" aria-label="Configurazione">
+    <nav className="setup-steps" aria-label={t('setup.navigation')}>
       <p className="section-label">GramVault</p>
       <ol>
-        {SETUP_STEPS.map((name, index) => <li key={name} className={index === step ? 'current' : index < step ? 'done' : undefined}
-          aria-current={index === step ? 'step' : undefined} title={name}>
-          <span className="setup-number" aria-hidden="true">{index < step ? <Check /> : index + 1}</span><span className="setup-name">{name}</span>
-        </li>)}
+        {SETUP_STEPS.map((id, index) => {
+          const name = t(`setup.steps.${id}`);
+          return <li key={id} className={index === step ? 'current' : index < step ? 'done' : undefined}
+            aria-current={index === step ? 'step' : undefined} title={name}>
+            <span className="setup-number" aria-hidden="true">{index < step ? <Check /> : index + 1}</span><span className="setup-name">{name}</span>
+          </li>;
+        })}
       </ol>
     </nav>
     <div className="setup-page">
@@ -80,7 +86,7 @@ export function SetupFrame({ step, title, children, back, next }: { step: number
             next page's button (a submit) reused in place by React. */}
         <footer className="setup-footer" key={`${step}:${title}`}>
           {back ? <FooterButton button={back} /> : <span />}
-          <span className="hint">Passo {step + 1} di {SETUP_STEPS.length}</span>
+          <span className="hint">{t('setup.stepOf', { step: step + 1, total: SETUP_STEPS.length })}</span>
           {next ? <FooterButton button={next} primary /> : <span />}
         </footer>
       </div>
@@ -97,13 +103,15 @@ function FooterButton({ button, primary = false }: { button: StepButton; primary
 
 /** What to know before giving anything to GramVault (Telegram API terms §2.2). */
 export function Welcome() {
+  const { t } = useI18n();
   return <>
-    <p>Un file explorer per i tuoi file, in un canale privato del tuo account Telegram. Prima di iniziare, tre cose da sapere.</p>
+    <div className="setup-language"><Languages aria-hidden="true" /><span>{t('language.label')}</span><LanguagePicker /></div>
+    <p>{t('setup.welcome.intro')}</p>
     <ul className="setup-notes">
-      <li><Info aria-hidden="true" /><span>GramVault usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</span></li>
+      <li><Info aria-hidden="true" /><span>{t('setup.welcome.telegram')}</span></li>
       {/* To rewrite when client-side encryption arrives (planned after v1). */}
-      <li><LockOpen aria-hidden="true" /><span>I file restano sui server di Telegram senza cifratura end-to-end: non usarlo per dati sensibili, e tieni una copia di ciò che conta.</span></li>
-      <li><Clock aria-hidden="true" /><span>Telegram cancella gli account inattivi con tutti i loro dati, di default dopo 18 mesi. Il periodo si cambia nelle impostazioni di privacy di Telegram: è una regola di Telegram, non di GramVault.</span></li>
+      <li><LockOpen aria-hidden="true" /><span>{t('setup.welcome.encryption')}</span></li>
+      <li><Clock aria-hidden="true" /><span>{t('setup.welcome.inactive')}</span></li>
     </ul>
   </>;
 }
