@@ -6,7 +6,7 @@ import { PhoneField } from './PhoneField';
 import { t as translate, useI18n } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
-import { labels, type Finished, type Live } from './live';
+import { commandLabel, type Finished, type Live } from './live';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
 const promptSteps: Record<string, { key: 'phone' | 'code' | 'password' | 'emailAddress' | 'emailCode'; type: string }> = {
@@ -366,7 +366,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     <Waiting text={busy === 'start' ? t('archive.waitStart')
       : busy === 'create_archive' ? t('archive.waitCreate')
         : busy === 'initialize_channel' ? t('archive.waitInitialize')
-          : busy ? `${labels[busy] ?? busy}…` : t('archive.waitExplorer')} />);
+          : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />);
 
   if (adopt) return show(STEP.archive, t('archive.rebuildTitle'), <>
     <p>{t('archive.rebuildText')}</p>

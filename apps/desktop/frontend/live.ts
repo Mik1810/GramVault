@@ -1,6 +1,8 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from './i18n';
 import { errorText, toUserError, type UserError } from './i18n/errors';
+import { en } from './i18n/locales/en';
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
@@ -25,14 +27,10 @@ export type Dropped = { paths: string[]; x: number; y: number };
 type LiveView = { status: Status; finished: Finished[]; catalogGeneration: number; drops: Dropped[]; hover: [number, number] | null };
 type Reply = { accepted: number | null; busy: boolean; closed: boolean };
 
-export const labels: Record<string, string> = {
-  answer: 'Accesso', list_channels: 'Elenco canali', select_channel: 'Scelta canale', open_vault: 'Apertura dell’archivio',
-  adopt_vault: 'Presa in carico', vault_status: 'Stato dell’archivio', drain_uploads: 'Completamento degli invii',
-  import_folder: 'Import', export_vault: 'Export', create_checkpoint: 'Checkpoint', auto_checkpoint_done: 'Checkpoint automatico',verify_restore: 'Verifica del ripristino',
-  reconcile: 'Controllo del canale', import_paths: 'Caricamento', download_file: 'Download', start: 'Apertura dell’archivio', create_archive: 'Creazione dell’archivio', initialize_channel: 'Preparazione del canale',
-  create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento', trash: 'Cestino', purge: 'Eliminazione definitiva',
-  restore: 'Ripristino', retry_operation: 'Riprova', cancel_operation: 'Annullamento', open_file: 'Apertura', background_drain: 'Completamento automatico', startup_check: 'Controllo del canale', reconnect_check: 'Controllo del canale dopo la riconnessione', cache_usage: 'Spazio su disco', free_space: 'Pulizia della cache', close: 'Chiusura', logout: 'Uscita',
-};
+/** The short name of a command in the current language; an unknown one keeps its code. */
+export function commandLabel(command: string): string {
+  return command in en.labels ? t(`labels.${command as keyof typeof en.labels}`) : command;
+}
 
 export type Live = {
   status: Status | null;
@@ -101,8 +99,8 @@ export function useLive(): Live {
     setNotice(null);
     try {
       const reply = await invoke<Reply>('live_submit', { command });
-      if (reply.busy) setNotice('GramVault sta ancora lavorando: riprova tra poco.');
-      else if (reply.closed) setNotice('La sessione Telegram non è attiva.');
+      if (reply.busy) setNotice(t('toast.busy'));
+      else if (reply.closed) setNotice(t('toast.sessionInactive'));
       return reply.accepted !== null;
     } catch (reason) {
       setNotice(message(reason));
@@ -222,11 +220,11 @@ export function blocking(live: Live | undefined): string | null {
 /** The connection as the user sees it, from TDLib's state. */
 export function connectionLabel(live: Live | undefined): string {
   switch (live?.status?.snapshot?.connection) {
-    case 'Ready': return 'Connesso';
-    case 'Updating': return 'Sincronizzazione…';
-    case 'Connecting': return 'Connessione in corso…';
-    case 'WaitingForNetwork': return 'Rete assente';
-    default: return 'Connessione…';
+    case 'Ready': return t('connection.ready');
+    case 'Updating': return t('connection.updating');
+    case 'Connecting': return t('connection.connecting');
+    case 'WaitingForNetwork': return t('connection.noNetwork');
+    default: return t('connection.unknown');
   }
 }
 

@@ -8,7 +8,8 @@ import { Commands } from './Overflow';
 import { folderName } from './Explorer';
 import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
-import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { en } from './i18n/locales/en';
+import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 /** What the download queue keeps of a file entry. */
 export function downloadItem(entry: Entry) {
@@ -33,80 +34,90 @@ function typing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 }
 
-const reasons: Record<string, string> = {
-  too_large: 'troppo grande: Telegram accetta file fino a 2000 MB',
-  no_space: 'spazio su disco insufficiente per prepararlo',
-  name_taken: 'esiste già un elemento con questo nome',
-  link: 'è un collegamento, non un file',
-  unreadable: 'non leggibile',
-  in_use: 'non si può leggere, forse è aperto in un’altra app: chiudila e riprova',
-  changed: 'è cambiato mentre veniva preparato: riprova quando non viene più modificato',
-  invalid_name: 'nome non valido',
-  too_many_items: 'troppi elementi in una volta',
-};
+/** Why a dropped item was skipped, in the current language; an unknown code stays as it is. */
+function skipReason(reason: string): string {
+  return reason in en.skipped ? t(`skipped.${reason as keyof typeof en.skipped}`) : reason;
+}
+
+/** Why a queued operation failed, in the current language. */
+export function failureReason(reason: string | null): string {
+  if (!reason) return t('toast.unknownReason');
+  return reason in en.failures ? t(`failures.${reason as keyof typeof en.failures}`) : reason;
+}
+
+/** The kind of a queued operation, in the current language. */
+export function operationKind(kind: string): string {
+  return kind in en.operations ? t(`operations.${kind as keyof typeof en.operations}`) : kind;
+}
+
+/** "Name: reason" for one item, quoted in the language's way. */
+function itemReason(name: string | null, reason: string): string {
+  return t('toast.itemReason', { name: name ? t('common.quoted', { name }) : t('toast.item'), reason });
+}
 
 type Skipped = { name: string | null; reason: string };
 
 /** One line for the outcome of the last command, in the user's words. */
 function outcome(item: Finished): string {
-  const title = labels[item.command] ?? item.command;
-  if (!item.ok) return `${title} non riuscito: ${errorText(item.error)}`;
+  const title = commandLabel(item.command);
+  if (!item.ok) return t('toast.failed', { title, error: errorText(item.error) });
   const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
-    case 'retry_operation': return 'Di nuovo in coda: GramVault la conferma sul canale in sottofondo.';
+    case 'retry_operation': return t('toast.requeued');
     case 'cancel_operation': {
       const outcome = (item.result as { outcome?: string } | null)?.outcome;
-      return outcome === 'cancelled' ? 'Operazione annullata. Nulla è stato cancellato da Telegram.'
-        : outcome === 'pending_reconciliation' ? 'Annullamento richiesto: l’operazione era già sul canale, GramVault la verifica prima di fermarla.'
-          : outcome === 'already_complete' ? 'L’operazione era già confermata: non si può annullare.'
-            : 'L’operazione era già conclusa.';
+      return outcome === 'cancelled' ? t('toast.cancelled')
+        : outcome === 'pending_reconciliation' ? t('toast.cancelPending')
+          : outcome === 'already_complete' ? t('toast.cancelTooLate')
+            : t('toast.cancelDone');
     }
     case 'download_file': {
       const reused = (item.result as { reused?: boolean } | null)?.reused;
-      return reused ? `Già nei download, non modificato: ${result.saved ?? result.name ?? 'file'}` : `Scaricato: ${result.saved ?? result.name ?? 'file'}`;
+      const name = result.saved ?? result.name ?? t('toast.file');
+      return reused ? t('toast.downloadReused', { name }) : t('toast.downloaded', { name });
     }
     case 'open_file': {
       const reused = (item.result as { reused?: boolean } | null)?.reused;
-      return `${reused ? 'Aperto dai download' : 'Salvato nei download e aperto'}: ${result.name ?? 'file'}`;
+      const name = result.name ?? t('toast.file');
+      return reused ? t('toast.openedReused', { name }) : t('toast.opened', { name });
     }
     case 'import_paths': {
-      const parts = [];
-      if (result.files) parts.push(result.files === 1 ? '1 file' : `${result.files} file`);
-      if (result.folders) parts.push(result.folders === 1 ? '1 cartella' : `${result.folders} cartelle`);
-      const skipped = (result.skipped ?? []).map((item) => `${item.name ? `«${item.name}»` : 'Un elemento'}: ${reasons[item.reason] ?? item.reason}`);
-      if (!parts.length && skipped.length) return `Non caricato. ${skipped.join(' · ')}`;
-      return `In coda: ${parts.join(' e ')}. Il caricamento continua in sottofondo, puoi continuare a usare GramVault.${skipped.length ? ` Saltati: ${skipped.join(' · ')}` : ''}`;
+      const files = result.files ? t('toast.files', { count: result.files }) : '';
+      const folders = result.folders ? t('toast.folders', { count: result.folders }) : '';
+      const items = files && folders ? t('toast.both', { files, folders }) : files || folders;
+      const skipped = (result.skipped ?? []).map((entry) => itemReason(entry.name, skipReason(entry.reason))).join(' · ');
+      if (!items && skipped) return t('toast.notUploaded', { skipped });
+      return [t('toast.queuedUpload', { items }), skipped ? t('toast.skippedList', { list: skipped }) : ''].filter(Boolean).join(' ');
     }
     case 'background_drain': {
       const drained = result as { all_confirmed?: boolean; failed?: number };
-      if (drained.all_confirmed) return 'Tutte le modifiche sono confermate sul canale.';
-      return drained.failed ? `Coda completata: ${drained.failed === 1 ? 'un’operazione non è riuscita' : `${drained.failed} operazioni non sono riuscite`}, vedi sopra.` : `${title}: completato`;
+      if (drained.all_confirmed) return t('toast.allConfirmed');
+      return drained.failed ? t('toast.queueDone', { count: drained.failed }) : t('toast.completed', { title });
     }
     case 'startup_check': case 'reconnect_check': {
       const check = (item.result ?? {}) as Check;
-      const problems = checkProblems(item.result);
-      const applied = check.replay_applied ? ` Applicate ${check.replay_applied === 1 ? '1 modifica arrivata' : `${check.replay_applied} modifiche arrivate`} dal canale.` : '';
-      const when = item.command === 'reconnect_check' ? 'dopo la riconnessione' : '';
-      return problems.length ? `Controllo del canale${when ? ` ${when}` : ''}: ${problems.join(' · ')}.${applied}`
-        : `Canale controllato${when ? ` ${when}` : ''}: tutto in ordine.${applied}`;
+      const problems = checkProblems(item.result).join(' · ');
+      const after = item.command === 'reconnect_check';
+      const line = problems ? t(after ? 'toast.checkProblemsAfter' : 'toast.checkProblems', { problems }) : t(after ? 'toast.checkOkAfter' : 'toast.checkOk');
+      return [line, check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : ''].filter(Boolean).join(' ');
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
-      return `${count === 1 ? '1 elemento' : `${count} elementi`} in eliminazione definitiva: escono dall’archivio appena il canale lo conferma.`;
+      return t('toast.purging', { count });
     }
     case 'move': case 'trash': case 'restore': {
       // A selection: some elements may be refused while the others go ahead.
       const batch = item.result as { done?: number; failed?: { name: string | null; reason: string }[] } | null;
       if (batch?.failed?.length) {
-        const refused = batch.failed.map((entry) => `${entry.name ? `«${entry.name}»` : 'Un elemento'}: ${failureReasons[entry.reason] ?? entry.reason}`);
-        return `${title}: ${batch.done ?? 0} in coda. Non riuscito per ${refused.join(' · ')}`;
+        const refused = batch.failed.map((entry) => itemReason(entry.name, failureReason(entry.reason))).join(' · ');
+        return t('toast.partial', { title, done: batch.done ?? 0, refused });
       }
-      if (batch?.done && batch.done > 1) return `${title}: ${batch.done} elementi in coda, confermati sul canale a breve`;
-      return `${title}: in coda, confermata sul canale a breve`;
+      if (batch?.done && batch.done > 1) return t('toast.queuedMany', { title, count: batch.done });
+      return t('toast.queuedOne', { title });
     }
     case 'create_folder': case 'rename':
-      return `${title}: in coda, confermata sul canale a breve`;
-    default: return `${title}: confermato sul canale`;
+      return t('toast.queuedOne', { title });
+    default: return t('toast.confirmed', { title });
   }
 }
 
@@ -118,9 +129,9 @@ function megabytes(bytes: number) {
 
 export function remaining(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
-  if (seconds < 60) return `circa ${Math.max(1, Math.round(seconds))} s`;
-  if (seconds < 3600) return `circa ${Math.round(seconds / 60)} min`;
-  return `circa ${mega.format(seconds / 3600)} h`;
+  if (seconds < 60) return t('progress.about', { time: `${Math.max(1, Math.round(seconds))} s` });
+  if (seconds < 3600) return t('progress.about', { time: `${Math.round(seconds / 60)} min` });
+  return t('progress.about', { time: `${mega.format(seconds / 3600)} h` });
 }
 
 /**
@@ -147,7 +158,7 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
   const percent = shown && shown.total > 0 ? Math.min(100, Math.floor((shown.done / shown.total) * 100)) : null;
   const finishing = shown !== null && !fresh;
   const eta = fresh && rate > 0 ? remaining((fresh.total - fresh.done) / rate) : '';
-  const title = wanted === 'upload' ? 'Caricamento' : busy === 'open_file' ? 'Apertura' : 'Download';
+  const title = wanted === 'upload' ? t('progress.upload') : busy === 'open_file' ? t('progress.open') : t('progress.download');
   return <div className="progress">
     <div className="progress-head">
       <strong>{title}</strong>
@@ -156,40 +167,13 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
     <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
       <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${finishing ? 100 : percent}%` }} />
     </div>
-    <p className="hint">{!shown ? (wanted === 'upload' ? 'Preparazione del file…' : 'Avvio del download…')
-      : finishing ? `${megabytes(shown.total)} trasferiti · conferma su Telegram…`
-        : `${megabytes(shown.done)} di ${megabytes(shown.total)}${rate > 0 ? ` · ${megabytes(rate)}/s` : ''}${eta ? ` · ${eta}` : ''}`}</p>
+    <p className="hint">{!shown ? (wanted === 'upload' ? t('progress.preparing') : t('progress.starting'))
+      : finishing ? t('progress.finishing', { size: megabytes(shown.total) })
+        : [t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) }), rate > 0 ? t('progress.rate', { rate: megabytes(rate) }) : '', eta].filter(Boolean).join(' · ')}</p>
   </div>;
 }
 type Failure = { name: string | null; kind: string; reason: string | null };
 
-const failureKinds: Record<string, string> = {
-  upload: 'Caricamento', create_folder: 'Nuova cartella', rename: 'Rinomina', move: 'Spostamento',
-  trash: 'Cestino', restore: 'Ripristino', new_version: 'Nuova versione',
-};
-
-export const failureReasons: Record<string, string> = {
-  name_taken: 'nella cartella esiste già un elemento con questo nome',
-  missing: 'l’elemento o la cartella di destinazione non esiste più',
-  not_folder: 'la destinazione non è una cartella',
-  changed: 'l’elemento è stato modificato nel frattempo',
-  cycle: 'una cartella non può finire dentro se stessa',
-  too_deep: 'si supererebbe la profondità massima delle cartelle',
-  read_only: 'l’archivio è in sola lettura',
-  in_trash: 'la cartella di destinazione è nel cestino',
-  not_in_trash: 'l’elemento non è nel cestino',
-  has_children: 'la cartella contiene ancora elementi',
-  folder_changed: 'la cartella di destinazione è cambiata',
-  permissions: 'permessi del canale insufficienti',
-  disk_budget: 'spazio su disco insufficiente',
-  source_changed: 'il file è cambiato mentre veniva preparato',
-  source_unreadable: 'il file non si può leggere, forse è aperto in un’altra app: chiudila e premi Riprova',
-  leased: 'un’operazione in corso sta usando questa parte dell’archivio',
-  unconfirmed: 'ha già una modifica non ancora confermata sul canale',
-  invalid_data: 'dati non validi',
-  network: 'errore di rete ripetuto',
-  rate_limited: 'Telegram ha limitato le richieste',
-};
 
 /** Queued operations that failed: kept on screen until closed. */
 function Failures({ live }: { live: Live }) {
@@ -200,13 +184,13 @@ function Failures({ live }: { live: Live }) {
   if (!failed.length) return null;
   return <div className="toast failed" role="alert">
     <div className="failure-list">
-      <strong>{failed.length === 1 ? 'Un’operazione non è riuscita' : `${failed.length} operazioni non sono riuscite`}</strong>
+      <strong>{t('toast.failuresTitle', { count: failed.length })}</strong>
       <ul>{failed.slice(0, 4).map((item, index) => <li key={index}>
-        {failureKinds[item.kind] ?? item.kind} di «{item.name ?? 'elemento'}»: {failureReasons[item.reason ?? ''] ?? item.reason ?? 'motivo sconosciuto'}
+        {t('toast.failureLine', { kind: operationKind(item.kind), name: t('common.quoted', { name: item.name ?? t('toast.element') }), reason: failureReason(item.reason) })}
       </li>)}</ul>
-      {failed.length > 4 && <p className="hint">e altre {failed.length - 4}.</p>}
+      {failed.length > 4 && <p className="hint">{t('toast.moreFailures', { count: failed.length - 4 })}</p>}
     </div>
-    <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setDismissed(report)}><X aria-hidden="true" /></button>
+    <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setDismissed(report)}><X aria-hidden="true" /></button>
   </div>;
 }
 
@@ -223,10 +207,10 @@ function MainToast({ live }: { live: Live }) {
   const [hidden, setHidden] = useState<Finished | null>(null);
   // A failed background step must not hide behind the queue message.
   const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
-  const message = offline(live) ? 'Telegram non è raggiungibile: le modifiche riprendono quando torna la connessione.'
-    : queueFailed ? `La coda non avanza: ${errorText(last?.error)} GramVault riprova da solo.`
-    : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
-      : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs === 1 ? '1 modifica' : `${pending + jobs} modifiche`} in coda: GramVault le conferma sul canale in sottofondo.`
+  const message = offline(live) ? t('toast.offline')
+    : queueFailed ? t('toast.queueStuck', { error: errorText(last?.error) })
+    : busy ? t('toast.running', { title: commandLabel(busy) })
+      : live.notice ?? (pending > 0 || jobs > 0 ? t('toast.pending', { count: pending + jobs })
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
   // A success notice leaves by itself after 5 s, fading out downwards.
@@ -268,10 +252,10 @@ function MainToast({ live }: { live: Live }) {
   // A failed command keeps its technical detail one click away.
   const failure = !!last && !last.ok && (queueFailed || message === outcome(last)) ? last.error : null;
   return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}${report || failure ? ' with-report' : ''}`} role="status" aria-live="polite">
-    {report ? <div className="toast-report"><span>{message}</span><details><summary>Resoconto</summary><CheckReport result={last.result} /></details></div>
+    {report ? <div className="toast-report"><span>{message}</span><details><summary>{t('toast.report')}</summary><CheckReport result={last.result} /></details></div>
       : failure ? <div className="toast-report"><span>{message}</span><ErrorDetails error={failure} /></div>
         : <span>{message}</span>}
-    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
+    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
   </div>;
 }
 

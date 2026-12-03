@@ -7,7 +7,7 @@ import { dateFormat, numberFormat, t, useI18n } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import {
-  autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
+  autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
 
@@ -302,7 +302,7 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
     {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
-      <span>{live.notice ?? `${labels[busy!] ?? busy} in corso…`}</span>
+      <span>{live.notice ?? `${commandLabel(busy!)} in corso…`}</span>
     </div> : null}
   </div>;
 }
