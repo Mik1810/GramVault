@@ -364,6 +364,18 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }
 /* Channel check with problems: message, then the report on request. */
+/* The collapsed technical detail under an error (#76). */
+.error-details { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.error-details summary { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); cursor: default; list-style: none; }
+.error-details summary::-webkit-details-marker { display: none; }
+.error-details summary svg { width: 14px; height: 14px; transition: transform 120ms ease; }
+.error-details[open] summary svg { transform: rotate(90deg); }
+.error-details-body { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; }
+.error-details-body code { flex: 1; min-width: 0; padding: 6px 8px; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--subtle); font: 11px/1.4 Consolas, 'Cascadia Mono', monospace; background: #ffffff0a; border: 1px solid var(--stroke); border-radius: 4px; user-select: text; }
+.error-copy { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 26px; padding: 0 8px; color: var(--text); font: inherit; background: #ffffff0f; border: 1px solid var(--stroke); border-radius: 4px; }
+.error-copy:hover { background: #ffffff17; }
+.error-copy svg { width: 14px; height: 14px; }
+.start-error > p, .error-message > p { margin: 0; }
 .toast-report { display: grid; gap: 6px; min-width: 0; }
 .toast-report details { max-width: none; }
 .toast-report .check-report { max-height: min(260px, calc(100vh - 180px)); overflow-y: auto; margin-top: 6px; }

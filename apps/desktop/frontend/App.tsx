@@ -8,6 +8,7 @@ import { Start } from './Start';
 import { useLive } from './live';
 import { folderEntries, folderPath } from './demo';
 import { locale, sorter } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
 
 const collator = sorter({ numeric: true, sensitivity: 'base' });
 
@@ -57,7 +58,7 @@ function OfflineLauncher({ open, demo, back }: { open: (source: Source) => void;
   useEffect(() => {
     let active = true;
     void invoke<Source[]>('catalog_sources').then((list) => { if (active) setSources(list); },
-      (reason: unknown) => { if (active) setError(typeof reason === 'string' ? reason : 'Impossibile trovare i cataloghi locali.'); });
+      (reason: unknown) => { if (active) setError(errorText(toUserError(reason))); });
     return () => { active = false; };
   }, []);
 

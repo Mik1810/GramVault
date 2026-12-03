@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Check, Clock, ExternalLink, Info, KeyRound, Languages, Loader2, LockOpen } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useI18n } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 
 /** The sections of the first configuration, in order (their names are in the dictionary). */
@@ -31,7 +32,6 @@ export function useDelayed(active: boolean, delay = 500): boolean {
 /** Where the API credentials come from; the hash never reaches the window. */
 export type ApiInfo = { source: 'development' | 'saved' | 'none'; apiId: number | null };
 
-const MY_TELEGRAM = 'https://my.telegram.org';
 
 /** The window size at which the column is drawn at its natural size: the default window. */
 const BASE = { width: 880, height: 580 };
@@ -132,7 +132,7 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
   useEffect(() => { setProblem(null); }, [apiId, apiHash]);
 
   function openMyTelegram() {
-    invoke('open_my_telegram').catch((reason: unknown) => setProblem(typeof reason === 'string' ? reason : `Apri ${MY_TELEGRAM} nel browser.`));
+    invoke('open_my_telegram').catch((reason: unknown) => setProblem(errorText(toUserError(reason))));
   }
 
   function submit(event: FormEvent) {
@@ -143,7 +143,7 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
     if (!/^[0-9a-fA-F]{32}$/.test(apiHash.trim())) { setProblem('api_hash ha 32 caratteri, cifre e lettere da a a f.'); return; }
     setSaving(true);
     invoke('save_api_credentials', { apiId, apiHash }).then(() => { setApiHash(''); saved(); },
-      (reason: unknown) => setProblem(typeof reason === 'string' ? reason : 'Impossibile salvare le credenziali.'))
+      (reason: unknown) => setProblem(errorText(toUserError(reason))))
       .finally(() => setSaving(false));
   }
 

@@ -8,6 +8,7 @@ import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from '.
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
 import { sorter } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
 
@@ -93,7 +94,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         setLoadingMore(false);
       }, (reason: unknown) => {
         if (!active) return;
-        setError(typeof reason === 'string' ? reason : 'Impossibile leggere il catalogo locale.');
+        setError(errorText(toUserError(reason)));
         setLoading(false);
         setLoadingMore(false);
       });

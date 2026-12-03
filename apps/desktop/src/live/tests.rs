@@ -61,7 +61,7 @@ fn the_only_saved_session_is_reused_and_several_need_a_choice() {
     let second = Uuid::new_v4();
     std::fs::create_dir_all(sessions.join(second.to_string())).unwrap();
     let problem = resolve(vars(&[]), &at.exe, &at.data).unwrap_err();
-    assert!(problem.contains("GRAMVAULT_PROFILE_ID"));
+    assert_eq!(problem.code, Code::SessionsAmbiguous);
     let chosen = second.to_string();
     let config = resolve(
         vars(&[("GRAMVAULT_PROFILE_ID", &chosen)]),
@@ -76,11 +76,7 @@ fn the_only_saved_session_is_reused_and_several_need_a_choice() {
 fn missing_files_and_bad_values_are_explained_without_starting() {
     let at = layout();
     std::fs::remove_file(at.exe.join("tdjson.dll")).unwrap();
-    assert!(
-        resolve(vars(&[]), &at.exe, &at.data)
-            .unwrap_err()
-            .contains("GRAMVAULT_TDJSON")
-    );
+    assert!(resolve(vars(&[]), &at.exe, &at.data).unwrap_err().code == Code::InstallBroken);
 
     let at = layout();
     assert!(
@@ -90,7 +86,8 @@ fn missing_files_and_bad_values_are_explained_without_starting() {
             &at.data
         )
         .unwrap_err()
-        .contains("GRAMVAULT_ENV_FILE")
+        .code
+            == Code::DevCredentials
     );
 
     let at = layout();
@@ -152,16 +149,8 @@ fn without_credentials_the_setup_is_asked_for_and_nothing_runs() {
         }
     );
     // Values are checked before anything is written.
-    assert!(
-        core.save_credentials("abc", "")
-            .unwrap_err()
-            .contains("api_id")
-    );
-    assert!(
-        core.save_credentials("12345", "xyz")
-            .unwrap_err()
-            .contains("api_hash")
-    );
+    assert!(core.save_credentials("abc", "").unwrap_err().code == Code::ApiIdInvalid);
+    assert!(core.save_credentials("12345", "xyz").unwrap_err().code == Code::ApiHashInvalid);
     assert!(!at.data.join(PROTECTED_FILE).exists());
 }
 
@@ -172,7 +161,7 @@ fn a_development_file_is_never_replaced_by_the_setup() {
     let problem = core
         .save_credentials("12345", "0123456789abcdef0123456789abcdef")
         .unwrap_err();
-    assert!(problem.contains("file di sviluppo"));
+    assert_eq!(problem.code, Code::DevCredentialsInUse);
     assert!(!at.data.join(PROTECTED_FILE).exists());
 }
 
@@ -252,4 +241,23 @@ fn a_configuration_problem_is_reported_and_nothing_runs() {
             .is_err()
     );
     assert!(core.stop(Duration::from_millis(10)));
+}
+
+/// Every error the core can send has a text in the reference dictionary;
+/// TypeScript then requires the same keys in every other language.
+#[test]
+fn every_error_code_has_a_text_in_the_dictionary() {
+    let en = include_str!("../../frontend/i18n/locales/en.ts");
+    let start = en.find("\n  errors: {").expect("errors section in en.ts");
+    let section = &en[start..];
+    let section = &section[..section.find("\n  },").expect("end of the errors section")];
+    let missing: Vec<&str> = Code::ALL
+        .iter()
+        .map(|code| code.as_str())
+        .filter(|code| !section.contains(&format!("\n    {code}: ")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "codes without a text in en.ts: {missing:?}"
+    );
 }

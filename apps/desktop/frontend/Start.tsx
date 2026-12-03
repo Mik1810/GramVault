@@ -3,7 +3,8 @@ import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Source } from './CatalogExplorer';
 import { PhoneField } from './PhoneField';
-import { useI18n } from './i18n';
+import { t as translate, useI18n } from './i18n';
+import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { labels, type Finished, type Live } from './live';
 
@@ -37,22 +38,18 @@ const prompts: Record<string, { title: string; intro: string; note?: string; lab
   },
 };
 
-const API_REFUSED = 'Telegram non accetta queste credenziali API. Controlla api_id e api_hash su my.telegram.org, oppure crea una nuova app.';
-
 /**
  * A refused answer, in the user's words. TDLib's description is redacted on
  * purpose (it may echo the input), so the step and the error code decide.
  */
-function answerProblem(state: string, error: string | null): string {
-  if (error?.includes('ApiCredentials')) return API_REFUSED;
-  if (error?.includes('TDLib error 429')) return 'Troppi tentativi: aspetta qualche minuto e riprova.';
-  if (!error?.includes('TDLib error 400')) return error ? `Telegram non ha accettato la risposta: ${error}` : 'Telegram non ha accettato la risposta.';
+function answerProblem(state: string, error: UserError | null): string {
+  if (error?.code !== 'telegram_refused') return errorText(error);
   switch (state) {
-    case 'Phone': return 'Numero non valido: controlla il prefisso e il numero.';
-    case 'Code': case 'EmailCode': return 'Codice non corretto o scaduto: controlla e riprova.';
-    case 'Password': return 'Password non corretta: riprova.';
-    case 'EmailAddress': return 'Indirizzo email non valido.';
-    default: return 'Telegram non ha accettato la risposta.';
+    case 'Phone': return translate('answer.phone');
+    case 'Code': case 'EmailCode': return translate('answer.code');
+    case 'Password': return translate('answer.password');
+    case 'EmailAddress': return translate('answer.email');
+    default: return translate('answer.other');
   }
 }
 
@@ -165,9 +162,9 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
 
   // Telegram refused the credentials at sign-in: back to their page.
   useEffect(() => {
-    if (!lastAnswer || lastAnswer.ok || lastAnswer === handledRefusal.current || !lastAnswer.error?.includes('ApiCredentials')) return;
+    if (!lastAnswer || lastAnswer.ok || lastAnswer === handledRefusal.current || lastAnswer.error?.code !== 'api_credentials_refused') return;
     handledRefusal.current = lastAnswer;
-    if (setup) { setRefused(API_REFUSED); setPage('credentials'); }
+    if (setup) { setRefused(translate('errors.api_credentials_refused')); setPage('credentials'); }
   }, [lastAnswer, setup]);
 
   // Reopen the saved channel on its own; list channels when there is none.
@@ -302,7 +299,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     { label: t('setup.next'), run: () => setPage('credentials') });
 
   if (setup && current === 'credentials') return show(STEP.credentials, 'Credenziali API di Telegram',
-    <CredentialsPage info={apiInfo} refused={refused ?? (needsCredentials ? status?.problem ?? null : null)} saved={credentialsSaved} />,
+    <CredentialsPage info={apiInfo} refused={refused ?? (needsCredentials && status?.problem ? errorText(status.problem) : null)} saved={credentialsSaved} />,
     connecting ? waitButton('Avanti', 'Connessione…') : { label: 'Avanti', form: CREDENTIALS_FORM },
     { label: 'Indietro', run: () => setPage('welcome'), disabled: connecting });
 
@@ -316,7 +313,7 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
   if ((!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, 'Avvio', <Waiting text="Avvio di GramVault…" />);
 
   if (!status.running) return show(STEP.signIn, 'Telegram non è partito',
-    <><p role="alert">{status.problem}</p>{offlineLink}</>,
+    <><ErrorMessage error={status.problem} />{offlineLink}</>,
     { label: 'Riprova', run: live.start }, setup ? { label: 'Credenziali', run: () => setPage('credentials') } : undefined);
 
   if (!snapshot) return show(STEP.signIn, 'Connessione', <><Waiting text="Connessione a Telegram…" />{offlineLink}</>);
@@ -335,9 +332,9 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
       <p className="hint">{prompt.hint}</p>
     </form>
     {answerMissing && <p role="alert" className="start-error">Compila il campo «{prompt.label}».</p>}
-    {lastAnswer && !lastAnswer.ok && <p role="alert" className="start-error">{answerProblem(snapshot.state, lastAnswer.error)}</p>}
+    {lastAnswer && !lastAnswer.ok && <div role="alert" className="start-error"><p>{answerProblem(snapshot.state, lastAnswer.error)}</p><ErrorDetails error={lastAnswer.error} /></div>}
     {notice && <p role="alert">{notice}</p>}
-    {lastStart?.error && <p role="alert">{lastStart.error}</p>}
+    <ErrorMessage error={lastStart?.error} />
     {/* Catalogs already on this PC stay readable without signing in. */}
     {offlineLink}
   </>, busy ? waitButton(prompt.submit, 'Verifica…') : { label: prompt.submit, form: ANSWER_FORM },
@@ -389,7 +386,8 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     : { label: 'Usa come archivio', disabled: !!busy, run: () => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); } },
   { label: 'Scegli un altro canale', run: showChannels, disabled: !!busy });
 
-  const archiveError = lastStart && !lastStart.ok && <p role="alert">{lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'}: {lastStart.error}</p>;
+  const archiveError = lastStart && !lastStart.ok && <ErrorMessage error={lastStart.error}
+    prefix={lastStart.command === 'create_archive' ? 'Non sono riuscito a creare l’archivio' : lastStart.command === 'initialize_channel' ? 'Non sono riuscito a preparare il canale' : 'Non sono riuscito ad aprire il canale'} />;
   const retrySaved = lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action" type="button" onClick={() => void live.send({ command: 'start' })}>Riprova con il canale salvato</button></div>;
   const createHint = confirmCreate
     ? <p className="hint">GramVault crea sul tuo account Telegram un canale privato chiamato «{title.trim()}» e ci pubblica un piccolo messaggio che lo identifica come archivio. Il canale resta tuo: puoi vederlo anche dall’app Telegram.</p>

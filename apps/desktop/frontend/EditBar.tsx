@@ -5,7 +5,8 @@ import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
-import { numberFormat } from './i18n';
+import { numberFormat, t } from './i18n';
+import { ErrorDetails, errorText } from './i18n/errors';
 import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 /** What the download queue keeps of a file entry. */
@@ -48,7 +49,7 @@ type Skipped = { name: string | null; reason: string };
 /** One line for the outcome of the last command, in the user's words. */
 function outcome(item: Finished): string {
   const title = labels[item.command] ?? item.command;
-  if (!item.ok) return `${title} non riuscito: ${item.error ?? 'errore sconosciuto'}`;
+  if (!item.ok) return `${title} non riuscito: ${errorText(item.error)}`;
   const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
     case 'retry_operation': return 'Di nuovo in coda: GramVault la conferma sul canale in sottofondo.';
@@ -222,7 +223,7 @@ function MainToast({ live }: { live: Live }) {
   // A failed background step must not hide behind the queue message.
   const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
   const message = offline(live) ? 'Telegram non è raggiungibile: le modifiche riprendono quando torna la connessione.'
-    : queueFailed ? `La coda non avanza: ${last?.error ?? 'errore sconosciuto'}. GramVault riprova da solo.`
+    : queueFailed ? `La coda non avanza: ${errorText(last?.error)} GramVault riprova da solo.`
     : busy ? `${labels[busy] ?? busy} in corso… Il risultato compare quando Telegram conferma.`
       : live.notice ?? (pending > 0 || jobs > 0 ? `${pending + jobs === 1 ? '1 modifica' : `${pending + jobs} modifiche`} in coda: GramVault le conferma sul canale in sottofondo.`
         : last && last !== hidden ? outcome(last) : null);
@@ -263,8 +264,12 @@ function MainToast({ live }: { live: Live }) {
   const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued) && last !== hidden);
   // A check that found problems carries its full report, opened on request.
   const report = !!last && last.ok && channelChecks.has(last.command) && message === outcome(last) && checkProblems(last.result).length > 0;
-  return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}${report ? ' with-report' : ''}`} role="status" aria-live="polite">
-    {report ? <div className="toast-report"><span>{message}</span><details><summary>Resoconto</summary><CheckReport result={last.result} /></details></div> : <span>{message}</span>}
+  // A failed command keeps its technical detail one click away.
+  const failure = !!last && !last.ok && (queueFailed || message === outcome(last)) ? last.error : null;
+  return <div className={`toast${failed ? ' failed' : ''}${fading === last && fades ? ' fading' : ''}${report || failure ? ' with-report' : ''}`} role="status" aria-live="polite">
+    {report ? <div className="toast-report"><span>{message}</span><details><summary>Resoconto</summary><CheckReport result={last.result} /></details></div>
+      : failure ? <div className="toast-report"><span>{message}</span><ErrorDetails error={failure} /></div>
+        : <span>{message}</span>}
     {!busy && last && message === outcome(last) && <button className="toast-close" aria-label="Chiudi" title="Chiudi" onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
   </div>;
 }
@@ -322,13 +327,13 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
   async function upload(folders: boolean) {
     const parent = folder.id;
     setKind(null);
-    const paths = await invoke<string[]>('pick_upload', { folders }).catch(() => []);
+    const paths = await invoke<string[]>('pick_upload', { folders, title: t(folders ? 'pickers.uploadFolders' : 'pickers.uploadFiles') }).catch(() => []);
     if (paths.length) void live.send({ command: 'import_paths', paths, parent });
   }
 
   async function exportAll() {
     setKind(null);
-    const destination = await invoke<string | null>('pick_folder', { title: 'Cartella in cui esportare l’intero archivio' }).catch(() => null);
+    const destination = await invoke<string | null>('pick_folder', { title: t('pickers.export') }).catch(() => null);
     if (destination) void live.send({ command: 'export_vault', destination });
   }
 

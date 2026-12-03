@@ -4,6 +4,7 @@ import { cancelQueued, useDownloads, type DownloadItem } from './downloads';
 import { failureReasons, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
 import { dateFormat, numberFormat } from './i18n';
+import { errorText, type UserError } from './i18n/errors';
 
 type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
@@ -112,7 +113,7 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
  */
 function DownloadRow({ item, state, received, error, saved, at }: {
   item: DownloadItem; state: 'running' | 'queued' | 'done' | 'failed';
-  received?: Transfer | null; error?: string | null; saved?: string | null; at?: string;
+  received?: Transfer | null; error?: UserError | null; saved?: string | null; at?: string;
 }) {
   const left = useTimeLeft(state === 'running' && received ? `download:${item.id}` : null, received ?? null);
   const total = received?.total ?? item.bytes ?? 0;
@@ -120,7 +121,7 @@ function DownloadRow({ item, state, received, error, saved, at }: {
   const StateIcon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'queued' ? Clock3 : Loader2;
   let detail = state === 'queued' ? 'In coda: parte quando finisce il download precedente'
     : state === 'done' ? `Scaricato${saved ? ` in ${saved}` : ''}`
-      : state === 'failed' ? `Non riuscito: ${error ?? 'errore sconosciuto'}`
+      : state === 'failed' ? `Non riuscito: ${errorText(error)}`
         : 'Download e verifica';
   if (percent !== null && received) {
     const eta = left === null ? '' : remaining(left);

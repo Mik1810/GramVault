@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorText, toUserError, type UserError } from './i18n/errors';
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
@@ -12,12 +13,12 @@ export type Snapshot = {
 };
 export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
 export type Status = {
-  running: boolean; snapshot: Snapshot | null; problem: string | null;
+  running: boolean; snapshot: Snapshot | null; problem: UserError | null;
   /** No usable API credentials: the setup asks for them. */
   needsCredentials: boolean;
   newProfile: boolean; transfer: Transfer | null;
 };
-export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: string | null };
+export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: UserError | null };
 export type Command = { command: string; [field: string]: unknown };
 /** Files dropped from the system shell; x and y are physical pixels. */
 export type Dropped = { paths: string[]; x: number; y: number };
@@ -50,8 +51,8 @@ export type Live = {
   onDrop: (handler: ((drop: Dropped) => void) | null) => void;
 };
 
-function message(reason: unknown, fallback: string) {
-  return typeof reason === 'string' ? reason : fallback;
+function message(reason: unknown) {
+  return errorText(toUserError(reason));
 }
 
 /** One poller for the whole window: the session belongs to the app, not to a view. */
@@ -93,7 +94,7 @@ export function useLive(): Live {
 
   const start = useCallback(() => {
     setNotice(null);
-    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason, 'Avvio non riuscito.')));
+    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason)));
   }, [absorb]);
 
   const send = useCallback(async (command: Command) => {
@@ -104,7 +105,7 @@ export function useLive(): Live {
       else if (reply.closed) setNotice('La sessione Telegram non è attiva.');
       return reply.accepted !== null;
     } catch (reason) {
-      setNotice(message(reason, 'Richiesta non valida.'));
+      setNotice(message(reason));
       return false;
     }
   }, []);

@@ -5,6 +5,7 @@
 use crate::bridge::{CommandBus, CommandId, Submit};
 use gramvault_app::driver::{self, Command, DriverSink, Exit, QuietSink, Snapshot};
 use gramvault_app::live_session::LiveSession;
+use gramvault_app::user_error::{Code, UserError};
 use gramvault_platform::credentials::{self, Credentials, PROTECTED_FILE};
 use serde::Serialize;
 use serde_json::Value;
@@ -32,13 +33,13 @@ pub enum ApiSource {
 }
 
 impl ApiSource {
-    fn read(&self) -> Result<Credentials, String> {
+    fn read(&self) -> Result<Credentials, UserError> {
         match self {
             Self::Development(path) => credentials::read_file(path)
-                .map_err(|error| format!("Credenziali API non utilizzabili: {error}")),
+                .map_err(|error| UserError::new(Code::DevCredentials).detail(error)),
             Self::Saved(path) => credentials::read_protected(path).map_err(|_| {
-                "Le credenziali API salvate non sono leggibili da questo utente di Windows: inseriscile di nuovo."
-                    .to_owned()
+                UserError::new(Code::CredentialsUnreadable)
+                    .detail("saved credentials cannot be decrypted by this Windows user")
             }),
         }
     }
@@ -65,11 +66,11 @@ pub struct LiveConfig {
     pub new_profile: bool,
 }
 
-fn absolute_file(path: PathBuf, missing: impl FnOnce(&Path) -> String) -> Result<PathBuf, String> {
+fn absolute_file(path: PathBuf, missing: UserError) -> Result<PathBuf, UserError> {
     if path.is_absolute() && path.is_file() {
         Ok(path)
     } else {
-        Err(missing(&path))
+        Err(missing)
     }
 }
 
@@ -80,30 +81,22 @@ pub fn resolve(
     var: impl Fn(&str) -> Option<OsString>,
     exe_dir: &Path,
     data_root: &Path,
-) -> Result<LiveConfig, String> {
+) -> Result<LiveConfig, UserError> {
     if !data_root.is_absolute() {
-        return Err("La cartella dati di GramVault deve essere un percorso assoluto.".into());
+        return Err(UserError::new(Code::DataFolderUnavailable)
+            .detail("the data folder is not an absolute path"));
     }
     let dll = absolute_file(
         var("GRAMVAULT_TDJSON")
             .map(PathBuf::from)
             .unwrap_or_else(|| exe_dir.join("tdjson.dll")),
-        |path| {
-            format!(
-                "TDLib non trovata in {}. Copia tdjson.dll accanto all'eseguibile o imposta GRAMVAULT_TDJSON.",
-                path.display()
-            )
-        },
+        UserError::new(Code::InstallBroken)
+            .detail("tdjson.dll not found beside the executable or at GRAMVAULT_TDJSON"),
     )?;
     let api = match var("GRAMVAULT_ENV_FILE") {
         Some(path) => Some(ApiSource::Development(absolute_file(
             PathBuf::from(path),
-            |path| {
-                format!(
-                    "Credenziali API non trovate in {} (GRAMVAULT_ENV_FILE).",
-                    path.display()
-                )
-            },
+            UserError::new(Code::DevCredentials).detail("GRAMVAULT_ENV_FILE is not a file"),
         )?)),
         None if data_root.join(API_FILE).is_file() => {
             Some(ApiSource::Development(data_root.join(API_FILE)))
@@ -119,7 +112,10 @@ pub fn resolve(
                 .to_str()
                 .and_then(|text| Uuid::parse_str(text.trim()).ok())
                 .filter(|id| !id.is_nil())
-                .ok_or("GRAMVAULT_PROFILE_ID non è un identificativo valido.")?;
+                .ok_or_else(|| {
+                    UserError::new(Code::SessionsAmbiguous)
+                        .detail("GRAMVAULT_PROFILE_ID is not a valid identifier")
+                })?;
             (
                 id,
                 !data_root.join("sessions").join(id.to_string()).is_dir(),
@@ -131,10 +127,8 @@ pub fn resolve(
                 0 => (Uuid::new_v4(), true),
                 1 => (found.remove(0), false),
                 _ => {
-                    return Err(
-                        "Ci sono più sessioni Telegram salvate: scegli quale usare con GRAMVAULT_PROFILE_ID."
-                            .into(),
-                    );
+                    return Err(UserError::new(Code::SessionsAmbiguous)
+                        .detail("several saved sessions: choose one with GRAMVAULT_PROFILE_ID"));
                 }
             }
         }
@@ -148,11 +142,11 @@ pub fn resolve(
     })
 }
 
-fn existing_profiles(sessions: &Path) -> Result<Vec<Uuid>, String> {
+fn existing_profiles(sessions: &Path) -> Result<Vec<Uuid>, UserError> {
     let entries = match std::fs::read_dir(sessions) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err("Impossibile leggere le sessioni salvate.".into()),
+        Err(error) => return Err(UserError::new(Code::LocalFiles).detail(error)),
     };
     let mut found = Vec::new();
     for entry in entries.flatten() {
@@ -179,7 +173,7 @@ pub struct Finished {
     pub command: &'static str,
     pub ok: bool,
     pub result: Value,
-    pub error: Option<String>,
+    pub error: Option<UserError>,
 }
 
 /// Output of the session thread, adapted to Tauri events by `ipc`.
@@ -281,7 +275,7 @@ pub struct LiveStatus {
     pub running: bool,
     pub snapshot: Option<Snapshot>,
     /// Why the session cannot start or why it stopped.
-    pub problem: Option<String>,
+    pub problem: Option<UserError>,
     /// No usable API credentials: the setup asks for them before starting.
     pub needs_credentials: bool,
     pub new_profile: bool,
@@ -325,7 +319,7 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
         self.update(|status| status.snapshot = Some(snapshot));
     }
 
-    fn finished(&mut self, id: CommandId, label: &'static str, outcome: Result<Value, String>) {
+    fn finished(&mut self, id: CommandId, label: &'static str, outcome: Result<Value, UserError>) {
         let finished = match outcome {
             Ok(result) => Finished {
                 id,
@@ -350,7 +344,7 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     }
 
     /// Driver-initiated work has no command: it is reported with ID 0.
-    fn background(&mut self, label: &'static str, outcome: Result<Value, String>) {
+    fn background(&mut self, label: &'static str, outcome: Result<Value, UserError>) {
         self.finished(CommandId(0), label, outcome);
     }
 }
@@ -361,7 +355,7 @@ async fn session(
     mut commands: tokio::sync::mpsc::Receiver<(CommandId, Command)>,
     sink: &mut dyn DriverSink<CommandId>,
     status: Arc<Mutex<LiveStatus>>,
-) -> Result<(), String> {
+) -> Result<(), UserError> {
     let mut live = LiveSession::open(
         config.dll,
         &config.data_root,
@@ -370,7 +364,7 @@ async fn session(
         QuietSink,
     )
     .await
-    .map_err(|error| format!("Avvio di Telegram non riuscito: {error}"))?;
+    .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
     live.set_progress_hook(Some(Box::new(move |progress| {
         status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
     })));
@@ -381,10 +375,10 @@ async fn session(
         Ok(Exit::Closed) => Ok(()),
         Err(error) => {
             let _ = live.close().await;
-            return Err(format!("Sessione Telegram interrotta: {error}"));
+            return Err(UserError::from(error).or(Code::SessionStopped));
         }
     };
-    closed.map_err(|error| format!("Chiusura di Telegram non confermata: {error}"))
+    closed.map_err(|error| UserError::from(error).or(Code::CloseUnconfirmed))
 }
 
 impl LiveCore {
@@ -404,15 +398,11 @@ impl LiveCore {
             .clone()
     }
 
-    fn config(&self) -> Result<LiveConfig, String> {
-        let data_root = self
-            .data_root
-            .as_deref()
-            .ok_or("Cartella dati di GramVault non disponibile.")?;
-        let exe_dir = self
-            .exe_dir
-            .as_deref()
-            .ok_or("Cartella dell'eseguibile non disponibile.")?;
+    fn config(&self) -> Result<LiveConfig, UserError> {
+        let data_root = self.data_root()?;
+        let exe_dir = self.exe_dir.as_deref().ok_or_else(|| {
+            UserError::new(Code::InstallBroken).detail("the executable folder is unknown")
+        })?;
         resolve(|name| std::env::var_os(name), exe_dir, data_root)
     }
 
@@ -483,7 +473,7 @@ impl LiveCore {
                 let result = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(|_| "Impossibile avviare il runtime della sessione.".to_owned())
+                    .map_err(|error| UserError::new(Code::Unexpected).detail(error))
                     .and_then(|runtime| {
                         runtime.block_on(session(
                             config,
@@ -504,7 +494,9 @@ impl LiveCore {
             Ok(thread) => *running = Some(Running { bus, thread }),
             Err(_) => {
                 let status = LiveStatus {
-                    problem: Some("Impossibile avviare il thread della sessione.".into()),
+                    problem: Some(
+                        UserError::new(Code::Unexpected).detail("the session thread did not start"),
+                    ),
                     ..LiveStatus::default()
                 };
                 *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
@@ -515,8 +507,8 @@ impl LiveCore {
     }
 
     /// Never waits: a full queue answers `Busy` at once.
-    pub fn submit(&self, command: Command) -> Result<Submit, String> {
-        command.validate().map_err(|error| error.to_string())?;
+    pub fn submit(&self, command: Command) -> Result<Submit, UserError> {
+        command.validate()?;
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = running.as_ref() else {
             return Ok(Submit::Closed);
@@ -543,29 +535,20 @@ impl LiveCore {
     /// Saves the credentials typed in the setup, protected with DPAPI. A
     /// session not yet signed in is stopped so the next start uses them; a
     /// signed-in one must log out first.
-    pub fn save_credentials(&self, api_id: &str, api_hash: &str) -> Result<(), String> {
+    pub fn save_credentials(&self, api_id: &str, api_hash: &str) -> Result<(), UserError> {
         let credentials = Credentials::new(api_id, api_hash).map_err(|error| {
-            match error {
-                credentials::CredentialError::MissingOrInvalidId => {
-                    "api_id deve essere un numero intero positivo."
-                }
-                _ => "api_hash deve avere 32 caratteri: cifre e lettere da a a f.",
-            }
-            .to_owned()
+            UserError::new(match error {
+                credentials::CredentialError::MissingOrInvalidId => Code::ApiIdInvalid,
+                _ => Code::ApiHashInvalid,
+            })
         })?;
-        let data_root = self
-            .data_root
-            .as_deref()
-            .ok_or("Cartella dati di GramVault non disponibile.")?;
+        let data_root = self.data_root()?;
         if let Ok(LiveConfig {
-            api: Some(ApiSource::Development(path)),
+            api: Some(ApiSource::Development(_)),
             ..
         }) = self.config()
         {
-            return Err(format!(
-                "Questa build legge le credenziali dal file di sviluppo {}: modificale lì.",
-                path.display()
-            ));
+            return Err(UserError::new(Code::DevCredentialsInUse));
         }
         let status = self.status();
         if status.running
@@ -574,15 +557,21 @@ impl LiveCore {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.state == "Ready")
         {
-            return Err("Esci da Telegram prima di cambiare le credenziali API.".into());
+            return Err(UserError::new(Code::LogoutFirst));
         }
         if !self.stop(Duration::from_secs(15)) {
-            return Err("Telegram non si è chiuso in tempo: riprova tra poco.".into());
+            return Err(UserError::new(Code::TelegramNotClosed));
         }
         credentials::store_protected(&data_root.join(PROTECTED_FILE), &credentials)
-            .map_err(|_| "Impossibile salvare le credenziali su questo PC.".to_owned())?;
+            .map_err(|error| UserError::new(Code::CredentialsNotSaved).detail(error))?;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = LiveStatus::default();
         Ok(())
+    }
+
+    fn data_root(&self) -> Result<&Path, UserError> {
+        self.data_root.as_deref().ok_or_else(|| {
+            UserError::new(Code::DataFolderUnavailable).detail("the data folder is unknown")
+        })
     }
 
     /// Closes the queue so the driver closes the vault and TDLib (keeping the

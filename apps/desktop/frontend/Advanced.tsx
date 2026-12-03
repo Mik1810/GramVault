@@ -3,7 +3,8 @@ import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, Exte
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
-import { dateFormat, numberFormat, useI18n } from './i18n';
+import { dateFormat, numberFormat, t, useI18n } from './i18n';
+import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
@@ -38,11 +39,11 @@ const aboutRows = [
  */
 function AboutCard() {
   const [version, setVersion] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<UserError | null>(null);
   useEffect(() => { void invoke<string>('app_version').then(setVersion, () => setVersion(null)); }, []);
   const open = (item: string) => {
     setProblem(null);
-    invoke('open_about', { item }).catch((reason: unknown) => setProblem(typeof reason === 'string' ? reason : 'Impossibile aprirlo.'));
+    invoke('open_about', { item }).catch((reason: unknown) => setProblem(toUserError(reason)));
   };
   const preRelease = !!version && version.startsWith('0.');
   return <section className="settings-card">
@@ -58,7 +59,7 @@ function AboutCard() {
         </button>
       </li>)}
     </ul>
-    {problem && <p className="error">{problem}</p>}
+    <ErrorMessage error={problem} className="error" />
   </section>;
 }
 
@@ -131,7 +132,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
     </div>}
     <div className="settings-row">
       <span className={failed && !making ? 'error' : 'hint'}>
-        {failed && !making ? `Checkpoint non riuscito: ${failed.error}`
+        {failed && !making ? `Checkpoint non riuscito: ${errorText(failed.error)}`
           : !status ? 'Lettura dell’ultimo checkpoint…'
             : status.last_seq === null ? `Nessun checkpoint ancora: un ripristino riscaricherebbe tutte le ${count.format(status.since)} modifiche.`
               : `Ultimo checkpoint: ${status.since === 0 ? 'aggiornato' : `${count.format(status.since)} ${status.since === 1 ? 'modifica' : 'modifiche'} fa`}${status.last_at ? `, il ${when.format(new Date(status.last_at))}` : ''}.`}
@@ -216,7 +217,7 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
           <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (!invalid) saveFolder(folder); }}>
             <input aria-label="Cartella dei download" value={folder} placeholder={systemDir ?? 'C:\\Users\\…\\Downloads'} spellCheck={false}
               onChange={(event) => { setFolder(event.target.value); setSaved(false); }} />
-            <button type="button" className="action" onClick={() => void invoke<string | null>('pick_folder', { title: 'Cartella dei download' }).then((picked) => { if (picked) saveFolder(picked); }, () => undefined)}>Sfoglia…</button>
+            <button type="button" className="action" onClick={() => void invoke<string | null>('pick_folder', { title: t('pickers.downloads') }).then((picked) => { if (picked) saveFolder(picked); }, () => undefined)}>Sfoglia…</button>
             <button className="action primary" disabled={invalid}>Salva</button>
           </form>
           <div className="settings-row">
@@ -286,12 +287,13 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
               <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? 'In corso…' : 'Esegui'}</button>
             </div>
             {outcome && <div className={`tool-result${outcome.ok && !(tool.command === 'reconcile' && checkProblems(outcome.result).length) ? '' : ' failed'}`} role="status">
-              <span>{!outcome.ok ? outcome.error
+              <span>{!outcome.ok ? errorText(outcome.error)
                 : tool.command !== 'reconcile' ? 'Completato.'
                   : checkProblems(outcome.result).length ? `Da sapere: ${checkProblems(outcome.result).join(' · ')}.` : 'Tutto in ordine.'}</span>
               {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
                 ? <CheckReport result={outcome.result} />
                 : <details><summary>Dettagli</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
+              {!outcome.ok && <ErrorDetails error={outcome.error} />}
             </div>}
           </li>;
         })}</ul>

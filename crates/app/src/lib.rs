@@ -20,4 +20,5 @@ pub mod session;
 pub mod transfer_progress;
 pub mod transfers;
 pub mod usecases;
+pub mod user_error;
 pub mod vault;

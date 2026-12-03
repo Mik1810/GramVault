@@ -386,16 +386,13 @@ fn start_uses_the_saved_channel_or_a_chosen_one_with_exactly_one_vault() {
     let mut found = std::collections::BTreeSet::new();
     assert_eq!(
         vault_choice(&found),
-        Err(CommandError::NoVaultInChannel.to_string())
+        Err(CommandError::NoVaultInChannel.into())
     );
     let first = Uuid::new_v4();
     found.insert(first);
     assert_eq!(vault_choice(&found), Ok(first));
     found.insert(Uuid::new_v4());
-    assert_eq!(
-        vault_choice(&found),
-        Err(CommandError::ManyVaults.to_string())
-    );
+    assert_eq!(vault_choice(&found), Err(CommandError::ManyVaults.into()));
 }
 
 #[test]
