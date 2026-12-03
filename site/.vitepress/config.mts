@@ -4,7 +4,8 @@ import { defineConfig } from 'vitepress'
 // The version in the navigation bar follows the desktop app.
 const version: string = JSON.parse(readFileSync(new URL('../../apps/desktop/package.json', import.meta.url), 'utf8')).version
 const repo = 'https://github.com/Mik1810/GramVault'
-const base = '/gramvault/'
+// GitHub Pages serves the project at the repository name, case-sensitive.
+const base = '/GramVault/'
 
 export default defineConfig({
   lang: 'en-US',
