@@ -129,6 +129,15 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .command.danger:disabled { color: #ffffff5c; }
 .command.danger:disabled svg { color: #ffffff3d; }
 /* A card with a switch: the same heading as the other cards, the switch on its right. */
+/* About card: three equal columns, so every button has the same width
+   whatever its label; labels keep the normal size and are never cut. */
+.about-version { display: flex; align-items: baseline; gap: 8px; }
+.about-version strong { font-size: 14px; font-weight: 600; }
+.about-tag { padding: 0 7px; border: 1px solid var(--accent); border-radius: 10px; color: var(--accent); font-size: 11px; }
+.about-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.about-buttons .action { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.about-buttons .action svg { color: var(--accent); }
+.about-license { padding-top: 10px; border-top: 1px solid var(--stroke); }
 .settings-switch-head { display: flex; align-items: center; gap: 16px; }
 .settings-switch-head h2 { flex: 1; min-width: 0; }
 /* As wide as "Disattivato" in both states, so the text beside never moves. */

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, DatabaseBackup, Download, HardDrive, KeyRound, LogOut, Repeat, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, Code, DatabaseBackup, Download, FileText, HardDrive, Info, KeyRound, LogOut, Repeat, Scale, ShieldCheck, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
@@ -7,6 +7,38 @@ import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
+
+/**
+ * Version, the Telegram notice, the license, and links to the guide, the
+ * privacy page and the source code. Every button opens a fixed address or
+ * one of the two license files installed beside the app.
+ */
+function AboutCard() {
+  const [version, setVersion] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => { void invoke<string>('app_version').then(setVersion, () => setVersion(null)); }, []);
+  const open = (item: string) => {
+    setProblem(null);
+    invoke('open_about', { item }).catch((reason: unknown) => setProblem(typeof reason === 'string' ? reason : 'Impossibile aprirlo.'));
+  };
+  const preRelease = !!version && version.startsWith('0.');
+  return <section className="settings-card">
+    <h2><Info aria-hidden="true" />Informazioni</h2>
+    <div className="about-version"><strong>GramVault {version ?? ''}</strong>{preRelease && <span className="about-tag">pre-release</span>}</div>
+    <p className="hint">Usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</p>
+    <div className="about-buttons">
+      <button type="button" className="action" onClick={() => open('guide')}><BookOpen aria-hidden="true" />Guida</button>
+      <button type="button" className="action" onClick={() => open('privacy')}><ShieldCheck aria-hidden="true" />Privacy</button>
+      <button type="button" className="action" onClick={() => open('source')}><Code aria-hidden="true" />Codice sorgente</button>
+    </div>
+    <p className="hint about-license">Software libero con licenza GNU AGPL v3.0 o successiva. Include componenti di terze parti, ciascuno con la propria licenza.</p>
+    <div className="about-buttons">
+      <button type="button" className="action" onClick={() => open('license')}><Scale aria-hidden="true" />Licenza</button>
+      <button type="button" className="action" onClick={() => open('notices')}><FileText aria-hidden="true" />Avvisi di terze parti</button>
+    </div>
+    {problem && <p className="error">{problem}</p>}
+  </section>;
+}
 
 const when = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
 const count = new Intl.NumberFormat('it-IT', { useGrouping: true });
@@ -213,6 +245,8 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
           </div>
           {confirmCredentials && <p className="hint">Per cambiare le credenziali serve uscire da Telegram: poi le inserisci e rifai l’accesso. Archivio e file non cambiano.</p>}
         </section>
+
+        <AboutCard />
       </div>
 
       <section className="settings-card">

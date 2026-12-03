@@ -11,13 +11,38 @@ pub fn open_with_default_app(path: &Path) -> io::Result<()> {
     imp::open(path)
 }
 
-/// The only web page GramVault opens: where users create their API
-/// credentials. A constant, so no page can make the app open another one.
+/// Where users create their API credentials.
 pub const MY_TELEGRAM: &str = "https://my.telegram.org";
+
+/// The only web pages GramVault opens. They are constants, so no page or
+/// message can make the app open another address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebPage {
+    MyTelegram,
+    Guide,
+    Privacy,
+    Source,
+}
+
+impl WebPage {
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::MyTelegram => MY_TELEGRAM,
+            Self::Guide => "https://mik1810.github.io/GramVault/guide/",
+            Self::Privacy => "https://mik1810.github.io/GramVault/privacy",
+            Self::Source => "https://github.com/Mik1810/GramVault",
+        }
+    }
+}
+
+/// Opens one of the fixed [`WebPage`]s in the default browser.
+pub fn open_web_page(page: WebPage) -> io::Result<()> {
+    imp::open(Path::new(page.url()))
+}
 
 /// Opens [`MY_TELEGRAM`] in the default browser.
 pub fn open_my_telegram() -> io::Result<()> {
-    imp::open(Path::new(MY_TELEGRAM))
+    open_web_page(WebPage::MyTelegram)
 }
 
 #[cfg(windows)]

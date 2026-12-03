@@ -198,6 +198,39 @@ pub fn open_my_telegram() -> Result<(), String> {
     })
 }
 
+/// The app version, for the About card in Settings.
+#[tauri::command]
+pub fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// What the About card opens: one of the fixed web pages, or one of the two
+/// license files the installer puts beside the executable.
+#[tauri::command]
+pub fn open_about(item: String) -> Result<(), String> {
+    use gramvault_platform::open::{WebPage, open_web_page, open_with_default_app};
+    let page = match item.as_str() {
+        "guide" => Some(WebPage::Guide),
+        "privacy" => Some(WebPage::Privacy),
+        "source" => Some(WebPage::Source),
+        _ => None,
+    };
+    if let Some(page) = page {
+        return open_web_page(page).map_err(|_| format!("Apri {} nel browser.", page.url()));
+    }
+    let file = match item.as_str() {
+        "license" => "LICENSE.txt",
+        "notices" => "THIRD_PARTY_NOTICES.txt",
+        _ => return Err("Elemento non valido.".into()),
+    };
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(file)))
+        .filter(|path| path.is_file())
+        .ok_or_else(|| format!("{file} è incluso nella versione installata."))?;
+    open_with_default_app(&path).map_err(|_| format!("Impossibile aprire {file}."))
+}
+
 /// Blocks while a session not yet signed in closes, so it runs off the UI thread.
 #[tauri::command]
 pub async fn save_api_credentials(
