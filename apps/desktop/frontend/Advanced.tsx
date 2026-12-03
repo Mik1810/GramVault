@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, Exte
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
-import { dateFormat, numberFormat, t, useI18n } from './i18n';
+import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import {
@@ -24,12 +24,12 @@ function LanguageCard() {
 }
 
 /** The rows of the About card: web pages open in the browser, license files beside the app. */
-const aboutRows = [
-  { item: 'guide', Icon: BookOpen, title: 'Guida', text: 'Come usare GramVault, sul sito', web: true },
-  { item: 'privacy', Icon: ShieldCheck, title: 'Privacy', text: 'Cosa resta sul PC e cosa va su Telegram', web: true },
-  { item: 'source', Icon: Code, title: 'Codice sorgente', text: 'Il progetto su GitHub', web: true },
-  { item: 'license', Icon: Scale, title: 'Licenza', text: 'Software libero, GNU AGPL v3.0 o successiva', web: false },
-  { item: 'notices', Icon: FileText, title: 'Avvisi di terze parti', text: 'Licenze dei componenti inclusi', web: false },
+const aboutRows: { item: string; Icon: typeof BookOpen; title: Key; text: Key; web: boolean }[] = [
+  { item: 'guide', Icon: BookOpen, title: 'settings.about.guide', text: 'settings.about.guideText', web: true },
+  { item: 'privacy', Icon: ShieldCheck, title: 'settings.about.privacy', text: 'settings.about.privacyText', web: true },
+  { item: 'source', Icon: Code, title: 'settings.about.source', text: 'settings.about.sourceText', web: true },
+  { item: 'license', Icon: Scale, title: 'settings.about.license', text: 'settings.about.licenseText', web: false },
+  { item: 'notices', Icon: FileText, title: 'settings.about.notices', text: 'settings.about.noticesText', web: false },
 ];
 
 /**
@@ -38,6 +38,7 @@ const aboutRows = [
  * one of the two license files installed beside the app.
  */
 function AboutCard() {
+  const { t } = useI18n();
   const [version, setVersion] = useState<string | null>(null);
   const [problem, setProblem] = useState<UserError | null>(null);
   useEffect(() => { void invoke<string>('app_version').then(setVersion, () => setVersion(null)); }, []);
@@ -47,14 +48,14 @@ function AboutCard() {
   };
   const preRelease = !!version && version.startsWith('0.');
   return <section className="settings-card">
-    <h2><Info aria-hidden="true" />Informazioni</h2>
+    <h2><Info aria-hidden="true" />{t('settings.about.title')}</h2>
     <div className="about-version"><strong>GramVault {version ?? ''}</strong>{preRelease && <span className="about-tag">pre-release</span>}</div>
-    <p className="hint">Usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.</p>
+    <p className="hint">{t('settings.about.telegram')}</p>
     <ul className="about-rows">
       {aboutRows.map(({ item, Icon, title, text, web }) => <li key={item}>
         <button type="button" onClick={() => open(item)}>
           <Icon aria-hidden="true" className="about-icon" />
-          <span className="about-text"><strong>{title}</strong><span>{text}</span></span>
+          <span className="about-text"><strong>{t(title)}</strong><span>{t(text)}</span></span>
           {web ? <ExternalLink aria-hidden="true" className="about-end" /> : <ChevronRight aria-hidden="true" className="about-end" />}
         </button>
       </li>)}
@@ -73,6 +74,7 @@ type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: st
  * on), the newest checkpoint and a button to make one now.
  */
 function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
+  const { t } = useI18n();
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
   const [drag, setDrag] = useState<number | null>(null);
   const send = live.send;
@@ -100,21 +102,23 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
     setDrag(null);
     if (every !== setting.every) change({ ...setting, every });
   }
+  const frequency = t('settings.checkpoint.changes', { count: CHECKPOINT_STEPS[Math.round(position)] });
+  const age = status && (status.since === 0 ? t('settings.checkpoint.upToDate') : t('settings.checkpoint.ago', { count: status.since }));
   return <section className="settings-card checkpoint-card">
     <div className="settings-switch-head">
-      <h2 id="auto-checkpoint-title"><DatabaseBackup aria-hidden="true" />Checkpoint automatici</h2>
-      <span className="settings-switch-state">{setting.on ? 'Attivato' : 'Disattivato'}</span>
+      <h2 id="auto-checkpoint-title"><DatabaseBackup aria-hidden="true" />{t('settings.checkpoint.title')}</h2>
+      <span className="settings-switch-state">{setting.on ? t('settings.on') : t('settings.off')}</span>
       <button type="button" role="switch" className="switch" aria-checked={setting.on} aria-labelledby="auto-checkpoint-title"
         onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
     </div>
-    <p className="hint">Salva una copia del catalogo sul canale. Su un nuovo PC verranno scaricate solo le modifiche successive al checkpoint.</p>
+    <p className="hint">{t('settings.checkpoint.hint')}</p>
     {setting.on && <div className="checkpoint-frequency">
-      <label htmlFor="checkpoint-every">Frequenza</label>
-      <span className="checkpoint-value">{count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche</span>
+      <label htmlFor="checkpoint-every">{t('settings.checkpoint.frequency')}</label>
+      <span className="checkpoint-value">{frequency}</span>
       <div className="checkpoint-slider">
         <div className="checkpoint-track" aria-hidden="true"><i style={{ width: `${position / last * 100}%` }} /></div>
         <input id="checkpoint-every" type="range" min={0} max={last} step={drag === null ? 1 : 'any'} value={position}
-          aria-valuetext={`${count.format(CHECKPOINT_STEPS[Math.round(position)])} modifiche`}
+          aria-valuetext={frequency}
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return;
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -128,17 +132,18 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
           <span key={value} className={i === Math.round(position) ? 'selected' : undefined}
             style={{ left: `${i / last * 100}%` }}>{count.format(value)}</span>)}</div>
       </div>
-      <p className="hint">Il ripristino su un nuovo PC può richiedere qualche minuto.</p>
+      <p className="hint">{t('settings.checkpoint.restoreHint')}</p>
     </div>}
     <div className="settings-row">
       <span className={failed && !making ? 'error' : 'hint'}>
-        {failed && !making ? `Checkpoint non riuscito: ${errorText(failed.error)}`
-          : !status ? 'Lettura dell’ultimo checkpoint…'
-            : status.last_seq === null ? `Nessun checkpoint ancora: un ripristino riscaricherebbe tutte le ${count.format(status.since)} modifiche.`
-              : `Ultimo checkpoint: ${status.since === 0 ? 'aggiornato' : `${count.format(status.since)} ${status.since === 1 ? 'modifica' : 'modifiche'} fa`}${status.last_at ? `, il ${when.format(new Date(status.last_at))}` : ''}.`}
+        {failed && !making ? t('settings.checkpoint.failed', { error: errorText(failed.error) })
+          : !status ? t('settings.checkpoint.reading')
+            : status.last_seq === null ? t('settings.checkpoint.none', { count: status.since })
+              : status.last_at ? t('settings.checkpoint.lastAt', { age: age ?? '', date: when.format(new Date(status.last_at)) })
+                : t('settings.checkpoint.last', { age: age ?? '' })}
       </span>
       <button className="action" disabled={!open || (!!busy && !making && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
-        {making ? 'In corso…' : 'Crea ora'}
+        {making ? t('settings.checkpoint.running') : t('settings.checkpoint.now')}
       </button>
     </div>
   </section>;
@@ -153,14 +158,16 @@ function size(value: number) {
 }
 
 /** Maintenance tools, each with one line on what it does. */
-const tools: { command: string; extra?: Record<string, unknown>; title: string; text: string }[] = [
-  { command: 'vault_status', title: 'Stato dell’archivio', text: 'File, copie verificate e operazioni in attesa. Non invia nulla.' },
-  { command: 'drain_uploads', title: 'Completa gli invii', text: 'Termina subito le modifiche in attesa; di solito avviene da solo.' },
-  { command: 'verify_restore', title: 'Verifica il ripristino', text: 'Ricostruisce il catalogo in prova e lo confronta. Non invia nulla.' },
-  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'Controlla il canale', text: 'Invii incerti, copie mancanti, permessi.' },
+const tools: { command: string; extra?: Record<string, unknown>; title: Key; text: Key }[] = [
+  { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
+  { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
+  { command: 'verify_restore', title: 'settings.maintenance.verifyRestore', text: 'settings.maintenance.verifyRestoreText' },
+  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
 ];
 
 export function Advanced({ live, back, changeChannel, changeCredentials }: { live: Live; back: () => void; changeChannel: () => void; changeCredentials: () => void }) {
+  // The whole page redraws when the language changes here.
+  const { t } = useI18n();
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [confirmCredentials, setConfirmCredentials] = useState(false);
   const [api, setApi] = useState<ApiInfo | null>(null);
@@ -203,8 +210,8 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
 
   return <div className="settings">
     <header className="settings-header">
-      <button className="icon-button" aria-label="Torna a Esplora file" onClick={back}><ArrowLeft aria-hidden="true" /></button>
-      <h1>Impostazioni</h1>
+      <button className="icon-button" aria-label={t('settings.back')} onClick={back}><ArrowLeft aria-hidden="true" /></button>
+      <h1>{t('settings.title')}</h1>
       {/* The same indicator as the sidebar, following the connection. */}
       <div className="mode-indicator settings-state" data-connection={snapshot?.connection}><span />{connectionLabel(live)}</div>
     </header>
@@ -212,61 +219,62 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
     <div className="settings-grid">
       <div className="settings-column">
         <section className="settings-card">
-          <h2><Download aria-hidden="true" />Download</h2>
-          <p className="hint">Dove salvare i file scaricati. Vuoto: la cartella Download di Windows{systemDir ? ` (${systemDir})` : ''}.</p>
+          <h2><Download aria-hidden="true" />{t('settings.download.title')}</h2>
+          <p className="hint">{systemDir ? t('settings.download.hintWith', { path: systemDir }) : t('settings.download.hint')}</p>
           <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (!invalid) saveFolder(folder); }}>
-            <input aria-label="Cartella dei download" value={folder} placeholder={systemDir ?? 'C:\\Users\\…\\Downloads'} spellCheck={false}
+            <input aria-label={t('settings.download.label')} value={folder} placeholder={systemDir ?? 'C:\\Users\\…\\Downloads'} spellCheck={false}
               onChange={(event) => { setFolder(event.target.value); setSaved(false); }} />
-            <button type="button" className="action" onClick={() => void invoke<string | null>('pick_folder', { title: t('pickers.downloads') }).then((picked) => { if (picked) saveFolder(picked); }, () => undefined)}>Sfoglia…</button>
-            <button className="action primary" disabled={invalid}>Salva</button>
+            <button type="button" className="action" onClick={() => void invoke<string | null>('pick_folder', { title: t('pickers.downloads') }).then((picked) => { if (picked) saveFolder(picked); }, () => undefined)}>{t('settings.download.browse')}</button>
+            <button className="action primary" disabled={invalid}>{t('settings.download.save')}</button>
           </form>
           <div className="settings-row">
-            <span className={invalid ? 'error' : 'hint'}>{invalid ? 'Serve un percorso completo, per esempio D:\\Scaricati.' : saved ? 'Salvato.' : custom ? 'Cartella personalizzata.' : 'Cartella predefinita.'}</span>
-            {custom && <button className="link-button" onClick={() => saveFolder('')}>Usa la predefinita</button>}
+            <span className={invalid ? 'error' : 'hint'}>{invalid ? t('settings.download.invalid') : saved ? t('settings.download.saved') : custom ? t('settings.download.custom') : t('settings.download.default')}</span>
+            {custom && <button className="link-button" onClick={() => saveFolder('')}>{t('settings.download.useDefault')}</button>}
           </div>
         </section>
 
         <section className="settings-card">
-          <h2><HardDrive aria-hidden="true" />Spazio su disco</h2>
+          <h2><HardDrive aria-hidden="true" />{t('settings.disk.title')}</h2>
           <dl className="usage">
-            <div><dt>Cache di GramVault</dt><dd>{usage ? `${size(usage.gramvault_bytes ?? 0)} su ${size(usage.gramvault_limit ?? 0)}` : '—'}</dd></div>
-            <div><dt>Copie temporanee di Telegram</dt><dd>{usage ? (usage.tdlib_bytes == null ? 'n/d' : size(usage.tdlib_bytes)) : '—'}</dd></div>
+            <div><dt>{t('settings.disk.cache')}</dt><dd>{usage ? t('settings.disk.cacheValue', { used: size(usage.gramvault_bytes ?? 0), limit: size(usage.gramvault_limit ?? 0) }) : '—'}</dd></div>
+            <div><dt>{t('settings.disk.telegram')}</dt><dd>{usage ? (usage.tdlib_bytes == null ? t('settings.disk.na') : size(usage.tdlib_bytes)) : '—'}</dd></div>
           </dl>
           <div className="settings-row">
-            <span className="hint">Le copie di Telegram si possono sempre cancellare: i file restano sul canale.</span>
-            <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>Libera spazio</button>
+            <span className="hint">{t('settings.disk.hint')}</span>
+            <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>{t('settings.disk.free')}</button>
           </div>
         </section>
 
         <section className="settings-card">
           <div className="settings-switch-head">
-            <h2 id="purge-remote-title"><Trash2 aria-hidden="true" />Eliminazione definitiva dal cestino</h2>
-            <span className="settings-switch-state">{remote ? 'Attivato' : 'Disattivato'}</span>
+            <h2 id="purge-remote-title"><Trash2 aria-hidden="true" />{t('settings.purge.title')}</h2>
+            <span className="settings-switch-state">{remote ? t('settings.on') : t('settings.off')}</span>
             <button type="button" role="switch" className="switch" aria-checked={remote} aria-labelledby="purge-remote-title"
               onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
           </div>
-          <p className="hint">Libera spazio su Telegram: i file eliminati dal cestino vengono cancellati anche dal canale.</p>
+          <p className="hint">{t('settings.purge.hint')}</p>
         </section>
 
         <CheckpointCard live={live} busy={busy} open={open} />
 
         <section className="settings-card">
-          <h2><Repeat aria-hidden="true" />Account e canale</h2>
+          <h2><Repeat aria-hidden="true" />{t('settings.account.title')}</h2>
           <div className="actions">
-            <button className="action" disabled={!!busy} onClick={changeChannel}>Cambia canale</button>
+            <button className="action" disabled={!!busy} onClick={changeChannel}>{t('settings.account.changeChannel')}</button>
             {confirmLogout
-              ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}><LogOut aria-hidden="true" />Conferma uscita</button>
-              : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}><LogOut aria-hidden="true" />Esci da Telegram</button>}
+              ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}><LogOut aria-hidden="true" />{t('settings.account.confirmLogout')}</button>
+              : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}><LogOut aria-hidden="true" />{t('settings.account.logout')}</button>}
           </div>
-          <p className="hint">{confirmLogout ? 'L’uscita elimina la sessione da questo PC: al prossimo avvio servirà di nuovo il login.' : 'La sessione resta salvata su questo PC, protetta per il tuo utente Windows.'}</p>
+          <p className="hint">{confirmLogout ? t('settings.account.logoutHint') : t('settings.account.sessionHint')}</p>
           <div className="settings-row">
-            <span className="hint">{api?.source === 'development' ? 'Credenziali API dal file di sviluppo.'
-              : api?.apiId ? `Credenziali API: api_id ${api.apiId}, salvate su questo PC.` : 'Credenziali API salvate su questo PC.'}</span>
+            {/* The api_id is passed as text: an identifier, not a quantity to group. */}
+            <span className="hint">{api?.source === 'development' ? t('settings.account.apiDevelopment')
+              : api?.apiId ? t('settings.account.apiSaved', { id: String(api.apiId) }) : t('settings.account.apiSavedPlain')}</span>
             {api?.source === 'saved' && (confirmCredentials
-              ? <button className="action danger" disabled={!!busy} onClick={() => { setConfirmCredentials(false); changeCredentials(); }}><LogOut aria-hidden="true" />Esci e cambia</button>
-              : <button className="action" disabled={!!busy} onClick={() => setConfirmCredentials(true)}><KeyRound aria-hidden="true" />Cambia credenziali API</button>)}
+              ? <button className="action danger" disabled={!!busy} onClick={() => { setConfirmCredentials(false); changeCredentials(); }}><LogOut aria-hidden="true" />{t('settings.account.signOutAndChange')}</button>
+              : <button className="action" disabled={!!busy} onClick={() => setConfirmCredentials(true)}><KeyRound aria-hidden="true" />{t('settings.account.changeApi')}</button>)}
           </div>
-          {confirmCredentials && <p className="hint">Per cambiare le credenziali serve uscire da Telegram: poi le inserisci e rifai l’accesso. Archivio e file non cambiano.</p>}
+          {confirmCredentials && <p className="hint">{t('settings.account.changeApiHint')}</p>}
         </section>
 
         <LanguageCard />
@@ -275,7 +283,7 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
       </div>
 
       <section className="settings-card">
-        <h2><Wrench aria-hidden="true" />Manutenzione</h2>
+        <h2><Wrench aria-hidden="true" />{t('settings.maintenance.title')}</h2>
         <ul className="tool-list">{tools.map((tool) => {
           const running = busy === tool.command;
           // The outcome stays in the tool's own row: a floating notice would
@@ -283,16 +291,16 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
           const outcome = !running && last?.command === tool.command ? last : null;
           return <li key={tool.command}>
             <div className="tool-row">
-              <div><strong>{tool.title}</strong><p className="hint">{tool.text}</p></div>
-              <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? 'In corso…' : 'Esegui'}</button>
+              <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
+              <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? t('settings.maintenance.running') : t('settings.maintenance.run')}</button>
             </div>
             {outcome && <div className={`tool-result${outcome.ok && !(tool.command === 'reconcile' && checkProblems(outcome.result).length) ? '' : ' failed'}`} role="status">
               <span>{!outcome.ok ? errorText(outcome.error)
-                : tool.command !== 'reconcile' ? 'Completato.'
-                  : checkProblems(outcome.result).length ? `Da sapere: ${checkProblems(outcome.result).join(' · ')}.` : 'Tutto in ordine.'}</span>
+                : tool.command !== 'reconcile' ? t('settings.maintenance.done')
+                  : checkProblems(outcome.result).length ? t('settings.maintenance.toKnow', { problems: checkProblems(outcome.result).join(' · ') }) : t('settings.maintenance.allGood')}</span>
               {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
                 ? <CheckReport result={outcome.result} />
-                : <details><summary>Dettagli</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
+                : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
               {!outcome.ok && <ErrorDetails error={outcome.error} />}
             </div>}
           </li>;
@@ -302,7 +310,7 @@ export function Advanced({ live, back, changeChannel, changeCredentials }: { liv
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
     {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
-      <span>{live.notice ?? `${commandLabel(busy!)} in corso…`}</span>
+      <span>{live.notice ?? t('settings.running', { title: commandLabel(busy!) })}</span>
     </div> : null}
   </div>;
 }
