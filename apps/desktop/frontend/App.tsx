@@ -7,8 +7,9 @@ import { Advanced } from './Advanced';
 import { Start } from './Start';
 import { useLive } from './live';
 import { folderEntries, folderPath } from './demo';
+import { locale, sorter } from './i18n';
 
-const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
+const collator = sorter({ numeric: true, sensitivity: 'base' });
 
 function demoFolders(id: string) {
   return folderEntries(id).filter((entry) => entry.kind === 'folder');
@@ -20,8 +21,8 @@ function DemoExplorer({ switchArchive }: { switchArchive?: () => void }) {
   const [expanded, setExpanded] = useState(() => new Set(['root', 'docs']));
   const [query, setQuery] = useState('');
   const [ascending, setAscending] = useState(true);
-  const prefix = query.trim().normalize('NFC').toLocaleLowerCase('it');
-  const shown = folderEntries(folderId).filter((entry) => entry.name.normalize('NFC').toLocaleLowerCase('it').startsWith(prefix)).sort((left, right) => {
+  const prefix = query.trim().normalize('NFC').toLocaleLowerCase(locale());
+  const shown = folderEntries(folderId).filter((entry) => entry.name.normalize('NFC').toLocaleLowerCase(locale()).startsWith(prefix)).sort((left, right) => {
     if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1;
     return collator.compare(left.name, right.name) * (ascending ? 1 : -1);
   });

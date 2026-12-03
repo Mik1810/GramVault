@@ -86,6 +86,30 @@ export function t(key: Key, params?: Params): string {
 export function language(): Language { return current; }
 export function locale(): string { return LANGUAGES[current].locale; }
 
+// Intl objects in the current language, built once per language and options.
+// The returned wrappers can live at module level: each call reads the
+// language in force, so a change of language applies at the next redraw.
+const intl = new Map<string, unknown>();
+function cached<T>(kind: string, options: object | undefined, make: (locale: string) => T): T {
+  const id = `${kind}|${current}|${JSON.stringify(options ?? {})}`;
+  let value = intl.get(id) as T | undefined;
+  if (value === undefined) { value = make(locale()); intl.set(id, value); }
+  return value;
+}
+export function dateFormat(options?: Intl.DateTimeFormatOptions) {
+  return { format: (value: Date) => cached('date', options, (l) => new Intl.DateTimeFormat(l, options)).format(value) };
+}
+export function numberFormat(options?: Intl.NumberFormatOptions) {
+  return { format: (value: number | bigint) => cached('number', options, (l) => new Intl.NumberFormat(l, options)).format(value) };
+}
+export function sorter(options?: Intl.CollatorOptions) {
+  return { compare: (left: string, right: string) => cached('collator', options, (l) => new Intl.Collator(l, options)).compare(left, right) };
+}
+/** Computes `make` once per language, for derived data such as sorted lists. */
+export function perLanguage<T>(kind: string, make: (locale: string) => T): T {
+  return cached(kind, undefined, make);
+}
+
 type I18n = { language: Language; locale: string; setLanguage: (language: Language) => void; t: typeof t };
 const Context = createContext<I18n | null>(null);
 

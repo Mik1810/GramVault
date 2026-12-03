@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { cancelQueued, useDownloads, type DownloadItem } from './downloads';
 import { failureReasons, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
+import { dateFormat, numberFormat } from './i18n';
 
 type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
@@ -27,11 +28,11 @@ const stages: Record<string, string> = {
   checking: 'Verifica sul canale', retry: 'Nuovo tentativo', complete: 'Confermata', failed: 'Non riuscita', cancelled: 'Annullata',
 };
 
-const mega = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const mega = numberFormat({ maximumFractionDigits: 1 });
 function size(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : bytes >= 1e6 ? `${mega.format(bytes / 1e6)} MB` : `${mega.format(bytes / 1e3)} KB`;
 }
-const when = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const when = dateFormat({ day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 /** How often the list is read again while the page is open. */
 const REFRESH_MS = 2000;

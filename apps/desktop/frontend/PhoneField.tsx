@@ -2,17 +2,24 @@ import * as Flags from 'country-flag-icons/react/3x2';
 import { getCountries, getCountryCallingCode, type CountryCode } from 'libphonenumber-js/min';
 import { ChevronDown, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { perLanguage, useI18n } from './i18n';
 
 type Country = { code: CountryCode; name: string; dial: string };
 
-const names = new Intl.DisplayNames(['it'], { type: 'region' });
-const countries: Country[] = getCountries()
-  .map((code) => ({ code, name: names.of(code) ?? code, dial: getCountryCallingCode(code) }))
-  .sort((a, b) => a.name.localeCompare(b.name, 'it'));
+/** Every country, named and sorted in the app's language. */
+function countryList(): Country[] {
+  return perLanguage('countries', (locale) => {
+    const names = new Intl.DisplayNames([locale], { type: 'region' });
+    return getCountries()
+      .map((code) => ({ code, name: names.of(code) ?? code, dial: getCountryCallingCode(code) }))
+      .sort((a, b) => a.name.localeCompare(b.name, locale));
+  });
+}
 
 /** The country of the system language (it-IT → IT), Italy otherwise. */
 function defaultCountry(): Country {
   const region = navigator.language.split('-')[1]?.toUpperCase();
+  const countries = countryList();
   return countries.find((country) => country.code === region) ?? countries.find((country) => country.code === 'IT')!;
 }
 
@@ -27,6 +34,7 @@ function Flag({ code }: { code: CountryCode }) {
  * or the number as typed when it already starts with "+".
  */
 export function PhoneField({ change, disabled }: { change: (value: string) => void; disabled: boolean }) {
+  const { language } = useI18n();
   const [country, setCountry] = useState(defaultCountry);
   const [number, setNumber] = useState('');
   const [open, setOpen] = useState(false);
@@ -47,10 +55,11 @@ export function PhoneField({ change, disabled }: { change: (value: string) => vo
   }, [open]);
 
   const shown = useMemo(() => {
+    const countries = countryList();
     const text = query.trim().toLowerCase().replace(/^\+/, '');
     if (!text) return countries;
     return countries.filter((item) => item.name.toLowerCase().includes(text) || item.dial.startsWith(text) || item.code.toLowerCase() === text);
-  }, [query]);
+  }, [query, language]);
 
   function pick(next: Country) {
     setCountry(next);

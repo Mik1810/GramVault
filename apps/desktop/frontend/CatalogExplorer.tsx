@@ -7,6 +7,7 @@ import { Explorer, folderAt } from './Explorer';
 import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from './downloads';
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
+import { sorter } from './i18n';
 
 export type Source = { account: string; vault: string };
 
@@ -18,7 +19,7 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null; total: number | null };
 type View = { path: Folder[]; entries: Entry[]; next: string | null; total: number | null };
 
-const collator = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
+const collator = sorter({ numeric: true, sensitivity: 'base' });
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
   const [request, setRequest] = useState<Query>({ folder: null, prefix: '', cursor: null, trash: false, sort: 'name', descending: false });

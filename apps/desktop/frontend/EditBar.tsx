@@ -5,6 +5,7 @@ import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
+import { numberFormat } from './i18n';
 import { blocking, labels, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 
 /** What the download queue keeps of a file entry. */
@@ -107,7 +108,7 @@ function outcome(item: Finished): string {
   }
 }
 
-const mega = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const mega = numberFormat({ maximumFractionDigits: 1 });
 
 function megabytes(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;

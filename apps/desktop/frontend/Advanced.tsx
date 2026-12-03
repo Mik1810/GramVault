@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, Exte
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
-import { useI18n } from './i18n';
+import { dateFormat, numberFormat, useI18n } from './i18n';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, connectionLabel, downloadDir, isLightRead, labels, offline,
@@ -62,8 +62,8 @@ function AboutCard() {
   </section>;
 }
 
-const when = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short' });
-const count = new Intl.NumberFormat('it-IT', { useGrouping: true });
+const when = dateFormat({ dateStyle: 'short', timeStyle: 'short' });
+const count = numberFormat({ useGrouping: true });
 
 type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: string | null; since: number };
 
@@ -143,7 +143,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   </section>;
 }
 
-const bytes = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const bytes = numberFormat({ maximumFractionDigits: 1 });
 
 function size(value: number) {
   if (value >= 1e9) return `${bytes.format(value / 1e9)} GB`;

@@ -7,9 +7,10 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
+import { dateFormat, numberFormat } from './i18n';
 
-const date = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
-const quantity = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
+const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
+const quantity = numberFormat({ maximumFractionDigits: 1 });
 
 export function size(bytes: FileEntry['bytes']): string {
   if (bytes === null) return '—';
@@ -26,7 +27,7 @@ function EntryIcon({ entry }: { entry: Entry }) {
   return <img className="entry-icon file-type-icon" src={fileIcon(entry.name)} alt="" aria-hidden="true" draggable={false} />;
 }
 
-const day = new Intl.DateTimeFormat('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+const day = dateFormat({ day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 /** Upload time of a file's current version, in local time. */
 function uploaded(entry: Entry): string {
