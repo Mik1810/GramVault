@@ -1,36 +1,55 @@
 # Changelog
 
-Il formato segue le sezioni di [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Le versioni sono pubblicate nelle [Releases](https://github.com/Mik1810/GramVault/releases).
+All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
-## 0.1.1 — 2 dicembre 2026
+## [Unreleased]
 
-### Corretto
+### Added
 
-- Installer: la pagina della licenza mostra i paragrafi interi con uno spazio uniforme, invece di righe spezzate e spazi doppi.
+- Guide website in English at [mik1810.github.io/GramVault](https://mik1810.github.io/GramVault/), with getting started, everyday use, settings, storage, backup, recovery and privacy pages.
 
-### Modificato
+### Changed
 
-- Release: niente file `SHA256SUMS.txt` e niente blocco SHA-256 nelle note. GitHub mostra da sé lo SHA-256 dei file allegati, e resta l'attestazione di provenienza.
+- The README is rewritten for users, in English.
 
-## 0.1.0 — 2 dicembre 2026
+## [0.1.1] - 2026-12-02
 
-Prima pre-release: installer MSI per Windows, configurazione guidata con le credenziali API dell'utente, licenza AGPL-3.0-or-later. Le voci seguenti, scritte durante lo sviluppo, verranno riordinate con la guida utente (#29).
+### Fixed
 
-### Aggiunto
+- Installer: the license page shows whole paragraphs with even spacing, instead of broken lines and double gaps.
 
-- Formato remoto v1 con parser rigoroso e fixture congelate; reducer con replay persistente e committer seriale.
-- Catalogo SQLite con migrazioni verificate (fino a `user_version=7`), navigazione paginata, ricerca per prefisso Unicode e breadcrumb.
-- Intenzioni, outbox e stati persistenti; staging con hashing e deduplicazione; upload con ricevute TDLib.
-- Scheduler con priorità stabile, limiti per corsia, retry classificati e cancellazione idempotente.
-- Download verificato, cache LRU con quarantena, export atomico e apertura con l'applicazione di sistema; limite della cache TDLib.
-- Rinomina, spostamento, cestino e ripristino di cartelle come job persistenti con lease sul sottoalbero.
-- Import incrementale di cartelle ed export indipendente con manifest, versioni conservate e ripresa.
-- Scansione persistente della history, checkpoint in parti verificate, restore con fallback, riferimento portabile e pubblicazione del catalogo ripristinato.
-- Adattatore TDLib per history, lettura diretta, download e checkpoint.
-- Riconciliazione all'avvio con report di recupero.
-- Primitivi del ponte core/GUI e prototipo desktop Tauri (sola lettura).
-- Strumento di benchmark del catalogo.
+### Changed
 
-### Limiti noti
+- Releases no longer attach a `SHA256SUMS.txt` file or list checksums in the notes: GitHub shows the SHA-256 of every asset, and the build provenance attestation stays.
 
-- Interfaccia senza azioni di scrittura; nessuna prova sul canale reale per i blocchi GV-13 e successivi; nessun pacchetto di installazione. Vedi [docs/VALIDATION.md](docs/VALIDATION.md).
+## [0.1.0] - 2026-12-02
+
+First pre-release.
+
+### Added
+
+- **Installer:** a per-machine MSI for Windows 10 and 11 with the pinned TDLib libraries, the license and the third-party notices.
+- **First-launch setup** in five steps: welcome notes, the user's own Telegram API credentials (encrypted with Windows DPAPI), sign-in with code and two-step password, creating or choosing the archive, ready.
+- **File explorer:** folders, folder tree, address bar, columns sorted by the catalog, details pane, multiple selection, keyboard shortcuts and a list that stays smooth with 100,000 files.
+- **Upload** by drag and drop or with Upload file and Upload folder, with SHA-256 fingerprints, deduplication of identical content and resumable folder imports.
+- **Download and open** with verification against the fingerprint, a 1 GB cache of verified files and a queue of downloads.
+- **Rename, move, trash and restore**, also for whole folders, as resumable jobs; optional permanent deletion from the channel.
+- **Search** by name prefix across the whole archive, also offline.
+- **Transfers page** with the state of every pending change, retry and cancel, and resumption after a restart.
+- **Recovery:** every change is recorded in the channel; the catalog can be rebuilt on a new PC from the latest checkpoint and the changes after it.
+- **Automatic checkpoints** every 500 changes by default, adjustable in Settings.
+- **Channel check** after every reconnection, with a readable report.
+- **Export** of the whole archive to a folder with a verifiable manifest.
+- **Settings:** download folder, disk space, permanent deletion, checkpoints, account and channel, maintenance tools.
+- **Window** that adapts like File Explorer at any width and display scale.
+
+### Notes
+
+- Files are stored in the user's own Telegram channel without end-to-end encryption.
+- Files larger than 2,000 MiB are refused.
+- One PC at a time can edit an archive.
+- The interface is in Italian; an English version is planned.
+
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Mik1810/GramVault/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/Mik1810/GramVault/releases/tag/v0.1.0

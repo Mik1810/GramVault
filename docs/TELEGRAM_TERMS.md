@@ -53,10 +53,10 @@ Decisione del maintainer per la v1, con le motivazioni.
 | Sessione | Database e file TDLib sotto il profilo locale. La chiave del database è protetta con DPAPI su Windows | `crates/app/src/profile.rs`, `crates/platform/src/secrets.rs` |
 | Scelta archivio | Account e canale selezionati e controllati prima delle scritture. Bootstrap pubblicato e riletto | `docs/validation/BOOTSTRAP_DISCOVERY.md` |
 | Caricamento | File scelti dall'utente copiati nello staging, verificati e inviati come documenti. Conferma remota e commit precedono la visibilità nel catalogo | `docs/validation/GV-14.md`, `docs/validation/LIVE_VAULT.md` |
-| Organizzazione | Nomi, albero, riferimenti, versioni e hash in SQLite. Eventi e checkpoint nel canale permettono la ricostruzione | `docs/PROTOCOL_V1.md`, `docs/RECOVERY.md` |
+| Organizzazione | Nomi, albero, riferimenti, versioni e hash in SQLite. Eventi e checkpoint nel canale permettono la ricostruzione | `docs/PROTOCOL_V1.md`, [guida: recupero](https://mik1810.github.io/GramVault/guide/recovery) |
 | Download e apertura | Byte da Telegram a cache locale, controllo SHA-256, copia separata aperta nel programma associato | `docs/CACHE.md` |
-| Export | File e manifest su una destinazione scelta dall'utente, verificabili offline | `docs/FOLDERS.md`, `docs/RECOVERY.md` |
-| Diagnostica | Log e ricevute personali locali. Un report allegato manualmente a una issue diventa un ulteriore flusso di dati | `docs/USER_GUIDE.md`, `docs/VALIDATION.md` |
+| Export | File e manifest su una destinazione scelta dall'utente, verificabili offline | `docs/FOLDERS.md`, [guida: backup ed export](https://mik1810.github.io/GramVault/guide/backup) |
+| Diagnostica | Log e ricevute personali locali. Un report allegato manualmente a una issue diventa un ulteriore flusso di dati | [privacy](https://mik1810.github.io/GramVault/privacy), `docs/VALIDATION.md` |
 
 La protezione DPAPI riguarda la chiave del database TDLib. Catalogo, staging, cache, copie aperte ed export richiedono protezione locale propria. Anche i metadati dell'organizzazione vengono pubblicati nei documenti di controllo. I file API locali devono essere esclusi da repository e pacchetti. Questa ricognizione dei flussi deve essere confrontata con il pacchetto finale di #28.
 
@@ -86,7 +86,7 @@ L'eccezione GDPR per attività esclusivamente personali o domestiche dipende dal
 
 Prima della release, l'informativa deve identificare chi pubblica il prodotto e descrivere finalità, dati, destinatari, conservazione e contatti pertinenti ai trattamenti effettivi. L'analisi di ruoli, basi giuridiche ed eventuali trasferimenti deve seguire quei flussi. Per l'assistenza vanno definiti contenuto consentito dei report, redazione dei dati personali e tempi di cancellazione. Il testo finale dipende dalla modalità di distribuzione scelta.
 
-Logout, pulizia della cache, cestino logico e cancellazione remota hanno effetti diversi. L'informativa deve spiegarli senza promettere che il logout cancelli documenti, cataloghi o copie già esportate. Le procedure esistenti sono in [RECOVERY.md](RECOVERY.md) e [CACHE.md](CACHE.md).
+Logout, pulizia della cache, cestino logico e cancellazione remota hanno effetti diversi. L'informativa deve spiegarli senza promettere che il logout cancelli documenti, cataloghi o copie già esportate. Dal 3 dicembre lo fanno la [pagina privacy](https://mik1810.github.io/GramVault/privacy) del sito della guida («Removing everything») e le pagine [recupero](https://mik1810.github.io/GramVault/guide/recovery) e [trash](https://mik1810.github.io/GramVault/guide/trash); i dettagli tecnici della cache sono in [CACHE.md](CACHE.md).
 
 ## Lavoro collegato e completamento
 

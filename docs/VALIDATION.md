@@ -1,6 +1,6 @@
 # Validazione
 
-Riepilogo delle verifiche eseguite fino all'head `dev` del 29 novembre 2026. I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
+Riepilogo delle verifiche eseguite fino alla release `v0.1.1` e al sito della guida (3 dicembre 2026). I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
 
 ## Come si esegue
 
@@ -34,6 +34,13 @@ In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo
 | GV-26 | Misure del catalogo (fino a 1 milione di nodi), replay, staging di file grandi, restore | WSL2, build release | Registrate, vedi GV-26 |
 | Controllo del canale (#22) | All'apertura, dopo una riconnessione e su comando; resoconto nella finestra | Finestra Windows sulla sessione reale | Passato il 1/12: controllo all'apertura alle 17:07:04 (52 ms); Wi-Fi staccato e riattaccato, permesso ripreso alle 17:09:20; controllo dopo la riconnessione alle 17:12:06, cioè dopo i 5 minuti minimi (106 ms), nessun problema e nessun avviso. «Controlla il canale» mostra il resoconto in righe. L'avviso con resoconto per un controllo che trova problemi è coperto solo da test, perché provarlo richiederebbe di alterare il canale |
 | Finestra che si adatta (#53) | Esplora file, Impostazioni, schermata d'avvio, menu e avvisi a ogni dimensione | Finestra Windows sulla sessione reale, scale 125/150/175% | Passato il 1/12, vedi sotto |
+| Misure di #27 | Memoria durante un download di 120 MiB, ripristino nei casi difficili, costo sul canale per tipo di operazione | Canale reale e canale simulato | Registrate il 2/12 in [GV-26](validation/GV-26.md); #27 chiusa |
+| Configurazione guidata (#28) | Benvenuto, credenziali API cifrate con DPAPI, accesso, archivio, pronto; nessuna pagina di sola attesa | Build Windows su cartella dati vuota con credenziali finte; anteprima con stati simulati | Passato il 2/12: navigazione, controllo dei campi, file cifrato senza l'hash in chiaro, riavvio diretto all'accesso. Dalla stessa build installata: configurazione completa con accesso vero e nuovo archivio creato dall'utente |
+| Pacchetto MSI (#28) | Contenuto, DLL fissate, licenze, assenza di segreti, avvio senza toolchain | `scripts/verify-msi.mjs` in locale e in CI; eseguibile estratto con PATH minimo | Passato il 2/12: 18 file, 15 DLL identiche al manifest, api_hash di sviluppo assente; TDLib caricata dalla cartella dell'eseguibile |
+| Installazione reale (#28) | MSI della CI installato, caricamento, download e apertura, disinstallazione | PC di sviluppo, cartella dati vuota, canale di prova | Passato il 2-3/12: file da 1,48 GB e da 500 MB caricati e confermati; un file scaricato, verificato e aperto; la disinstallazione lascia intatta la cartella dati. PC pulito con utente standard escluso dal maintainer |
+| Pagina della licenza dell'installer | Paragrafi interi e spaziatura | Installer aperto con l'automazione di Windows fino alla licenza, poi annullato | Passato il 3/12 sulla build di 475ca5f |
+| Release (#28) | Workflow `release.yml`: controllo delle versioni, MSI, attestazione, bozza | GitHub Actions | `v0.1.0` e `v0.1.1` create in bozza al primo giro e pubblicate come pre-release dal maintainer |
+| Sito della guida (#29) | Build VitePress e pubblicazione su GitHub Pages | Locale e GitHub Actions | Pubblicato il 3/12 su [mik1810.github.io/GramVault](https://mik1810.github.io/GramVault/): home, pagine della guida, immagini e fogli di stile raggiungibili |
 
 "Passato offline" vuol dire: catalogo SQLite reale con il backend Telegram simulato e persistente, senza account né canale.
 
@@ -54,12 +61,14 @@ Corretti durante la prova: «Impostazioni» spariva dalla barra laterale in una 
 
 Non provati: dimensione del testo di Accessibilità (rimandata dal maintainer) e ordine del fuoco dopo un cambio di layout con lettore di schermo.
 
-## Non ancora eseguito
+## Non eseguito
 
-- Installazione pulita e pacchetto Windows (#28). Blocchi di condivisione, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono provati dal 1 dicembre con test Windows, che girano anche nella CI `windows-2022` (#62). Il limite della cache di TDLib è coperto solo dai test offline: sulla sessione reale la cache resta vuota, perché la copia di TDLib viene cancellata dopo ogni verifica. La dimensione del testo di Accessibilità non è richiesta per la v1.
-- Frame della UI, cartella da 100.000 elementi nella finestra e contributo di TDLib alla memoria (#27).
-- Costo sul canale: messaggi, richieste, attese e tempo di scaricamento per evento (#27).
-- Decisione documentata sulla distribuzione in base ai termini pubblici di Telegram e ai dubbi registrati (#46, [analisi](TELEGRAM_TERMS.md)). Il contatto con Telegram è escluso dal criterio di completamento.
+- **PC pulito con utente standard**: escluso dal maintainer il 2 dicembre. L'MSI è stato installato e usato su una cartella dati vuota del PC di sviluppo.
+- **Limite della cache di TDLib**: coperto solo dai test offline, perché sulla sessione reale la cache resta vuota (la copia di TDLib viene cancellata dopo ogni verifica).
+- **Dimensione del testo di Accessibilità**: non richiesta per la v1.
+- **Caricamento fallito su un altro PC** (#71): non riprodotto sul PC di sviluppo con lo stesso file; in attesa dei dati dell'utente. Non perde dati confermati: il file non entra nell'archivio.
+
+Blocchi di condivisione, nomi riservati, percorsi oltre 260 caratteri e giunzioni sono provati dal 1 dicembre con test Windows, che girano anche nella CI `windows-2022` (#62).
 
 ## Matrice dei guasti (#26)
 
@@ -93,13 +102,15 @@ La prova reale minima di #26 (interruzione dopo la conferma remota, ripartenza s
 
 ## Checklist prima della release
 
-- [ ] Workspace pulito da segreti e dati personali.
-- [ ] Test unitari e di integrazione passati sull'head da rilasciare (CI Linux e Windows).
-- [ ] Scenario reale completo passato: crea archivio, carica, interrompi, recupera su un'installazione nuova, scarica, confronta i byte.
-- [ ] Restore indipendente passato e export indipendente verificato offline.
-- [ ] Installazione pulita passata.
-- [ ] Benchmark registrati con dataset e ambiente.
-- [ ] Nessun difetto aperto che possa falsificare un commit o perdere dati confermati.
-- [ ] Per distribuire a terzi: esito di #46, istruzioni sulle credenziali, trasparenza sull'uso di Telegram, privacy e notice del pacchetto (#28).
+Stato al 3 dicembre 2026, per `v0.1.0` e `v0.1.1`:
 
-La presenza di questi documenti, da sola, non soddisfa la checklist.
+- [x] **Workspace pulito da segreti e dati personali.** Repository e cronologia controllati prima di renderli pubblici (30/11); `verify-msi.mjs` esclude dal pacchetto credenziali e dati, e cerca l'api_hash di sviluppo in ogni byte.
+- [x] **Test unitari e di integrazione passati sull'head rilasciata.** CI verde su `6f6c863` (tag `v0.1.1`): Workspace checks Linux e Windows, smoke nativo, Desktop prototype con MSI.
+- [x] **Scenario reale completo.** Archivio creato, caricato, interrotto dopo la conferma remota, recuperato su un'installazione nuova, scaricato e confrontato per hash ([GV-26-RECOVERY](validation/GV-26-RECOVERY.md)); ripetuto in parte dall'app installata il 2-3/12 (caricamento, download e apertura).
+- [x] **Restore e export indipendenti.** Restore con stessa head e stesso albero; export verificato senza rete ([GV-26-RECOVERY](validation/GV-26-RECOVERY.md)).
+- [x] **Installazione.** MSI della CI installato e usato su una cartella dati vuota; disinstallazione che lascia la cartella dati. PC pulito con utente standard escluso dal maintainer.
+- [x] **Benchmark registrati** con dataset e ambiente in [GV-26](validation/GV-26.md).
+- [x] **Nessun difetto aperto che possa falsificare un commit o perdere dati confermati.** L'unico difetto aperto, #71, riguarda un caricamento che non parte: il file non entra nell'archivio.
+- [x] **Distribuzione a terzi.** Decisione di #46 ([TELEGRAM_TERMS](TELEGRAM_TERMS.md#decisione-del-2-dicembre-2026)); istruzioni sulle credenziali nella configurazione e nella [guida](https://mik1810.github.io/GramVault/guide/getting-started); uso di Telegram dichiarato nel Benvenuto, nel README e nel sito; [privacy](https://mik1810.github.io/GramVault/privacy); licenza e avvisi nel pacchetto (#28).
+
+La presenza di questi documenti, da sola, non soddisfa la checklist: ogni voce rimanda alla sua prova.

@@ -35,6 +35,8 @@ fn main() -> tauri::Result<()> {
             ipc::api_credentials,
             ipc::save_api_credentials,
             ipc::open_my_telegram,
+            ipc::app_version,
+            ipc::open_about,
             ipc::live_submit,
             ipc::default_download_dir,
             ipc::pick_upload,

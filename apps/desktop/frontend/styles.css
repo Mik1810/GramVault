@@ -129,6 +129,22 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .command.danger:disabled { color: #ffffff5c; }
 .command.danger:disabled svg { color: #ffffff3d; }
 /* A card with a switch: the same heading as the other cards, the switch on its right. */
+/* About card: a list of rows like Windows Settings, each with an icon, a
+   title, a short description and a sign of where it leads. */
+.about-version { display: flex; align-items: baseline; gap: 8px; }
+.about-version strong { font-size: 14px; font-weight: 600; }
+.about-tag { padding: 0 7px; border: 1px solid var(--accent); border-radius: 10px; color: var(--accent); font-size: 11px; }
+.about-rows { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--stroke); border-radius: 6px; overflow: hidden; }
+.about-rows li + li { border-top: 1px solid var(--stroke); }
+.about-rows button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; background: var(--layer); text-align: left; }
+.about-rows button:hover { background: #323232; }
+.about-rows button:active { background: #272727; }
+.about-rows button:focus-visible { outline-offset: -2px; }
+.about-icon { color: var(--accent); }
+.about-text { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.about-text strong { font-weight: 600; color: var(--text); }
+.about-text span { color: var(--subtle); font-size: 12px; }
+.about-end { color: var(--subtle); }
 .settings-switch-head { display: flex; align-items: center; gap: 16px; }
 .settings-switch-head h2 { flex: 1; min-width: 0; }
 /* As wide as "Disattivato" in both states, so the text beside never moves. */

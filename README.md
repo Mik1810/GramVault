@@ -15,6 +15,8 @@
 </p>
 
 <p align="center">
+  <a href="https://mik1810.github.io/GramVault/"><b>Guide</b></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#getting-started"><b>Getting started</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#features"><b>Features</b></a>
@@ -73,7 +75,7 @@ GramVault puts a real file system on top of that channel:
 
    <img src="docs/images/readme-setup-archive.png" alt="Choosing the archive" width="720">
 
-From then on, drag files and folders into the window. On later launches GramVault reopens the archive by itself.
+From then on, drag files and folders into the window. On later launches GramVault reopens the archive by itself. The [full guide](https://mik1810.github.io/GramVault/guide/) covers everyday use, settings, backup and moving to a new PC.
 
 ## Storage used
 
