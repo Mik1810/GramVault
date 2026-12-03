@@ -1,7 +1,7 @@
 /* GramVault desktop, modelled on Windows 11 File Explorer (dark). */
 :root {
-  /* Windows fonts first; on Linux the usual desktop fonts. */
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans', Ubuntu, Cantarell, system-ui, sans-serif;
+  /* Windows fonts first; on Linux the desktop's own interface font. */
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'Noto Sans', Ubuntu, Cantarell, sans-serif;
   font-size: 13px;
   color: #ffffff;
   background: #191919;

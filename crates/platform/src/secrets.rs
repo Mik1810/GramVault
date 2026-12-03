@@ -215,9 +215,15 @@ mod keyring {
                 // Sealed files exist but their key is gone: they stay unreadable.
                 return Err(SecretError::Protection);
             }
-            let collection = service
-                .get_default_collection()
-                .map_err(|_| SecretError::Unsupported)?;
+            // A desktop login creates the default keyring; without one (a fresh
+            // account, WSL) it is created here, as libsecret apps do, and the
+            // keyring asks the user to choose its password.
+            let collection = match service.get_default_collection() {
+                Ok(collection) => collection,
+                Err(_) => service
+                    .create_collection("Login", "default")
+                    .map_err(|_| SecretError::Unsupported)?,
+            };
             if collection
                 .is_locked()
                 .map_err(|_| SecretError::Protection)?

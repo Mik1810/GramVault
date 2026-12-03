@@ -1480,6 +1480,7 @@ dependencies = [
  "gramvault-domain",
  "gramvault-platform",
  "gramvault-protocol",
+ "gtk",
  "rfd",
  "rusqlite",
  "serde",

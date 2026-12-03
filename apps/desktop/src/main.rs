@@ -20,6 +20,16 @@ mod ipc;
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
     let app = tauri::Builder::default()
+        .setup(|_| {
+            // The window is dark; on Linux GTK draws its frame, so ask GTK for
+            // the dark variant of the system theme, as dark GNOME apps do.
+            #[cfg(target_os = "linux")]
+            if let Some(settings) = gtk::Settings::default() {
+                use gtk::prelude::GtkSettingsExt;
+                settings.set_gtk_application_prefer_dark_theme(true);
+            }
+            Ok(())
+        })
         .manage(ipc::CatalogState::new())
         .manage(ipc::LiveState::new())
         .on_window_event(|window, event| {
@@ -59,6 +69,8 @@ fn main() -> tauri::Result<()> {
 
 #[cfg(not(all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 fn main() {
-    eprintln!("Build the desktop app with the desktop-ui feature, on Windows or Linux: npm run desktop:dev from apps/desktop.");
+    eprintln!(
+        "Build the desktop app with the desktop-ui feature, on Windows or Linux: npm run desktop:dev from apps/desktop."
+    );
     std::process::exit(1);
 }
