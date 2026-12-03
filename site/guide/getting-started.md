@@ -1,0 +1,78 @@
+# Getting started
+
+## What you need
+
+- Windows 10 or 11, 64-bit. On Windows 10 the installer downloads Microsoft WebView2 if it is missing; Windows 11 already has it.
+- A personal Telegram account. A bot is not needed.
+- A few minutes to create your own Telegram API credentials, explained below.
+
+## Install
+
+1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `GramVault-<version>-x64.msi`.
+2. Open the file. GramVault installs for every user of the PC, in `Program Files\GramVault`, and Windows asks once for administrator rights.
+3. At the end, leave **Launch GramVault** ticked and click **Finish** *(Fine)*. The installer follows the language of Windows.
+
+::: warning Windows SmartScreen
+The installer is not signed yet, so SmartScreen may say the publisher is unknown. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, see [Verify the installer](#verify-the-installer).
+:::
+
+## First launch
+
+On first launch GramVault opens a setup with five sections on the left and **Back** and **Next** at the bottom. You can go back at any time before the archive is created.
+
+<img class="shot" src="/images/setup-welcome.png" alt="The Welcome page of the setup">
+
+### 1. Welcome
+
+Three things to know before you start: GramVault uses the Telegram API and is not affiliated with Telegram, files are not end-to-end encrypted, and Telegram deletes accounts that stay inactive.
+
+### 2. API credentials
+
+Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and belong to you. GramVault does not ship any of its own.
+
+1. Sign in to [my.telegram.org](https://my.telegram.org) with your phone number. The confirmation code arrives in your Telegram app.
+2. Open **API development tools**. The first time, Telegram asks you to create an app. Fill in:
+
+   | Field | What to enter |
+   | --- | --- |
+   | App title | Any name, for example "My archive" |
+   | Short name | 5 to 32 letters or digits, no spaces, for example "myarchive" |
+   | Platform | Desktop |
+
+   The other fields are optional. Then click **Create application**.
+3. Copy **App api_id** and **App api_hash** into GramVault and click **Next**.
+
+GramVault checks the format straight away. Telegram checks the pair itself when you enter your phone number: if it refuses them, the setup goes back to this page with a message. The credentials are encrypted by Windows for your user account and saved only on this PC.
+
+### 3. Sign in
+
+Enter your phone number, then the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
+
+### 4. Archive
+
+<img class="shot" src="/images/setup-archive.png" alt="Choosing the archive">
+
+- **Create a new archive** *(Crea un nuovo archivio)*: GramVault creates a private channel with the name you choose and posts a small message that marks it as an archive. This is the recommended choice: a channel used only by GramVault.
+- **Use a channel you already have** *(Usa un canale che hai già)*: lists the channels you own. A channel that already holds a GramVault archive is rebuilt on this PC; an empty channel is prepared as a new archive.
+
+### 5. Ready
+
+The archive is open. Click **Open GramVault** *(Apri GramVault)*. On later launches GramVault reopens this archive by itself.
+
+## Your first upload
+
+Drag a file or a folder from File Explorer into the GramVault window, or use **Upload file** *(Carica file)*. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
+
+## Verify the installer
+
+Every installer is built by GitHub Actions from the public repository, and GitHub records where it came from. With the [GitHub CLI](https://cli.github.com/) you can check it, in PowerShell from the folder where you saved it; replace `x.y.z` with the version you downloaded:
+
+```powershell
+gh attestation verify .\GramVault-x.y.z-x64.msi -R Mik1810/GramVault
+```
+
+The SHA-256 of each file is also shown next to it on the release page.
+
+## Updating and uninstalling
+
+To update, download the new installer and open it: it replaces the installed version and keeps your data and archive. To uninstall, use Windows Settings, Apps. Uninstalling does not delete your data folder or the files in the channel; see [Privacy](../privacy#removing-everything).
