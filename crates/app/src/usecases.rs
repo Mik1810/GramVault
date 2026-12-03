@@ -23,21 +23,15 @@ use std::time::SystemTime;
 pub enum OpsError {
     #[error(transparent)]
     Catalog(#[from] CatalogError),
-    #[error(
-        "un'operazione in corso (caricamento di una cartella, cestino o ripristino) sta ancora usando questa parte dell'archivio: riprova quando è finita"
-    )]
+    #[error("a running job holds a lease on this part of the tree")]
     Leased { job: JobId },
     #[error("the node does not exist")]
     MissingNode,
-    #[error(
-        "una modifica precedente di questo elemento non è ancora confermata sul canale: riprova tra un momento"
-    )]
+    #[error("an earlier change to this node is not confirmed yet")]
     Unconfirmed,
-    #[error("nella cartella un'altra modifica non ancora confermata sta già usando questo nome")]
+    #[error("name reserved by an unconfirmed change in the folder")]
     NameReserved,
-    #[error(
-        "troppi elementi da eliminare in una volta (più di 10.000): eliminali a gruppi più piccoli"
-    )]
+    #[error("more than 10000 nodes to purge at once")]
     TooMany,
 }
 

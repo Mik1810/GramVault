@@ -53,7 +53,7 @@ pub enum DownloadError {
     Offline,
     #[error("every copy failed verification; the file was not opened")]
     Corrupt,
-    #[error("il file è stato salvato, ma Windows non ha un'app per aprirlo")]
+    #[error("saved, but Windows has no app associated with the file")]
     Open,
     /// TDLib is still downloading: the same call completes later.
     #[error("download still in progress")]

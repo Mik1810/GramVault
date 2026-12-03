@@ -270,7 +270,8 @@ impl From<CommandError> for UserError {
             | E::RelativePath
             | E::CopyChecks
             | E::CheckpointEvery
-            | E::Confirmation => Code::InvalidRequest,
+            | E::Confirmation
+            | E::ArchiveDescription => Code::InvalidRequest,
             E::StaleChallenge => Code::AuthChanged,
             E::NotAsked => Code::AuthNotAsked,
             E::Unsupported => Code::AuthOtherDevice,

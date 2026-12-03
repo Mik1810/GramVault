@@ -27,6 +27,11 @@ pub const MAX_CHECKPOINT_EVERY: u64 = 100_000;
 pub const MAX_CHANNEL_PAGE: usize = 1000;
 /// Telegram's limit for a channel title, in characters.
 pub(crate) const MAX_TITLE: usize = 128;
+/// Telegram's limit for a channel description, in characters.
+pub(crate) const MAX_DESCRIPTION: usize = 255;
+/// Description of a new archive's channel when the window sends none.
+const DEFAULT_DESCRIPTION: &str =
+    "GramVault archive: the messages in this channel are managed by the app.";
 /// `loadChats` rounds of 200 chats at most for one channel list.
 const CHANNEL_LOADS: usize = 50;
 /// How often an idle driver republishes a changed snapshot.
@@ -54,6 +59,10 @@ pub enum Command {
     /// empty archive: publishes the bootstrap and opens the catalog.
     CreateArchive {
         title: String,
+        /// The channel description, written by the window in the user's
+        /// language; the English default without it.
+        #[serde(default)]
+        description: Option<String>,
     },
     /// Makes an empty channel owned by the account a new archive.
     InitializeChannel {
@@ -199,67 +208,59 @@ fn default_copy_checks() -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
-    #[error("Pagina dei canali fuori limite (1–1000).")]
+    #[error("channel page size out of range (1-1000)")]
     Page,
-    #[error("Selezione del canale non valida.")]
+    #[error("invalid channel selection")]
     Channel,
-    #[error("Usa un percorso assoluto.")]
+    #[error("path is not absolute")]
     RelativePath,
-    #[error("Controlli delle copie fuori limite.")]
+    #[error("copy checks out of range")]
     CopyChecks,
-    #[error("Frequenza dei checkpoint fuori limite.")]
+    #[error("checkpoint frequency out of range")]
     CheckpointEvery,
-    #[error("La conferma deve indicare il canale e l'hash di genesi.")]
+    #[error("confirmation needs the channel and the genesis hash")]
     Confirmation,
-    #[error("Lo stato è cambiato: aggiorna la richiesta.")]
+    #[error("authentication state changed since the request")]
     StaleChallenge,
-    #[error("Telegram non chiede un dato in questo momento.")]
+    #[error("Telegram is not asking for input now")]
     NotAsked,
-    #[error("Questo passaggio va completato su un altro dispositivo Telegram.")]
+    #[error("this sign-in step needs another Telegram device")]
     Unsupported,
-    #[error("Il valore inserito è vuoto o troppo lungo.")]
+    #[error("answer is empty or too long")]
     Value,
-    #[error("Nessun vault aperto: aprilo o prendilo in carico.")]
+    #[error("no vault is open")]
     NoVault,
-    #[error("Il nome è vuoto o troppo lungo.")]
+    #[error("name is empty or too long")]
     Name,
-    #[error("Una cartella non può essere spostata dentro se stessa.")]
+    #[error("a folder cannot move into itself")]
     MoveIntoItself,
-    #[error("Nessun elemento selezionato.")]
+    #[error("nothing selected")]
     NoSelection,
-    #[error("Telegram non è raggiungibile: riprova quando la connessione torna.")]
+    #[error("TDLib has no usable connection")]
     Offline,
-    #[error("Trascina da 1 a 1000 elementi alla volta.")]
+    #[error("dropped items out of range (1-1000)")]
     DroppedItems,
-    #[error("Cartella Download non trovata: indica dove salvare.")]
+    #[error("system Downloads folder not found")]
     NoDownloads,
-    #[error("Nessun canale salvato: scegline uno.")]
+    #[error("no channel saved in the profile")]
     NoSavedChannel,
-    #[error(
-        "In questo canale ci sono altri messaggi e nessun archivio GramVault: scegli un canale vuoto o creane uno nuovo."
-    )]
+    #[error("channel has other messages and no vault bootstrap")]
     NoVaultInChannel,
-    #[error("Questo canale contiene più vault: per ora va scelto dalla CLI.")]
+    #[error("channel announces more than one vault")]
     ManyVaults,
-    #[error(
-        "Telegram è raggiungibile ma sta ancora sincronizzando gli aggiornamenti: riprova tra poco."
-    )]
+    #[error("TDLib still catching up with updates after the wait limit")]
     StillSyncing,
-    #[error("Interrotto: è stato aperto un altro vault.")]
+    #[error("interrupted: another vault was opened")]
     VaultChanged,
-    #[error("Il nome dell'archivio è vuoto o troppo lungo (al massimo 128 caratteri).")]
+    #[error("archive title empty or longer than 128 characters")]
     ArchiveTitle,
-    #[error(
-        "In questo canale ci sono già altri messaggi: un nuovo archivio va creato in un canale vuoto."
-    )]
+    #[error("channel description longer than 255 characters")]
+    ArchiveDescription,
+    #[error("channel is not empty")]
     ChannelNotEmpty,
-    #[error(
-        "Questo canale contiene già un archivio GramVault: aprilo invece di crearne uno nuovo."
-    )]
+    #[error("channel already holds a vault")]
     ChannelHasArchive,
-    #[error(
-        "La pubblicazione dell'archivio non è ancora confermata da Telegram: riprova tra poco, senza nuovi invii."
-    )]
+    #[error("bootstrap publication not yet confirmed by Telegram")]
     PublicationPending,
 }
 
@@ -320,10 +321,16 @@ impl Command {
             {
                 Err(CommandError::Channel)
             }
-            Self::CreateArchive { title }
+            Self::CreateArchive { title, .. }
                 if title.trim().is_empty() || title.trim().chars().count() > MAX_TITLE =>
             {
                 Err(CommandError::ArchiveTitle)
+            }
+            Self::CreateArchive {
+                description: Some(description),
+                ..
+            } if description.trim().chars().count() > MAX_DESCRIPTION => {
+                Err(CommandError::ArchiveDescription)
             }
             Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
                 Err(CommandError::Channel)
@@ -1190,10 +1197,15 @@ async fn execute(
             Ok(Value::Null)
         }
         Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
-        Command::CreateArchive { title } => {
+        Command::CreateArchive { title, description } => {
             connected(live).await?;
+            let description = description
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(DEFAULT_DESCRIPTION);
             let chat = live
-                .create_channel(title.trim())
+                .create_channel(title.trim(), description)
                 .await
                 .map_err(UserError::from)?;
             initialize(live, data_root, vault, chat).await

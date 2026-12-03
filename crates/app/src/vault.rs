@@ -93,9 +93,9 @@ pub enum VaultError {
     Pending,
     #[error("no complete checkpoint is recorded for this vault")]
     NoCheckpoint,
-    #[error("il file originale non è più disponibile su questo PC: caricalo di nuovo")]
+    #[error("source file of the upload is gone")]
     SourceMissing,
-    #[error("troppi elementi selezionati (più di 1000): agisci su gruppi più piccoli")]
+    #[error("more than 1000 nodes selected")]
     TooMany,
 }
 

@@ -259,7 +259,8 @@ export function Start({ live, ready, offline, pick = false, chat, credentialsFir
     setConfirmCreate(false);
     // A new archive counts as the pick while changing channel.
     pickArchive(0);
-    void live.send({ command: 'create_archive', title: title.trim() });
+    // The channel description is written in the user's language.
+    void live.send({ command: 'create_archive', title: title.trim(), description: t('archive.channelDescription') });
   }
 
   function submitArchive(event: FormEvent) {

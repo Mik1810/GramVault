@@ -164,6 +164,7 @@ export const it: Messages = {
     failedPrepare: 'Non sono riuscito a preparare il canale',
     failedOpen: 'Non sono riuscito ad aprire il canale',
     retrySaved: 'Riprova con il canale salvato',
+    channelDescription: 'Archivio GramVault: i messaggi di questo canale sono gestiti dall’app.',
   },
   common: {
     quoted: '«{name}»',

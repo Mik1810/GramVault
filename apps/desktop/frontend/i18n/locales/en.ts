@@ -166,6 +166,8 @@ export const en = {
     failedPrepare: 'Could not prepare the channel',
     failedOpen: 'Could not open the channel',
     retrySaved: 'Try again with the saved channel',
+    /** Shown by Telegram under the name of a new archive's channel. */
+    channelDescription: 'GramVault archive: the messages in this channel are managed by the app.',
   },
   /** Words shared by several screens. */
   common: {
