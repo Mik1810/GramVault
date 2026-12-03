@@ -29,7 +29,7 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/readme-explorer.png" alt="GramVault file explorer" width="820">
+  <img src="docs/images/readme-upload.gif" alt="Dragging a PDF into GramVault: the upload progress, then the file confirmed on the channel" width="820">
 </p>
 
 GramVault turns a private Telegram channel into an organized archive that works like Windows File Explorer. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
