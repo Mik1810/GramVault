@@ -52,7 +52,7 @@ GramVault puts a real file system on top of that channel:
 | | |
 | --- | --- |
 | 📁 **Folders** | Nested folders, address bar, folder tree and columns for name, type, size and date |
-| ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload file and Upload folder |
+| ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload files and Upload folder |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
 | ✏️ **Reorganize** | Rename and move without uploading anything again: only the catalog changes |
 | 🔎 **Search** | Instant search by name prefix across the whole archive |
@@ -61,6 +61,7 @@ GramVault puts a real file system on top of that channel:
 | 🔁 **New PC** | Connect to the same channel from a new PC and find folders and names as they were |
 | 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
 | 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
+| 🌐 **Languages** | English and Italian; it starts in the language of Windows and you can change it in Settings |
 
 ## Getting started
 

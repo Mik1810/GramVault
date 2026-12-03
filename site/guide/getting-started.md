@@ -10,7 +10,7 @@
 
 1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `GramVault-<version>-x64.msi`.
 2. Open the file. GramVault installs for every user of the PC, in `Program Files\GramVault`, and Windows asks once for administrator rights.
-3. At the end, leave **Launch GramVault** ticked and click **Finish** *(Fine)*. The installer follows the language of Windows.
+3. At the end, leave **Launch GramVault** ticked and click **Finish**. The installer follows the language of Windows.
 
 ::: warning Windows SmartScreen
 The installer is not signed yet, so SmartScreen may say the publisher is unknown. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, see [Verify the installer](#verify-the-installer).
@@ -24,7 +24,7 @@ On first launch GramVault opens a setup with five sections on the left and **Bac
 
 ### 1. Welcome
 
-Three things to know before you start: GramVault uses the Telegram API and is not affiliated with Telegram, files are not end-to-end encrypted, and Telegram deletes accounts that stay inactive.
+Choose the language of the app, English or Italian, at the top of the page. Then three things to know before you start: GramVault uses the Telegram API and is not affiliated with Telegram, files are not end-to-end encrypted, and Telegram deletes accounts that stay inactive.
 
 ### 2. API credentials
 
@@ -52,16 +52,16 @@ Enter your phone number, then the code Telegram sends to your app and, if you us
 
 <img class="shot" src="/images/setup-archive.png" alt="Choosing the archive">
 
-- **Create a new archive** *(Crea un nuovo archivio)*: GramVault creates a private channel with the name you choose and posts a small message that marks it as an archive. This is the recommended choice: a channel used only by GramVault.
-- **Use a channel you already have** *(Usa un canale che hai già)*: lists the channels you own. A channel that already holds a GramVault archive is rebuilt on this PC; an empty channel is prepared as a new archive.
+- **Create a new archive**: GramVault creates a private channel with the name you choose and posts a small message that marks it as an archive. This is the recommended choice: a channel used only by GramVault.
+- **Use a channel you already have**: lists the channels you own. A channel that already holds a GramVault archive is rebuilt on this PC; an empty channel is prepared as a new archive.
 
 ### 5. Ready
 
-The archive is open. Click **Open GramVault** *(Apri GramVault)*. On later launches GramVault reopens this archive by itself.
+The archive is open. Click **Open GramVault**. On later launches GramVault reopens this archive by itself.
 
 ## Your first upload
 
-Drag a file or a folder from File Explorer into the GramVault window, or use **Upload file** *(Carica file)*. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
+Drag a file or a folder from File Explorer into the GramVault window, or use **Upload files**. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
 
 ## Verify the installer
 

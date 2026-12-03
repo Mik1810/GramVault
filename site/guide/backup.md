@@ -8,7 +8,7 @@ Telegram also deletes accounts that stay inactive, with all their data: after 18
 
 ## Export the archive
 
-**Export** *(Esporta)* in the toolbar copies the whole archive into a folder you choose:
+**Export** in the toolbar copies the whole archive into a folder you choose:
 
 - every file, downloaded and checked against its SHA-256 fingerprint;
 - the same folder structure as in GramVault;
