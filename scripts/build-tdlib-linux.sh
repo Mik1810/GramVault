@@ -28,7 +28,8 @@ if [[ ! -d $td ]]; then
   curl -fsSL "https://codeload.github.com/tdlib/td/tar.gz/$revision" | tar -xz -C "$sources"
 fi
 
-build="$root/.local/tdlib-linux-build"
+# The build tree stays on the Linux file system: through /mnt/c it is slower.
+build=${TDLIB_BUILD_DIR:-$HOME/.cache/gramvault/tdlib-linux-build}
 install="$root/.local/tdlib-linux"
 cmake -S "$td" -B "$build" -DCMAKE_BUILD_TYPE=Release \
   -DTD_ENABLE_LTO=OFF -DTD_ENABLE_JNI=OFF -DTD_ENABLE_DOTNET=OFF
