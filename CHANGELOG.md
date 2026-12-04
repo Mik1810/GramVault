@@ -4,6 +4,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
 ### Added
 
 - **Flatpak** for any Linux distribution with Flatpak, released next to the `.deb` and the AppImage. It runs in a sandbox with access to the network, the system keyring and the Downloads folder; other files go through the system's file picker.
@@ -82,7 +84,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Mik1810/GramVault/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Mik1810/GramVault/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Mik1810/GramVault/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Mik1810/GramVault/compare/v0.1.0...v0.1.1
