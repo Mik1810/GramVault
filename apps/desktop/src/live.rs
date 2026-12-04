@@ -85,7 +85,7 @@ pub const TDJSON: &str = "libtdjson.so";
 
 /// Where TDLib is when no variable names it: beside the executable (the MSI
 /// and development builds), or on Linux in the package's own library folder,
-/// `/usr/lib/gramvault` for `/usr/bin/gramvault-desktop`.
+/// `/usr/lib/gramvault` for `/usr/bin/gramvault`.
 fn default_tdjson(exe_dir: &Path) -> PathBuf {
     let beside = exe_dir.join(TDJSON);
     if cfg!(windows) || beside.is_file() {

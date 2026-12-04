@@ -84,14 +84,19 @@ Dal 30 novembre, con l'interruttore «Eliminazione definitiva dal cestino» nell
 - **Esclusa** per scelta del maintainer: la prova con utente standard.
 - **Issue a parte**: la firma del codice è in #70 (backlog); il caricamento fallito su un altro PC è in #71.
 - **#30:** backlog di estensioni, esterno alla prima release.
-- **#60, versione Linux:** in corso dal 3 dicembre su `dev`. Destinazione: Ubuntu 22.04+ e Debian 12+ a 64 bit, con un pacchetto `.deb`; AppImage, Flatpak e rpm verranno dopo. Fatto finora:
+- **#60, versione Linux:** il `.deb` è uscito con la [v0.2.0](https://github.com/Mik1810/GramVault/releases/tag/v0.2.0) il 4 dicembre, insieme al nuovo MSI. Destinazione: Ubuntu 22.04+ e Debian 12+ a 64 bit, con un pacchetto `.deb`, e le altre distribuzioni con un'AppImage; Flatpak e rpm verranno dopo. Fatto finora:
   - TDLib si carica con `dlopen` da `/usr/lib/gramvault/libtdjson.so`. Lo script `scripts/build-tdlib-linux.sh` la compila alla revisione fissata e scrive un manifest con hash e glibc richiesta.
   - Sessione e credenziali sono cifrate (XChaCha20-Poly1305) con una chiave tenuta nel keyring di sistema (Secret Service). Senza keyring GramVault non salva nulla e mostra `keyring_unavailable`; non esiste un ripiego in chiaro.
   - Finestre di scelta file tramite il portale XDG, tema scuro GTK, font di sistema e la cartella `~/Downloads` quando manca la configurazione XDG. I testi dell'interfaccia non nominano più Windows.
   - Provato dall'utente in WSL con WSLg sulla sessione reale: keyring, accesso, apertura dell'archivio, caricamento, download, apertura e riavvio con riapertura automatica.
   - Il pacchetto si costruisce con `npm run desktop:deb`; `scripts/finalize-deb.sh` e `scripts/verify-deb.mjs` controllano nome, dipendenze, elenco chiuso di 10 file, permessi e glibc ≤ 2.35 ([BUILD_LINUX](BUILD_LINUX.md)).
   - Il workflow Packages costruisce il `.deb` su `ubuntu-22.04` con la TDLib in cache (workflow TDLib); `release.yml` pubblica `.deb` e `.msi` nella stessa release, ciascuno con attestazione. Guida e README descrivono l'installazione su Linux.
-  - Restano il manifest di TDLib fissato in `native/`, la prova del `.deb` della CI e la release con entrambi i pacchetti.
+  - Il manifest di TDLib è fissato in `native/artifacts.linux-x64.json` (glibc 2.34). Il `.deb` della CI, installato con apt in WSLg, apre l'archivio anche con il portachiavi da sbloccare; mentre aspetta, la finestra lo dice.
+  - Il `.deb` della release è stato provato su Ubuntu 22.04 pulito in VirtualBox il 4 dicembre.
+  - **AppImage** (`npm run desktop:appimage`, [BUILD_LINUX](BUILD_LINUX.md#lappimage)): per le distribuzioni con glibc 2.35 o successiva, circa 100 MB con WebKitGTK e le altre librerie di sistema, ciascuna nominata negli avvisi con il suo pacchetto e la sua licenza. Packages la costruisce e la verifica accanto al `.deb`, la release la pubblica con attestazione. Provata in WSL su Fedora 45: portachiavi, archivio reale, cornice scura.
+  - L'eseguibile si chiama `gramvault` su ogni piattaforma.
+  - Le copie "Da verificare" (per esempio dopo un archivio ricostruito dal canale) si controllano da sole in sottofondo, 10 alla volta, appena l'archivio è aperto e la connessione è libera, finché non ne resta nessuna; l'apertura non le aspetta più.
+  - Restano la prova dell'AppImage della CI, poi Flatpak, rpm e i cambi di rete con NetworkManager.
 
 La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri legge cataloghi locali SQLite in sola lettura e mostra cartelle paginabili, breadcrumb, ricerca e dettagli. L'archivio dimostrativo è disponibile separatamente. Le operazioni Telegram dalla GUI e la sincronizzazione dal canale restano da implementare. [Avvio di Esplora file](../apps/desktop/README.md).
 

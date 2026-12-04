@@ -29,9 +29,9 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 // Oldest supported systems: Ubuntu 22.04 (glibc 2.35), Debian 12 (2.36).
 const GLIBC_MAX = [2, 35];
 const REQUIRED_DEPENDS = ['libwebkit2gtk-4.1-0', 'libgtk-3-0', 'libssl3 | libssl3t64', 'zlib1g', 'xdg-desktop-portal'];
-const ICONS = ['32x32', '64x64', '128x128', '256x256@2', '512x512'].map((size) => `usr/share/icons/hicolor/${size}/apps/gramvault-desktop.png`);
+const ICONS = ['32x32', '64x64', '128x128', '256x256@2', '512x512'].map((size) => `usr/share/icons/hicolor/${size}/apps/gramvault.png`);
 const FILES = new Map([
-  ['usr/bin/gramvault-desktop', '-rwxr-xr-x'],
+  ['usr/bin/gramvault', '-rwxr-xr-x'],
   ['usr/lib/gramvault/libtdjson.so', '-rw-r--r--'],
   ['usr/share/applications/GramVault.desktop', '-rw-r--r--'],
   ['usr/share/doc/gramvault/LICENSE.txt', '-rw-r--r--'],
@@ -77,7 +77,7 @@ try {
     pinned = 'matches native/artifacts.linux-x64.json';
   }
   const glibc = {};
-  for (const name of ['usr/bin/gramvault-desktop', 'usr/lib/gramvault/libtdjson.so']) {
+  for (const name of ['usr/bin/gramvault', 'usr/lib/gramvault/libtdjson.so']) {
     const versions = [...run('objdump', ['-T', join(work, name)]).matchAll(/GLIBC_([0-9.]+)/g)]
       .map((match) => match[1].split('.').map(Number))
       .sort((a, b) => a[0] - b[0] || (a[1] ?? 0) - (b[1] ?? 0));

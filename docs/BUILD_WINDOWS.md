@@ -124,7 +124,7 @@ Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen
 
 ## Pubblicazione
 
-Si pubblicano l'MSI per Windows e, dal 4 dicembre 2026, il `.deb` per Linux ([BUILD_LINUX](BUILD_LINUX.md#pubblicazione)); mai l'eseguibile da solo, che non parte senza TDLib accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
+Si pubblicano l'MSI per Windows e, dal 4 dicembre 2026, il `.deb` e poi l'AppImage per Linux ([BUILD_LINUX](BUILD_LINUX.md#pubblicazione)); mai l'eseguibile da solo, che non parte senza TDLib accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
 
 ```bash
 git tag -a v0.2.0 origin/main -m "GramVault 0.2.0"
@@ -133,10 +133,10 @@ git push origin refs/tags/v0.2.0
 
 Il workflow fa questi passi, e si ferma al primo che fallisce:
 1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
-2. Richiama [Packages](../.github/workflows/packages.yml), che costruisce in parallelo l'MSI e il `.deb` con le TDLib fissate della cache del workflow TDLib (se mancano si ferma: non le ricompila), li controlla con `verify-msi.mjs` e `verify-deb.mjs` senza eccezioni e ne registra l'attestazione di provenienza.
-3. Crea la release **in bozza** con l'MSI, il `.deb` e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
+2. Richiama [Packages](../.github/workflows/packages.yml), che costruisce in parallelo MSI, `.deb` e AppImage con le TDLib fissate della cache del workflow TDLib (se mancano si ferma: non le ricompila), li controlla con `verify-msi.mjs`, `verify-deb.mjs` e `verify-appimage.mjs` senza eccezioni e ne registra l'attestazione di provenienza.
+3. Crea la release **in bozza** con MSI, `.deb`, AppImage e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
 
-La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify gramvault-<versione>-x64.msi -R Mik1810/GramVault` e `gh attestation verify gramvault-<versione>-amd64.deb -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
+La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify gramvault-<versione>-x64.msi -R Mik1810/GramVault` e lo stesso comando con il `.deb` o l'AppImage. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 
 ## Esecuzione locale e scelta attuale
 

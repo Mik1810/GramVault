@@ -1,6 +1,6 @@
-# Build per Linux e pacchetto .deb
+# Build per Linux: .deb e AppImage
 
-GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK. Sistemi supportati: Ubuntu 22.04 e Debian 12 o successive, e derivate, solo x86_64. Il pacchetto lo produce la CI; le build locali servono solo per provare.
+GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK, solo x86_64. Il `.deb` è per Ubuntu 22.04 e Debian 12 o successive, e derivate; l'AppImage per le altre distribuzioni con glibc 2.35 o successiva. I pacchetti li produce la CI; le build locali servono solo per provare. L'eseguibile si chiama `gramvault` (`mainBinaryName` in [tauri.conf.json](../apps/desktop/tauri.conf.json)); il crate resta `gramvault-desktop`.
 
 ## Cosa cambia rispetto a Windows
 
@@ -28,14 +28,25 @@ sudo apt-get install -y build-essential cmake gperf zlib1g-dev libssl-dev \
 [tauri.deb.conf.json](../apps/desktop/tauri.deb.conf.json) e tre script:
 
 1. [prepare-deb.mjs](../scripts/prepare-deb.mjs) controlla `libtdjson.so` contro [native/artifacts.linux-x64.json](../native/artifacts.linux-x64.json) e la glibc che richiede (al massimo 2.35, quella di Ubuntu 22.04), e scrive `target/deb/THIRD_PARTY_NOTICES.txt` con i crate Linux. Gli avvisi sono generati da [third-party-notices.mjs](../scripts/third-party-notices.mjs), lo stesso modulo dell'MSI.
-2. `tauri build --bundles deb`. Contenuto: `/usr/bin/gramvault-desktop`, `/usr/lib/gramvault/libtdjson.so`, licenza e avvisi in `/usr/share/doc/gramvault`, icone e voce nel menu. Dipendenze: `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libssl3 | libssl3t64` (Ubuntu 24.04 e successive hanno la seconda), `zlib1g`, `xdg-desktop-portal`; consigliati un portachiavi e un backend del portale.
+2. `tauri build --bundles deb`. Contenuto: `/usr/bin/gramvault`, `/usr/lib/gramvault/libtdjson.so`, licenza e avvisi in `/usr/share/doc/gramvault`, icone e voce nel menu. Dipendenze: `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libssl3 | libssl3t64` (Ubuntu 24.04 e successive hanno la seconda), `zlib1g`, `xdg-desktop-portal`; consigliati un portachiavi e un backend del portale.
 3. [finalize-deb.sh](../scripts/finalize-deb.sh) chiama il pacchetto `gramvault` (Tauri lo chiamerebbe `gram-vault`, senza un'opzione per cambiarlo), elenca ogni dipendenza una volta e rende 0644 i file di dati.
 4. [verify-deb.mjs](../scripts/verify-deb.mjs) controlla campi di controllo, l'elenco chiuso di 10 file con permessi e proprietario, la libreria fissata, la glibc e, con `--secret-env`, l'assenza dell'api_hash di sviluppo.
 
+## L'AppImage
+
+`npm run desktop:appimage` in `apps/desktop`, con [tauri.appimage.conf.json](../apps/desktop/tauri.appimage.conf.json). Tauri usa linuxdeploy, che scarica da sé insieme al suo plugin GTK e al runtime dell'AppImage, e copia nell'immagine le librerie di sistema di cui l'app ha bisogno (circa 150, tra cui WebKitGTK e GTK): l'AppImage pesa circa 100 MB. Il runtime è statico e monta l'immagine con `fusermount3`, senza `libfuse2`. Il supporto multimediale di WebKit (GStreamer) resta fuori, perché l'app non lo usa.
+
+1. [prepare-appimage.mjs](../scripts/prepare-appimage.mjs) fa gli stessi controlli di `prepare-deb.mjs` (modulo comune [linux-tdlib.mjs](../scripts/linux-tdlib.mjs)) e scrive `target/appimage/THIRD_PARTY_NOTICES.txt`.
+2. Gli avvisi delle librerie di sistema si conoscono solo dopo una prima build: con `--appdir auto` lo script legge la cartella `GramVault.AppDir` prodotta da Tauri, assegna ogni file ELF al suo pacchetto dpkg e aggiunge per ciascun pacchetto versione, file, sorgente e testo di `/usr/share/doc/<pacchetto>/copyright`, più la licenza MIT del runtime (AppRun). Un file senza pacchetto ferma la build. La seconda build mette nell'immagine gli avvisi completi; per questo lo script npm costruisce due volte.
+3. [finalize-appimage.sh](../scripts/finalize-appimage.sh) la copia come `gramvault-<versione>-x86_64.AppImage`, eseguibile.
+4. [verify-appimage.mjs](../scripts/verify-appimage.mjs) la estrae con `--appimage-extract` e controlla i file dell'app, la libreria fissata, la glibc di ogni binario (al massimo 2.35), che ogni binario incluso sia nominato negli avvisi e, con `--secret-env`, l'assenza dell'api_hash di sviluppo.
+
+Il plugin GTK forza il tema chiaro di Adwaita quando il desktop non chiede quello scuro; dentro un'AppImage l'app lo riporta al tema scuro, come nel `.deb`, salvo un `APPIMAGE_GTK_THEME` scelto dall'utente ([main.rs](../apps/desktop/src/main.rs)). Provata in WSL su Fedora 45 il 4 dicembre: archivio reale aperto con GNOME Keyring e portale dei file.
+
 ## CI
 
-Il workflow [TDLib](../.github/workflows/tdlib.yml) compila TDLib su Ubuntu 22.04 e la salva nella cache, con chiave sulla revisione e sullo script di build; il manifesto della libreria è un suo artefatto (`tdlib-linux-manifest`). Una libreria nuova va registrata come `native/artifacts.linux-x64.json`, e da lì ogni pacchetto deve contenere esattamente quella libreria. Il workflow [Packages](../.github/workflows/packages.yml), su ogni PR verso `main` o lanciato a mano, ripristina la libreria, costruisce il `.deb` e lo verifica senza eccezioni; il pacchetto è un artefatto tenuto 7 giorni, per le prove.
+Il workflow [TDLib](../.github/workflows/tdlib.yml) compila TDLib su Ubuntu 22.04 e la salva nella cache, con chiave sulla revisione e sullo script di build; il manifesto della libreria è un suo artefatto (`tdlib-linux-manifest`). Una libreria nuova va registrata come `native/artifacts.linux-x64.json`, e da lì ogni pacchetto deve contenere esattamente quella libreria. Il workflow [Packages](../.github/workflows/packages.yml), su ogni PR verso `main` o lanciato a mano, ripristina la libreria, costruisce `.deb` e AppImage su Ubuntu 22.04 e li verifica senza eccezioni; i pacchetti sono artefatti tenuti 7 giorni, per le prove. Nella CI linuxdeploy gira con `APPIMAGE_EXTRACT_AND_RUN=1`, senza FUSE.
 
 ## Pubblicazione
 
-Il `.deb` esce nella stessa release in bozza dell'MSI, dallo stesso tag ([BUILD_WINDOWS](BUILD_WINDOWS.md#pubblicazione)). La release richiama Packages: stessa libreria in cache, stessa verifica completa, più l'attestazione di provenienza. Il pacchetto non entra mai nel repository.
+`.deb` e AppImage escono nella stessa release in bozza dell'MSI, dallo stesso tag ([BUILD_WINDOWS](BUILD_WINDOWS.md#pubblicazione)). La release richiama Packages: stessa libreria in cache, stessa verifica completa, più l'attestazione di provenienza. I pacchetti non entrano mai nel repository.

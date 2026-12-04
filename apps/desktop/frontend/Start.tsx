@@ -207,6 +207,20 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
   /** The button of a page waiting for Telegram: plain at first, then a spinner and what is happening. */
   const waitButton = (label: string, text: string): StepButton => slow ? { label: text, busy: true } : { label, disabled: true };
 
+  // Reopening the saved archive at launch goes through several states
+  // (starting, connecting, signed in, opening) in about a second: the window
+  // stays empty, and only a longer wait shows one card, without flashing a
+  // card for each state or the archive choice before the saved one opens.
+  const reopening = !setup && !pick && chat === undefined && create === undefined && !!status && !needsCredentials;
+  const savedPending = signedIn && !!snapshot?.saved_selection && !adopt && !emptyChannel
+    && (!lastStart || (lastStart.ok && (!!busy || !!vault)) || (!lastStart.ok && !!busy));
+  const quiet = reopening && (
+    (!status?.running && !status?.problem)
+    || (!!status?.running && !snapshot)
+    || (!!snapshot && !signedIn && ['Parameters', 'Ready'].includes(snapshot.state))
+    || savedPending);
+  const quietSlow = useDelayed(quiet, 700);
+
   useEffect(() => {
     if (!connecting) return;
     if (promptShown || signedIn || (status && !status.running && status.problem)) { setConnecting(false); setPage(null); }
@@ -316,6 +330,12 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
 
   // The first poll arrives within milliseconds: nothing to show until then.
   if (!status) return <main className="catalog-launcher" />;
+
+  if (quiet) return quietSlow ? <Card>
+    <h1>{signedIn ? t('archive.opening') : t('signIn.starting')}</h1>
+    <Waiting text={keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')} />
+    {!signedIn && offlineLink}
+  </Card> : <main className="catalog-launcher" />;
 
   // Telegram is starting: in the setup, the sign-in page without its field yet.
   if (setup && ((!status.running && !status.problem) || !snapshot)) return show(STEP.signIn, t('signIn.phone.title'),

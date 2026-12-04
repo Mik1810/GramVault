@@ -1343,6 +1343,29 @@ impl LiveVault {
         outcome
     }
 
+    /// Checks up to `limit` remote copies whose availability is unknown, with
+    /// no history scan: the background sweep after the startup check.
+    /// Returns how many were checked and how many are still unknown.
+    pub async fn check_unknown_copies(
+        &self,
+        live: &mut LiveSession,
+        limit: u64,
+    ) -> Result<(u64, u64), VaultError> {
+        let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
+        let checked = {
+            let docs = self.documents(live).await?;
+            Reconciler::new(self.handle(), chat, self.uploads()?)
+                .check_copies(&docs, limit)
+                .await?
+        };
+        let unknown = self
+            .handle()
+            .recovery_counts(self.vault())
+            .await?
+            .copies_unknown;
+        Ok((checked, unknown))
+    }
+
     async fn reconcile_report(
         &self,
         live: &mut LiveSession,

@@ -28,6 +28,18 @@ fn main() -> tauri::Result<()> {
         // SAFETY: first statement of main, before any other thread exists.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
+    // In the AppImage, linuxdeploy's GTK hook sets GTK_THEME=Adwaita:light
+    // unless the desktop asks for dark, which overrides the dark frame asked
+    // for below. The window is dark, so its frame is too; a theme the user
+    // chose with APPIMAGE_GTK_THEME is kept.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some()
+        && std::env::var_os("APPIMAGE_GTK_THEME").is_none()
+        && std::env::var("GTK_THEME").is_ok_and(|theme| theme == "Adwaita:light")
+    {
+        // SAFETY: still before any other thread exists.
+        unsafe { std::env::set_var("GTK_THEME", "Adwaita:dark") };
+    }
     let app = tauri::Builder::default()
         .setup(|_| {
             // The window is dark; on Linux GTK draws its frame, so ask GTK for
@@ -38,6 +50,14 @@ fn main() -> tauri::Result<()> {
                 settings.set_gtk_application_prefer_dark_theme(true);
             }
             Ok(())
+        })
+        // The window starts hidden and appears once the page has loaded:
+        // otherwise it shows an empty frame first (black, then the webview's
+        // default background) before the first paint.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let _ = webview.window().show();
+            }
         })
         .manage(ipc::CatalogState::new())
         .manage(ipc::LiveState::new())

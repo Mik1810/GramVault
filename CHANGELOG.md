@@ -4,6 +4,17 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-04
+
+### Added
+
+- **AppImage** for Linux distributions other than Ubuntu and Debian, with glibc 2.35 or newer (Fedora, Arch, openSUSE and others), released next to the `.deb`.
+
+### Changed
+
+- Copies marked "To check" are verified in the background as soon as the archive is open, in small batches, until none is left; opening the archive no longer waits for them.
+- The program is now called `gramvault` (`gramvault.exe` on Windows, `/usr/bin/gramvault` on Linux).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added
@@ -58,7 +69,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Mik1810/GramVault/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Mik1810/GramVault/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Mik1810/GramVault/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Mik1810/GramVault/releases/tag/v0.1.0
