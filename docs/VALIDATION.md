@@ -7,7 +7,7 @@ Riepilogo delle verifiche eseguite fino alla release `v0.2.0` (4 dicembre 2026).
     bash scripts/check-dev.sh            # fmt, clippy -D warnings, test del workspace, verificatore dei bundle
     bash scripts/check-dev.sh <package>  # controllo mirato
 
-In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo TDLib su Windows quando servono.
+In CI, a ogni push su `dev`: il workflow CI su Linux e Windows, e il workflow TDLib (smoke nativo su Windows) quando servono. I pacchetti si costruiscono e verificano su ogni PR verso `main`.
 
 ## Esiti
 

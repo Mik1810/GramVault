@@ -1,4 +1,4 @@
-name: Guide site
+name: Site
 
 # Builds the VitePress guide in site/ and publishes it on GitHub Pages.
 on:
@@ -7,7 +7,7 @@ on:
     paths:
       - 'site/**'
       - 'apps/desktop/package.json'
-      - '.github/workflows/pages.yml'
+      - '.github/workflows/site.yml'
   workflow_dispatch:
 
 permissions:

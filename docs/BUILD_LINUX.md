@@ -34,8 +34,8 @@ sudo apt-get install -y build-essential cmake gperf zlib1g-dev libssl-dev \
 
 ## CI
 
-Il workflow [Desktop Linux](../.github/workflows/desktop-linux.yml) gira su Ubuntu 22.04. La prima volta compila TDLib e la salva nella cache, con chiave sulla revisione e sullo script di build; poi la riusa. Il `.deb` è un artefatto del workflow, tenuto 7 giorni, per le prove. Anche il manifesto della libreria in cache è un artefatto: va registrato una volta come `native/artifacts.linux-x64.json`, e da lì ogni pacchetto deve contenere esattamente quella libreria. Finché non è registrato, i pacchetti sono costruiti senza questo controllo, con un avviso.
+Il workflow [TDLib](../.github/workflows/tdlib.yml) compila TDLib su Ubuntu 22.04 e la salva nella cache, con chiave sulla revisione e sullo script di build; il manifesto della libreria è un suo artefatto (`tdlib-linux-manifest`). Una libreria nuova va registrata come `native/artifacts.linux-x64.json`, e da lì ogni pacchetto deve contenere esattamente quella libreria. Il workflow [Packages](../.github/workflows/packages.yml), su ogni PR verso `main` o lanciato a mano, ripristina la libreria, costruisce il `.deb` e lo verifica senza eccezioni; il pacchetto è un artefatto tenuto 7 giorni, per le prove.
 
 ## Pubblicazione
 
-Il `.deb` esce nella stessa release in bozza dell'MSI, dallo stesso tag ([BUILD_WINDOWS](BUILD_WINDOWS.md#pubblicazione)). Il job Linux usa solo la libreria in cache e la verifica completa, senza `--unpinned`, e registra l'attestazione di provenienza. Il pacchetto non entra mai nel repository.
+Il `.deb` esce nella stessa release in bozza dell'MSI, dallo stesso tag ([BUILD_WINDOWS](BUILD_WINDOWS.md#pubblicazione)). La release richiama Packages: stessa libreria in cache, stessa verifica completa, più l'attestazione di provenienza. Il pacchetto non entra mai nel repository.

@@ -1,0 +1,140 @@
+name: Packages
+
+# Builds and verifies every package: before each merge into main, by hand
+# (Run workflow) for a package to test, and for a release (release.yml calls
+# this with release: true, which adds the build provenance).
+#
+# The pinned TDLib builds come from the cache that tdlib.yml fills and keeps
+# warm; packages never rebuild them and stop if they are missing.
+#
+# A new package (AppImage, Flatpak, macOS...) is one more job here; the
+# release collects every artifact named gramvault-*.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Attest the build provenance of each package
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Called by a release, the caller's own group applies.
+  group: packages-${{ github.ref }}-${{ inputs.release && 'release' || 'check' }}
+  cancel-in-progress: ${{ !inputs.release }}
+
+jobs:
+  windows-msi:
+    name: Windows MSI
+    runs-on: windows-2022
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write      # sign the build provenance (release only)
+      attestations: write  # store the build provenance (release only)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Restore pinned TDLib for Windows
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local/tdlib
+            native/artifacts.windows-x64.json
+          key: tdlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/Build-TdLib.ps1') }}
+          fail-on-cache-miss: true
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Build the installer
+        working-directory: apps/desktop
+        run: npm run desktop:msi
+      - name: Verify the installer
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/release/bundle/msi/*.msi
+          if ($msi.Count -ne 1) { throw "expected one MSI, found $($msi.Count)" }
+          node scripts/verify-msi.mjs $msi.FullName
+          $version = (Get-Content apps/desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $msi.FullName "dist/gramvault-$version-x64.msi"
+      - name: Attest build provenance
+        if: inputs.release
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.msi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gramvault-windows-x64-msi
+          path: dist/*.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-deb:
+    name: Linux deb
+    # The oldest supported system: the binaries need no newer glibc than
+    # every supported system has.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Restore pinned TDLib for Linux
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .local/tdlib-linux
+          key: tdlib-linux-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/build-tdlib-linux.sh') }}
+          fail-on-cache-miss: true
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      # No --unpinned: the library must match native/artifacts.linux-x64.json.
+      - name: Build the package
+        working-directory: apps/desktop
+        run: npm run desktop:deb
+      - name: Finalize and verify the package
+        run: |
+          built=(target/release/bundle/deb/*.deb)
+          [ ${#built[@]} -eq 1 ] || { echo "expected one .deb, found ${#built[@]}"; exit 1; }
+          deb=$(bash scripts/finalize-deb.sh "${built[0]}" dist)
+          node scripts/verify-deb.mjs "$deb"
+      - name: Attest build provenance
+        if: inputs.release
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gramvault-linux-amd64-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
