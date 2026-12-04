@@ -78,7 +78,8 @@ jobs:
           msi="gramvault-$version-x64.msi"
           deb="gramvault-$version-amd64.deb"
           appimage="gramvault-$version-x86_64.AppImage"
-          [ -f "dist/$msi" ] && [ -f "dist/$deb" ] && [ -f "dist/$appimage" ] || { ls -la dist; exit 1; }
+          flatpak="gramvault-$version-x86_64.flatpak"
+          for file in "$msi" "$deb" "$appimage" "$flatpak"; do [ -f "dist/$file" ] || { ls -la dist; exit 1; }; done
           # What changed: this version's section of CHANGELOG.md, without its heading.
           changes=$(awk -v head="## [$version]" 'index($0, head) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md \
             | sed '/./,$!d')
@@ -98,6 +99,8 @@ jobs:
 
           **Other Linux distributions** (glibc 2.35 or newer, such as Fedora, Arch or openSUSE): download \`$appimage\`, make it executable with \`chmod +x $appimage\` and run it. It needs FUSE (\`fusermount3\`, present on most desktops) and a system keyring.
 
+          **Flatpak** (any distribution with Flatpak): download \`$flatpak\` and install it with \`flatpak install --user ./$flatpak\`; Flatpak fetches the GNOME runtime from Flathub. Start it from the applications menu. A system keyring is needed here too.
+
           On first launch the setup asks for your Telegram API credentials (api_id and api_hash from my.telegram.org) and for sign-in.
 
           Before installing, you can check that the packages were built from this repository:
@@ -106,6 +109,7 @@ jobs:
           gh attestation verify $msi -R $REPOSITORY
           gh attestation verify $deb -R $REPOSITORY
           gh attestation verify $appimage -R $REPOSITORY
+          gh attestation verify $flatpak -R $REPOSITORY
           \`\`\`
 
           GramVault uses the Telegram API, is free and open source (AGPL-3.0-or-later) and is not affiliated with Telegram.
