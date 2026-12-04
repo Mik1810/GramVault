@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "tdlib_revision": "4c6377aa7386c39217878a9a56d581922ad37ca4",
+  "configuration": "Release",
+  "architecture": "x86_64",
+  "built_on": "Ubuntu 22.04.5 LTS",
+  "glibc_max": "2.34",
+  "needed": [
+    "ld-linux-x86-64.so.2",
+    "libc.so.6",
+    "libcrypto.so.3",
+    "libm.so.6",
+    "libssl.so.3",
+    "libstdc++.so.6",
+    "libz.so.1"
+  ],
+  "schema_sha256": "d8c530565eb7b908ee7f40580ccc468670ac87b0f6f4a8c141f84e25dcb6a2e9",
+  "files": [
+    {
+      "name": "libtdjson.so",
+      "sha256": "65fbc7219f6d6df4fdbc159a79691bdc6e7f944c98b2b12d3f386b918ad62711",
+      "bytes": 37642056
+    }
+  ]
+}
