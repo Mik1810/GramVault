@@ -1,0 +1,287 @@
+//! The archives as folders outside the app (#52): which archives the
+//! signed-in account has, the local path of every folder and file, and what
+//! changed between two looks at an archive. Platform-neutral: the Windows
+//! adapter turns it into Cloud Files placeholders; another one could serve
+//! Linux. Reads catalogs read-only, so it works for every local archive, not
+//! only the one open in the window.
+use crate::folders::paths::NameMapper;
+use gramvault_catalog::{CatalogError, CatalogReader, queries::tree::TreeEntry};
+use gramvault_domain::{NodeId, NodeKind, VaultId, VersionId};
+use gramvault_platform::paths::AppPaths;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+/// One local archive of the signed-in account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Archive {
+    pub vault: VaultId,
+    pub chat_id: i64,
+    pub catalog: PathBuf,
+    /// The channel title, as last seen from Telegram, or a fallback.
+    pub name: String,
+}
+
+const NAMES: &str = "mirror-names.json";
+
+fn names_path(data_root: &Path, account: i64) -> PathBuf {
+    data_root
+        .join("accounts")
+        .join(account.to_string())
+        .join(NAMES)
+}
+
+fn saved_names(data_root: &Path, account: i64) -> HashMap<i64, String> {
+    fs::read(names_path(data_root, account))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok())
+        .map(|names| {
+            names
+                .into_iter()
+                .filter_map(|(chat, title)| Some((chat.parse().ok()?, title)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Keeps the channel titles seen from Telegram, so a folder keeps its name
+/// offline. Titles of channels that are not archives are harmless.
+pub fn remember_names(data_root: &Path, account: i64, titles: &[(i64, String)]) -> io::Result<()> {
+    let mut names = saved_names(data_root, account);
+    let mut changed = false;
+    for (chat, title) in titles {
+        let title = title.trim();
+        if !title.is_empty() && names.get(chat).map(String::as_str) != Some(title) {
+            names.insert(*chat, title.to_owned());
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let path = names_path(data_root, account);
+    let text: BTreeMap<String, &String> = names
+        .iter()
+        .map(|(chat, title)| (chat.to_string(), title))
+        .collect();
+    let bytes = serde_json::to_vec_pretty(&text).map_err(io::Error::other)?;
+    let partial = path.with_extension("json.part");
+    fs::write(&partial, bytes)?;
+    fs::rename(partial, path)
+}
+
+/// The archives with a local catalog for `account`, sorted by name.
+pub fn archives(data_root: &Path, account: i64) -> Result<Vec<Archive>, CatalogError> {
+    let vaults = data_root
+        .join("accounts")
+        .join(account.to_string())
+        .join("vaults");
+    let entries = match fs::read_dir(&vaults) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let names = saved_names(data_root, account);
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(vault) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<VaultId>().ok())
+        else {
+            continue;
+        };
+        let paths = AppPaths::for_vault(data_root, account, vault.as_uuid())
+            .map_err(|_| CatalogError::InvalidOptions)?;
+        let catalog = paths.catalog.join("catalog.sqlite3");
+        if !catalog.is_file() {
+            continue;
+        }
+        // An archive whose catalog cannot be read stays out rather than
+        // hiding the others.
+        let Ok(record) = CatalogReader::open(&catalog).and_then(|reader| reader.vault(vault))
+        else {
+            continue;
+        };
+        let name = names.get(&record.chat_id).cloned().unwrap_or_else(|| {
+            let id = vault.as_uuid().simple().to_string();
+            format!("Archive {}", &id[..8])
+        });
+        found.push(Archive {
+            vault,
+            chat_id: record.chat_id,
+            catalog,
+            name,
+        });
+    }
+    found.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.vault.cmp(&b.vault))
+    });
+    Ok(found)
+}
+
+/// A folder or file of an archive, with its path below the archive folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub id: NodeId,
+    pub parent: NodeId,
+    pub kind: NodeKind,
+    /// The name in the archive; `path` ends with it, made valid for Windows.
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub version: Option<VersionId>,
+    pub uploaded_at: Option<String>,
+}
+
+/// One look at an archive's active tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub items: BTreeMap<NodeId, Item>,
+}
+
+impl Snapshot {
+    pub fn read(reader: &CatalogReader, vault: VaultId) -> Result<Self, CatalogError> {
+        let root = reader.vault(vault)?.root_id;
+        Ok(Self::from_tree(root, reader.tree(vault)?))
+    }
+
+    /// Paths are assigned from the root down, siblings in a fixed order
+    /// (folders first, then by name and id), so the same tree always gives
+    /// the same paths. Nodes not reachable from the root are left out.
+    pub fn from_tree(root: NodeId, tree: Vec<TreeEntry>) -> Self {
+        let mut children: HashMap<NodeId, Vec<TreeEntry>> = HashMap::new();
+        for entry in tree {
+            if let (Some(parent), Some(_)) = (entry.node.parent_id, entry.node.name.as_ref()) {
+                children.entry(parent).or_default().push(entry);
+            }
+        }
+        let mut items = BTreeMap::new();
+        let mut mapper = NameMapper::new();
+        let mut pending = vec![(root, PathBuf::new())];
+        while let Some((parent, base)) = pending.pop() {
+            let Some(mut entries) = children.remove(&parent) else {
+                continue;
+            };
+            entries.sort_by(|a, b| {
+                let key = |e: &TreeEntry| {
+                    (
+                        e.node.kind != NodeKind::Directory,
+                        e.node.name.as_ref().map(|n| n.key().as_str().to_owned()),
+                        e.node.id,
+                    )
+                };
+                key(a).cmp(&key(b))
+            });
+            for entry in entries {
+                let name = entry
+                    .node
+                    .name
+                    .as_ref()
+                    .map(|n| n.as_str().to_owned())
+                    .unwrap_or_default();
+                let path = base.join(mapper.assign(&parent, &name));
+                if entry.node.kind == NodeKind::Directory {
+                    pending.push((entry.node.id, path.clone()));
+                }
+                items.insert(
+                    entry.node.id,
+                    Item {
+                        id: entry.node.id,
+                        parent,
+                        kind: entry.node.kind,
+                        name,
+                        path,
+                        size: entry.size.unwrap_or(0),
+                        version: entry.version_id,
+                        uploaded_at: entry.uploaded_at,
+                    },
+                );
+            }
+        }
+        Self { items }
+    }
+}
+
+/// What a folder copy must do to follow the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// A new folder or file: create its placeholder.
+    Added(Item),
+    /// Gone from the archive (trashed or purged): delete it.
+    Removed(Item),
+    /// Renamed or moved; a folder's contents follow it and are not listed.
+    Moved { from: PathBuf, item: Item },
+    /// Same place, new content: replace the placeholder.
+    Updated(Item),
+}
+
+/// The changes from `old` to `new`: removals deepest first, then moves,
+/// then additions parents first, then content updates.
+pub fn diff(old: &Snapshot, new: &Snapshot) -> Vec<Change> {
+    let depth = |path: &Path| path.components().count();
+    let mut removed: Vec<&Item> = old
+        .items
+        .values()
+        .filter(|item| !new.items.contains_key(&item.id))
+        .collect();
+    removed.sort_by_key(|item| std::cmp::Reverse(depth(&item.path)));
+    // A removed folder takes its contents: only the topmost is listed.
+    let removed_ids: std::collections::HashSet<NodeId> =
+        removed.iter().map(|item| item.id).collect();
+    let mut changes: Vec<Change> = removed
+        .into_iter()
+        .filter(|item| !removed_ids.contains(&item.parent))
+        .map(|item| Change::Removed(item.clone()))
+        .collect();
+
+    let mut moved: Vec<(&Item, &Item)> = new
+        .items
+        .values()
+        .filter_map(|item| old.items.get(&item.id).map(|before| (before, item)))
+        .filter(|(before, item)| before.path != item.path)
+        .collect();
+    let moved_ids: std::collections::HashSet<NodeId> =
+        moved.iter().map(|(_, item)| item.id).collect();
+    // Shallowest first, so a folder moves before anything inside it that also
+    // changed on its own.
+    moved.sort_by_key(|(_, item)| depth(&item.path));
+    for (before, item) in &moved {
+        let follows_parent = before.parent == item.parent
+            && before.name == item.name
+            && moved_ids.contains(&item.parent);
+        if !follows_parent {
+            changes.push(Change::Moved {
+                from: before.path.clone(),
+                item: (*item).clone(),
+            });
+        }
+    }
+
+    let mut added: Vec<&Item> = new
+        .items
+        .values()
+        .filter(|item| !old.items.contains_key(&item.id))
+        .collect();
+    added.sort_by_key(|item| depth(&item.path));
+    changes.extend(added.into_iter().map(|item| Change::Added(item.clone())));
+
+    for item in new.items.values() {
+        if let Some(before) = old.items.get(&item.id)
+            && item.kind == NodeKind::File
+            && (before.version != item.version || before.size != item.size)
+        {
+            changes.push(Change::Updated(item.clone()));
+        }
+    }
+    changes
+}
+
+#[cfg(test)]
+mod tests;

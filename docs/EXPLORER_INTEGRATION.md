@@ -84,6 +84,25 @@ Alla fine sono stati tolti registrazioni, pacchetto, certificato e cartelle di p
 
 In tutto circa un mese e mezzo di lavoro, più la decisione sulla firma (#70) prima di distribuire il pacchetto sparso. Ogni fase si può rilasciare da sola: già la fase 1 dà la cartella in Esplora file con i file che si aprono al bisogno.
 
+## 7. Progetto della fase 1 (sola lettura)
+
+Iniziata il 4 dicembre 2026.
+
+| Parte | Dove | Cosa fa |
+| --- | --- | --- |
+| Albero e contenuto in sola lettura | `crates/catalog`, `CatalogReader` | `tree(vault)`: tutti i nodi attivi di un archivio con genitore, nome, tipo, dimensione, data e revisione, in una sola lettura; `node_content(vault, node)`: dimensione, SHA-256 e copie nel canale. Funziona su qualsiasi archivio locale, senza blocco del writer |
+| Elenco degli archivi | `crates/app`, modulo `mirror` | gli archivi locali dell'account collegato, con il nome del canale. Il nome arriva da Telegram e resta salvato in locale, così la cartella ha il nome giusto anche offline |
+| Differenze tra due alberi | `mirror` | da due istantanee dello stesso archivio: aggiunti, tolti, rinominati, spostati, con contenuto nuovo. L'adattatore aggiorna solo i segnaposto che cambiano |
+| Idratazione | `mirror` e driver | coda di richieste (archivio, file). Il driver, che possiede la sessione Telegram, legge il contenuto dal catalogo in sola lettura, scarica la prima copia disponibile in una cartella di lavoro dell'account, controlla dimensione e SHA-256 e risponde con il percorso del file verificato, oppure con un errore. Durante il download manda l'avanzamento, che l'adattatore inoltra a Windows ogni 5 secondi |
+| Adattatore Windows | `apps/desktop`, solo Windows | una sync root per archivio in `%USERPROFILE%\GramVault\<nome>`, raggruppate; segnaposto dall'albero, aggiornati quando il catalogo cambia; `FETCH_DATA` verso la coda e trasferimento a blocchi; nella fase 1 rifiuta rinomine ed eliminazioni (sola lettura). Spento di serie, con un'impostazione per accenderlo |
+
+Scelte:
+
+- **Niente cache doppia.** Il file idratato diventa la copia locale nel segnaposto: non passa anche dalla cache da 1 GB dell'app, e il file di lavoro si cancella dopo il trasferimento. "Libera spazio" di Windows lo riporta a segnaposto.
+- **Solo l'account collegato.** Gli archivi di un altro account Telegram sullo stesso PC non si possono scaricare senza la sua sessione: per loro niente cartella.
+- **Copie mancanti.** Per l'archivio aperto nella finestra si segnano come oggi; per gli altri, letti in sola lettura, l'errore arriva a Esplora file senza cambiare il catalogo, e la segnatura avviene alla prossima apertura dell'archivio.
+- **Senza firma, per lo sviluppo:** la sync root si registra anche senza pacchetto sparso, solo senza voce nel riquadro di navigazione. Il pacchetto sparso arriva quando si decide la firma (#70).
+
 ## Fonti
 
 - Microsoft Learn: [StorageProviderSyncRootManager](https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovidersyncrootmanager), [CfReportProviderProgress](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfreportproviderprogress) (azzera i 60 secondi di `FETCH_DATA`), [CF_CALLBACK_PARAMETERS](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ns-cfapi-cf_callback_parameters), [Cloud File API FAQ](https://learn.microsoft.com/en-au/answers/questions/2288103/cloud-file-api-faq) (timeout non configurabile, trasferimento a blocchi)
