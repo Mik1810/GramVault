@@ -28,7 +28,18 @@ fi
 [ -x "$staged/usr/bin/gramvault" ] || { echo "$input has no usr/bin/gramvault" >&2; exit 1; }
 
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >&2
-flatpak-builder --user --force-clean --install-deps-from=flathub --disable-rofiles-fuse \
+# The GNOME runtime and SDK of the manifest. Flathub's static deltas
+# sometimes answer 503: whole objects instead, and a few attempts.
+branch=$(sed -n "s/^runtime-version: '\([^']*\)'$/\1/p" "$root/packaging/flatpak/$app.yml")
+for attempt in 1 2 3; do
+  if flatpak install --user -y --noninteractive --no-static-deltas flathub \
+    "org.gnome.Platform//$branch" "org.gnome.Sdk//$branch" >&2; then
+    break
+  fi
+  [ "$attempt" -lt 3 ] || { echo "could not install the GNOME $branch runtime from Flathub" >&2; exit 1; }
+  sleep 30
+done
+flatpak-builder --user --force-clean --disable-rofiles-fuse \
   --state-dir="$work/state" --repo="$work/repo" "$work/build" \
   "$root/packaging/flatpak/$app.yml" >&2
 bundle="$out/gramvault-$version-x86_64.flatpak"

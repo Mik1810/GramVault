@@ -17,7 +17,7 @@ The control documents are what rebuilds the archive on another PC. Do not delete
 
 ## On your PC
 
-Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share/gramvault` on Linux.
+Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share/gramvault` on Linux (with the Flatpak, `~/.var/app/io.github.Mik1810.GramVault/data/gramvault`).
 
 | What | Space |
 | --- | --- |

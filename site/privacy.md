@@ -14,7 +14,7 @@ To sign in, GramVault sends Telegram your phone number, the code and, if you use
 
 ## What stays on your PC
 
-In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux, readable only by your user account:
+In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux (with the Flatpak, `~/.var/app/io.github.Mik1810.GramVault/data/gramvault`), readable only by your user account:
 
 | Data | Protection |
 | --- | --- |
@@ -42,7 +42,7 @@ GramVault never sends logs anywhere. If you open an issue on GitHub, attaching t
 
 - **Sign out of Telegram** in Settings ends the session on this PC.
 - Uninstalling GramVault removes the app but keeps the data folder and the files in the channel, so a reinstall picks up where you left off.
-- To remove everything from the PC, uninstall GramVault and delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`).
+- To remove everything from the PC, uninstall GramVault and delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`; with the Flatpak, `flatpak uninstall --delete-data io.github.Mik1810.GramVault` removes the app and its folder together).
 - The files and control documents in the channel stay in your Telegram account until you delete the channel in Telegram.
 
 ## Telegram

@@ -3,7 +3,7 @@
 ## What you need
 
 - Windows 10 or 11, 64-bit. On Windows 10 the installer downloads Microsoft WebView2 if it is missing; Windows 11 already has it.
-- Or Linux, 64-bit, with a system keyring such as GNOME Keyring or KWallet (desktops have one): the `.deb` package for Ubuntu 22.04, Debian 12 or later and their derivatives, the AppImage for other distributions with glibc 2.35 or newer, such as Fedora, Arch or openSUSE.
+- Or Linux, 64-bit, with a system keyring such as GNOME Keyring or KWallet (desktops have one): the `.deb` package for Ubuntu 22.04, Debian 12 or later and their derivatives, the AppImage for other distributions with glibc 2.35 or newer, such as Fedora, Arch or openSUSE, or the Flatpak on any distribution that has Flatpak.
 - A personal Telegram account. A bot is not needed.
 - A few minutes to create your own Telegram API credentials, explained below.
 
@@ -37,6 +37,14 @@ chmod +x gramvault-<version>-x86_64.AppImage
 ```
 
 The AppImage carries its own libraries and needs only FUSE, present on most desktops (`fusermount3`), and a system keyring. It does not add itself to the applications menu.
+
+With Flatpak, already present on Fedora, Linux Mint and many other distributions, download `gramvault-<version>-x86_64.flatpak` and install it:
+
+```bash
+flatpak install --user ./gramvault-<version>-x86_64.flatpak
+```
+
+Flatpak also fetches the GNOME runtime from Flathub the first time. Then start **GramVault** from the applications menu. The Flatpak runs in a sandbox: it reaches your Downloads folder and the system keyring, and any other file only through the system's file picker.
 
 The first time GramVault saves your credentials, the system keyring may ask you to unlock it or, if you have none yet, to choose its password.
 
@@ -100,10 +108,11 @@ On Linux, the same for the package:
 ```bash
 gh attestation verify ./gramvault-x.y.z-amd64.deb -R Mik1810/GramVault
 gh attestation verify ./gramvault-x.y.z-x86_64.AppImage -R Mik1810/GramVault
+gh attestation verify ./gramvault-x.y.z-x86_64.flatpak -R Mik1810/GramVault
 ```
 
 The SHA-256 of each file is also shown next to it on the release page.
 
 ## Updating and uninstalling
 
-To update, download the new installer and open it: it replaces the installed version and keeps your data and archive. To uninstall, use Windows Settings, Apps. On Linux, install the new package with `sudo apt install` in the same way, and uninstall with `sudo apt remove gramvault`. The AppImage is a single file: replace it with the new one, or delete it to uninstall. Uninstalling does not delete your data folder or the files in the channel; see [Privacy](../privacy#removing-everything).
+To update, download the new installer and open it: it replaces the installed version and keeps your data and archive. To uninstall, use Windows Settings, Apps. On Linux, install the new package with `sudo apt install` in the same way, and uninstall with `sudo apt remove gramvault`. The AppImage is a single file: replace it with the new one, or delete it to uninstall. The Flatpak updates with `flatpak install --user` of the new file and uninstalls with `flatpak uninstall io.github.Mik1810.GramVault`. Uninstalling does not delete your data folder or the files in the channel; see [Privacy](../privacy#removing-everything).

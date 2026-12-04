@@ -6,7 +6,12 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Added
 
+- **Flatpak** for any Linux distribution with Flatpak, released next to the `.deb` and the AppImage. It runs in a sandbox with access to the network, the system keyring and the Downloads folder; other files go through the system's file picker.
 - **Linux:** GramVault follows the network through NetworkManager, as it does on Windows: when the connection comes back, transfers resume at once instead of waiting for Telegram's own retry.
+
+### Fixed
+
+- **Linux:** files picked or dropped from a folder reached through a symbolic link (as on Fedora Silverblue, where `/home` is one) upload instead of failing with "it changed while being prepared".
 
 ## [0.2.1] - 2026-12-04
 
