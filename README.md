@@ -97,7 +97,7 @@ Next to your files the channel holds small GramVault control documents:
 
 ### On your PC
 
-Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share/GramVault` on Linux.
+Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share/gramvault` on Linux.
 
 | What | Space |
 | --- | --- |
@@ -114,7 +114,7 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 
 - **What goes to Telegram:** your files, as they are, and the control documents with the structure of the archive (file and folder names, sizes, SHA-256 fingerprints). Everything goes into the private channel you chose, in your account.
 - **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.
-- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/GramVault`).
+- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`).
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
 
 > [!WARNING]

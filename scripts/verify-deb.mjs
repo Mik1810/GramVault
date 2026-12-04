@@ -34,7 +34,7 @@ const FILES = new Map([
   ['usr/bin/gramvault-desktop', '-rwxr-xr-x'],
   ['usr/lib/gramvault/libtdjson.so', '-rw-r--r--'],
   ['usr/share/applications/GramVault.desktop', '-rw-r--r--'],
-  ['usr/share/doc/gramvault/LICENSE', '-rw-r--r--'],
+  ['usr/share/doc/gramvault/LICENSE.txt', '-rw-r--r--'],
   ['usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt', '-rw-r--r--'],
   ...ICONS.map((icon) => [icon, '-rw-r--r--']),
 ]);

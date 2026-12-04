@@ -185,15 +185,18 @@ pub fn default_download_dir() -> Option<String> {
     gramvault_app::driver::downloads_dir().map(|path| path.to_string_lossy().into_owned())
 }
 
+/// Reads the saved credentials, which on Linux may wait for the user to unlock
+/// the system keyring: async, so the UI thread keeps drawing meanwhile.
 #[tauri::command]
-pub fn live_start(state: tauri::State<'_, LiveState>) -> LiveView {
+pub async fn live_start(state: tauri::State<'_, LiveState>) -> Result<LiveView, UserError> {
     state.core.start(state.inbox.clone());
-    view(&state)
+    Ok(view(&state))
 }
 
+/// Async for the same reason as `live_start`: it may wait for the keyring.
 #[tauri::command]
-pub fn api_credentials(state: tauri::State<'_, LiveState>) -> ApiInfo {
-    state.core.api_info()
+pub async fn api_credentials(state: tauri::State<'_, LiveState>) -> Result<ApiInfo, UserError> {
+    Ok(state.core.api_info())
 }
 
 /// my.telegram.org in the default browser, for the credentials page.
@@ -235,10 +238,20 @@ pub fn open_about(item: String) -> Result<(), UserError> {
         "notices" => "THIRD_PARTY_NOTICES.txt",
         _ => return Err(UserError::new(Code::InvalidRequest).detail("unknown About item")),
     };
-    let path = std::env::current_exe()
+    // Beside the executable (MSI); the .deb puts them in <prefix>/share/doc.
+    let exe_dir = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(file)))
-        .filter(|path| path.is_file())
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    let path = exe_dir
+        .iter()
+        .flat_map(|dir| {
+            let packaged = dir
+                .parent()
+                .map(|prefix| prefix.join("share").join("doc").join("gramvault"));
+            [Some(dir.join(file)), packaged.map(|doc| doc.join(file))]
+        })
+        .flatten()
+        .find(|path| path.is_file())
         .ok_or_else(|| UserError::new(Code::InstalledOnly).with("file", file))?;
     open_with_default_app(&path).map_err(|error| {
         UserError::new(Code::OpenFailed)

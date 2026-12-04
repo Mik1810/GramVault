@@ -7,7 +7,7 @@ GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK. Sistemi supportat
 - **TDLib**: `libtdjson.so`, caricata con `dlopen` da un percorso assoluto, accanto all'eseguibile o in `/usr/lib/gramvault` ([ffi.rs](../crates/telegram/src/ffi.rs), [live.rs](../apps/desktop/src/live.rs)). OpenSSL e zlib sono librerie di sistema, da cui il pacchetto dipende.
 - **Segreti**: al posto di DPAPI una chiave casuale nel portachiavi di sistema (Secret Service: GNOME Keyring, KWallet) sigilla con XChaCha20-Poly1305 la chiave del database e le credenziali API ([secrets.rs](../crates/platform/src/secrets.rs)). Senza portachiavi predefinito l'app lo crea; senza Secret Service non salva nulla e lo dice.
 - **Selettori di file**: XDG Desktop Portal (rfd con `xdg-portal`).
-- **Cartella dati**: `~/.local/share/GramVault`. Download in quella indicata da xdg-user-dirs, altrimenti `~/Downloads`.
+- **Cartella dati**: `~/.local/share/gramvault`. Download in quella indicata da xdg-user-dirs, altrimenti `~/Downloads`.
 - **WSL**: l'app imposta da sola `WEBKIT_DISABLE_DMABUF_RENDERER=1` quando trova `WSL_DISTRO_NAME`, perché in WSLg il renderer DMA-BUF di WebKitGTK lascia la finestra vuota.
 
 ## Build locale in WSL

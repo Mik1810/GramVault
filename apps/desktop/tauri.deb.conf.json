@@ -18,7 +18,7 @@
         "recommends": ["gnome-keyring | kwalletmanager", "xdg-desktop-portal-gtk | xdg-desktop-portal-gnome | xdg-desktop-portal-kde"],
         "files": {
           "/usr/lib/gramvault/libtdjson.so": "../../.local/tdlib-linux/lib/libtdjson.so",
-          "/usr/share/doc/gramvault/LICENSE": "../../LICENSE",
+          "/usr/share/doc/gramvault/LICENSE.txt": "../../LICENSE",
           "/usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt": "../../target/deb/THIRD_PARTY_NOTICES.txt"
         }
       }
