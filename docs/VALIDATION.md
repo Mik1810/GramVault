@@ -44,7 +44,7 @@ In CI, a ogni push su `dev`: il workflow CI su Linux e Windows, e il workflow TD
 | Interfaccia in inglese (#76) | Ogni pagina nelle due lingue, errori con Details e Copy, selettore degli archivi | Finestra Windows sulla sessione reale, finestra normale e minima | Passato il 3/12 dal maintainer |
 | App su Linux (#60) | Portachiavi, accesso, apertura dell'archivio, caricamento con il selettore del portale, download, apertura con `xdg-open`, riavvio con riapertura automatica | Ubuntu 26.04 in WSL con WSLg, build locale, sessione reale | Passato il 3/12 |
 | Pacchetto .deb (#60) | Contenuto, permessi, dipendenze, libtdjson fissata, glibc ammessa | `scripts/verify-deb.mjs` in locale e in CI | Passato il 4/12: 10 file di root, libtdjson identica a `native/artifacts.linux-x64.json`, eseguibile e libreria su glibc 2.34 (massimo 2.35) |
-| Installazione del .deb (#60) | `.deb` della CI installato con apt e avviato da `/usr/bin` | Ubuntu 26.04 in WSL con WSLg | Passato il 4/12: archivio aperto anche con il portachiavi da sbloccare (dopo la correzione che non blocca più la finestra in attesa), licenza e avvisi aperti da `/usr/share/doc/gramvault`. Ubuntu 22.04 pulito in VirtualBox: in corso |
+| Installazione del .deb (#60) | `.deb` della CI installato con apt e avviato da `/usr/bin` | Ubuntu 26.04 in WSL con WSLg | Passato il 4/12: archivio aperto anche con il portachiavi da sbloccare (dopo la correzione che non blocca più la finestra in attesa), licenza e avvisi aperti da `/usr/share/doc/gramvault`. Ubuntu 22.04 pulito in VirtualBox il 4/12, con il `.deb` della release: installazione, configurazione, accesso, ricostruzione dell'archivio dal canale e caricamenti riusciti, portachiavi senza richieste |
 | Release con due pacchetti (#60) | `release.yml`: MSI e `.deb` in parallelo, attestazioni, bozza | GitHub Actions | `v0.2.0` creata in bozza al primo giro il 4/12, con `gramvault-0.2.0-x64.msi` e `gramvault-0.2.0-amd64.deb` |
 
 "Passato offline" vuol dire: catalogo SQLite reale con il backend Telegram simulato e persistente, senza account né canale.
@@ -115,7 +115,7 @@ Stato al 4 dicembre 2026:
 - [x] **Test passati sull'head rilasciata.** CI verde su `6e12980` (tag `v0.2.0`): Workspace checks Linux e Windows, smoke nativo Windows, Desktop prototype con MSI, Desktop Linux con `.deb`; `bash scripts/check-dev.sh` passato su `dev`.
 - [x] **Interfaccia in due lingue.** Provata dal maintainer in inglese e in italiano sulla sessione reale (#76).
 - [x] **App su Linux.** Accesso, caricamento, download, apertura e riavvio sulla sessione reale in WSLg; `.deb` della CI installato con apt.
-- [ ] **Installazione su un sistema pulito.** Ubuntu 22.04 in VirtualBox, con il `.deb` della bozza: in corso.
+- [x] **Installazione su un sistema pulito.** Ubuntu 22.04 in VirtualBox il 4/12, con `gramvault-0.2.0-amd64.deb` della release: installazione con apt, configurazione e accesso, archivio esistente ricostruito dal canale, caricamenti confermati, portachiavi sbloccato dal login senza richieste.
 - [x] **Pacchetti verificati e attestati.** Contenuto controllato in CI, attestazione di provenienza per entrambi i file.
 - [x] **Nessun difetto aperto che possa falsificare un commit o perdere dati confermati.**
 
