@@ -67,7 +67,7 @@ Un risultato positivo produce JSON con status=ok, versione, symbols=4 e closed=t
 
 L'esecuzione con PATH minimo dimostra l'assenza di dipendenze dai path di sviluppo; non sostituisce una futura prova su un'installazione Windows pulita per il pacchetto finale.
 
-Il workflow [.github/workflows/windows-tdlib-smoke.yml](../.github/workflows/windows-tdlib-smoke.yml) ripete setup, build e smoke su un nuovo runner Windows 2022. Non riceve il .env del PC o credenziali Telegram; conserva solo DLL/eseguibile, notice e checksum degli artefatti nativi. Un run verde prova lo smoke su quel runner, mentre installer e flusso completo su Windows pulito restano verifiche della release.
+Il workflow [TDLib](../.github/workflows/tdlib.yml) ripete setup, build e smoke su un nuovo runner Windows 2022. Non riceve il .env del PC o credenziali Telegram; conserva solo DLL/eseguibile, notice e checksum degli artefatti nativi. Un run verde prova lo smoke su quel runner, mentre installer e flusso completo su Windows pulito restano verifiche della release.
 
 Le build successive possono riusare la cache binaria vcpkg o un bundle TDLib per lo stesso lock/script di build. Prima di caricare un bundle, lo smoke verifica revisioni, dimensioni e SHA-256 di tutte le DLL del manifest; lo strumento Rust viene comunque ricompilato. La cache evita di ricompilare C++ per una modifica al solo CLI e non sostituisce la prova nativa di esecuzione.
 
@@ -116,7 +116,7 @@ Controllo del contenuto, senza installare:
 node scripts/verify-msi.mjs target\release\bundle\msi\GramVault_0.1.0_x64_it-IT.msi --secret-env .env
 ```
 
-Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta solo i file attesi, con le DLL identiche al manifest. Con `--secret-env` cerca anche l'api_hash di sviluppo in ogni byte del pacchetto e stampa soltanto se l'ha trovato. La CI (Desktop prototype) costruisce e controlla l'MSI quando il bundle TDLib è nella cache del workflow Windows TDLib smoke, poi lo conserva come artefatto `gramvault-windows-x64-msi`.
+Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta solo i file attesi, con le DLL identiche al manifest. Con `--secret-env` cerca anche l'api_hash di sviluppo in ogni byte del pacchetto e stampa soltanto se l'ha trovato. Il workflow Packages costruisce e controlla l'MSI con il bundle TDLib nella cache del workflow TDLib, su ogni PR verso `main` o lanciato a mano, poi lo conserva come artefatto `gramvault-windows-x64-msi`.
 
 Le immagini delle pagine dell'installer sono in `apps/desktop/installer/`. `banner.bmp` (493×58) è l'intestazione delle pagine interne, `dialog.bmp` (493×312) l'immagine delle pagine di benvenuto e di fine. Le disegna [scripts/Make-InstallerArt.ps1](../scripts/Make-InstallerArt.ps1) partendo da `icon/gramvault-master.png`. Contengono solo il nome «GramVault», così non vanno tradotte. Si rigenerano con `powershell -File scripts/Make-InstallerArt.ps1` quando cambia l'icona.
 
@@ -127,15 +127,14 @@ Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen
 Si pubblicano l'MSI per Windows e, dal 4 dicembre 2026, il `.deb` per Linux ([BUILD_LINUX](BUILD_LINUX.md#pubblicazione)); mai l'eseguibile da solo, che non parte senza TDLib accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
 
 ```bash
-git tag v0.1.0 origin/main
-git push origin v0.1.0
+git tag -a v0.2.0 origin/main -m "GramVault 0.2.0"
+git push origin refs/tags/v0.2.0
 ```
 
-Il workflow fa questi passi, e si ferma al primo che fallisce. Windows e Linux si costruiscono in parallelo:
-1. Windows: controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
-2. Windows: ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`) e ne registra l'attestazione di provenienza.
-3. Linux: ripristina la TDLib fissata dalla cache del workflow Desktop Linux, costruisce il `.deb` (`desktop:deb`, `finalize-deb.sh`), lo controlla con `verify-deb.mjs` senza eccezioni e ne registra l'attestazione.
-4. Crea la release **in bozza** con l'MSI, il `.deb` e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
+Il workflow fa questi passi, e si ferma al primo che fallisce:
+1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
+2. Richiama [Packages](../.github/workflows/packages.yml), che costruisce in parallelo l'MSI e il `.deb` con le TDLib fissate della cache del workflow TDLib (se mancano si ferma: non le ricompila), li controlla con `verify-msi.mjs` e `verify-deb.mjs` senza eccezioni e ne registra l'attestazione di provenienza.
+3. Crea la release **in bozza** con l'MSI, il `.deb` e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
 
 La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify gramvault-<versione>-x64.msi -R Mik1810/GramVault` e `gh attestation verify gramvault-<versione>-amd64.deb -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 

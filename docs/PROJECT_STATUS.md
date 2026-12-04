@@ -90,7 +90,7 @@ Dal 30 novembre, con l'interruttore «Eliminazione definitiva dal cestino» nell
   - Finestre di scelta file tramite il portale XDG, tema scuro GTK, font di sistema e la cartella `~/Downloads` quando manca la configurazione XDG. I testi dell'interfaccia non nominano più Windows.
   - Provato dall'utente in WSL con WSLg sulla sessione reale: keyring, accesso, apertura dell'archivio, caricamento, download, apertura e riavvio con riapertura automatica.
   - Il pacchetto si costruisce con `npm run desktop:deb`; `scripts/finalize-deb.sh` e `scripts/verify-deb.mjs` controllano nome, dipendenze, elenco chiuso di 10 file, permessi e glibc ≤ 2.35 ([BUILD_LINUX](BUILD_LINUX.md)).
-  - La CI `desktop-linux.yml` costruisce il `.deb` su `ubuntu-22.04`, con TDLib in cache; `release.yml` pubblica `.deb` e `.msi` nella stessa release, ciascuno con attestazione. Guida e README descrivono l'installazione su Linux.
+  - Il workflow Packages costruisce il `.deb` su `ubuntu-22.04` con la TDLib in cache (workflow TDLib); `release.yml` pubblica `.deb` e `.msi` nella stessa release, ciascuno con attestazione. Guida e README descrivono l'installazione su Linux.
   - Restano il manifest di TDLib fissato in `native/`, la prova del `.deb` della CI e la release con entrambi i pacchetti.
 
 La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri legge cataloghi locali SQLite in sola lettura e mostra cartelle paginabili, breadcrumb, ricerca e dettagli. L'archivio dimostrativo è disponibile separatamente. Le operazioni Telegram dalla GUI e la sincronizzazione dal canale restano da implementare. [Avvio di Esplora file](../apps/desktop/README.md).

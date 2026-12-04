@@ -1,9 +1,9 @@
 name: Release
 
-# A version tag on main (v0.1.0, say) builds the Windows installer and the
-# Linux package, each with its build provenance, and prepares a DRAFT release
-# with both. Nothing becomes public here: the maintainer reviews the draft and
-# publishes it from the Releases page.
+# A version tag on main (v0.2.0, say) checks the versions, builds every
+# package with packages.yml, each with its build provenance, and prepares a
+# DRAFT release with them. Nothing becomes public here: the maintainer reviews
+# the draft and publishes it from the Releases page.
 on:
   push:
     tags: ['v*.*.*']
@@ -16,13 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows-msi:
-    runs-on: windows-2022
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      id-token: write      # sign the build provenance
-      attestations: write  # store the build provenance
+  check:
+    name: Tag and versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -31,119 +28,31 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check the tag is on main and matches every version
-        shell: pwsh
         run: |
           git fetch --quiet origin main
-          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
-          if ($LASTEXITCODE -ne 0) { throw "$env:TAG is not on main" }
-          $version = $env:TAG.Substring(1)
-          $cargo = [regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
-          $tauri = (Get-Content apps/desktop/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $npm = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
-          if (@($cargo, $tauri, $npm) | Where-Object { $_ -ne $version }) {
-            throw "Tag $env:TAG differs from the versions: Cargo $cargo, tauri.conf.json $tauri, package.json $npm"
-          }
-          "VERSION=$version" >> $env:GITHUB_ENV
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      # The pinned TDLib bundle comes from the "Windows TDLib smoke" cache; a
-      # release never rebuilds it (~70 minutes) and stops if it is missing.
-      - name: Restore pinned native bundle
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .local/tdlib
-            native/artifacts.windows-x64.json
-          key: tdlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/Build-TdLib.ps1') }}
-          fail-on-cache-miss: true
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
-      - name: Build Windows installer
-        working-directory: apps/desktop
-        run: npm run desktop:msi
-      - name: Verify installer contents
-        shell: pwsh
-        run: |
-          $msi = Get-ChildItem target/release/bundle/msi/*.msi
-          if ($msi.Count -ne 1) { throw "expected one MSI, found $($msi.Count)" }
-          node scripts/verify-msi.mjs $msi.FullName
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item $msi.FullName "dist/gramvault-$env:VERSION-x64.msi"
-          # GitHub shows the SHA-256 of every release asset itself: no checksum file.
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/*.msi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release-msi
-          path: dist/*.msi
-          if-no-files-found: error
-          retention-days: 7
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$TAG is not on main"; exit 1; }
+          version="${TAG#v}"
+          cargo=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          tauri=$(python3 -c "import json; print(json.load(open('apps/desktop/tauri.conf.json'))['version'])")
+          npm=$(python3 -c "import json; print(json.load(open('apps/desktop/package.json'))['version'])")
+          for found in "$cargo" "$tauri" "$npm"; do
+            [ "$found" = "$version" ] || { echo "Tag $TAG differs from the versions: Cargo $cargo, tauri.conf.json $tauri, package.json $npm"; exit 1; }
+          done
 
-  linux-deb:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
+  packages:
+    needs: check
+    uses: ./.github/workflows/packages.yml
+    with:
+      release: true
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Install build packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      # The pinned Linux TDLib comes from the "Desktop Linux" cache; a release
-      # never rebuilds it and stops if it is missing.
-      - name: Restore pinned Linux TDLib
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .local/tdlib-linux
-          key: tdlib-linux-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/build-tdlib-linux.sh') }}
-          fail-on-cache-miss: true
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
-      # No --unpinned here: the library must match native/artifacts.linux-x64.json.
-      - name: Build Linux package
-        working-directory: apps/desktop
-        run: npm run desktop:deb
-      - name: Finalize and verify the package
-        run: |
-          built=(target/release/bundle/deb/*.deb)
-          [ ${#built[@]} -eq 1 ] || { echo "expected one .deb, found ${#built[@]}"; exit 1; }
-          deb=$(bash scripts/finalize-deb.sh "${built[0]}" dist)
-          node scripts/verify-deb.mjs "$deb"
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/*.deb
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release-deb
-          path: dist/*.deb
-          if-no-files-found: error
-          retention-days: 7
+      id-token: write      # sign the build provenance
+      attestations: write  # store the build provenance
 
   draft:
-    needs: [windows-msi, linux-deb]
-    runs-on: ubuntu-22.04
+    name: Draft release
+    needs: packages
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write      # create the draft release
@@ -152,6 +61,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: gramvault-*
           path: dist
           merge-multiple: true
       - name: Create draft release
@@ -161,25 +71,25 @@ jobs:
         run: |
           version="${TAG#v}"
           msi="gramvault-$version-x64.msi"
-          deb="gramvault-${version}-amd64.deb"
+          deb="gramvault-$version-amd64.deb"
           [ -f "dist/$msi" ] && [ -f "dist/$deb" ] || { ls -la dist; exit 1; }
-          cat > dist/notes.md <<EOF
-          GramVault $version per Windows 10 e 11 e per Linux, a 64 bit.
+          cat > notes.md <<EOF
+          GramVault $version for Windows 10 and 11 and for Linux, 64-bit.
 
-          **Windows:** scarica \`$msi\` e aprilo. Installa per tutti gli utenti in \`Program Files\\GramVault\` e chiede i permessi di amministratore. Il pacchetto non è firmato: Windows SmartScreen può avvisare che l'editore è sconosciuto.
+          **Windows:** download \`$msi\` and open it. It installs for every user in \`Program Files\\GramVault\` and asks for administrator rights. The package is not signed: Windows SmartScreen may warn about an unknown publisher.
 
-          **Linux** (Ubuntu 22.04 e Debian 12 o successive, e derivate): scarica \`$deb\` e installalo con \`sudo apt install ./$deb\`. Serve un portachiavi di sistema, come GNOME Keyring o KWallet, per proteggere sessione e credenziali.
+          **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): download \`$deb\` and install it with \`sudo apt install ./$deb\`. A system keyring, such as GNOME Keyring or KWallet, is needed to protect your session and credentials.
 
-          Al primo avvio la configurazione guidata chiede le tue credenziali API di Telegram (api_id e api_hash da my.telegram.org) e l'accesso.
+          On first launch the setup asks for your Telegram API credentials (api_id and api_hash from my.telegram.org) and for sign-in.
 
-          Prima di installarli puoi verificare che i pacchetti siano stati costruiti da questo repository:
+          Before installing, you can check that the packages were built from this repository:
 
           \`\`\`
           gh attestation verify $msi -R $REPOSITORY
           gh attestation verify $deb -R $REPOSITORY
           \`\`\`
 
-          GramVault usa l'API di Telegram, è gratuito e open source (AGPL-3.0-or-later) e non è affiliato a Telegram.
+          GramVault uses the Telegram API, is free and open source (AGPL-3.0-or-later) and is not affiliated with Telegram.
           EOF
-          gh release create "$TAG" "dist/$msi" "dist/$deb" --repo "$REPOSITORY" --draft --verify-tag \
-            --title "GramVault $version" --notes-file dist/notes.md
+          gh release create "$TAG" dist/gramvault-* --repo "$REPOSITORY" --draft --verify-tag \
+            --title "GramVault $version" --notes-file notes.md

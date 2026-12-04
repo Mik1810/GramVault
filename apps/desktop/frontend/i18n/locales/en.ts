@@ -106,6 +106,7 @@ export const en = {
     connection: 'Connection',
     starting: 'Starting',
     startingApp: 'Starting GramVault…',
+    keyring: 'Waiting for the system keyring. If it asks for its password, unlock it to continue.',
     notStarted: 'Telegram did not start',
     retry: 'Try again',
     credentials: 'Credentials',
@@ -601,6 +602,7 @@ export const en = {
     },
     about: {
       title: 'About',
+      preRelease: 'pre-release',
       telegram: 'Uses the Telegram API. It is an unofficial, free and open source client, and it is not affiliated with Telegram.',
       guide: 'Guide',
       guideText: 'How to use GramVault, on the website',

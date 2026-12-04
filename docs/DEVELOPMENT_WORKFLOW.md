@@ -21,17 +21,31 @@ Il primo comando esegue fmt e lint/test del package indicato; il secondo control
 
 Per produrre gli EXE Windows da WSL usare scripts/build-windows-from-wsl.sh con le librerie MSVC/SDK già installate. Dalla #8, SQLite bundled richiede anche un compilatore C per target MSVC e i relativi header: le sole librerie di link non bastano. Il precedente cross-build senza C non prova questo percorso; fino alla configurazione di compilatore/header usare la CI Windows nativa per la build completa. I test Linux non sostituiscono quelli Windows. Una modifica Rust non richiede di ricompilare TDLib: il bundle deve corrispondere al pin e ai manifest verificati.
 
+## Workflow
+
+| File | Nome | Quando | Cosa fa |
+| --- | --- | --- | --- |
+| `ci.yml` | CI | ogni push e PR, tranne le modifiche di sola documentazione | fmt, clippy e test Rust su Linux e Windows, type-check e build della finestra |
+| `packages.yml` | Packages | PR verso `main`, a mano (Run workflow), richiamato dalla release | costruisce e verifica MSI e `.deb` e li conserva come artefatti per 7 giorni |
+| `release.yml` | Release | tag `v*.*.*` su `main` | controlla tag e versioni, richiama Packages con l'attestazione di provenienza, crea la release in bozza |
+| `tdlib.yml` | TDLib | modifiche al pin, agli script nativi o al codice che parla con TDLib; lunedì e giovedì su `main`; a mano | compila la TDLib fissata nella cache, smoke nativo su Windows, issue quando esce una TDLib più recente |
+| `site.yml` | Site | push su `main` in `site/` | pubblica la guida su GitHub Pages |
+
+Un pacchetto nuovo (AppImage, Flatpak, macOS) è un job in più in `packages.yml`: la release allega ogni artefatto `gramvault-*`.
+
+I colori e le descrizioni delle label stanno in `.github/labels.json`; dopo una modifica si applicano a mano con `GH_TOKEN=... python3 scripts/sync-labels.py` (il token di `gh auth token` basta).
+
 ## CI e merge
 
-1. Pubblicare il blocco su dev. I workflow core e native vengono eseguiti su push per i percorsi pertinenti.
-2. Verificare risultati sull'esatto head dev: core Linux/Windows e smoke nativo quando richiesto dalle modifiche. Attendere gli stessi run/handle; nessuna ripartenza dovuta al solo timeout di lettura.
-3. Aprire o aggiornare una PR dev → main. Le PR dirette a dev mantengono la verifica per eventuali contributi; la promozione verso main usa i controlli push già eseguiti sullo stesso head dev, evitando un secondo run identico della PR.
+1. Pubblicare il blocco su dev. CI gira a ogni push; TDLib quando cambiano pin, script nativi o codice che parla con TDLib.
+2. Verificare risultati sull'esatto head dev: CI su Linux e Windows, e TDLib quando richiesto dalle modifiche. Attendere gli stessi run/handle; nessuna ripartenza dovuta al solo timeout di lettura.
+3. Aprire o aggiornare una PR dev → main. La PR esegue anche Packages: MSI e `.deb` devono costruirsi e superare la verifica prima del merge.
 4. Con autorizzazione al merge, usare expected head e metodo merge. Se main è avanzato in modo incompatibile, prima integrare main in dev e validare il risultato.
 5. Verificare la CI del merge su main. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
 
-Il bundle TDLib compilato vive nella cache di GitHub Actions, una per branch: dev legge anche quella di main, main non legge quella di dev. GitHub elimina le cache non usate da 7 giorni, e senza cache lo smoke nativo ricompila TDLib da sorgente (circa 70 minuti invece di 3). Per evitarlo lo smoke nativo gira anche in automatico su main ogni lunedì e giovedì: ripristinare la cache conta come uso e la mantiene. GitHub disattiva i run programmati dopo 60 giorni senza attività nel repository; in quel caso va riattivato dalla scheda Actions.
+Le TDLib compilate per Windows e Linux vivono nella cache di GitHub Actions, una per branch: dev e i tag leggono anche quella di main, main non legge quella di dev. Packages e Release la ripristinano soltanto e si fermano se manca. GitHub elimina le cache non usate da 7 giorni; una TDLib ricompilata non avrebbe gli stessi SHA-256 dei manifest in `native/` e andrebbe fissata di nuovo. Per evitarlo il workflow TDLib gira in automatico su main ogni lunedì e giovedì: ripristinare la cache conta come uso e la mantiene. GitHub disattiva i run programmati dopo 60 giorni senza attività nel repository; in quel caso va riattivato dalla scheda Actions.
 
-Questa è la procedura di lavoro, non una branch protection amministrativa: non sono state modificate regole server o permessi dell'account. I workflow filtrano i percorsi: una modifica solo documentale può non avere run core/native. Le skill non generano autorizzazioni aggiuntive per operazioni esterne.
+Questa è la procedura di lavoro, non una branch protection amministrativa: non sono state modificate regole server o permessi dell'account. I workflow filtrano i percorsi: una modifica solo documentale non avvia CI né TDLib. Le skill non generano autorizzazioni aggiuntive per operazioni esterne.
 
 ## Skill del repository
 

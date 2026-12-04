@@ -1,0 +1,181 @@
+name: TDLib
+
+# The pinned TDLib (native/tdlib.lock.json) for every platform: built once
+# into the Actions cache, which packages.yml restores and never rebuilds.
+#
+# - On a change to the pin, the build scripts or the code that talks to TDLib:
+#   build if missing, then the native smoke on Windows.
+# - Twice a week on main: restoring the caches keeps them from being evicted
+#   after 7 idle days (a rebuild would not match the pinned checksums), and a
+#   check opens an issue when TDLib has a newer version than the pinned one.
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - '.github/workflows/tdlib.yml'
+      - 'native/**'
+      - 'scripts/Build-TdLib.ps1'
+      - 'scripts/Test-TdLib.ps1'
+      - 'scripts/Setup-Rust.ps1'
+      - 'scripts/build-tdlib-linux.sh'
+      - 'tools/tdlib-smoke/**'
+      - 'apps/cli/**'
+      - 'crates/telegram/**'
+      - 'crates/app/**'
+      - 'crates/platform/**'
+      - 'rust-toolchain.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - '.github/workflows/tdlib.yml'
+      - 'native/**'
+      - 'scripts/Build-TdLib.ps1'
+      - 'scripts/Test-TdLib.ps1'
+      - 'scripts/build-tdlib-linux.sh'
+      - 'tools/tdlib-smoke/**'
+      - 'crates/telegram/**'
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1,4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tdlib-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows build and smoke
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: ./scripts/Setup-Rust.ps1
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('native/tdlib.lock.json') }}
+      - name: Restore pinned TDLib
+        id: native-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .local/tdlib
+            native/artifacts.windows-x64.json
+          key: tdlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/Build-TdLib.ps1') }}
+      - name: Build pinned TDLib and native dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/Build-TdLib.ps1 -Jobs 2
+      - name: Run native smoke with minimal PATH
+        shell: pwsh
+        run: ./scripts/Test-TdLib.ps1
+      # The authenticated guest tests download this bundle (verify_ci_bundle.py).
+      - name: Preserve native bundle and checksums
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tdlib-windows-x64-smoke
+          retention-days: 7
+          if-no-files-found: warn
+          # The explicit allowlist below lives inside .local; never upload that directory wholesale.
+          include-hidden-files: true
+          path: |
+            .local/tdlib/bin/*.dll
+            .local/tdlib/bin/gramvault-tdlib-smoke.exe
+            .local/tdlib/bin/gramvault-cli.exe
+            .local/tdlib/tools.windows-x64.json
+            .local/tdlib/licenses/*.txt
+            native/artifacts.windows-x64.json
+
+  linux:
+    name: Linux build
+    # The oldest supported system, as for the package.
+    runs-on: ubuntu-22.04
+    # A build without cache takes most of this.
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Restore pinned TDLib
+        id: tdlib
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .local/tdlib-linux
+          key: tdlib-linux-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/build-tdlib-linux.sh') }}
+      - name: Install build packages
+        if: steps.tdlib.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gperf zlib1g-dev libssl-dev
+      - name: Build pinned TDLib
+        if: steps.tdlib.outputs.cache-hit != 'true'
+        run: JOBS=4 bash scripts/build-tdlib-linux.sh
+      - name: Save pinned TDLib
+        if: steps.tdlib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .local/tdlib-linux
+          key: ${{ steps.tdlib.outputs.cache-primary-key }}
+      # A new build must be pinned: commit this manifest as
+      # native/artifacts.linux-x64.json, or packages refuse the library.
+      - name: Compare with the pinned manifest
+        run: |
+          if cmp -s .local/tdlib-linux/artifacts.linux-x64.json native/artifacts.linux-x64.json; then
+            echo "The cached library is the pinned one."
+          else
+            echo "::warning::The cached library differs from native/artifacts.linux-x64.json: commit the tdlib-linux-manifest artifact of this run."
+          fi
+      - name: Preserve the manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tdlib-linux-manifest
+          path: .local/tdlib-linux/artifacts.linux-x64.json
+          if-no-files-found: error
+          retention-days: 30
+
+  updates:
+    name: Newer TDLib
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write        # open the reminder issue
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Compare the pinned version with TDLib's latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          revision=$(python3 -c "import json; print(json.load(open('native/tdlib.lock.json'))['tdlib']['revision'])")
+          version_at() {
+            curl -fsSL "https://raw.githubusercontent.com/tdlib/td/$1/CMakeLists.txt" \
+              | sed -nE 's/^project\(TDLib VERSION ([0-9.]+).*/\1/p' | head -1
+          }
+          pinned=$(version_at "$revision")
+          latest=$(version_at master)
+          [ -n "$pinned" ] && [ -n "$latest" ] || { echo "could not read the TDLib versions"; exit 1; }
+          echo "pinned $pinned (${revision:0:7}), latest $latest"
+          [ "$pinned" = "$latest" ] && exit 0
+          title="TDLib $latest is available (pinned: $pinned)"
+          if gh issue list --repo "$REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq 'length' | grep -qx 0; then
+            gh issue create --repo "$REPOSITORY" --title "$title" --body "TDLib $latest is on the master branch of tdlib/td; GramVault pins $pinned (revision \`$revision\` in \`native/tdlib.lock.json\`).
+
+          To update: change the revision in \`native/tdlib.lock.json\`, let the TDLib workflow build it, commit the new manifests in \`native/\`, then test sign-in, upload and download on Windows and Linux.
+
+          Opened by the TDLib workflow."
+          fi

@@ -41,6 +41,8 @@ export type Live = {
   catalogGeneration: number;
   notice: string | null;
   start: () => void;
+  /** live_start has not answered yet (on Linux it may wait for the keyring). */
+  startPending: boolean;
   /** Resolves true when the command was queued. */
   send: (command: Command) => Promise<boolean>;
   /** Where files from the system hover, in CSS pixels; null when none. */
@@ -60,6 +62,8 @@ export function useLive(): Live {
   const [lastOk, setLastOk] = useState<Readonly<Record<string, Finished>>>({});
   const [catalogGeneration, setGeneration] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  // live_start can wait for the system keyring on Linux.
+  const [startPending, setStartPending] = useState(false);
   const seen = useRef(false);
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const dropHandler = useRef<((drop: Dropped) => void) | null>(null);
@@ -92,7 +96,9 @@ export function useLive(): Live {
 
   const start = useCallback(() => {
     setNotice(null);
-    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason)));
+    setStartPending(true);
+    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason)))
+      .finally(() => setStartPending(false));
   }, [absorb]);
 
   const send = useCallback(async (command: Command) => {
@@ -117,7 +123,7 @@ export function useLive(): Live {
     if (vaultOpen) void send(autoCheckpointCommand());
   }, [vaultOpen, send]);
 
-  return { status, results, lastOk, catalogGeneration, notice, start, send, hover, onDrop };
+  return { status, results, lastOk, catalogGeneration, notice, start, startPending, send, hover, onDrop };
 }
 
 const DOWNLOAD_DIR = 'gramvault.downloadDir';

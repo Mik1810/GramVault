@@ -1,13 +1,13 @@
 # Validazione
 
-Riepilogo delle verifiche eseguite fino alla release `v0.1.1` e al sito della guida (3 dicembre 2026). I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
+Riepilogo delle verifiche eseguite fino alla release `v0.2.0` (4 dicembre 2026). I dettagli e i comandi sono nei resoconti `docs/validation/GV-*.md`. Qui compaiono solo esiti effettivamente ottenuti; gli obiettivi non ancora misurati sono elencati a parte.
 
 ## Come si esegue
 
     bash scripts/check-dev.sh            # fmt, clippy -D warnings, test del workspace, verificatore dei bundle
     bash scripts/check-dev.sh <package>  # controllo mirato
 
-In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo TDLib su Windows quando servono.
+In CI, a ogni push su `dev`: il workflow CI su Linux e Windows, e il workflow TDLib (smoke nativo su Windows) quando servono. I pacchetti si costruiscono e verificano su ogni PR verso `main`.
 
 ## Esiti
 
@@ -41,6 +41,11 @@ In CI, a ogni push su `dev`: Workspace checks su Linux e Windows, e smoke nativo
 | Pagina della licenza dell'installer | Paragrafi interi e spaziatura | Installer aperto con l'automazione di Windows fino alla licenza, poi annullato | Passato il 3/12 sulla build di 475ca5f |
 | Release (#28) | Workflow `release.yml`: controllo delle versioni, MSI, attestazione, bozza | GitHub Actions | `v0.1.0` e `v0.1.1` create in bozza al primo giro e pubblicate come pre-release dal maintainer |
 | Sito della guida (#29) | Build VitePress e pubblicazione su GitHub Pages | Locale e GitHub Actions | Pubblicato il 3/12 su [mik1810.github.io/GramVault](https://mik1810.github.io/GramVault/): home, pagine della guida, immagini e fogli di stile raggiungibili |
+| Interfaccia in inglese (#76) | Ogni pagina nelle due lingue, errori con Details e Copy, selettore degli archivi | Finestra Windows sulla sessione reale, finestra normale e minima | Passato il 3/12 dal maintainer |
+| App su Linux (#60) | Portachiavi, accesso, apertura dell'archivio, caricamento con il selettore del portale, download, apertura con `xdg-open`, riavvio con riapertura automatica | Ubuntu 26.04 in WSL con WSLg, build locale, sessione reale | Passato il 3/12 |
+| Pacchetto .deb (#60) | Contenuto, permessi, dipendenze, libtdjson fissata, glibc ammessa | `scripts/verify-deb.mjs` in locale e in CI | Passato il 4/12: 10 file di root, libtdjson identica a `native/artifacts.linux-x64.json`, eseguibile e libreria su glibc 2.34 (massimo 2.35) |
+| Installazione del .deb (#60) | `.deb` della CI installato con apt e avviato da `/usr/bin` | Ubuntu 26.04 in WSL con WSLg | Passato il 4/12: archivio aperto anche con il portachiavi da sbloccare (dopo la correzione che non blocca più la finestra in attesa), licenza e avvisi aperti da `/usr/share/doc/gramvault`. Ubuntu 22.04 pulito in VirtualBox: in corso |
+| Release con due pacchetti (#60) | `release.yml`: MSI e `.deb` in parallelo, attestazioni, bozza | GitHub Actions | `v0.2.0` creata in bozza al primo giro il 4/12, con `gramvault-0.2.0-x64.msi` e `gramvault-0.2.0-amd64.deb` |
 
 "Passato offline" vuol dire: catalogo SQLite reale con il backend Telegram simulato e persistente, senza account né canale.
 
@@ -102,7 +107,23 @@ La prova reale minima di #26 (interruzione dopo la conferma remota, ripartenza s
 
 ## Checklist prima della release
 
-Stato al 3 dicembre 2026, per `v0.1.0` e `v0.1.1`:
+### v0.2.0
+
+Stato al 4 dicembre 2026:
+
+- [x] **Workspace pulito da segreti e dati personali.** `verify-msi.mjs` e `verify-deb.mjs` accettano solo l'elenco chiuso di file previsto; `verify-msi.mjs` cerca l'api_hash di sviluppo in ogni byte.
+- [x] **Test passati sull'head rilasciata.** CI verde su `6e12980` (tag `v0.2.0`): Workspace checks Linux e Windows, smoke nativo Windows, Desktop prototype con MSI, Desktop Linux con `.deb`; `bash scripts/check-dev.sh` passato su `dev`.
+- [x] **Interfaccia in due lingue.** Provata dal maintainer in inglese e in italiano sulla sessione reale (#76).
+- [x] **App su Linux.** Accesso, caricamento, download, apertura e riavvio sulla sessione reale in WSLg; `.deb` della CI installato con apt.
+- [ ] **Installazione su un sistema pulito.** Ubuntu 22.04 in VirtualBox, con il `.deb` della bozza: in corso.
+- [x] **Pacchetti verificati e attestati.** Contenuto controllato in CI, attestazione di provenienza per entrambi i file.
+- [x] **Nessun difetto aperto che possa falsificare un commit o perdere dati confermati.**
+
+Nell'app la versione compare nelle Impostazioni, scheda Informazioni, con l'etichetta di anteprima per le versioni 0.x, come le release su GitHub.
+
+### v0.1.0 e v0.1.1
+
+Stato al 3 dicembre 2026:
 
 - [x] **Workspace pulito da segreti e dati personali.** Repository e cronologia controllati prima di renderli pubblici (30/11); `verify-msi.mjs` esclude dal pacchetto credenziali e dati, e cerca l'api_hash di sviluppo in ogni byte.
 - [x] **Test unitari e di integrazione passati sull'head rilasciata.** CI verde su `6f6c863` (tag `v0.1.1`): Workspace checks Linux e Windows, smoke nativo, Desktop prototype con MSI.
