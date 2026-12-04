@@ -72,15 +72,29 @@ try {
   for (const name of OURS) if (!existsSync(join(app, name))) fail(`missing from the AppImage: ${name}`);
   if (!(statSync(join(app, 'usr/bin/gramvault')).mode & 0o111)) fail('usr/bin/gramvault is not executable');
 
-  // libtdjson.so: the pinned build.
-  const library = readFileSync(join(app, 'usr/lib/gramvault/libtdjson.so'));
+  // libtdjson.so: the pinned build. linuxdeploy adds RUNPATH $ORIGIN to every
+  // library it bundles, which changes the file but not the code: then the
+  // pinned file (the build input, checked against the manifest) must carry
+  // the same GNU build ID, and $ORIGIN must be the only search path added.
+  const bundled = join(app, 'usr/lib/gramvault/libtdjson.so');
+  const library = readFileSync(bundled);
   let pinned = 'not checked (--unpinned)';
   if (!unpinned) {
     const manifestPath = join(root, 'native/artifacts.linux-x64.json');
     if (!existsSync(manifestPath)) fail('native/artifacts.linux-x64.json is not recorded');
     const file = JSON.parse(readFileSync(manifestPath, 'utf8')).files.find((entry) => entry.name === 'libtdjson.so');
-    if (!file || library.length !== file.bytes || sha256(library) !== file.sha256) fail('libtdjson.so differs from the pinned manifest');
-    pinned = 'matches native/artifacts.linux-x64.json';
+    const isPinned = (bytes) => !!file && bytes.length === file.bytes && sha256(bytes) === file.sha256;
+    if (isPinned(library)) pinned = 'matches native/artifacts.linux-x64.json';
+    else {
+      const source = join(root, '.local/tdlib-linux/lib/libtdjson.so');
+      if (!existsSync(source) || !isPinned(readFileSync(source))) fail('libtdjson.so differs from the pinned manifest');
+      const buildId = (path) => /Build ID:\s*([0-9a-f]+)/.exec(run('readelf', ['-n', path]))?.[1] ?? null;
+      const id = buildId(source);
+      if (!id || buildId(bundled) !== id) fail('libtdjson.so is not the pinned build (different build ID)');
+      const paths = (path) => [...run('readelf', ['-d', path]).matchAll(/\((?:RPATH|RUNPATH)\)\s+Library r(?:un)?path: \[([^\]]*)\]/g)].map((match) => match[1]);
+      if (paths(source).length || paths(bundled).some((entry) => entry !== '$ORIGIN')) fail(`libtdjson.so has an unexpected search path: ${paths(bundled).join(':')}`);
+      pinned = `pinned build ${id.slice(0, 12)}, RUNPATH $ORIGIN added by linuxdeploy`;
+    }
   }
 
   // Every binary inside: glibc no newer than the oldest supported system,

@@ -8,6 +8,7 @@ import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from '.
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
 import { sorter, t } from './i18n';
+import { useDelayed } from './Setup';
 import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
@@ -30,6 +31,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [loadingMore, setLoadingMore] = useState(false);
   const appendNext = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  // The first page usually arrives at once: the reading card only for a slow one.
+  const slowFirstPage = useDelayed(!view && !error, 700);
   // The selection (Ctrl, Shift, Ctrl+A) and its focus, the entry clicked last.
   const [selection, setSelection] = useState<{ ids: ReadonlySet<string>; focus: string | null }>(() => ({ ids: new Set(), focus: null }));
   const selectedId = selection.focus;
@@ -159,6 +162,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     load({ ...request, folder: null, prefix: '', cursor: null, trash: true });
   }
 
+  if (!view && !error && !slowFirstPage) return <main className="catalog-launcher" />;
   if (!view) return <main className="catalog-launcher"><section className="catalog-card">
     <h1>{t('explorer.localArchive')}</h1>
     {error ? <p role="alert">{error}</p> : <p role="status">{t('explorer.openingReadOnly')}</p>}

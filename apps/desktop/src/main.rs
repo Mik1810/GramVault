@@ -51,6 +51,14 @@ fn main() -> tauri::Result<()> {
             }
             Ok(())
         })
+        // The window starts hidden and appears once the page has loaded:
+        // otherwise it shows an empty frame first (black, then the webview's
+        // default background) before the first paint.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let _ = webview.window().show();
+            }
+        })
         .manage(ipc::CatalogState::new())
         .manage(ipc::LiveState::new())
         .on_window_event(|window, event| {
