@@ -74,7 +74,7 @@ jobs:
           if ($msi.Count -ne 1) { throw "expected one MSI, found $($msi.Count)" }
           node scripts/verify-msi.mjs $msi.FullName
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item $msi.FullName "dist/GramVault-$env:VERSION-x64.msi"
+          Copy-Item $msi.FullName "dist/gramvault-$env:VERSION-x64.msi"
           # GitHub shows the SHA-256 of every release asset itself: no checksum file.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -160,8 +160,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           version="${TAG#v}"
-          msi="GramVault-$version-x64.msi"
-          deb="gramvault_${version}_amd64.deb"
+          msi="gramvault-$version-x64.msi"
+          deb="gramvault-${version}-amd64.deb"
           [ -f "dist/$msi" ] && [ -f "dist/$deb" ] || { ls -la dist; exit 1; }
           cat > dist/notes.md <<EOF
           GramVault $version per Windows 10 e 11 e per Linux, a 64 bit.

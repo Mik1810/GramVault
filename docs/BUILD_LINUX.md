@@ -21,7 +21,7 @@ sudo apt-get install -y build-essential cmake gperf zlib1g-dev libssl-dev \
 
 1. **TDLib**: `bash scripts/build-tdlib-linux.sh` compila la revisione di [native/tdlib.lock.json](../native/tdlib.lock.json) in circa 20 minuti con 3 job (ne servono circa 4 GB di memoria ciascuno). L'albero di build sta in `~/.cache/gramvault/tdlib-linux-build`, fuori da `/mnt/c`; il risultato in `.local/tdlib-linux` con licenze e manifesto.
 2. **App**: la finestra si costruisce su Windows (`npm run build` in `apps/desktop`): i `node_modules` condivisi contengono binari Windows. Poi in WSL `bash scripts/dev-wsl.sh build --release -p gramvault-desktop --features desktop-ui,custom-protocol`, con l'output in `~/.cache/gramvault/target-linux`. Per avviarla, copiare `libtdjson.so` accanto all'eseguibile.
-3. **Pacchetto di prova**: con la CLI di Tauri per Linux (la stessa versione di `package.json`, installata a parte), `GRAMVAULT_UNPINNED=1` e `beforeBuildCommand` vuoto. Poi `bash scripts/finalize-deb.sh <deb di Tauri>` e `node scripts/verify-deb.mjs target/deb/gramvault_<versione>_amd64.deb --unpinned`. Una build locale su un Ubuntu più recente richiede una glibc più nuova di quella ammessa: solo `--unpinned` la accetta.
+3. **Pacchetto di prova**: con la CLI di Tauri per Linux (la stessa versione di `package.json`, installata a parte), `GRAMVAULT_UNPINNED=1` e `beforeBuildCommand` vuoto. Poi `bash scripts/finalize-deb.sh <deb di Tauri>` e `node scripts/verify-deb.mjs target/deb/gramvault-<versione>-amd64.deb --unpinned`. Una build locale su un Ubuntu più recente richiede una glibc più nuova di quella ammessa: solo `--unpinned` la accetta.
 
 ## Il pacchetto
 

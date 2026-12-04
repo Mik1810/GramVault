@@ -1,5 +1,5 @@
 // Checks the GramVault .deb before it is published (#60):
-//   node scripts/verify-deb.mjs <gramvault_*.deb> [--unpinned] [--secret-env <path-to-.env>]
+//   node scripts/verify-deb.mjs <gramvault-*.deb> [--unpinned] [--secret-env <path-to-.env>]
 // The control fields (name, version, architecture, dependencies), a closed
 // list of files with their permissions, libtdjson.so against the pinned
 // manifest, the glibc the binaries need, and with --secret-env the api_hash
@@ -19,7 +19,7 @@ const unpinned = args.includes('--unpinned');
 const secretAt = args.indexOf('--secret-env');
 const secretEnv = secretAt >= 0 ? args[secretAt + 1] : null;
 if (!deb || (secretAt >= 0 && !secretEnv)) {
-  console.error('Usage: node scripts/verify-deb.mjs <gramvault_*.deb> [--unpinned] [--secret-env <path>]');
+  console.error('Usage: node scripts/verify-deb.mjs <gramvault-*.deb> [--unpinned] [--secret-env <path>]');
   process.exit(2);
 }
 const fail = (message) => { console.error(`verify-deb: ${message}`); process.exit(1); };

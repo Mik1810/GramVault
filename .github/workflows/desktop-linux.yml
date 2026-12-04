@@ -123,6 +123,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gramvault-linux-amd64-deb
-          path: target/deb/gramvault_*.deb
+          path: target/deb/gramvault-*.deb
           if-no-files-found: error
           retention-days: 7
