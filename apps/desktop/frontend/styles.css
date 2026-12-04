@@ -353,6 +353,9 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
   border-radius: 6px; box-shadow: 0 8px 24px #00000080;
 }
 .toast.failed { border-left-color: var(--danger); }
+/* The new-version notice sits at the top right, clear of the transfer toasts below. */
+.toast.update-toast { position: fixed; top: 108px; right: 16px; bottom: auto; padding-right: 40px; }
+.update-icon { flex: none; width: 18px; height: 18px; color: var(--accent); }
 .toast:has(.toast-close) { position: relative; padding-right: 40px; }
 /* Relative only to anchor the close button: the fixed offsets of .toast must not shift it. */
 .toasts .toast:has(.toast-close) { position: relative; inset: auto; }

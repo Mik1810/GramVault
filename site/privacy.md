@@ -1,6 +1,6 @@
 # Privacy
 
-GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it only talks to Telegram, from your PC. There is no GramVault account.
+GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it talks to Telegram, from your PC, and asks GitHub for new versions (see below). There is no GramVault account.
 
 ## What goes to Telegram
 
@@ -11,6 +11,10 @@ Into the private channel you chose, in your own account:
 - **checkpoints**, full copies of that catalog.
 
 To sign in, GramVault sends Telegram your phone number, the code and, if you use it, your two-step verification password, exactly as any Telegram app does. They go only to Telegram.
+
+## New versions
+
+Once a day GramVault asks GitHub's public API for the list of published releases, to tell you when a newer version is out. The request carries nothing about you or your archive; GitHub sees it like any visit to its website, with your IP address. Nothing is downloaded or installed by itself: the notice only opens the Releases page. You can turn the check off in Settings, under New versions.
 
 ## What stays on your PC
 

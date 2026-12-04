@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Sparkles, Trash2, UserRound, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
@@ -7,6 +7,7 @@ import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
+import { checkNow, openReleases, setUpdatesEnabled, useUpdates } from './updates';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
@@ -21,6 +22,33 @@ function LanguageCard() {
       <p className="hint">{t('language.hint')}</p>
     </div>
     <LanguagePicker />
+  </section>;
+}
+
+/** The once-a-day check for new versions: a switch, its state and a button to check now. */
+function UpdatesCard() {
+  const { t } = useI18n();
+  const { enabled, latest, checkedAt, checking, failed } = useUpdates();
+  const status = checking ? t('updates.checking')
+    : failed ? t('updates.failed')
+      : latest ? t('updates.available', { version: latest })
+        : checkedAt ? t('updates.upToDate', { date: when.format(new Date(checkedAt)) })
+          : t('updates.neverChecked');
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="updates-title"><Sparkles aria-hidden="true" />{t('updates.title')}</h2>
+      <span className="settings-switch-state">{enabled ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={enabled} aria-labelledby="updates-title"
+        onClick={() => setUpdatesEnabled(!enabled)}><span /></button>
+    </div>
+    <p className="hint">{t('updates.hint')}</p>
+    {enabled && <>
+      <p role="status">{status}</p>
+      <div className="actions">
+        {latest && <button type="button" className="action primary" onClick={openReleases}>{t('updates.open')}</button>}
+        <button type="button" className="action" disabled={checking} onClick={() => void checkNow()}>{t('updates.checkNow')}</button>
+      </div>
+    </>}
   </section>;
 }
 
@@ -278,6 +306,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         </section>
 
         <LanguageCard />
+
+        <UpdatesCard />
 
         <AboutCard />
       </div>

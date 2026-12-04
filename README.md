@@ -112,7 +112,7 @@ Downloaded files go to your Downloads folder, or the one you choose in Settings,
 
 ## Privacy
 
-GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it only talks to Telegram, from your PC.
+GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it talks to Telegram, from your PC, and once a day asks GitHub for the latest published version, which you can turn off in Settings.
 
 - **What goes to Telegram:** your files, as they are, and the control documents with the structure of the archive (file and folder names, sizes, SHA-256 fingerprints). Everything goes into the private channel you chose, in your account.
 - **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.

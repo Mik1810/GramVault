@@ -244,6 +244,7 @@ pub fn open_about(item: String) -> Result<(), UserError> {
         "guide" => Some(WebPage::Guide),
         "privacy" => Some(WebPage::Privacy),
         "source" => Some(WebPage::Source),
+        "releases" => Some(WebPage::Releases),
         _ => None,
     };
     if let Some(page) = page {
