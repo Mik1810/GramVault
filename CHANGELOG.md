@@ -4,12 +4,20 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 ### Added
 
+- **Linux:** a `.deb` package for Ubuntu 22.04, Debian 12 and later (x86_64), released next to the MSI. Session and credentials are protected with a key in the system keyring (GNOME Keyring, KWallet); without a keyring GramVault saves nothing rather than saving it unprotected. Files are picked with the desktop's own file picker.
+- **English interface.** GramVault speaks English and Italian, starts in the language of the system and can be switched on the Welcome page of the setup or in Settings. Dates, numbers and sorting follow the chosen language.
+- **Error details:** every error explains what to do and has a closed Details box with a code and a technical note, and a Copy button for reports.
+- **About** card in Settings with the version, the Telegram notice, the license and links to the guide, the privacy page, the source code and the third-party notices.
 - Guide website in English at [mik1810.github.io/GramVault](https://mik1810.github.io/GramVault/), with getting started, everyday use, settings, storage, backup, recovery and privacy pages.
 
 ### Changed
 
+- The archive switcher at the top of the folder tree is the only place to open another archive or create a new one, with a small New archive window.
+- The description of a new archive's channel is written in the chosen language.
 - The README is rewritten for users, in English.
 
 ## [0.1.1] - 2026-12-02
@@ -50,6 +58,7 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Mik1810/GramVault/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Mik1810/GramVault/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Mik1810/GramVault/releases/tag/v0.1.0
