@@ -59,6 +59,11 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: gramvault-*
@@ -74,8 +79,18 @@ jobs:
           deb="gramvault-$version-amd64.deb"
           appimage="gramvault-$version-x86_64.AppImage"
           [ -f "dist/$msi" ] && [ -f "dist/$deb" ] && [ -f "dist/$appimage" ] || { ls -la dist; exit 1; }
+          # What changed: this version's section of CHANGELOG.md, without its heading.
+          changes=$(awk -v head="## [$version]" 'index($0, head) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md \
+            | sed '/./,$!d')
+          [ -n "$changes" ] || { echo "CHANGELOG.md has no section for $version"; exit 1; }
           cat > notes.md <<EOF
           GramVault $version for Windows 10 and 11 and for Linux, 64-bit.
+
+          ## What's changed
+
+          $changes
+
+          ## Install
 
           **Windows:** download \`$msi\` and open it. It installs for every user in \`Program Files\\GramVault\` and asks for administrator rights. The package is not signed: Windows SmartScreen may warn about an unknown publisher.
 

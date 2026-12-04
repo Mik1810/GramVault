@@ -19,6 +19,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - Copies marked "To check" are verified in the background as soon as the archive is open, in small batches, until none is left; opening the archive no longer waits for them.
 - The program is now called `gramvault` (`gramvault.exe` on Windows, `/usr/bin/gramvault` on Linux).
 
+### Fixed
+
+- At launch the window opens dark and goes straight to the saved archive, without an empty frame or a series of loading screens, and never shows the archive choice for an instant.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added
