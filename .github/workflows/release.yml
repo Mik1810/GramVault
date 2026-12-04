@@ -110,5 +110,8 @@ jobs:
 
           GramVault uses the Telegram API, is free and open source (AGPL-3.0-or-later) and is not affiliated with Telegram.
           EOF
-          gh release create "$TAG" dist/gramvault-* --repo "$REPOSITORY" --draft --verify-tag \
+          # Before 1.0.0 every version is a pre-release, as the app's About says.
+          prerelease=()
+          case "$version" in 0.*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" dist/gramvault-* --repo "$REPOSITORY" --draft --verify-tag "${prerelease[@]}" \
             --title "GramVault $version" --notes-file notes.md
