@@ -67,8 +67,17 @@ function ini(text) {
   return sections;
 }
 
-/** A Flatpak list such as "network;ipc;" in a fixed order, to compare. */
-const sorted = (value) => `${value.split(';').filter(Boolean).sort().join(';')};`;
+/**
+ * A Flatpak list such as "network;ipc;" in a fixed order, to compare. Older
+ * flatpak (Ubuntu 24.04's) writes x11 next to fallback-x11, for versions that
+ * do not know fallback-x11; newer ones use X11 only without Wayland, so the
+ * pair means fallback-x11 alone.
+ */
+function sorted(value) {
+  const items = new Set(value.split(';').filter(Boolean));
+  if (items.has('fallback-x11')) items.delete('x11');
+  return `${[...items].sort().join(';')};`;
+}
 
 function files(dir) {
   const found = [];
