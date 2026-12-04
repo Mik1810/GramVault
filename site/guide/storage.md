@@ -17,7 +17,7 @@ The control documents are what rebuilds the archive on another PC. Do not delete
 
 ## On your PC
 
-Everything lives in `%LOCALAPPDATA%\GramVault`.
+Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share/GramVault` on Linux.
 
 | What | Space |
 | --- | --- |

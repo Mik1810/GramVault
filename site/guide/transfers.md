@@ -29,4 +29,4 @@ The latest completed changes and downloads, with their time. When nothing is pen
 
 ## After a restart
 
-The queue is saved on your PC. After closing GramVault or restarting Windows, pending changes resume by themselves; there is nothing to do.
+The queue is saved on your PC. After closing GramVault or restarting the PC, pending changes resume by themselves; there is nothing to do.

@@ -14,17 +14,17 @@ To sign in, GramVault sends Telegram your phone number, the code and, if you use
 
 ## What stays on your PC
 
-In `%LOCALAPPDATA%\GramVault`, readable only by your Windows user:
+In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/GramVault` on Linux, readable only by your user account:
 
 | Data | Protection |
 | --- | --- |
-| Telegram session | The session database is encrypted with a key protected by Windows for your user account |
-| Your API credentials (`api_id`, `api_hash`) | Encrypted by Windows for your user account; the `api_hash` is never shown again |
+| Telegram session | The session database is encrypted with a key protected for your user account, by Windows or on Linux by the system keyring |
+| Your API credentials (`api_id`, `api_hash`) | Encrypted for your user account, by Windows or on Linux with a key in the system keyring; the `api_hash` is never shown again |
 | Catalog of the archive | Stored in a local database |
 | Downloaded and verified files | Kept in the cache, up to 1 GB |
 | Technical log | Steps of the archive (counts, timings, states), without file names or contents |
 
-Another Windows user, or the same files copied to another PC, cannot decrypt the session or the credentials.
+Another user, or the same files copied to another PC, cannot decrypt the session or the credentials. On Linux, without a system keyring GramVault saves nothing rather than saving it unprotected.
 
 ## End-to-end encryption
 
@@ -41,8 +41,8 @@ GramVault never sends logs anywhere. If you open an issue on GitHub, attaching t
 ## Removing everything
 
 - **Sign out of Telegram** in Settings ends the session on this PC.
-- Uninstalling GramVault removes the app but keeps `%LOCALAPPDATA%\GramVault` and the files in the channel, so a reinstall picks up where you left off.
-- To remove everything from the PC, uninstall GramVault and delete `%LOCALAPPDATA%\GramVault`.
+- Uninstalling GramVault removes the app but keeps the data folder and the files in the channel, so a reinstall picks up where you left off.
+- To remove everything from the PC, uninstall GramVault and delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/GramVault`).
 - The files and control documents in the channel stay in your Telegram account until you delete the channel in Telegram.
 
 ## Telegram

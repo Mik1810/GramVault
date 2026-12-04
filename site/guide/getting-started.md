@@ -3,10 +3,11 @@
 ## What you need
 
 - Windows 10 or 11, 64-bit. On Windows 10 the installer downloads Microsoft WebView2 if it is missing; Windows 11 already has it.
+- Or Linux: Ubuntu 22.04, Debian 12 or later, and their derivatives, 64-bit, with a system keyring such as GNOME Keyring or KWallet (desktops have one).
 - A personal Telegram account. A bot is not needed.
 - A few minutes to create your own Telegram API credentials, explained below.
 
-## Install
+## Install on Windows
 
 1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `GramVault-<version>-x64.msi`.
 2. Open the file. GramVault installs for every user of the PC, in `Program Files\GramVault`, and Windows asks once for administrator rights.
@@ -15,6 +16,20 @@
 ::: warning Windows SmartScreen
 The installer is not signed yet, so SmartScreen may say the publisher is unknown. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, see [Verify the installer](#verify-the-installer).
 :::
+
+## Install on Linux
+
+1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `gramvault_<version>_amd64.deb`.
+2. In a terminal, from the folder where you saved it:
+
+   ```bash
+   sudo apt install ./gramvault_<version>_amd64.deb
+   ```
+
+   apt also installs what GramVault needs, such as WebKitGTK.
+3. Start **GramVault** from the applications menu.
+
+The first time GramVault saves your credentials, the system keyring may ask you to unlock it or, if you have none yet, to choose its password.
 
 ## First launch
 
@@ -42,7 +57,7 @@ Telegram asks every app that uses its API for an `api_id` and an `api_hash`. The
    The other fields are optional. Then click **Create application**.
 3. Copy **App api_id** and **App api_hash** into GramVault and click **Next**.
 
-GramVault checks the format straight away. Telegram checks the pair itself when you enter your phone number: if it refuses them, the setup goes back to this page with a message. The credentials are encrypted by Windows for your user account and saved only on this PC.
+GramVault checks the format straight away. Telegram checks the pair itself when you enter your phone number: if it refuses them, the setup goes back to this page with a message. The credentials are encrypted for your user account, by Windows or on Linux with the system keyring, and saved only on this PC.
 
 ### 3. Sign in
 
@@ -71,8 +86,14 @@ Every installer is built by GitHub Actions from the public repository, and GitHu
 gh attestation verify .\GramVault-x.y.z-x64.msi -R Mik1810/GramVault
 ```
 
+On Linux, the same for the package:
+
+```bash
+gh attestation verify ./gramvault_x.y.z_amd64.deb -R Mik1810/GramVault
+```
+
 The SHA-256 of each file is also shown next to it on the release page.
 
 ## Updating and uninstalling
 
-To update, download the new installer and open it: it replaces the installed version and keeps your data and archive. To uninstall, use Windows Settings, Apps. Uninstalling does not delete your data folder or the files in the channel; see [Privacy](../privacy#removing-everything).
+To update, download the new installer and open it: it replaces the installed version and keeps your data and archive. To uninstall, use Windows Settings, Apps. On Linux, install the new package with `sudo apt install` in the same way, and uninstall with `sudo apt remove gramvault`. Uninstalling does not delete your data folder or the files in the channel; see [Privacy](../privacy#removing-everything).

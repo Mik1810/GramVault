@@ -4,7 +4,7 @@ Open **Settings** at the bottom of the folder tree. The connection state is show
 
 ## Downloads
 
-Where downloaded and opened files are saved. Leave it empty to use the Windows Downloads folder, or type a full path or click **Browse…**, then **Save**. **Use the default** goes back to Downloads.
+Where downloaded and opened files are saved. Leave it empty to use the system Downloads folder, or type a full path or click **Browse…**, then **Save**. **Use the default** goes back to Downloads.
 
 ## Disk space
 
