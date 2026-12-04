@@ -490,6 +490,10 @@ pub struct Snapshot {
     pub busy: Option<&'static str>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
     pub connection: String,
+    /// The signed-in Telegram account, for the File Explorer folders (#52).
+    /// Never sent to the window.
+    #[serde(skip)]
+    pub account_id: Option<i64>,
     /// Local intentions not yet confirmed on the channel (open vault only).
     /// They are not part of the confirmed catalog until their event lands.
     pub pending_operations: Option<u64>,
@@ -534,6 +538,7 @@ impl Snapshot {
             vault_open,
             busy,
             connection: format!("{:?}", session.connection()),
+            account_id: session.account_id(),
             pending_operations: work.operations,
             interrupted_jobs: work.jobs,
             task,
@@ -553,6 +558,7 @@ impl Snapshot {
             vault_open: false,
             busy: None,
             connection: "Unknown".into(),
+            account_id: None,
             pending_operations: None,
             interrupted_jobs: None,
             task: None,
@@ -932,9 +938,9 @@ async fn drive<I>(
         // A short wait lets the snapshot follow changes that arrive without a
         // command (connection, authority revoked, session closed elsewhere).
         // With work queued the next step comes as soon as it is worth it.
-        // With the File Explorer folder on, requests arrive between commands:
-        // look at them as often as at downloads.
-        let tick = if !reads.is_empty() || mirror.is_some() {
+        // File Explorer requests (#52) are picked up within REFRESH, then
+        // followed as often as downloads.
+        let tick = if !reads.is_empty() || !hydrating.is_empty() {
             READ_POLL
         } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
@@ -1260,9 +1266,19 @@ async fn execute(
             live.observe_until(Duration::from_millis(300), |_| false)
                 .await
                 .map_err(UserError::from)?;
-            let channels = live
-                .channel_page(offset, limit)
-                .map_err(UserError::from)?
+            let page = live.channel_page(offset, limit).map_err(UserError::from)?;
+            // The titles name the archive folders in File Explorer (#52),
+            // also offline later. Best effort: a failure changes nothing here.
+            if let Some(account) = live.session().account_id() {
+                let titles: Vec<(i64, String)> = page
+                    .iter()
+                    .map(|channel| (channel.chat_id, channel.title.clone()))
+                    .collect();
+                if let Err(error) = crate::mirror::remember_names(data_root, account, &titles) {
+                    tracing::warn!(event = "mirror_names_failed", error = %error);
+                }
+            }
+            let channels = page
                 .into_iter()
                 .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
                 .collect::<Vec<_>>();

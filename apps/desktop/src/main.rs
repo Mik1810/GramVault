@@ -16,6 +16,9 @@ mod live;
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod ipc;
 
+#[cfg(all(windows, feature = "desktop-ui"))]
+mod explorer;
+
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
@@ -79,7 +82,9 @@ fn main() -> tauri::Result<()> {
             ipc::live_submit,
             ipc::default_download_dir,
             ipc::pick_upload,
-            ipc::pick_folder
+            ipc::pick_folder,
+            ipc::explorer_status,
+            ipc::explorer_set
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {
@@ -87,10 +92,12 @@ fn main() -> tauri::Result<()> {
         // ends; a command still running at the deadline is reconciled on the
         // next start.
         if let tauri::RunEvent::Exit = event {
-            handle
-                .state::<ipc::LiveState>()
-                .core
-                .stop(ipc::LIVE_SHUTDOWN);
+            let live = handle.state::<ipc::LiveState>();
+            // The folders stay registered: files already downloaded keep
+            // opening while the app is closed.
+            #[cfg(windows)]
+            live.explorer.stop(false);
+            live.core.stop(ipc::LIVE_SHUTDOWN);
         }
     });
     Ok(())

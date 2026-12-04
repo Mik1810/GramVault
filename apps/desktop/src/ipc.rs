@@ -62,6 +62,9 @@ pub async fn catalog_view(
 pub struct LiveState {
     pub core: LiveCore,
     inbox: Inbox,
+    /// The archives as folders in File Explorer (#52).
+    #[cfg(windows)]
+    pub explorer: crate::explorer::Explorer,
 }
 
 impl LiveState {
@@ -72,7 +75,51 @@ impl LiveState {
         Self {
             core: LiveCore::new(data_root(), exe_dir),
             inbox: Inbox::default(),
+            #[cfg(windows)]
+            explorer: crate::explorer::Explorer::default(),
         }
+    }
+}
+
+/// Whether the archives are shown as folders in File Explorer (#52).
+#[tauri::command]
+pub fn explorer_status(state: tauri::State<'_, LiveState>) -> bool {
+    #[cfg(windows)]
+    return state.explorer.is_on();
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// Turns the File Explorer folders on (signed in) or off (they leave File
+/// Explorer). Windows only.
+#[tauri::command]
+pub async fn explorer_set(
+    state: tauri::State<'_, LiveState>,
+    enabled: bool,
+) -> Result<bool, UserError> {
+    #[cfg(windows)]
+    {
+        if enabled {
+            let (data_root, account) = state.core.mirror_target().ok_or_else(|| {
+                UserError::new(Code::InvalidRequest).detail("sign in to Telegram first")
+            })?;
+            state
+                .explorer
+                .start(data_root, account, state.core.mirror.clone())
+                .map_err(|error| UserError::new(Code::Unexpected).detail(error))?;
+        } else {
+            state.explorer.stop(true);
+        }
+        Ok(state.explorer.is_on())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, enabled);
+        Err(UserError::new(Code::InvalidRequest)
+            .detail("File Explorer folders exist only on Windows"))
     }
 }
 
