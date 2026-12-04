@@ -4,6 +4,17 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- **Flatpak** for any Linux distribution with Flatpak, released next to the `.deb` and the AppImage. It runs in a sandbox with access to the network, the system keyring and the Downloads folder; other files go through the system's file picker.
+- **Linux:** GramVault follows the network through NetworkManager, as it does on Windows: when the connection comes back, transfers resume at once instead of waiting for Telegram's own retry.
+
+### Fixed
+
+- **Linux:** files picked or dropped from a folder reached through a symbolic link (as on Fedora Silverblue, where `/home` is one) upload instead of failing with "it changed while being prepared".
+
 ## [0.2.1] - 2026-12-04
 
 ### Added
@@ -14,6 +25,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - Copies marked "To check" are verified in the background as soon as the archive is open, in small batches, until none is left; opening the archive no longer waits for them.
 - The program is now called `gramvault` (`gramvault.exe` on Windows, `/usr/bin/gramvault` on Linux).
+
+### Fixed
+
+- At launch the window opens dark and goes straight to the saved archive, without an empty frame or a series of loading screens, and never shows the archive choice for an instant.
 
 ## [0.2.0] - 2026-12-04
 
@@ -69,7 +84,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Mik1810/GramVault/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Mik1810/GramVault/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Mik1810/GramVault/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Mik1810/GramVault/compare/v0.1.0...v0.1.1

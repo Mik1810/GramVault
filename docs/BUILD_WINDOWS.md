@@ -133,10 +133,10 @@ git push origin refs/tags/v0.2.0
 
 Il workflow fa questi passi, e si ferma al primo che fallisce:
 1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
-2. Richiama [Packages](../.github/workflows/packages.yml), che costruisce in parallelo MSI, `.deb` e AppImage con le TDLib fissate della cache del workflow TDLib (se mancano si ferma: non le ricompila), li controlla con `verify-msi.mjs`, `verify-deb.mjs` e `verify-appimage.mjs` senza eccezioni e ne registra l'attestazione di provenienza.
-3. Crea la release **in bozza** con MSI, `.deb`, AppImage e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
+2. Richiama [Packages](../.github/workflows/packages.yml), che costruisce in parallelo MSI, `.deb` e AppImage con le TDLib fissate della cache del workflow TDLib (se mancano si ferma: non le ricompila), poi il Flatpak dal `.deb`, li controlla con `verify-msi.mjs`, `verify-deb.mjs`, `verify-appimage.mjs` e `verify-flatpak.mjs` senza eccezioni e ne registra l'attestazione di provenienza.
+3. Crea la release **in bozza** con MSI, `.deb`, AppImage, Flatpak e le note: cosa è cambiato, presa dalla sezione della versione in [CHANGELOG.md](../CHANGELOG.md) (senza quella sezione si ferma), poi installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
 
-La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify gramvault-<versione>-x64.msi -R Mik1810/GramVault` e lo stesso comando con il `.deb` o l'AppImage. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
+La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify gramvault-<versione>-x64.msi -R Mik1810/GramVault` e lo stesso comando con il `.deb`, l'AppImage o il Flatpak. Per una nuova versione si aggiornano prima i tre numeri di versione e la sezione del CHANGELOG (breve: Added, Changed, Fixed), con un commit su `dev` portato in `main`.
 
 ## Esecuzione locale e scelta attuale
 

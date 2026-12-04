@@ -59,6 +59,11 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: gramvault-*
@@ -73,15 +78,28 @@ jobs:
           msi="gramvault-$version-x64.msi"
           deb="gramvault-$version-amd64.deb"
           appimage="gramvault-$version-x86_64.AppImage"
-          [ -f "dist/$msi" ] && [ -f "dist/$deb" ] && [ -f "dist/$appimage" ] || { ls -la dist; exit 1; }
+          flatpak="gramvault-$version-x86_64.flatpak"
+          for file in "$msi" "$deb" "$appimage" "$flatpak"; do [ -f "dist/$file" ] || { ls -la dist; exit 1; }; done
+          # What changed: this version's section of CHANGELOG.md, without its heading.
+          changes=$(awk -v head="## [$version]" 'index($0, head) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md \
+            | sed '/./,$!d')
+          [ -n "$changes" ] || { echo "CHANGELOG.md has no section for $version"; exit 1; }
           cat > notes.md <<EOF
           GramVault $version for Windows 10 and 11 and for Linux, 64-bit.
+
+          ## What's changed
+
+          $changes
+
+          ## Install
 
           **Windows:** download \`$msi\` and open it. It installs for every user in \`Program Files\\GramVault\` and asks for administrator rights. The package is not signed: Windows SmartScreen may warn about an unknown publisher.
 
           **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): download \`$deb\` and install it with \`sudo apt install ./$deb\`. A system keyring, such as GNOME Keyring or KWallet, is needed to protect your session and credentials.
 
           **Other Linux distributions** (glibc 2.35 or newer, such as Fedora, Arch or openSUSE): download \`$appimage\`, make it executable with \`chmod +x $appimage\` and run it. It needs FUSE (\`fusermount3\`, present on most desktops) and a system keyring.
+
+          **Flatpak** (any distribution with Flatpak): download \`$flatpak\` and install it with \`flatpak install --user ./$flatpak\`; Flatpak fetches the GNOME runtime from Flathub. Start it from the applications menu. A system keyring is needed here too.
 
           On first launch the setup asks for your Telegram API credentials (api_id and api_hash from my.telegram.org) and for sign-in.
 
@@ -91,9 +109,13 @@ jobs:
           gh attestation verify $msi -R $REPOSITORY
           gh attestation verify $deb -R $REPOSITORY
           gh attestation verify $appimage -R $REPOSITORY
+          gh attestation verify $flatpak -R $REPOSITORY
           \`\`\`
 
           GramVault uses the Telegram API, is free and open source (AGPL-3.0-or-later) and is not affiliated with Telegram.
           EOF
-          gh release create "$TAG" dist/gramvault-* --repo "$REPOSITORY" --draft --verify-tag \
+          # Before 1.0.0 every version is a pre-release, as the app's About says.
+          prerelease=()
+          case "$version" in 0.*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" dist/gramvault-* --repo "$REPOSITORY" --draft --verify-tag "${prerelease[@]}" \
             --title "GramVault $version" --notes-file notes.md

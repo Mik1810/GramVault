@@ -96,7 +96,10 @@ Dal 30 novembre, con l'interruttore «Eliminazione definitiva dal cestino» nell
   - **AppImage** (`npm run desktop:appimage`, [BUILD_LINUX](BUILD_LINUX.md#lappimage)): per le distribuzioni con glibc 2.35 o successiva, circa 100 MB con WebKitGTK e le altre librerie di sistema, ciascuna nominata negli avvisi con il suo pacchetto e la sua licenza. Packages la costruisce e la verifica accanto al `.deb`, la release la pubblica con attestazione. Provata in WSL su Fedora 45: portachiavi, archivio reale, cornice scura.
   - L'eseguibile si chiama `gramvault` su ogni piattaforma.
   - Le copie "Da verificare" (per esempio dopo un archivio ricostruito dal canale) si controllano da sole in sottofondo, 10 alla volta, appena l'archivio è aperto e la connessione è libera, finché non ne resta nessuna; l'apertura non le aspetta più.
-  - Restano la prova dell'AppImage della CI, poi Flatpak, rpm e i cambi di rete con NetworkManager.
+  - L'AppImage della release 0.2.1, con attestazione verificata, parte su Fedora 45 appena installato. L'rpm non serve per ora: l'AppImage copre Fedora e openSUSE.
+  - Cambi di rete: su Linux la connettività viene da NetworkManager e a TDLib si inoltrano solo i cambi, come su Windows. Letta dal vero su Fedora; senza il controllo di connettività attivo, "limitata" non conta come rete assente.
+  - **Flatpak** (`io.github.Mik1810.GramVault`, [BUILD_LINUX](BUILD_LINUX.md#il-flatpak)): costruito dal `.deb` verificato sopra il runtime GNOME 51, senza ricompilare; Packages lo costruisce e lo verifica (file, libreria fissata, permessi esatti), la release lo allega con attestazione. Provato su Fedora 45 in WSL: portachiavi dalla sandbox, archivio aperto, caricamento dal portale dei documenti, che ha richiesto di risolvere i collegamenti delle cartelle al momento della scelta (utile anche su Fedora Silverblue).
+  - Resta Flathub, da valutare con gli aggiornamenti ai client (#82).
 
 La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri legge cataloghi locali SQLite in sola lettura e mostra cartelle paginabili, breadcrumb, ricerca e dettagli. L'archivio dimostrativo è disponibile separatamente. Le operazioni Telegram dalla GUI e la sincronizzazione dal canale restano da implementare. [Avvio di Esplora file](../apps/desktop/README.md).
 

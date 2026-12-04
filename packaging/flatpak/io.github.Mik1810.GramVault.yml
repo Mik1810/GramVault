@@ -1,0 +1,44 @@
+# GramVault as a Flatpak (#60). Nothing is compiled here: the files come
+# from the verified .deb of the same build (scripts/build-flatpak.sh extracts
+# it into target/flatpak/deb), on top of the GNOME runtime, which provides
+# WebKitGTK, GTK, OpenSSL and zlib. Details in docs/BUILD_LINUX.md.
+app-id: io.github.Mik1810.GramVault
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: gramvault
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Session key and API credentials, sealed with a key in the system keyring.
+  - --talk-name=org.freedesktop.secrets
+  # Read-only: whether the network is back, forwarded to TDLib.
+  - --system-talk-name=org.freedesktop.NetworkManager
+  # The default download folder; any other file goes through the portals.
+  - --filesystem=xdg-download
+rename-desktop-file: GramVault.desktop
+rename-icon: gramvault
+modules:
+  - name: gramvault
+    buildsystem: simple
+    build-options:
+      # The files are the .deb's, byte for byte: libtdjson.so must stay the
+      # pinned build.
+      strip: false
+      no-debuginfo: true
+    sources:
+      - type: dir
+        path: ../../target/flatpak/deb
+      - type: file
+        path: io.github.Mik1810.GramVault.metainfo.xml
+    build-commands:
+      - install -Dm755 usr/bin/gramvault /app/bin/gramvault
+      - install -Dm644 usr/lib/gramvault/libtdjson.so /app/lib/gramvault/libtdjson.so
+      - install -Dm644 usr/share/applications/GramVault.desktop /app/share/applications/GramVault.desktop
+      - for size in 32x32 64x64 128x128 512x512; do install -Dm644 usr/share/icons/hicolor/$size/apps/gramvault.png /app/share/icons/hicolor/$size/apps/gramvault.png; done
+      - install -Dm644 usr/share/doc/gramvault/LICENSE.txt /app/share/doc/gramvault/LICENSE.txt
+      - install -Dm644 usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt /app/share/doc/gramvault/THIRD_PARTY_NOTICES.txt
+      - install -Dm644 io.github.Mik1810.GramVault.metainfo.xml /app/share/metainfo/io.github.Mik1810.GramVault.metainfo.xml

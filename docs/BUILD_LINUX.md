@@ -1,6 +1,6 @@
-# Build per Linux: .deb e AppImage
+# Build per Linux: .deb, AppImage e Flatpak
 
-GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK, solo x86_64. Il `.deb` è per Ubuntu 22.04 e Debian 12 o successive, e derivate; l'AppImage per le altre distribuzioni con glibc 2.35 o successiva. I pacchetti li produce la CI; le build locali servono solo per provare. L'eseguibile si chiama `gramvault` (`mainBinaryName` in [tauri.conf.json](../apps/desktop/tauri.conf.json)); il crate resta `gramvault-desktop`.
+GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK, solo x86_64. Il `.deb` è per Ubuntu 22.04 e Debian 12 o successive, e derivate; l'AppImage per le altre distribuzioni con glibc 2.35 o successiva; il Flatpak per qualsiasi distribuzione con Flatpak. I pacchetti li produce la CI; le build locali servono solo per provare. L'eseguibile si chiama `gramvault` (`mainBinaryName` in [tauri.conf.json](../apps/desktop/tauri.conf.json)); il crate resta `gramvault-desktop`.
 
 ## Cosa cambia rispetto a Windows
 
@@ -8,6 +8,7 @@ GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK, solo x86_64. Il `
 - **Segreti**: al posto di DPAPI una chiave casuale nel portachiavi di sistema (Secret Service: GNOME Keyring, KWallet) sigilla con XChaCha20-Poly1305 la chiave del database e le credenziali API ([secrets.rs](../crates/platform/src/secrets.rs)). Senza portachiavi predefinito l'app lo crea; senza Secret Service non salva nulla e lo dice.
 - **Selettori di file**: XDG Desktop Portal (rfd con `xdg-portal`).
 - **Cartella dati**: `~/.local/share/gramvault`. Download in quella indicata da xdg-user-dirs, altrimenti `~/Downloads`.
+- **Rete**: al posto di `GetNetworkConnectivityHint` la connettività di NetworkManager (D-Bus di sistema, proprietà `Connectivity`), letta una volta al secondo da un thread a parte ([network.rs](../crates/platform/src/network.rs)); come su Windows, a TDLib si inoltrano solo i cambi. Senza il controllo di connettività di NetworkManager (`ConnectivityCheckEnabled` falso, come in WSL) "limitata" e "portale" sono stime e non contano come rete assente; senza NetworkManager l'app lascia fare a TDLib.
 - **WSL**: l'app imposta da sola `WEBKIT_DISABLE_DMABUF_RENDERER=1` quando trova `WSL_DISTRO_NAME`, perché in WSLg il renderer DMA-BUF di WebKitGTK lascia la finestra vuota.
 
 ## Build locale in WSL
@@ -43,10 +44,21 @@ sudo apt-get install -y build-essential cmake gperf zlib1g-dev libssl-dev \
 
 Il plugin GTK forza il tema chiaro di Adwaita quando il desktop non chiede quello scuro; dentro un'AppImage l'app lo riporta al tema scuro, come nel `.deb`, salvo un `APPIMAGE_GTK_THEME` scelto dall'utente ([main.rs](../apps/desktop/src/main.rs)). Provata in WSL su Fedora 45 il 4 dicembre: archivio reale aperto con GNOME Keyring e portale dei file.
 
+## Il Flatpak
+
+Identificativo `io.github.Mik1810.GramVault`, nel formato che Flathub chiede ai progetti su GitHub. [packaging/flatpak](../packaging/flatpak) contiene il manifest e i metadati AppStream. Non si compila niente: [build-flatpak.sh](../scripts/build-flatpak.sh) estrae il `.deb` già verificato in `target/flatpak/deb`, flatpak-builder ne mette eseguibile, `libtdjson.so` (senza strip: resta la build fissata), icone, voce del menu, licenza e avvisi sopra il runtime GNOME 51, che porta WebKitGTK, GTK, OpenSSL e zlib, e `flatpak build-bundle` esporta `gramvault-<versione>-x86_64.flatpak` (circa 15 MB). Il bundle punta a Flathub per il runtime: chi lo installa lo scarica da lì. Runtime e SDK si installano senza delta statici e con più tentativi, perché Flathub a volte risponde 503.
+
+- **Permessi**: rete, Wayland con X11 di ripiego, GPU, portachiavi (`org.freedesktop.secrets`), NetworkManager in sola lettura sul bus di sistema, cartella Download. Gli altri file passano dai portali.
+- **Percorsi dei portali**: nella sandbox i file scelti arrivano da `/run/user/<uid>/doc`, collegamento a `/run/flatpak/doc`. Il core non legge mai attraverso un collegamento, quindi l'app risolve le cartelle del percorso nel momento della scelta o del trascinamento ([ipc.rs](../apps/desktop/src/ipc.rs)); un file che è esso stesso un collegamento resta rifiutato. Serve anche fuori da Flatpak, per esempio su Fedora Silverblue, dove `/home` è un collegamento.
+- **Dati**: nella cartella dell'app, `~/.var/app/io.github.Mik1810.GramVault/data/gramvault`, separata da quella del `.deb` e dell'AppImage; la chiave nel portachiavi è la stessa.
+- [verify-flatpak.mjs](../scripts/verify-flatpak.mjs) installa il bundle, senza runtime, in una cartella Flatpak temporanea e controlla l'elenco chiuso dei file, `libtdjson.so` identica al manifesto, voce del menu e icone rinominate e i permessi, esattamente quelli del manifest.
+
+Prova locale: il `.deb` estratto in `target/flatpak/deb`, poi `FLATPAK_WORK=~/flatpak-work bash scripts/build-flatpak.sh target/flatpak/deb <cartella>` su un sistema con flatpak e flatpak-builder (le cartelle di lavoro fuori da `/mnt/c`) e `node scripts/verify-flatpak.mjs <bundle> --unpinned`. Provato su Fedora 45 in WSL il 4 dicembre: portachiavi dalla sandbox, archivio aperto, caricamento dal portale.
+
 ## CI
 
-Il workflow [TDLib](../.github/workflows/tdlib.yml) compila TDLib su Ubuntu 22.04 e la salva nella cache, con chiave sulla revisione e sullo script di build; il manifesto della libreria è un suo artefatto (`tdlib-linux-manifest`). Una libreria nuova va registrata come `native/artifacts.linux-x64.json`, e da lì ogni pacchetto deve contenere esattamente quella libreria. Il workflow [Packages](../.github/workflows/packages.yml), su ogni PR verso `main` o lanciato a mano, ripristina la libreria, costruisce `.deb` e AppImage su Ubuntu 22.04 e li verifica senza eccezioni; i pacchetti sono artefatti tenuti 7 giorni, per le prove. Nella CI linuxdeploy gira con `APPIMAGE_EXTRACT_AND_RUN=1`, senza FUSE.
+Il workflow [TDLib](../.github/workflows/tdlib.yml) compila TDLib su Ubuntu 22.04 e la salva nella cache, con chiave sulla revisione e sullo script di build; il manifesto della libreria è un suo artefatto (`tdlib-linux-manifest`). Una libreria nuova va registrata come `native/artifacts.linux-x64.json`, e da lì ogni pacchetto deve contenere esattamente quella libreria. Il workflow [Packages](../.github/workflows/packages.yml), su ogni PR verso `main` o lanciato a mano, ripristina la libreria, costruisce `.deb` e AppImage su Ubuntu 22.04, poi il Flatpak dal `.deb` su Ubuntu 24.04, e li verifica senza eccezioni; i pacchetti sono artefatti tenuti 7 giorni, per le prove. Nella CI linuxdeploy gira con `APPIMAGE_EXTRACT_AND_RUN=1`, senza FUSE.
 
 ## Pubblicazione
 
-`.deb` e AppImage escono nella stessa release in bozza dell'MSI, dallo stesso tag ([BUILD_WINDOWS](BUILD_WINDOWS.md#pubblicazione)). La release richiama Packages: stessa libreria in cache, stessa verifica completa, più l'attestazione di provenienza. I pacchetti non entrano mai nel repository.
+`.deb`, AppImage e Flatpak escono nella stessa release in bozza dell'MSI, dallo stesso tag ([BUILD_WINDOWS](BUILD_WINDOWS.md#pubblicazione)). La release richiama Packages: stessa libreria in cache, stessa verifica completa, più l'attestazione di provenienza. I pacchetti non entrano mai nel repository.

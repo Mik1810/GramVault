@@ -26,12 +26,12 @@ Per produrre gli EXE Windows da WSL usare scripts/build-windows-from-wsl.sh con 
 | File | Nome | Quando | Cosa fa |
 | --- | --- | --- | --- |
 | `ci.yml` | CI | ogni push e PR, tranne le modifiche di sola documentazione | fmt, clippy e test Rust su Linux e Windows, type-check e build della finestra |
-| `packages.yml` | Packages | PR verso `main`, a mano (Run workflow), richiamato dalla release | costruisce e verifica MSI, `.deb` e AppImage e li conserva come artefatti per 7 giorni |
+| `packages.yml` | Packages | PR verso `main`, a mano (Run workflow), richiamato dalla release | costruisce e verifica MSI, `.deb`, AppImage e Flatpak e li conserva come artefatti per 7 giorni |
 | `release.yml` | Release | tag `v*.*.*` su `main` | controlla tag e versioni, richiama Packages con l'attestazione di provenienza, crea la release in bozza |
 | `tdlib.yml` | TDLib | modifiche al pin, agli script nativi o al codice che parla con TDLib; lunedì e giovedì su `main`; a mano | compila la TDLib fissata nella cache, smoke nativo su Windows, issue quando esce una TDLib più recente |
 | `site.yml` | Site | push su `main` in `site/` | pubblica la guida su GitHub Pages |
 
-Un pacchetto nuovo (Flatpak, macOS) è un job in più in `packages.yml`, con il suo file aggiunto all'elenco di `release.yml`, come è stato per l'AppImage.
+Un pacchetto nuovo (macOS, per esempio) è un job in più in `packages.yml`, con il suo file aggiunto all'elenco di `release.yml`, come è stato per AppImage e Flatpak.
 
 I colori e le descrizioni delle label stanno in `.github/labels.json`; dopo una modifica si applicano a mano con `GH_TOKEN=... python3 scripts/sync-labels.py` (il token di `gh auth token` basta).
 
@@ -39,7 +39,7 @@ I colori e le descrizioni delle label stanno in `.github/labels.json`; dopo una 
 
 1. Pubblicare il blocco su dev. CI gira a ogni push; TDLib quando cambiano pin, script nativi o codice che parla con TDLib.
 2. Verificare risultati sull'esatto head dev: CI su Linux e Windows, e TDLib quando richiesto dalle modifiche. Attendere gli stessi run/handle; nessuna ripartenza dovuta al solo timeout di lettura.
-3. Aprire o aggiornare una PR dev → main. La PR esegue anche Packages: MSI, `.deb` e AppImage devono costruirsi e superare la verifica prima del merge.
+3. Aprire o aggiornare una PR dev → main. La PR esegue anche Packages: MSI, `.deb`, AppImage e Flatpak devono costruirsi e superare la verifica prima del merge.
 4. Con autorizzazione al merge, usare expected head e metodo merge. Se main è avanzato in modo incompatibile, prima integrare main in dev e validare il risultato.
 5. Verificare la CI del merge su main. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
 

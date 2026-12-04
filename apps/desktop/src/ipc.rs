@@ -100,10 +100,7 @@ impl LiveState {
                 self.inbox.hovering(Some((position.x, position.y)));
             }
             tauri::DragDropEvent::Drop { paths, position } => self.inbox.dropped(
-                paths
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect(),
+                paths.iter().map(|path| chosen(path)).collect(),
                 position.x,
                 position.y,
             ),
@@ -121,11 +118,36 @@ pub struct SubmitReply {
     closed: bool,
 }
 
+/// A path the user picked or dropped, with the folders on its way resolved
+/// once, now: the core never reads through a symbolic link, and some systems
+/// hand out paths under one (Flatpak's document portal, /run/user/<uid>/doc
+/// to /run/flatpak/doc; /home to /var/home on Fedora Silverblue). The item
+/// itself is kept as named, so a link picked as such is still refused. Linux
+/// only: on Windows canonical paths take the \\?\ form.
+fn chosen(path: &std::path::Path) -> String {
+    #[cfg(target_os = "linux")]
+    let resolved = path
+        .parent()
+        .zip(path.file_name())
+        .and_then(|(parent, name)| {
+            std::fs::canonicalize(parent)
+                .ok()
+                .map(|parent| parent.join(name))
+        });
+    #[cfg(not(target_os = "linux"))]
+    let resolved: Option<PathBuf> = None;
+    resolved
+        .as_deref()
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn paths(picked: Option<Vec<PathBuf>>) -> Vec<String> {
     picked
         .unwrap_or_default()
-        .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .iter()
+        .map(|path| chosen(path))
         .collect()
 }
 
@@ -172,9 +194,7 @@ pub async fn pick_folder(
     title: String,
 ) -> Result<Option<String>, UserError> {
     picker(window, title, |dialog| {
-        dialog
-            .pick_folder()
-            .map(|path| path.to_string_lossy().into_owned())
+        dialog.pick_folder().map(|path| chosen(&path))
     })
     .await
 }

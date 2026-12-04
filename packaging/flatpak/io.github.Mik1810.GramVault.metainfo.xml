@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centers show for the GramVault Flatpak (#60). -->
+<component type="desktop-application">
+  <id>io.github.Mik1810.GramVault</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>GramVault</name>
+  <summary>Keep your files in your own private Telegram channel</summary>
+  <description>
+    <p>
+      GramVault turns a private Telegram channel of yours into a file archive with folders, like a file explorer.
+      Files are uploaded as they are, and the structure of the archive is saved in the channel too,
+      so another PC can rebuild it.
+    </p>
+    <ul>
+      <li>Folders, search, rename, move, trash and restore</li>
+      <li>Uploads by drag and drop, resumed after a restart</li>
+      <li>Downloads verified against their SHA-256 fingerprint</li>
+      <li>Browse the archive offline</li>
+      <li>English and Italian</li>
+    </ul>
+    <p>
+      GramVault uses the Telegram API with your own API credentials and is not affiliated with Telegram.
+      Files are not end-to-end encrypted: Telegram stores them like any other cloud content.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.Mik1810.GramVault.desktop</launchable>
+  <developer id="io.github.Mik1810">
+    <name>GramVault contributors</name>
+  </developer>
+  <url type="homepage">https://mik1810.github.io/GramVault/</url>
+  <url type="bugtracker">https://github.com/Mik1810/GramVault/issues</url>
+  <url type="vcs-browser">https://github.com/Mik1810/GramVault</url>
+  <categories>
+    <category>Utility</category>
+    <category>FileTools</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+</component>
