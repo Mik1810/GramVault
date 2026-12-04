@@ -747,7 +747,7 @@ unsafe extern "system" fn on_delete(
     let status = if ours(info) {
         STATUS_SUCCESS
     } else {
-        STATUS_ACCESS_DENIED
+        STATUS_CLOUD_FILE_ACCESS_DENIED
     };
     let operation = CF_OPERATION_INFO {
         StructSize: std::mem::size_of::<CF_OPERATION_INFO>() as u32,
@@ -777,7 +777,7 @@ unsafe extern "system" fn on_rename(
     let status = if ours(info) {
         STATUS_SUCCESS
     } else {
-        STATUS_ACCESS_DENIED
+        STATUS_CLOUD_FILE_ACCESS_DENIED
     };
     let operation = CF_OPERATION_INFO {
         StructSize: std::mem::size_of::<CF_OPERATION_INFO>() as u32,
