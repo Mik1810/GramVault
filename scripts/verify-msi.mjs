@@ -35,7 +35,7 @@ try {
     .filter((file) => !file.name.toLowerCase().endsWith('.msi'));
   const manifest = JSON.parse(readFileSync(join(root, 'native/artifacts.windows-x64.json'), 'utf8'));
   const pinned = new Map(manifest.files.map((file) => [file.name.toLowerCase(), file]));
-  const allowed = new Set(['gramvault-desktop.exe', 'license.txt', 'third_party_notices.txt', ...pinned.keys()]);
+  const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...pinned.keys()]);
   const installed = new Map();
   for (const file of files) {
     const base = file.name.split('/').pop().toLowerCase();

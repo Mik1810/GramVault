@@ -38,7 +38,7 @@ open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 find "$work/package/usr/share" -type f -exec chmod 0644 {} +
 chmod 0644 "$work/package/usr/lib/gramvault/libtdjson.so"
-chmod 0755 "$work/package/usr/bin/gramvault-desktop"
+chmod 0755 "$work/package/usr/bin/gramvault"
 
 version=$(sed -n 's/^Version: //p' "$control")
 arch=$(sed -n 's/^Architecture: //p' "$control")

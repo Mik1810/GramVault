@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "publisher": "GramVault",
+    "copyright": "GramVault contributors, AGPL-3.0-or-later",
+    "license": "AGPL-3.0-or-later",
+    "homepage": "https://mik1810.github.io/GramVault/",
+    "category": "Utility",
+    "shortDescription": "A file explorer for your files on Telegram",
+    "longDescription": "GramVault turns a private Telegram channel of your own account into an organized archive, with folders, search, trash and transfers. Your files stay in your Telegram account.",
+    "icon": ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/lib/gramvault/libtdjson.so": "../../.local/tdlib-linux/lib/libtdjson.so",
+          "/usr/share/doc/gramvault/LICENSE.txt": "../../LICENSE",
+          "/usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt": "../../target/appimage/THIRD_PARTY_NOTICES.txt"
+        }
+      }
+    }
+  }
+}

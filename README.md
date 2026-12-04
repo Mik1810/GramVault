@@ -62,13 +62,14 @@ GramVault puts a real file system on top of that channel:
 | 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
 | 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
 | 🌐 **Languages** | English and Italian; it starts in the language of the system and you can change it in Settings |
-| 🐧 **Windows and Linux** | An installer for Windows 10 and 11, a .deb for Ubuntu 22.04, Debian 12 and later |
+| 🐧 **Windows and Linux** | An installer for Windows 10 and 11, a .deb for Ubuntu 22.04, Debian 12 and later, an AppImage for other distributions |
 
 ## Getting started
 
 1. **Download** from [Releases](https://github.com/Mik1810/GramVault/releases).
    - **Windows 10 and 11:** `gramvault-<version>-x64.msi`. Open it: it installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
    - **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): `gramvault-<version>-amd64.deb`. Install it with `sudo apt install ./gramvault-<version>-amd64.deb`. A system keyring, such as GNOME Keyring or KWallet, protects your session and credentials.
+   - **Other Linux distributions** (glibc 2.35 or newer, such as Fedora, Arch or openSUSE): `gramvault-<version>-x86_64.AppImage`. Make it executable with `chmod +x gramvault-<version>-x86_64.AppImage` and run it. It needs FUSE, present on most desktops, and a system keyring.
 2. **Follow the setup.** On first launch GramVault walks you through five steps: what to know, API credentials, Telegram sign-in, archive, done.
 
    <img src="docs/images/readme-setup-welcome.png" alt="First-launch setup" width="720">
@@ -131,11 +132,12 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 
 ## Verify the package
 
-Every MSI is built by GitHub Actions from this repository, and GitHub records its origin. With the [GitHub CLI](https://cli.github.com/) you can check it before opening it:
+Every package is built by GitHub Actions from this repository, and GitHub records its origin. With the [GitHub CLI](https://cli.github.com/) you can check it before opening it:
 
 ```
 gh attestation verify gramvault-<version>-x64.msi -R Mik1810/GramVault
 gh attestation verify gramvault-<version>-amd64.deb -R Mik1810/GramVault
+gh attestation verify gramvault-<version>-x86_64.AppImage -R Mik1810/GramVault
 ```
 
 The SHA-256 of each file is shown next to the file on the release page.

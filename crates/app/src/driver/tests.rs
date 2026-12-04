@@ -305,6 +305,34 @@ fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
 }
 
 #[test]
+fn the_copy_sweep_runs_until_no_copy_is_unknown_and_stops_when_stuck() {
+    let start = Instant::now();
+    let mut sweep = CopySweep::default();
+    // Right after opening: due at once.
+    assert!(sweep.due(start));
+    // Copies left and decreasing: the next step is due straight away.
+    sweep.record(start, Some(25));
+    assert!(sweep.due(start));
+    sweep.record(start, Some(15));
+    assert!(sweep.due(start));
+    // None left: the next look comes after SWEEP_EVERY.
+    sweep.record(start, Some(0));
+    assert!(!sweep.due(start + SWEEP_EVERY / 2));
+    assert!(sweep.due(start + SWEEP_EVERY));
+    // A step that changes nothing, or fails, waits for the next look too.
+    let mut stuck = CopySweep::default();
+    stuck.record(start, Some(8));
+    stuck.record(start, Some(8));
+    assert!(!stuck.due(start + SWEEP_EVERY / 2));
+    let mut failed = CopySweep::default();
+    failed.record(start, None);
+    assert!(!failed.due(start + SWEEP_EVERY / 2));
+    assert!(failed.due(start + SWEEP_EVERY));
+    // Opening an archive puts the copies at the front: no startup reads.
+    assert_eq!(STARTUP_COPY_CHECKS, 0);
+}
+
+#[test]
 fn automatic_checkpoints_wait_for_the_setting_and_back_off_after_a_failure() {
     let start = Instant::now();
     let mut auto = AutoCheckpoint::default();

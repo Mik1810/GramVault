@@ -4,6 +4,15 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **AppImage** for Linux distributions other than Ubuntu and Debian, with glibc 2.35 or newer (Fedora, Arch, openSUSE and others), released next to the `.deb`.
+
+### Changed
+
+- Copies marked "To check" are verified in the background as soon as the archive is open, in small batches, until none is left; opening the archive no longer waits for them.
+- The program is now called `gramvault` (`gramvault.exe` on Windows, `/usr/bin/gramvault` on Linux).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

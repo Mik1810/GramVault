@@ -25,7 +25,7 @@ npm ci
 npm run desktop:dev
 ```
 
-`npm run desktop:build` produce `target/release/gramvault-desktop.exe` dalla radice del workspace. Il workflow **Packages** costruisce l'installer che lo contiene, come artefatto di CI. La build usa la feature Cargo `desktop-ui`, separata dai controlli ordinari del workspace.
+`npm run desktop:build` produce `target/release/gramvault.exe` dalla radice del workspace. Il workflow **Packages** costruisce l'installer che lo contiene, come artefatto di CI. La build usa la feature Cargo `desktop-ui`, separata dai controlli ordinari del workspace.
 
 ## Telegram e vault
 

@@ -620,9 +620,47 @@ pub const BACKGROUND_DRAIN: &str = "background_drain";
 pub const STARTUP_CHECK: &str = "startup_check";
 /// Label of the channel check run again after the connection came back.
 pub const RECONNECT_CHECK: &str = "reconnect_check";
-/// Remote copies verified by the startup check (a getMessage each): enough
-/// to notice deleted files without slowing the first minutes of use.
-const STARTUP_COPY_CHECKS: u64 = 20;
+/// Remote copies verified by the startup and reconnect checks: none, so the
+/// archive opens at once; [`CopySweep`] reads them right after.
+const STARTUP_COPY_CHECKS: u64 = 0;
+/// Remote copies read by one step of the sweep (a getMessage each), between
+/// two looks at the commands: small, so a command waits at most a moment.
+const SWEEP_BATCH: u64 = 10;
+/// How often an idle driver looks for copies still to check, once a sweep
+/// has finished (files uploaded elsewhere arrive with unknown copies).
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+
+/// Reads every remote copy whose availability is unknown, a few at a time,
+/// when nothing else runs: after a rebuild from the channel all of them are,
+/// and the explorer shows them as "to check" until read.
+#[derive(Debug, Default)]
+pub(crate) struct CopySweep {
+    last: Option<Instant>,
+    /// Copies still unknown after the last step, while they keep decreasing.
+    remaining: Option<u64>,
+}
+
+impl CopySweep {
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        self.remaining.is_some_and(|left| left > 0)
+            || self
+                .last
+                .is_none_or(|last| now.saturating_duration_since(last) >= SWEEP_EVERY)
+    }
+
+    /// Records a step. A step that leaves as many unknown copies as before
+    /// (network trouble, a copy that keeps failing) ends the sweep until the
+    /// next look, instead of reading the same copies every second.
+    pub(crate) fn record(&mut self, now: Instant, unknown: Option<u64>) {
+        let progressing = match (unknown, self.remaining) {
+            (Some(left), Some(before)) => left < before,
+            (Some(left), None) => left > 0,
+            (None, _) => false,
+        };
+        self.last = Some(now);
+        self.remaining = if progressing { unknown } else { None };
+    }
+}
 /// Shortest time between two checks after a reconnection: a flaky Wi-Fi
 /// must not turn into a check every few seconds.
 const RECHECK_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -852,6 +890,7 @@ async fn drive<I>(
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
     let mut checks = ChannelCheck::default();
+    let mut sweep = CopySweep::default();
     let mut auto_checkpoint = AutoCheckpoint::default();
     loop {
         let challenge = live.advance().await?;
@@ -934,6 +973,8 @@ async fn drive<I>(
                     )) => {}
                     outcome => {
                         checks.done(open.vault(), Instant::now());
+                        // The copies are read right after, a few at a time.
+                        sweep = CopySweep::default();
                         let changed = outcome
                             .as_ref()
                             .is_ok_and(|report| report["replay_applied"].as_u64() > Some(0));
@@ -1034,6 +1075,29 @@ async fn drive<I>(
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(event = "auto_checkpoint_look_failed", error = %error)
+                    }
+                }
+            } else if let Some(open) = vault.as_ref()
+                && checks.due(open.vault(), now).is_none()
+                && sweep.due(now)
+                && work.total() == Some(0)
+                && reads.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                // A few remote copies of unknown availability, then back to
+                // the commands; the explorer shows their new state.
+                match open.check_unknown_copies(live, SWEEP_BATCH).await {
+                    Ok((checked, unknown)) => {
+                        sweep.record(Instant::now(), Some(unknown));
+                        if checked > 0 {
+                            tracing::info!(event = "copies_swept", checked, unknown);
+                            sink.catalog_changed();
+                        }
+                    }
+                    Err(error) => {
+                        sweep.record(Instant::now(), None);
+                        tracing::warn!(event = "copy_sweep_failed", error = %error);
                     }
                 }
             } else if let Some(open) = vault.as_ref()
