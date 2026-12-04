@@ -164,22 +164,22 @@ jobs:
           deb="gramvault-${version}-amd64.deb"
           [ -f "dist/$msi" ] && [ -f "dist/$deb" ] || { ls -la dist; exit 1; }
           cat > dist/notes.md <<EOF
-          GramVault $version per Windows 10 e 11 e per Linux, a 64 bit.
+          GramVault $version for Windows 10 and 11 and for Linux, 64-bit.
 
-          **Windows:** scarica \`$msi\` e aprilo. Installa per tutti gli utenti in \`Program Files\\GramVault\` e chiede i permessi di amministratore. Il pacchetto non è firmato: Windows SmartScreen può avvisare che l'editore è sconosciuto.
+          **Windows:** download \`$msi\` and open it. It installs for every user in \`Program Files\\GramVault\` and asks for administrator rights. The package is not signed: Windows SmartScreen may warn about an unknown publisher.
 
-          **Linux** (Ubuntu 22.04 e Debian 12 o successive, e derivate): scarica \`$deb\` e installalo con \`sudo apt install ./$deb\`. Serve un portachiavi di sistema, come GNOME Keyring o KWallet, per proteggere sessione e credenziali.
+          **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): download \`$deb\` and install it with \`sudo apt install ./$deb\`. A system keyring, such as GNOME Keyring or KWallet, is needed to protect your session and credentials.
 
-          Al primo avvio la configurazione guidata chiede le tue credenziali API di Telegram (api_id e api_hash da my.telegram.org) e l'accesso.
+          On first launch the setup asks for your Telegram API credentials (api_id and api_hash from my.telegram.org) and for sign-in.
 
-          Prima di installarli puoi verificare che i pacchetti siano stati costruiti da questo repository:
+          Before installing, you can check that the packages were built from this repository:
 
           \`\`\`
           gh attestation verify $msi -R $REPOSITORY
           gh attestation verify $deb -R $REPOSITORY
           \`\`\`
 
-          GramVault usa l'API di Telegram, è gratuito e open source (AGPL-3.0-or-later) e non è affiliato a Telegram.
+          GramVault uses the Telegram API, is free and open source (AGPL-3.0-or-later) and is not affiliated with Telegram.
           EOF
           gh release create "$TAG" "dist/$msi" "dist/$deb" --repo "$REPOSITORY" --draft --verify-tag \
             --title "GramVault $version" --notes-file dist/notes.md
