@@ -7,7 +7,7 @@
 #
 #   bash scripts/finalize-deb.sh <tauri .deb> [output folder, default target/deb]
 #
-# Prints the path of target/deb/gramvault_<version>_<arch>.deb.
+# Prints the path of target/deb/gramvault-<version>-<arch>.deb.
 set -euo pipefail
 
 input=${1:?usage: finalize-deb.sh <tauri .deb> [output folder]}
@@ -43,6 +43,6 @@ chmod 0755 "$work/package/usr/bin/gramvault-desktop"
 version=$(sed -n 's/^Version: //p' "$control")
 arch=$(sed -n 's/^Architecture: //p' "$control")
 mkdir -p "$output"
-package="$output/gramvault_${version}_${arch}.deb"
+package="$output/gramvault-${version}-${arch}.deb"
 dpkg-deb --root-owner-group -Zxz -b "$work/package" "$package" >/dev/null
 echo "$package"

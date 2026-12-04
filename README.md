@@ -67,8 +67,8 @@ GramVault puts a real file system on top of that channel:
 ## Getting started
 
 1. **Download** from [Releases](https://github.com/Mik1810/GramVault/releases).
-   - **Windows 10 and 11:** `GramVault-<version>-x64.msi`. Open it: it installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
-   - **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): `gramvault_<version>_amd64.deb`. Install it with `sudo apt install ./gramvault_<version>_amd64.deb`. A system keyring, such as GNOME Keyring or KWallet, protects your session and credentials.
+   - **Windows 10 and 11:** `gramvault-<version>-x64.msi`. Open it: it installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
+   - **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): `gramvault-<version>-amd64.deb`. Install it with `sudo apt install ./gramvault-<version>-amd64.deb`. A system keyring, such as GNOME Keyring or KWallet, protects your session and credentials.
 2. **Follow the setup.** On first launch GramVault walks you through five steps: what to know, API credentials, Telegram sign-in, archive, done.
 
    <img src="docs/images/readme-setup-welcome.png" alt="First-launch setup" width="720">
@@ -134,8 +134,8 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 Every MSI is built by GitHub Actions from this repository, and GitHub records its origin. With the [GitHub CLI](https://cli.github.com/) you can check it before opening it:
 
 ```
-gh attestation verify GramVault-<version>-x64.msi -R Mik1810/GramVault
-gh attestation verify gramvault_<version>_amd64.deb -R Mik1810/GramVault
+gh attestation verify gramvault-<version>-x64.msi -R Mik1810/GramVault
+gh attestation verify gramvault-<version>-amd64.deb -R Mik1810/GramVault
 ```
 
 The SHA-256 of each file is shown next to the file on the release page.

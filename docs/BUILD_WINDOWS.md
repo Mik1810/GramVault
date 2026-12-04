@@ -137,7 +137,7 @@ Il workflow fa questi passi, e si ferma al primo che fallisce. Windows e Linux s
 3. Linux: ripristina la TDLib fissata dalla cache del workflow Desktop Linux, costruisce il `.deb` (`desktop:deb`, `finalize-deb.sh`), lo controlla con `verify-deb.mjs` senza eccezioni e ne registra l'attestazione.
 4. Crea la release **in bozza** con l'MSI, il `.deb` e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
 
-La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault` e `gh attestation verify gramvault_<versione>_amd64.deb -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
+La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify gramvault-<versione>-x64.msi -R Mik1810/GramVault` e `gh attestation verify gramvault-<versione>-amd64.deb -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 
 ## Esecuzione locale e scelta attuale
 

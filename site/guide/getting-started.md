@@ -9,7 +9,7 @@
 
 ## Install on Windows
 
-1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `GramVault-<version>-x64.msi`.
+1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `gramvault-<version>-x64.msi`.
 2. Open the file. GramVault installs for every user of the PC, in `Program Files\GramVault`, and Windows asks once for administrator rights.
 3. At the end, leave **Launch GramVault** ticked and click **Finish**. The installer follows the language of Windows.
 
@@ -19,11 +19,11 @@ The installer is not signed yet, so SmartScreen may say the publisher is unknown
 
 ## Install on Linux
 
-1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `gramvault_<version>_amd64.deb`.
+1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `gramvault-<version>-amd64.deb`.
 2. In a terminal, from the folder where you saved it:
 
    ```bash
-   sudo apt install ./gramvault_<version>_amd64.deb
+   sudo apt install ./gramvault-<version>-amd64.deb
    ```
 
    apt also installs what GramVault needs, such as WebKitGTK.
@@ -83,13 +83,13 @@ Drag a file or a folder from File Explorer into the GramVault window, or use **U
 Every installer is built by GitHub Actions from the public repository, and GitHub records where it came from. With the [GitHub CLI](https://cli.github.com/) you can check it, in PowerShell from the folder where you saved it; replace `x.y.z` with the version you downloaded:
 
 ```powershell
-gh attestation verify .\GramVault-x.y.z-x64.msi -R Mik1810/GramVault
+gh attestation verify .\gramvault-x.y.z-x64.msi -R Mik1810/GramVault
 ```
 
 On Linux, the same for the package:
 
 ```bash
-gh attestation verify ./gramvault_x.y.z_amd64.deb -R Mik1810/GramVault
+gh attestation verify ./gramvault-x.y.z-amd64.deb -R Mik1810/GramVault
 ```
 
 The SHA-256 of each file is also shown next to it on the release page.
