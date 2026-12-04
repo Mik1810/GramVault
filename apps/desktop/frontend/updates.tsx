@@ -1,4 +1,4 @@
-// New versions (#82, #83): once a day the window asks GitHub's public API for
+// New versions (#82, #83): at launch the window asks GitHub's public API for
 // the published releases and, when one is newer than this app, shows a notice
 // with a button to the Releases page. Nothing is downloaded or installed, and
 // the only request is to api.github.com, without any data about the user or
@@ -14,7 +14,8 @@ const ENABLED = 'gramvault.updates';
 const CHECKED = 'gramvault.updates.checkedAt';
 const FOUND = 'gramvault.updates.latest';
 const DISMISSED = 'gramvault.updates.dismissed';
-const DAY = 24 * 60 * 60 * 1000;
+/** One check per launch, whichever screen asks first. */
+let checkedThisLaunch = false;
 
 type GitHubRelease = { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
 
@@ -119,11 +120,14 @@ export function openReleases() {
   void invoke('open_about', { item: 'releases' }).catch(() => undefined);
 }
 
-/** The shared state; the first window that uses it checks when a day has passed. */
+/** The shared state; the first screen that uses it starts this launch's check. */
 export function useUpdates(): UpdateState {
   const current = useSyncExternalStore(subscribe, () => state);
   useEffect(() => {
-    if (state.enabled && (!state.checkedAt || Date.now() - state.checkedAt > DAY)) void checkNow();
+    if (state.enabled && !checkedThisLaunch) {
+      checkedThisLaunch = true;
+      void checkNow();
+    }
   }, []);
   return current;
 }

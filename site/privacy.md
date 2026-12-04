@@ -14,7 +14,7 @@ To sign in, GramVault sends Telegram your phone number, the code and, if you use
 
 ## New versions
 
-Once a day GramVault asks GitHub's public API for the list of published releases, to tell you when a newer version is out. The request carries nothing about you or your archive; GitHub sees it like any visit to its website, with your IP address. Nothing is downloaded or installed by itself: the notice only opens the Releases page. You can turn the check off in Settings, under New versions.
+At launch GramVault asks GitHub's public API for the list of published releases, to tell you when a newer version is out. The request carries nothing about you or your archive; GitHub sees it like any visit to its website, with your IP address. Nothing is downloaded or installed by itself: the notice only opens the Releases page. You can turn the check off in Settings, under New versions.
 
 ## What stays on your PC
 

@@ -35,7 +35,7 @@ English or Italian. The change applies at once and is kept between launches. Thi
 
 ## New versions
 
-On by default. Once a day GramVault asks GitHub for the latest published version and, when there is a newer one, shows a notice in the file explorer with a button to the Releases page; closing the notice hides it until the next version. **Check now** asks at once. Nothing is downloaded or installed by itself: you download the new package and install it as the first time. Turn the switch off to stop the check; see [Privacy](../privacy#new-versions).
+On by default. At launch GramVault checks the GitHub repository for a new version and, when there is one, shows a notice in the file explorer with a button to the Releases page; closing the notice hides it until the next version. Nothing is downloaded or installed by itself: you download the new package and install it as the first time. Turn the switch off to stop the check; see [Privacy](../privacy#new-versions).
 
 ## Maintenance
 

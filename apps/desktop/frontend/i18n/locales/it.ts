@@ -8,15 +8,14 @@ export const it: Messages = {
   },
   updates: {
     title: 'Nuove versioni',
-    hint: 'Una volta al giorno GramVault chiede a GitHub qual è l’ultima versione pubblicata. Dal PC esce solo quella richiesta, senza niente su di te o sul tuo archivio. Niente viene scaricato o installato da solo.',
+    hint: 'All’avvio GramVault controlla se nel repository GitHub c’è una nuova versione.',
     available: 'È disponibile GramVault {version}.',
     open: 'Apri la pagina delle release',
     dismiss: 'Chiudi',
-    checkNow: 'Controlla ora',
     checking: 'Controllo in corso…',
     upToDate: 'È l’ultima versione. Ultimo controllo {date}.',
     neverChecked: 'Non ancora controllato.',
-    failed: 'GitHub non è raggiungibile. GramVault riprova domani.',
+    failed: 'GitHub non è raggiungibile. GramVault riprova al prossimo avvio.',
   },
   setup: {
     steps: {

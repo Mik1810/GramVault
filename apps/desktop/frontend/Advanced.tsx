@@ -7,7 +7,7 @@ import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
-import { checkNow, openReleases, setUpdatesEnabled, useUpdates } from './updates';
+import { openReleases, setUpdatesEnabled, useUpdates } from './updates';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
@@ -25,7 +25,7 @@ function LanguageCard() {
   </section>;
 }
 
-/** The once-a-day check for new versions: a switch, its state and a button to check now. */
+/** The check for new versions at launch: a switch and its last result. */
 function UpdatesCard() {
   const { t } = useI18n();
   const { enabled, latest, checkedAt, checking, failed } = useUpdates();
@@ -44,10 +44,9 @@ function UpdatesCard() {
     <p className="hint">{t('updates.hint')}</p>
     {enabled && <>
       <p role="status">{status}</p>
-      <div className="actions">
-        {latest && <button type="button" className="action primary" onClick={openReleases}>{t('updates.open')}</button>}
-        <button type="button" className="action" disabled={checking} onClick={() => void checkNow()}>{t('updates.checkNow')}</button>
-      </div>
+      {latest && <div className="actions">
+        <button type="button" className="action primary" onClick={openReleases}>{t('updates.open')}</button>
+      </div>}
     </>}
   </section>;
 }
