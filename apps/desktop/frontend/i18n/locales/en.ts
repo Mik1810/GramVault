@@ -6,6 +6,13 @@ export const en = {
     hint: 'The language of GramVault. The guide and the website are in English.',
     label: 'Language',
   },
+  shellFolders: {
+    title: 'Show in File Explorer',
+    hint: 'Your archives appear as folders in the GramVault folder of your user (C:\\Users\\<you>\\GramVault), with a cloud next to files not downloaded yet. Files download from Telegram when you open them. For now the folders are read-only: change the archive here in GramVault.',
+    running: 'Files not downloaded yet open only while GramVault is open; files already downloaded open anytime.',
+    signIn: 'Sign in to Telegram to turn it on.',
+    failed: 'File Explorer folders could not be turned on: {error}',
+  },
   setup: {
     steps: {
       welcome: 'Welcome',

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { explorerAvailable, explorerOn, setExplorer } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
@@ -21,6 +22,34 @@ function LanguageCard() {
       <p className="hint">{t('language.hint')}</p>
     </div>
     <LanguagePicker />
+  </section>;
+}
+
+/** Windows only: the archives as folders in File Explorer (#52). */
+function ExplorerCard({ live }: { live: Live }) {
+  const { t } = useI18n();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<UserError | null>(null);
+  const signedIn = !!live.status?.snapshot?.account_verified;
+  useEffect(() => { void explorerOn().then(setOn, () => setOn(false)); }, []);
+  const toggle = () => {
+    if (on === null || busy) return;
+    setBusy(true);
+    setProblem(null);
+    void setExplorer(!on).then(setOn, (reason: unknown) => setProblem(toUserError(reason))).finally(() => setBusy(false));
+  };
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="explorer-title"><FolderOpen aria-hidden="true" />{t('shellFolders.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={!!on} aria-labelledby="explorer-title"
+        disabled={on === null || busy || (!on && !signedIn)} onClick={toggle}><span /></button>
+    </div>
+    <p className="hint">{t('shellFolders.hint')}</p>
+    <p className="hint">{t('shellFolders.running')}</p>
+    {!on && !signedIn && <p className="hint">{t('shellFolders.signIn')}</p>}
+    {problem && <p role="alert" className="error">{t('shellFolders.failed', { error: errorText(problem) })}</p>}
   </section>;
 }
 
@@ -278,6 +307,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         </section>
 
         <LanguageCard />
+
+        {explorerAvailable && <ExplorerCard live={live} />}
 
         <AboutCard />
       </div>

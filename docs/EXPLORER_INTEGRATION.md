@@ -103,6 +103,8 @@ Scelte:
 - **Copie mancanti.** Per l'archivio aperto nella finestra si segnano come oggi; per gli altri, letti in sola lettura, l'errore arriva a Esplora file senza cambiare il catalogo, e la segnatura avviene alla prossima apertura dell'archivio.
 - **Senza firma, per lo sviluppo:** la sync root si registra anche senza pacchetto sparso, solo senza voce nel riquadro di navigazione. Il pacchetto sparso arriva quando si decide la firma (#70).
 
+Stato al 4 dicembre: albero, differenze, coda delle idratazioni, adattatore e interruttore nelle Impostazioni ("Show in File Explorer", spento di serie, ricordato tra un avvio e l'altro) fatti. Provato sulla build Windows con l'archivio di prova: quattro archivi con catalogo locale diventano quattro cartelle in `%USERPROFILE%\GramVault` con i nomi dei canali, l'albero completo come segnaposto (nomi con accenti compresi), e aprire un file lo scarica dal canale, lo verifica e lo consegna (1 KB in 1,5 s, 14,9 MB in 3 s). Restano per la fase 1: la prova del rifiuto di rinomine ed eliminazioni fatte da Esplora file, il comportamento con un archivio che cambia mentre la cartella è aperta, e la documentazione nella guida.
+
 ## Fonti
 
 - Microsoft Learn: [StorageProviderSyncRootManager](https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovidersyncrootmanager), [CfReportProviderProgress](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfreportproviderprogress) (azzera i 60 secondi di `FETCH_DATA`), [CF_CALLBACK_PARAMETERS](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ns-cfapi-cf_callback_parameters), [Cloud File API FAQ](https://learn.microsoft.com/en-au/answers/questions/2288103/cloud-file-api-faq) (timeout non configurabile, trasferimento a blocchi)

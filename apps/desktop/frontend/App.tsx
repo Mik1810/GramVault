@@ -6,6 +6,7 @@ import { Explorer } from './Explorer';
 import { Advanced } from './Advanced';
 import { Start } from './Start';
 import { useLive } from './live';
+import { restoreExplorer } from './shellFolders';
 import { folderEntries, folderPath } from './demo';
 import { locale, sorter, t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
@@ -87,6 +88,9 @@ function CatalogLauncher() {
   const live = useLive();
   const [screen, setScreen] = useState<Screen>({ kind: 'start', pick: false });
   const ready = useCallback((source: Source) => setScreen({ kind: 'explorer', source }), []);
+  // File Explorer folders (#52): back on at launch once signed in, if they were on.
+  const signedIn = !!live.status?.snapshot?.account_verified;
+  useEffect(() => { if (signedIn) void restoreExplorer(); }, [signedIn]);
   // After "Esci da Telegram" the session is gone: back to sign-in.
   const loggedOut = live.results.find((item) => item.command === 'logout' && item.ok);
   const seenLogout = useRef(loggedOut);

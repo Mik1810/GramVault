@@ -6,6 +6,13 @@ export const it: Messages = {
     hint: 'La lingua di GramVault. La guida e il sito sono in inglese.',
     label: 'Lingua',
   },
+  shellFolders: {
+    title: 'Mostra in Esplora file',
+    hint: 'I tuoi archivi compaiono come cartelle nella cartella GramVault del tuo utente (C:\\Users\\<tu>\\GramVault), con una nuvola accanto ai file non ancora scaricati. I file si scaricano da Telegram quando li apri. Per ora le cartelle sono in sola lettura: per modificare l’archivio usa GramVault.',
+    running: 'I file non ancora scaricati si aprono solo mentre GramVault è aperto; quelli già scaricati sempre.',
+    signIn: 'Accedi a Telegram per attivarlo.',
+    failed: 'Non è stato possibile attivare le cartelle in Esplora file: {error}',
+  },
   setup: {
     steps: {
       welcome: 'Benvenuto',
