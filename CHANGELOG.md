@@ -4,6 +4,22 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-04
+
+The first stable release. Every 1.x version opens the archives made by any earlier version, from 0.1.0 on: the channel format (protocol v1) and the local catalog are covered by compatibility tests, and [COMPATIBILITY.md](https://github.com/Mik1810/GramVault/blob/main/docs/COMPATIBILITY.md) says what is guaranteed.
+
+In short, since 0.1.0: a file explorer on a private Telegram channel with folders, search, trash, transfers that survive restarts, rebuilding on a new PC and export; English and Italian; Windows (MSI) and Linux (`.deb`, AppImage, Flatpak).
+
+### Added
+
+- **Common problems** page in the guide: SmartScreen, the Linux keyring, the AppImage and FUSE, the Flatpak sandbox, refused credentials and how to report a problem.
+- **Security policy** (`SECURITY.md`): security problems are reported privately through GitHub.
+
+### Changed
+
+- Releases are no longer marked as pre-releases, and Settings, About no longer shows "pre-release".
+- The README and the guide describe Windows and Linux alike.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added
@@ -84,7 +100,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Mik1810/GramVault/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/Mik1810/GramVault/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Mik1810/GramVault/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Mik1810/GramVault/compare/v0.1.1...v0.2.0

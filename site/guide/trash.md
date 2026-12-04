@@ -2,7 +2,7 @@
 
 ## Deleting
 
-Select items and click the bin icon, or press **Delete**. They go to the **Trash**, like in Windows: nothing is deleted from Telegram, and they can come back at any time.
+Select items and click the bin icon, or press **Delete**. They go to the **Trash**, like on your desktop: nothing is deleted from Telegram, and they can come back at any time.
 
 Deleting a folder moves the whole folder with everything inside it. With a large folder this takes a few steps; if GramVault is closed meanwhile, it finishes on the next launch.
 

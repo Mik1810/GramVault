@@ -2,7 +2,7 @@
 
 <img class="shot" src="/images/explorer.png" alt="The GramVault window">
 
-The window works like File Explorer:
+The window works like the file explorer of your PC:
 
 - **Folder tree** on the left, with **Transfers**, **Trash** and **Settings** below it. The menu at the top of the tree switches between your archives; **New archive…** asks for a name and creates a new private channel for it.
 - **Address bar** at the top: click any folder in the path to go back to it. When the window is narrow, the first folders collapse into a **…** menu.

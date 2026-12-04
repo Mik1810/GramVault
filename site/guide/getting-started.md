@@ -93,7 +93,7 @@ The archive is open. Click **Open GramVault**. On later launches GramVault reope
 
 ## Your first upload
 
-Drag a file or a folder from File Explorer into the GramVault window, or use **Upload files**. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
+Drag a file or a folder from File Explorer, or your Linux file manager, into the GramVault window, or use **Upload files**. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
 
 ## Verify the installer
 
