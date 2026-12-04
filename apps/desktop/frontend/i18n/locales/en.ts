@@ -6,17 +6,6 @@ export const en = {
     hint: 'The language of GramVault. The guide and the website are in English.',
     label: 'Language',
   },
-  updates: {
-    title: 'New versions',
-    hint: 'At launch GramVault checks the GitHub repository for a new version.',
-    available: 'GramVault {version} is available.',
-    open: 'Open the Releases page',
-    dismiss: 'Close',
-    checking: 'Checking…',
-    upToDate: 'This is the latest version. Last checked {date}.',
-    neverChecked: 'Not checked yet.',
-    failed: 'GitHub could not be reached. GramVault tries again at the next launch.',
-  },
   setup: {
     steps: {
       welcome: 'Welcome',

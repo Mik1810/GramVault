@@ -4,10 +4,6 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
-### Added
-
-- **New versions:** at launch GramVault asks GitHub for the latest published version and shows a notice with a button to the Releases page when there is a newer one. Nothing is downloaded or installed by itself; the check can be turned off in Settings.
-
 ## [0.3.0] - 2026-12-04
 
 ### Added

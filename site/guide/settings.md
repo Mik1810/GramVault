@@ -33,10 +33,6 @@ To open another archive or create a new one, use the menu at the top of the fold
 
 English or Italian. The change applies at once and is kept between launches. This guide and the website are in English.
 
-## New versions
-
-On by default. At launch GramVault checks the GitHub repository for a new version and, when there is one, shows a notice in the file explorer with a button to the Releases page; closing the notice hides it until the next version. Nothing is downloaded or installed by itself: you download the new package and install it as the first time. Turn the switch off to stop the check; see [Privacy](../privacy#new-versions).
-
 ## Maintenance
 
 Tools you rarely need. Each one shows its result in its own row.

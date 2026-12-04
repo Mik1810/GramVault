@@ -6,7 +6,6 @@ import { Explorer } from './Explorer';
 import { Advanced } from './Advanced';
 import { Start } from './Start';
 import { useLive } from './live';
-import { UpdateNotice } from './updates';
 import { folderEntries, folderPath } from './demo';
 import { locale, sorter, t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
@@ -118,13 +117,10 @@ function CatalogLauncher() {
     case 'advanced': return <Advanced live={live}
       back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
       changeCredentials={changeCredentials} />;
-    case 'explorer': return <>
-      <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
-        settings={() => setScreen({ kind: 'advanced', source: screen.source })}
-        archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
-          create={(name) => setScreen({ kind: 'start', pick: true, create: name })} />} />
-      <UpdateNotice />
-    </>;
+    case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
+      settings={() => setScreen({ kind: 'advanced', source: screen.source })}
+      archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
+        create={(name) => setScreen({ kind: 'start', pick: true, create: name })} />} />;
     case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
       credentialsFirst={screen.credentials} offline={() => setScreen({ kind: 'offline' })} />;
   }

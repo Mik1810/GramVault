@@ -6,17 +6,6 @@ export const it: Messages = {
     hint: 'La lingua di GramVault. La guida e il sito sono in inglese.',
     label: 'Lingua',
   },
-  updates: {
-    title: 'Nuove versioni',
-    hint: 'All’avvio GramVault controlla se nel repository GitHub c’è una nuova versione.',
-    available: 'È disponibile GramVault {version}.',
-    open: 'Apri la pagina delle release',
-    dismiss: 'Chiudi',
-    checking: 'Controllo in corso…',
-    upToDate: 'È l’ultima versione. Ultimo controllo {date}.',
-    neverChecked: 'Non ancora controllato.',
-    failed: 'GitHub non è raggiungibile. GramVault riprova al prossimo avvio.',
-  },
   setup: {
     steps: {
       welcome: 'Benvenuto',

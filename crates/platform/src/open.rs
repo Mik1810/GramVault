@@ -22,9 +22,6 @@ pub enum WebPage {
     Guide,
     Privacy,
     Source,
-    /// Where new versions are published; the update notice opens it, never
-    /// an address that came from the network.
-    Releases,
 }
 
 impl WebPage {
@@ -34,7 +31,6 @@ impl WebPage {
             Self::Guide => "https://mik1810.github.io/GramVault/guide/",
             Self::Privacy => "https://mik1810.github.io/GramVault/privacy",
             Self::Source => "https://github.com/Mik1810/GramVault",
-            Self::Releases => "https://github.com/Mik1810/GramVault/releases",
         }
     }
 }
