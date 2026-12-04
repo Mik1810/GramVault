@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Linux:** GramVault follows the network through NetworkManager, as it does on Windows: when the connection comes back, transfers resume at once instead of waiting for Telegram's own retry.
+
 ## [0.2.1] - 2026-12-04
 
 ### Added

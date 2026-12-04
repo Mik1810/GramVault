@@ -8,6 +8,7 @@ GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK, solo x86_64. Il `
 - **Segreti**: al posto di DPAPI una chiave casuale nel portachiavi di sistema (Secret Service: GNOME Keyring, KWallet) sigilla con XChaCha20-Poly1305 la chiave del database e le credenziali API ([secrets.rs](../crates/platform/src/secrets.rs)). Senza portachiavi predefinito l'app lo crea; senza Secret Service non salva nulla e lo dice.
 - **Selettori di file**: XDG Desktop Portal (rfd con `xdg-portal`).
 - **Cartella dati**: `~/.local/share/gramvault`. Download in quella indicata da xdg-user-dirs, altrimenti `~/Downloads`.
+- **Rete**: al posto di `GetNetworkConnectivityHint` la connettività di NetworkManager (D-Bus di sistema, proprietà `Connectivity`), letta una volta al secondo da un thread a parte ([network.rs](../crates/platform/src/network.rs)); come su Windows, a TDLib si inoltrano solo i cambi. Senza il controllo di connettività di NetworkManager (`ConnectivityCheckEnabled` falso, come in WSL) "limitata" e "portale" sono stime e non contano come rete assente; senza NetworkManager l'app lascia fare a TDLib.
 - **WSL**: l'app imposta da sola `WEBKIT_DISABLE_DMABUF_RENDERER=1` quando trova `WSL_DISTRO_NAME`, perché in WSLg il renderer DMA-BUF di WebKitGTK lascia la finestra vuota.
 
 ## Build locale in WSL
