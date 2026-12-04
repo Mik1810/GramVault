@@ -2,7 +2,7 @@
 
 Studio per #52, del 4 dicembre 2026. Obiettivo: l'archivio compare in Esplora file come una cartella sincronizzata, alla OneDrive. I file sono segnaposto che si scaricano da Telegram quando li apri, e quello che fai in Esplora file (copiare, rinominare, spostare, eliminare, modificare) diventa un'operazione dell'archivio.
 
-**Esito: fattibile**, senza driver propri e senza cambiare il formato del canale. Restano due punti da provare subito con uno spike (sezione 5), perché da documentazione e fonti non si chiudono.
+**Esito: fattibile**, senza driver propri e senza cambiare il formato del canale. Lo spike del 4 dicembre (sezione 5) ha confermato i due punti che documentazione e fonti non chiudevano.
 
 ## 1. Come funziona la Cloud Files API
 
@@ -35,7 +35,7 @@ I file nuovi copiati nella cartella non sono segnaposto: l'app li scopre osserva
 - **Scaricare tutto, verificare, poi consegnare.** GramVault non consegna mai byte non verificati. Su `FETCH_DATA` scarica il file intero con TDLib, ne controlla lo SHA-256 e lo trasferisce a blocchi con `CfExecute`. Il driver annulla una richiesta dopo 60 secondi senza notizie, un limite fisso e non configurabile; `CfReportProviderProgress`, chiamato durante il download, lo azzera. Così funzionano anche i file da 2 GB. Non si può però iniziare a vedere un video prima che sia scaricato tutto.
 - **Elimina significa cestino.** Un file eliminato in Esplora file va nel cestino dell'archivio, mai cancellato da Telegram.
 - **Conflitti quasi assenti.** Un archivio ha un solo PC che scrive, quindi non ci sono modifiche concorrenti da riconciliare. Restano i casi locali: un file modificato prima che Telegram confermi la versione precedente (si accoda la nuova versione) e i nomi già esistenti (si rifiuta come fa la finestra).
-- **GramVault deve restare acceso.** Senza il processo, i file già scaricati si aprono, quelli solo nella nuvola no. Serviranno l'icona nell'area di notifica, la chiusura della finestra che riduce a icona e l'avvio con Windows, attivabile.
+- **GramVault deve restare acceso.** Senza il processo, i file già scaricati si aprono, quelli solo nella nuvola no. Deciso il 4 dicembre: icona nell'area di notifica; la X chiude la finestra ma GramVault resta acceso, e si esce con "Esci" dal menu dell'icona. **Niente avvio con Windows:** dopo un riavvio del PC, finché GramVault non viene riaperto, si aprono solo i file già scaricati. La guida lo deve dire chiaramente.
 - **Rust.** Le chiamate sono poche. Un sottile strato proprio sul crate `windows` (funzionalità `Win32_Storage_CloudFilters`) è più sicuro dei crate esistenti: `cloud-filter` (0.0.x) si dichiara sperimentale e non pronto per la produzione, `wincs` è il progetto da cui deriva.
 - **Una cartella per archivio,** per esempio `%USERPROFILE%\GramVault\<nome archivio>`, su NTFS.
 - **Solo Windows.** Su Linux non c'è un equivalente con le stesse garanzie; eventualmente FUSE, in un lavoro a parte.
@@ -44,28 +44,32 @@ I file nuovi copiati nella cartella non sono segnaposto: l'app li scopre osserva
 
 | Rischio | Peso | Come si gestisce |
 | --- | --- | --- |
-| Registrazione senza pacchetto MSIX: GramVault è un MSI, senza *package identity*. Un solo spike pubblico dice che `StorageProviderSyncRootManager.Register` funziona anche così e crea la voce nel riquadro di navigazione; la documentazione Microsoft non lo dice | alto | primo punto dello spike. Ripiego: `CfRegisterSyncRoot` senza voce nel riquadro, oppure un pacchetto MSIX "sparso" accanto all'MSI per avere l'identità |
+| Registrazione senza pacchetto MSIX: GramVault è un MSI, senza *package identity* | risolto | lo spike l'ha fatto da un eseguibile qualsiasi, senza permessi di amministratore (sezione 5) |
+| La voce nel riquadro di navigazione compare solo dopo un riavvio di Esplora file | basso | da confermare; al limite compare al primo accesso dopo l'attivazione, oppure GramVault propone il riavvio di Esplora file |
 | Pulizia alla disinstallazione: senza pacchetto, la registrazione della sync root va rimossa da noi | medio | azione dell'MSI alla disinstallazione, più un comando nelle Impostazioni |
 | Callback concorrenti di Esplora file (anteprime, miniature, indicizzazione) che chiedono molti file insieme | medio | richieste dello stesso file unite (il download le unisce già), coda dei trasferimenti con limiti, nessun download per le sole miniature finché non serve |
 | Programmi che aprono e salvano spesso (Office, editor) | medio | raggruppare le modifiche: una nuova versione solo dopo la chiusura del file e qualche secondo di calma |
 | File oltre 2.000 MiB copiati nella cartella | basso | rifiutati con una notifica, come nella finestra |
 | Crate Rust immaturi | basso | strato proprio su `windows` |
 
-## 5. Spike: le due cose da provare prima di tutto
+## 5. Spike del 4 dicembre: risultati
 
-1. **Registrazione dall'MSI senza identità.** `StorageProviderSyncRootManager.Register` da `gramvault.exe` installato con l'MSI: la cartella compare nel riquadro di navigazione? Le icone di stato funzionano? E alla disinstallazione?
-2. **Idratazione lunga.** Un segnaposto da 1-2 GB idratato con download intero, verifica e trasferimento a blocchi, con `CfReportProviderProgress`: nessun annullamento dopo 60 secondi, e Esplora file mostra l'avanzamento.
+Un programma di prova separato (Rust, crate `windows` 0.101, circa 200 righe), su Windows 11 con contenuto sintetico: niente Telegram, niente archivio vero.
 
-Lo spike è un programma di prova separato, sul canale di prova e con file sintetici: non tocca l'app né l'archivio vero.
+1. **Registrazione senza pacchetto: riuscita.** `StorageProviderSyncRootManager.Register` da un eseguibile normale, senza MSIX e senza permessi di amministratore, ha creato la sync root e la voce del riquadro di navigazione nel registro (`SyncRootManager` e `Desktop\NameSpace`, con nome, icona e `System.IsPinnedToNamespaceTree = 1`). Il segnaposto da 1,5 GB compare in Esplora file con l'icona della nuvola, senza occupare spazio. La voce nel riquadro di navigazione non è comparsa nelle finestre aperte dopo, nemmeno dopo `SHChangeNotify`: Esplora file la carica probabilmente al suo avvio, da confermare con un riavvio di Esplora file.
+2. **Idratazione oltre 60 secondi: riuscita.** Aprire il segnaposto ha chiamato `FETCH_DATA` per l'intero file. Lo spike ha simulato un download di 90 secondi chiamando `CfReportProviderProgress` ogni 5 secondi, poi ha consegnato 1,5 GB a blocchi da 4 MB con `CfExecute`. La lettura è finita in 92 secondi con il contenuto identico byte per byte, e il file è diventato locale.
+3. **Controllo senza avanzamento.** Stessa prova senza `CfReportProviderProgress`: a 60 secondi Windows ha annullato la richiesta e ne ha mandata una nuova. Con un download vero il lavoro ripartirebbe da capo a ogni annullamento: la segnalazione dell'avanzamento è necessaria, e basta ogni 5 secondi.
+
+Le chiamate sono poche e la libreria `windows` le espone tutte: lo strato proprio su `windows` resta la scelta giusta.
 
 ## 6. Fasi e stima
 
 | Fase | Cosa | Stima |
 | --- | --- | --- |
-| 0. Spike | i due punti della sezione 5 | 1-2 giorni |
+| 0. Spike | i due punti della sezione 5 | fatto il 4 dicembre |
 | 1. Sola lettura | cartella registrata, segnaposto dal catalogo e aggiornati quando cambia, idratazione verificata, Libera spazio e Mantieni sul dispositivo collegati alla cache | circa 1 settimana |
 | 2. Scrittura | file nuovi caricati, rinomina, spostamento, cestino, nuove versioni, rifiuti con notifica | 1-2 settimane |
-| 3. In sottofondo | icona nell'area di notifica, avvio con Windows, pulizia alla disinstallazione, impostazione per attivare l'integrazione | 2-3 giorni |
+| 3. In sottofondo | icona nell'area di notifica, la X che lascia GramVault acceso, pulizia alla disinstallazione, impostazione per attivare l'integrazione (niente avvio con Windows) | 2-3 giorni |
 | 4. Verifiche | test con un Telegram finto per callback e notifiche, prova sul canale di prova, documentazione | 2-3 giorni |
 
 In tutto circa un mese di lavoro. Ogni fase si può rilasciare da sola: già la fase 1 dà la cartella in Esplora file con i file che si aprono al bisogno.
