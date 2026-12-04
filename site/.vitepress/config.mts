@@ -65,6 +65,12 @@ export default defineConfig({
             { text: 'Privacy', link: '/privacy' },
           ],
         },
+        {
+          text: 'Help',
+          items: [
+            { text: 'Common problems', link: '/guide/troubleshooting' },
+          ],
+        },
       ],
     },
     socialLinks: [{ icon: 'github', link: repo }],

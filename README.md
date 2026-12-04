@@ -144,6 +144,12 @@ gh attestation verify gramvault-<version>-x86_64.flatpak -R Mik1810/GramVault
 
 The SHA-256 of each file is shown next to the file on the release page.
 
+## Help
+
+- **Something does not work?** [Common problems](https://mik1810.github.io/GramVault/guide/troubleshooting) covers SmartScreen, the Linux keyring, the AppImage and the Flatpak; [New PC and recovery](https://mik1810.github.io/GramVault/guide/recovery) covers the archive itself.
+- **Found a bug?** Open an [issue](https://github.com/Mik1810/GramVault/issues) and paste the error's Details. Issues are public: never include phone numbers, codes or API credentials.
+- **Found a security problem?** Report it privately, as the [security policy](SECURITY.md) explains.
+
 ## License
 
 GramVault is free software, released under the [GNU Affero General Public License v3.0 or later](LICENSE). You can use, study, modify and redistribute it; whoever distributes a modified version, including as a network service, must publish its source code under the same license. The licenses of the bundled components are listed in `THIRD_PARTY_NOTICES.txt`, installed with the app.
