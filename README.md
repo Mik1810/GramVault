@@ -34,9 +34,6 @@
 
 GramVault turns a private Telegram channel into an organized archive that works like the file explorer of your PC. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
 
-> [!NOTE]
-> GramVault is a pre-release: it works, but it is still young. Always keep an independent copy of the files that matter.
-
 ## Why
 
 Many people already use a private Telegram channel as storage for PDFs, photos, archives and light backups. Telegram keeps them and makes them reachable from any device, but a channel is just a long list of messages in the order they were sent. There are no folders, nothing can be renamed or moved, and after a few hundred files finding something becomes tedious.
