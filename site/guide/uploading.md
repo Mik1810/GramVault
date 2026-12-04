@@ -2,7 +2,7 @@
 
 ## How to upload
 
-- **Drag** files or whole folders from File Explorer into the window. Drop them on a folder in the list or in the tree to upload them there; drop them on an empty area to upload into the folder you are in.
+- **Drag** files or whole folders from File Explorer, or the file manager of your Linux desktop, into the window. Drop them on a folder in the list or in the tree to upload them there; drop them on an empty area to upload into the folder you are in.
 - **Upload files** opens the system file picker; you can pick several files.
 - **Upload folder** uploads a folder with everything inside it, subfolders included.
 

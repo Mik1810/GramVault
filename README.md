@@ -32,7 +32,7 @@
   <img src="docs/images/readme-upload.gif" alt="Dragging a PDF into GramVault: the upload progress, then the file confirmed on the channel" width="820">
 </p>
 
-GramVault turns a private Telegram channel into an organized archive that works like Windows File Explorer. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
+GramVault turns a private Telegram channel into an organized archive that works like the file explorer of your PC. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
 
 > [!NOTE]
 > GramVault is a pre-release: it works, but it is still young. Always keep an independent copy of the files that matter.
@@ -108,7 +108,7 @@ Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share
 | Telegram's temporary copies | about 256 MB, cleaned every 10 minutes; "Free up space" in Settings empties them |
 | Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; free space at least equal to the file is needed |
 
-Downloaded files go to your Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB.
+Downloaded files go to your Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB; the AppImage, which carries its own system libraries, about 100 MB.
 
 ## Privacy
 
@@ -116,7 +116,7 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 
 - **What goes to Telegram:** your files, as they are, and the control documents with the structure of the archive (file and folder names, sizes, SHA-256 fingerprints). Everything goes into the private channel you chose, in your account.
 - **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.
-- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`).
+- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`; the Flatpak removes its own folder with `flatpak uninstall --delete-data io.github.Mik1810.GramVault`).
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
 
 > [!WARNING]
