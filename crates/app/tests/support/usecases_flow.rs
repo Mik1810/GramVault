@@ -14,7 +14,7 @@ impl SchedulerClock for Frozen {
     }
 }
 
-async fn settle(rig: &Rig) {
+pub(super) async fn settle(rig: &Rig) {
     let root = rig.path("staging-files");
     fs::create_dir_all(&root).unwrap();
     let upload = UploadService::new(
@@ -34,7 +34,7 @@ async fn settle(rig: &Rig) {
     scheduler.run_until_idle(0).await.unwrap();
 }
 
-fn ops(rig: &Rig) -> FileOps {
+pub(super) fn ops(rig: &Rig) -> FileOps {
     FileOps::new(rig.catalog.handle(), rig.seed.vault_id)
 }
 
@@ -95,7 +95,7 @@ fn count(rig: &Rig, sql: &str) -> i64 {
         .unwrap()
 }
 
-async fn run_job(rig: &Rig, job: JobId) -> JobProgress {
+pub(super) async fn run_job(rig: &Rig, job: JobId) -> JobProgress {
     for _ in 0..64 {
         match runner(rig).advance(job).await.unwrap() {
             JobProgress::Submitted(_) | JobProgress::Waiting(_) => settle(rig).await,
@@ -105,7 +105,7 @@ async fn run_job(rig: &Rig, job: JobId) -> JobProgress {
     panic!("job did not finish");
 }
 
-fn job_of(started: Started) -> JobId {
+pub(super) fn job_of(started: Started) -> JobId {
     match started {
         Started::Job(job) => job.job_id,
         Started::Operation(_) => panic!("expected a job"),
