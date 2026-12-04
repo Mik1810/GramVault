@@ -19,6 +19,15 @@ mod ipc;
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
+    // WSLg has no GPU path for WebKitGTK's DMA-BUF renderer: without this the
+    // window stays empty. Only under WSL, and never over the user's own choice.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WSL_DISTRO_NAME").is_some()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        // SAFETY: first statement of main, before any other thread exists.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
     let app = tauri::Builder::default()
         .setup(|_| {
             // The window is dark; on Linux GTK draws its frame, so ask GTK for
