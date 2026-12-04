@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build --no-bundle -- --locked",
-    "desktop:msi": "node ../../scripts/prepare-msi.mjs && tauri build --config tauri.msi.conf.json --bundles msi -- --locked"
+    "desktop:msi": "node ../../scripts/prepare-msi.mjs && tauri build --config tauri.msi.conf.json --bundles msi -- --locked",
+    "desktop:deb": "node ../../scripts/prepare-deb.mjs && tauri build --config tauri.deb.conf.json --bundles deb -- --locked"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

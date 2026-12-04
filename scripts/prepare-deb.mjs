@@ -2,7 +2,8 @@
 //   1. checks .local/tdlib-linux/lib/libtdjson.so against the pinned manifest
 //      native/artifacts.linux-x64.json (size, SHA-256) and the glibc it needs;
 //   2. writes target/deb/THIRD_PARTY_NOTICES.txt for the Linux crates.
-// Run from anywhere: node scripts/prepare-deb.mjs [--unpinned]. --unpinned
+// Run from anywhere: node scripts/prepare-deb.mjs [--unpinned] (or GRAMVAULT_UNPINNED=1,
+// as npm run desktop:deb passes no arguments). --unpinned
 // accepts a local TDLib build that is not the pinned one, for development
 // packages only: release packages always use the pinned library.
 import { createHash } from 'node:crypto';
@@ -14,7 +15,7 @@ import { buildNotices } from './third-party-notices.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (message) => { console.error(`prepare-deb: ${message}`); process.exit(1); };
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const unpinned = process.argv.includes('--unpinned');
+const unpinned = process.argv.includes('--unpinned') || process.env.GRAMVAULT_UNPINNED === '1';
 
 /** Oldest glibc of the supported systems: Debian 12 has 2.36, Ubuntu 22.04 2.35. */
 const GLIBC_MAX = [2, 35];
