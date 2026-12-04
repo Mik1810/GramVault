@@ -7,6 +7,7 @@ import { t as translate, useI18n } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { commandLabel, type Finished, type Live } from './live';
+import { isWindows } from './platform';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
 const promptSteps: Record<string, { key: 'phone' | 'code' | 'password' | 'emailAddress' | 'emailCode'; type: string }> = {
@@ -200,6 +201,9 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
   const vaultPending = setup && !!vault && !readySource;
   const slow = useDelayed(connecting || starting || signingIn || vaultPending || (!!busy && busy !== 'list_channels'));
   const channelsSlow = useDelayed(signedIn && channels === null);
+  // On Linux the start reads the credentials from the system keyring, which
+  // may be waiting for its password: say so instead of a bare wait.
+  const keyringWait = useDelayed(live.startPending) && !isWindows;
   /** The button of a page waiting for Telegram: plain at first, then a spinner and what is happening. */
   const waitButton = (label: string, text: string): StepButton => slow ? { label: text, busy: true } : { label, disabled: true };
 
@@ -315,9 +319,9 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
 
   // Telegram is starting: in the setup, the sign-in page without its field yet.
   if (setup && ((!status.running && !status.problem) || !snapshot)) return show(STEP.signIn, t('signIn.phone.title'),
-    slow ? <Waiting text={t('signIn.connecting')} /> : null);
+    slow ? <Waiting text={keyringWait ? t('signIn.keyring') : t('signIn.connecting')} /> : null);
 
-  if ((!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, t('signIn.starting'), <Waiting text={t('signIn.startingApp')} />);
+  if ((!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, t('signIn.starting'), <Waiting text={keyringWait ? t('signIn.keyring') : t('signIn.startingApp')} />);
 
   if (!status.running) return show(STEP.signIn, t('signIn.notStarted'),
     <><ErrorMessage error={status.problem} />{offlineLink}</>,

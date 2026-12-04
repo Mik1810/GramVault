@@ -105,6 +105,7 @@ export const it: Messages = {
     connection: 'Connessione',
     starting: 'Avvio',
     startingApp: 'Avvio di GramVault…',
+    keyring: 'In attesa del portachiavi di sistema. Se chiede la sua password, sbloccalo per continuare.',
     notStarted: 'Telegram non è partito',
     retry: 'Riprova',
     credentials: 'Credenziali',
@@ -583,6 +584,7 @@ export const it: Messages = {
     },
     about: {
       title: 'Informazioni',
+      preRelease: 'anteprima',
       telegram: 'Usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.',
       guide: 'Guida',
       guideText: 'Come usare GramVault, sul sito',

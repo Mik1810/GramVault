@@ -50,7 +50,7 @@ function AboutCard() {
   const preRelease = !!version && version.startsWith('0.');
   return <section className="settings-card">
     <h2><Info aria-hidden="true" />{t('settings.about.title')}</h2>
-    <div className="about-version"><strong>GramVault {version ?? ''}</strong>{preRelease && <span className="about-tag">pre-release</span>}</div>
+    <div className="about-version"><strong>GramVault {version ?? ''}</strong>{preRelease && <span className="about-tag">{t('settings.about.preRelease')}</span>}</div>
     <p className="hint">{t('settings.about.telegram')}</p>
     <ul className="about-rows">
       {aboutRows.map(({ item, Icon, title, text, web }) => <li key={item}>
