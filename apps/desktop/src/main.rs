@@ -3,23 +3,42 @@
     windows_subsystem = "windows"
 )]
 
-#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 #[allow(dead_code)]
 mod bridge;
 
-#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 mod catalog;
 
-#[cfg(any(test, all(windows, feature = "desktop-ui")))]
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 mod live;
 
-#[cfg(all(windows, feature = "desktop-ui"))]
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod ipc;
 
-#[cfg(all(windows, feature = "desktop-ui"))]
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
+    // WSLg has no GPU path for WebKitGTK's DMA-BUF renderer: without this the
+    // window stays empty. Only under WSL, and never over the user's own choice.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WSL_DISTRO_NAME").is_some()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        // SAFETY: first statement of main, before any other thread exists.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
     let app = tauri::Builder::default()
+        .setup(|_| {
+            // The window is dark; on Linux GTK draws its frame, so ask GTK for
+            // the dark variant of the system theme, as dark GNOME apps do.
+            #[cfg(target_os = "linux")]
+            if let Some(settings) = gtk::Settings::default() {
+                use gtk::prelude::GtkSettingsExt;
+                settings.set_gtk_application_prefer_dark_theme(true);
+            }
+            Ok(())
+        })
         .manage(ipc::CatalogState::new())
         .manage(ipc::LiveState::new())
         .on_window_event(|window, event| {
@@ -57,8 +76,10 @@ fn main() -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(windows, feature = "desktop-ui")))]
+#[cfg(not(all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 fn main() {
-    eprintln!("Avvia il prototipo desktop su Windows con npm run desktop:dev da apps/desktop.");
+    eprintln!(
+        "Build the desktop app with the desktop-ui feature, on Windows or Linux: npm run desktop:dev from apps/desktop."
+    );
     std::process::exit(1);
 }

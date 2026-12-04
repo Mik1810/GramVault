@@ -20,7 +20,7 @@ bash scripts/dev-wsl.sh check --locked --manifest-path tools/tdlib-smoke/Cargo.t
 bash scripts/dev-wsl.sh clippy --locked --manifest-path tools/tdlib-smoke/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
-Output in .local/target-linux. Il cargo check cross-target verifica il codice Windows ma non linka o esegue l'eseguibile. I test del dominio e del protocollo saranno eseguiti sul target host Linux dopo la creazione del workspace; lo smoke test DLL rifiuta di fingere un'esecuzione Windows se avviato su Linux.
+Output in `~/.cache/gramvault/target-linux`, sul file system Linux (`GRAMVAULT_LINUX_TARGET` per cambiarlo). Il cargo check cross-target verifica il codice Windows ma non linka o esegue l'eseguibile. I test del dominio e del protocollo saranno eseguiti sul target host Linux dopo la creazione del workspace; lo smoke test DLL rifiuta di fingere un'esecuzione Windows se avviato su Linux.
 
 ## Preparare Rust su Windows
 
@@ -124,21 +124,20 @@ Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen
 
 ## Pubblicazione
 
-Si pubblica solo l'MSI: l'eseguibile da solo non parte senza le DLL accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
+Si pubblicano l'MSI per Windows e, dal 4 dicembre 2026, il `.deb` per Linux ([BUILD_LINUX](BUILD_LINUX.md#pubblicazione)); mai l'eseguibile da solo, che non parte senza TDLib accanto. Il workflow [release.yml](../.github/workflows/release.yml) parte da un tag di versione su `main`:
 
 ```bash
 git tag v0.1.0 origin/main
 git push origin v0.1.0
 ```
 
-Il workflow fa questi passi, e si ferma al primo che fallisce:
-1. Controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
-2. Ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib.
-3. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`).
-4. Registra l'attestazione di provenienza di GitHub per l'MSI.
-5. Crea la release **in bozza** con l'MSI e le note (installazione, avviso SmartScreen, comando di verifica). Lo SHA-256 dell'MSI lo mostra GitHub accanto al file, quindi non serve un file di checksum.
+Il workflow fa questi passi, e si ferma al primo che fallisce. Windows e Linux si costruiscono in parallelo:
+1. Windows: controlla che il tag sia su `main` e che la versione coincida con `Cargo.toml` (`workspace.package`), `apps/desktop/tauri.conf.json` e `apps/desktop/package.json`.
+2. Windows: ripristina il bundle TDLib dalla cache del workflow Windows TDLib smoke. Se manca si ferma: non ricompila TDLib. Costruisce e controlla l'MSI (`desktop:msi`, `verify-msi.mjs`) e ne registra l'attestazione di provenienza.
+3. Linux: ripristina la TDLib fissata dalla cache del workflow Desktop Linux, costruisce il `.deb` (`desktop:deb`, `finalize-deb.sh`), lo controlla con `verify-deb.mjs` senza eccezioni e ne registra l'attestazione.
+4. Crea la release **in bozza** con l'MSI, il `.deb` e le note (installazione su Windows e su Linux, avviso SmartScreen, comandi di verifica). Lo SHA-256 dei file lo mostra GitHub accanto a ciascuno, quindi non serve un file di checksum.
 
-La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine del pacchetto con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
+La bozza non è visibile al pubblico: si controlla e si pubblica dalla pagina Releases. Chi scarica può verificare l'origine dei pacchetti con `gh attestation verify GramVault-<versione>-x64.msi -R Mik1810/GramVault` e `gh attestation verify gramvault_<versione>_amd64.deb -R Mik1810/GramVault`. Per una nuova versione si aggiornano prima i tre numeri di versione, con un commit su `dev` portato in `main`.
 
 ## Esecuzione locale e scelta attuale
 

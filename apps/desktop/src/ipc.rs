@@ -133,7 +133,21 @@ fn picker_failed(error: impl std::fmt::Display) -> UserError {
     UserError::new(Code::PickerFailed).detail(error)
 }
 
-/// Windows' own picker for files or folders to upload; empty when cancelled.
+/// Shows the system's own file or folder picker over the window, on a
+/// worker thread: Windows' dialog, or on Linux the XDG desktop portal's.
+async fn picker<T: Send + 'static>(
+    window: tauri::Window,
+    title: String,
+    pick: impl FnOnce(rfd::FileDialog) -> T + Send + 'static,
+) -> Result<T, UserError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pick(rfd::FileDialog::new().set_parent(&window).set_title(title))
+    })
+    .await
+    .map_err(picker_failed)
+}
+
+/// The system's picker for files or folders to upload; empty when cancelled.
 /// The title comes from the window, already in the user's language.
 #[tauri::command]
 pub async fn pick_upload(
@@ -141,8 +155,7 @@ pub async fn pick_upload(
     folders: bool,
     title: String,
 ) -> Result<Vec<String>, UserError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let dialog = rfd::FileDialog::new().set_parent(&window).set_title(title);
+    picker(window, title, move |dialog| {
         paths(if folders {
             dialog.pick_folders()
         } else {
@@ -150,24 +163,20 @@ pub async fn pick_upload(
         })
     })
     .await
-    .map_err(picker_failed)
 }
 
-/// Windows' own picker for one folder (download or export destination).
+/// The system's picker for one folder (download or export destination).
 #[tauri::command]
 pub async fn pick_folder(
     window: tauri::Window,
     title: String,
 ) -> Result<Option<String>, UserError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        rfd::FileDialog::new()
-            .set_parent(&window)
-            .set_title(title)
+    picker(window, title, |dialog| {
+        dialog
             .pick_folder()
             .map(|path| path.to_string_lossy().into_owned())
     })
     .await
-    .map_err(picker_failed)
 }
 
 /// The system Downloads folder, shown as the default in Settings.
@@ -176,15 +185,18 @@ pub fn default_download_dir() -> Option<String> {
     gramvault_app::driver::downloads_dir().map(|path| path.to_string_lossy().into_owned())
 }
 
+/// Reads the saved credentials, which on Linux may wait for the user to unlock
+/// the system keyring: async, so the UI thread keeps drawing meanwhile.
 #[tauri::command]
-pub fn live_start(state: tauri::State<'_, LiveState>) -> LiveView {
+pub async fn live_start(state: tauri::State<'_, LiveState>) -> Result<LiveView, UserError> {
     state.core.start(state.inbox.clone());
-    view(&state)
+    Ok(view(&state))
 }
 
+/// Async for the same reason as `live_start`: it may wait for the keyring.
 #[tauri::command]
-pub fn api_credentials(state: tauri::State<'_, LiveState>) -> ApiInfo {
-    state.core.api_info()
+pub async fn api_credentials(state: tauri::State<'_, LiveState>) -> Result<ApiInfo, UserError> {
+    Ok(state.core.api_info())
 }
 
 /// my.telegram.org in the default browser, for the credentials page.
@@ -226,10 +238,20 @@ pub fn open_about(item: String) -> Result<(), UserError> {
         "notices" => "THIRD_PARTY_NOTICES.txt",
         _ => return Err(UserError::new(Code::InvalidRequest).detail("unknown About item")),
     };
-    let path = std::env::current_exe()
+    // Beside the executable (MSI); the .deb puts them in <prefix>/share/doc.
+    let exe_dir = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(file)))
-        .filter(|path| path.is_file())
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    let path = exe_dir
+        .iter()
+        .flat_map(|dir| {
+            let packaged = dir
+                .parent()
+                .map(|prefix| prefix.join("share").join("doc").join("gramvault"));
+            [Some(dir.join(file)), packaged.map(|doc| doc.join(file))]
+        })
+        .flatten()
+        .find(|path| path.is_file())
         .ok_or_else(|| UserError::new(Code::InstalledOnly).with("file", file))?;
     open_with_default_app(&path).map_err(|error| {
         UserError::new(Code::OpenFailed)

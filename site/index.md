@@ -10,7 +10,7 @@ hero:
     alt: GramVault
   actions:
     - theme: brand
-      text: Download for Windows
+      text: Download
       link: https://github.com/Mik1810/GramVault/releases
     - theme: alt
       text: Get started

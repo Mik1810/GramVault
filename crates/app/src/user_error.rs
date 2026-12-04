@@ -130,6 +130,7 @@ codes! {
     SessionsAmbiguous = "sessions_ambiguous",
     CredentialsUnreadable = "credentials_unreadable",
     SessionUnreadable = "session_unreadable",
+    KeyringUnavailable = "keyring_unavailable",
     AlreadyRunning = "already_running",
     TelegramStartFailed = "telegram_start_failed",
     SessionStopped = "session_stopped",
@@ -358,6 +359,7 @@ impl From<ProfileError> for UserError {
             ProfileError::Lock => Code::AlreadyRunning,
             ProfileError::AccountMismatch => Code::AccountChanged,
             ProfileError::Secret => Code::SessionUnreadable,
+            ProfileError::Keyring => Code::KeyringUnavailable,
             _ => Code::LocalFiles,
         };
         Self::of(code, &error)

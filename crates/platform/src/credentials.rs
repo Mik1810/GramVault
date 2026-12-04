@@ -1,4 +1,4 @@
-use crate::secrets::{Protector, SystemProtector};
+use crate::secrets::{Protector, SecretError, SystemProtector};
 use std::fmt;
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
@@ -23,6 +23,8 @@ pub enum CredentialError {
     Unwritable,
     /// Damaged, or protected by another Windows user or PC.
     Protection,
+    /// No system keyring to protect them (Linux without Secret Service).
+    Keyring,
 }
 
 impl fmt::Display for CredentialError {
@@ -42,6 +44,7 @@ impl fmt::Display for CredentialError {
             Self::Protection => {
                 "the protected credentials are damaged or belong to another Windows user"
             }
+            Self::Keyring => "no system keyring is available to protect the credentials",
         };
         f.write_str(message)
     }
@@ -156,6 +159,13 @@ pub fn store_protected(path: &Path, credentials: &Credentials) -> Result<(), Cre
     store_protected_with(path, credentials, &SystemProtector)
 }
 
+fn protection(error: SecretError) -> CredentialError {
+    match error {
+        SecretError::Unsupported => CredentialError::Keyring,
+        _ => CredentialError::Protection,
+    }
+}
+
 fn read_protected_with(
     path: &Path,
     protector: &impl Protector,
@@ -164,9 +174,7 @@ fn read_protected_with(
     if blob.is_empty() {
         return Err(CredentialError::Protection);
     }
-    let plain = protector
-        .unprotect(&blob)
-        .map_err(|_| CredentialError::Protection)?;
+    let plain = protector.unprotect(&blob).map_err(protection)?;
     let text = std::str::from_utf8(&plain).map_err(|_| CredentialError::Protection)?;
     parse(text)
 }
@@ -183,9 +191,7 @@ fn store_protected_with(
         "TELEGRAM_API_ID={}\nTELEGRAM_API_HASH={}\n",
         credentials.api_id, credentials.api_hash
     ));
-    let blob = protector
-        .protect(text.as_bytes())
-        .map_err(|_| CredentialError::Protection)?;
+    let blob = protector.protect(text.as_bytes()).map_err(protection)?;
     let parent = path.parent().ok_or(CredentialError::Unwritable)?;
     std::fs::create_dir_all(parent).map_err(|_| CredentialError::Unwritable)?;
     let mut temp =

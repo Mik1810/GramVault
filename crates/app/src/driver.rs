@@ -1411,10 +1411,20 @@ async fn advance_reads<I>(
 
 /// The user's Downloads folder, where a single download goes by default.
 pub fn downloads_dir() -> Option<PathBuf> {
-    directories::UserDirs::new()?
-        .download_dir()
-        .filter(|path| path.is_absolute())
-        .map(Path::to_path_buf)
+    let dirs = directories::UserDirs::new()?;
+    if let Some(path) = dirs.download_dir().filter(|path| path.is_absolute()) {
+        return Some(path.to_path_buf());
+    }
+    // Linux names it in xdg-user-dirs, which a minimal install or WSL lacks:
+    // then ~/Downloads, as desktops call it, created on first use.
+    #[cfg(target_os = "linux")]
+    {
+        let path = dirs.home_dir().join("Downloads");
+        if path.is_absolute() && std::fs::create_dir_all(&path).is_ok() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// Upper bound for the history pages read to find a channel's bootstrap.

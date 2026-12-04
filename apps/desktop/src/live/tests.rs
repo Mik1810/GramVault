@@ -13,7 +13,7 @@ fn layout() -> Layout {
     let data = dir.path().join("data");
     std::fs::create_dir_all(&exe).unwrap();
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(exe.join("tdjson.dll"), b"").unwrap();
+    std::fs::write(exe.join(TDJSON), b"").unwrap();
     std::fs::write(data.join(API_FILE), b"").unwrap();
     Layout {
         _dir: dir,
@@ -34,7 +34,7 @@ fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
 fn defaults_find_the_dll_beside_the_executable_and_a_new_profile() {
     let at = layout();
     let config = resolve(vars(&[]), &at.exe, &at.data).unwrap();
-    assert_eq!(config.dll, at.exe.join("tdjson.dll"));
+    assert_eq!(config.dll, at.exe.join(TDJSON));
     assert_eq!(
         config.api,
         Some(ApiSource::Development(at.data.join(API_FILE)))
@@ -75,7 +75,7 @@ fn the_only_saved_session_is_reused_and_several_need_a_choice() {
 #[test]
 fn missing_files_and_bad_values_are_explained_without_starting() {
     let at = layout();
-    std::fs::remove_file(at.exe.join("tdjson.dll")).unwrap();
+    std::fs::remove_file(at.exe.join(TDJSON)).unwrap();
     assert!(resolve(vars(&[]), &at.exe, &at.data).unwrap_err().code == Code::InstallBroken);
 
     let at = layout();

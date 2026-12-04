@@ -1,9 +1,9 @@
 # What is GramVault?
 
-GramVault is a desktop app for Windows that turns a private Telegram channel into an organized archive. You browse it like File Explorer: folders, search, trash, uploads and downloads. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
+GramVault is a desktop app for Windows and Linux that turns a private Telegram channel into an organized archive. You browse it like File Explorer: folders, search, trash, uploads and downloads. Your files stay in your own Telegram account; GramVault adds the organization a channel does not have.
 
 ::: info English and Italian
-GramVault speaks English and Italian. It starts in the language of Windows, and you can change it on the Welcome page of the setup or in **Settings**. This guide uses the English names of buttons and menus.
+GramVault speaks English and Italian. It starts in the language of the system, and you can change it on the Welcome page of the setup or in **Settings**. This guide uses the English names of buttons and menus.
 :::
 
 ## Why

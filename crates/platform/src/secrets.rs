@@ -12,7 +12,8 @@ pub enum SecretError {
     Io,
     #[error("protected database key is corrupt or belongs to another user/machine")]
     Protection,
-    #[error("OS-protected secret storage is unavailable on this platform")]
+    /// No DPAPI, or on Linux no system keyring (Secret Service).
+    #[error("OS-protected secret storage is unavailable (no system keyring)")]
     Unsupported,
     #[error("OS random number generator failed")]
     Random,
@@ -48,7 +49,8 @@ pub(crate) trait Protector {
     fn unprotect(&self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError>;
 }
 
-/// DPAPI of the current Windows user; elsewhere nothing can protect a secret.
+/// DPAPI of the current Windows user; on Linux the system keyring. Elsewhere
+/// nothing can protect a secret, and nothing is saved.
 pub(crate) struct SystemProtector;
 
 impl Protector for SystemProtector {
@@ -57,7 +59,11 @@ impl Protector for SystemProtector {
         {
             dpapi::UserProtector.protect(plaintext)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            keyring::UserProtector.protect(plaintext)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = plaintext;
             Err(SecretError::Unsupported)
@@ -69,7 +75,11 @@ impl Protector for SystemProtector {
         {
             dpapi::UserProtector.unprotect(ciphertext)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            keyring::UserProtector.unprotect(ciphertext)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = ciphertext;
             Err(SecretError::Unsupported)
@@ -83,11 +93,11 @@ impl SystemSecrets {
     /// Caller holds the session directory's writer lock. Corrupt existing keys
     /// are never replaced: doing so would make an existing TDLib DB unreadable.
     pub fn load_or_create(path: &Path) -> Result<DatabaseKey, SecretError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
-            load_or_create(path, &dpapi::UserProtector)
+            load_or_create(path, &SystemProtector)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = path;
             Err(SecretError::Unsupported)
@@ -108,7 +118,7 @@ impl SystemSecrets {
     }
 }
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
 fn load_or_create(path: &Path, protector: &impl Protector) -> Result<DatabaseKey, SecretError> {
     if !path.is_absolute() {
         return Err(SecretError::RelativePath);
@@ -141,6 +151,137 @@ fn load_or_create(path: &Path, protector: &impl Protector) -> Result<DatabaseKey
             Ok(key)
         }
         Err(_) => Err(SecretError::Io),
+    }
+}
+
+/// Linux (#60): the system keyring, reached through the Secret Service API
+/// over D-Bus (GNOME Keyring, KWallet), keeps one random 256-bit key of this
+/// user. Files are sealed with XChaCha20-Poly1305 under it, so the files on
+/// disk stay as on Windows: ciphertext only. Without a keyring nothing is
+/// saved; there is no plaintext fallback.
+#[cfg(target_os = "linux")]
+mod keyring {
+    use super::*;
+    use chacha20poly1305::aead::{Aead, KeyInit};
+    use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+    use secret_service::EncryptionType;
+    use secret_service::blocking::SecretService;
+    use std::collections::HashMap;
+
+    /// Format marker of a sealed file: version 1, then the 24-byte nonce.
+    const MAGIC: &[u8; 4] = b"GVK1";
+    const NONCE: usize = 24;
+    const LABEL: &str = "GramVault file protection";
+    const ATTRIBUTES: [(&str, &str); 2] =
+        [("application", "GramVault"), ("purpose", "file-protection")];
+
+    /// The blocking D-Bus calls run on their own thread: called from the
+    /// session's async runtime, they would stall it.
+    fn apart<T: Send>(
+        work: impl FnOnce() -> Result<T, SecretError> + Send,
+    ) -> Result<T, SecretError> {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(work)
+                .join()
+                .unwrap_or(Err(SecretError::Protection))
+        })
+    }
+
+    /// The key from the keyring; with `create`, made and stored the first time.
+    fn key(create: bool) -> Result<Zeroizing<[u8; 32]>, SecretError> {
+        apart(move || {
+            // No session bus or no Secret Service provider: no keyring.
+            let service =
+                SecretService::connect(EncryptionType::Dh).map_err(|_| SecretError::Unsupported)?;
+            let attributes: HashMap<&str, &str> = ATTRIBUTES.into_iter().collect();
+            let found = service
+                .search_items(attributes.clone())
+                .map_err(|_| SecretError::Unsupported)?;
+            if let Some(item) = found.unlocked.first().or(found.locked.first()) {
+                // A locked keyring asks the user to unlock it, as other apps do.
+                if item.is_locked().map_err(|_| SecretError::Protection)? {
+                    item.unlock().map_err(|_| SecretError::Protection)?;
+                }
+                let secret =
+                    Zeroizing::new(item.get_secret().map_err(|_| SecretError::Protection)?);
+                let key: [u8; 32] = secret
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| SecretError::Protection)?;
+                return Ok(Zeroizing::new(key));
+            }
+            if !create {
+                // Sealed files exist but their key is gone: they stay unreadable.
+                return Err(SecretError::Protection);
+            }
+            // A desktop login creates the default keyring; without one (a fresh
+            // account, WSL) it is created here, as libsecret apps do, and the
+            // keyring asks the user to choose its password.
+            let collection = match service.get_default_collection() {
+                Ok(collection) => collection,
+                Err(_) => service
+                    .create_collection("Login", "default")
+                    .map_err(|_| SecretError::Unsupported)?,
+            };
+            if collection
+                .is_locked()
+                .map_err(|_| SecretError::Protection)?
+            {
+                collection.unlock().map_err(|_| SecretError::Protection)?;
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            getrandom::fill(key.as_mut()).map_err(|_| SecretError::Random)?;
+            collection
+                .create_item(
+                    LABEL,
+                    attributes,
+                    key.as_ref(),
+                    false,
+                    "application/octet-stream",
+                )
+                .map_err(|_| SecretError::Protection)?;
+            Ok(key)
+        })
+    }
+
+    pub(super) struct UserProtector;
+
+    impl Protector for UserProtector {
+        fn protect(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretError> {
+            if plaintext.is_empty() || plaintext.len() > 65536 {
+                return Err(SecretError::Protection);
+            }
+            let key = key(true)?;
+            let mut nonce = [0u8; NONCE];
+            getrandom::fill(&mut nonce).map_err(|_| SecretError::Random)?;
+            let cipher = XChaCha20Poly1305::new(&Key::from(*key));
+            let sealed = cipher
+                .encrypt(&XNonce::from(nonce), plaintext)
+                .map_err(|_| SecretError::Protection)?;
+            let mut out = Vec::with_capacity(MAGIC.len() + NONCE + sealed.len());
+            out.extend_from_slice(MAGIC);
+            out.extend_from_slice(&nonce);
+            out.extend_from_slice(&sealed);
+            Ok(out)
+        }
+
+        fn unprotect(&self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+            let body = ciphertext
+                .strip_prefix(MAGIC.as_slice())
+                .ok_or(SecretError::Protection)?;
+            if body.len() <= NONCE || body.len() > 65536 + NONCE + 16 {
+                return Err(SecretError::Protection);
+            }
+            let (nonce, sealed) = body.split_at(NONCE);
+            let nonce: [u8; NONCE] = nonce.try_into().map_err(|_| SecretError::Protection)?;
+            let key = key(false)?;
+            let cipher = XChaCha20Poly1305::new(&Key::from(*key));
+            cipher
+                .decrypt(&XNonce::from(nonce), sealed)
+                .map(Zeroizing::new)
+                .map_err(|_| SecretError::Protection)
+        }
     }
 }
 

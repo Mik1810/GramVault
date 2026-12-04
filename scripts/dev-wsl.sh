@@ -3,7 +3,9 @@ set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$repo_root"
-export CARGO_TARGET_DIR="$repo_root/.local/target-linux"
+# Build output on the Linux file system: writing it through /mnt/c is many
+# times slower. GRAMVAULT_LINUX_TARGET picks another place.
+export CARGO_TARGET_DIR="${GRAMVAULT_LINUX_TARGET:-$HOME/.cache/gramvault/target-linux}"
 if [[ $# -eq 0 ]]; then
     printf 'Usage: bash scripts/dev-wsl.sh <cargo arguments>\n' >&2
     exit 2

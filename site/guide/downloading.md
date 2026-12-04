@@ -2,13 +2,13 @@
 
 ## Download
 
-Select one or more files and click **Download**. GramVault downloads them one after another into your Windows Downloads folder, or the folder you chose in [Settings](./settings#downloads).
+Select one or more files and click **Download**. GramVault downloads them one after another into your Downloads folder, or the folder you chose in [Settings](./settings#downloads).
 
 Every download is checked against the file's SHA-256 fingerprint before it is saved: a damaged file is never shown as good. If a file with the same name is already in the destination folder, it is kept and the new copy gets a number.
 
 ## Open
 
-Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program Windows associates with its type. If an intact copy saved by GramVault is already there, it opens that one without downloading again.
+Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program the system associates with its type. If an intact copy saved by GramVault is already there, it opens that one without downloading again.
 
 ::: warning Copies do not sync back
 The file that opens is a copy on your PC. Editing it does not change the archive. To keep your changes, upload the edited file again.

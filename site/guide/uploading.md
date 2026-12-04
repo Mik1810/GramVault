@@ -3,7 +3,7 @@
 ## How to upload
 
 - **Drag** files or whole folders from File Explorer into the window. Drop them on a folder in the list or in the tree to upload them there; drop them on an empty area to upload into the folder you are in.
-- **Upload files** opens the Windows file picker; you can pick several files.
+- **Upload files** opens the system file picker; you can pick several files.
 - **Upload folder** uploads a folder with everything inside it, subfolders included.
 
 GramVault adds the files to a queue and returns control right away: you can keep browsing while they upload. The progress bar shows the bytes sent, the speed and the estimated time.

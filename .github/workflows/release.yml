@@ -1,16 +1,15 @@
 name: Release
 
-# A version tag on main (v0.1.0, say) builds the Windows installer and
-# prepares a DRAFT release with it. Nothing becomes public here: the
-# maintainer reviews the draft and publishes it from the Releases page.
+# A version tag on main (v0.1.0, say) builds the Windows installer and the
+# Linux package, each with its build provenance, and prepares a DRAFT release
+# with both. Nothing becomes public here: the maintainer reviews the draft and
+# publishes it from the Releases page.
 on:
   push:
     tags: ['v*.*.*']
 
 permissions:
-  contents: write      # create the draft release
-  id-token: write      # sign the build provenance
-  attestations: write  # store the build provenance
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -20,6 +19,10 @@ jobs:
   windows-msi:
     runs-on: windows-2022
     timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write      # sign the build provenance
+      attestations: write  # store the build provenance
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -77,23 +80,106 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.msi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-msi
+          path: dist/*.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-deb:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      # The pinned Linux TDLib comes from the "Desktop Linux" cache; a release
+      # never rebuilds it and stops if it is missing.
+      - name: Restore pinned Linux TDLib
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .local/tdlib-linux
+          key: tdlib-linux-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/build-tdlib-linux.sh') }}
+          fail-on-cache-miss: true
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      # No --unpinned here: the library must match native/artifacts.linux-x64.json.
+      - name: Build Linux package
+        working-directory: apps/desktop
+        run: npm run desktop:deb
+      - name: Finalize and verify the package
+        run: |
+          built=(target/release/bundle/deb/*.deb)
+          [ ${#built[@]} -eq 1 ] || { echo "expected one .deb, found ${#built[@]}"; exit 1; }
+          deb=$(bash scripts/finalize-deb.sh "${built[0]}" dist)
+          node scripts/verify-deb.mjs "$deb"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: [windows-msi, linux-deb]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write      # create the draft release
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Create draft release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          $notes = @"
-          GramVault $env:VERSION per Windows 10 e 11 a 64 bit.
+          version="${TAG#v}"
+          msi="GramVault-$version-x64.msi"
+          deb="gramvault_${version}_amd64.deb"
+          [ -f "dist/$msi" ] && [ -f "dist/$deb" ] || { ls -la dist; exit 1; }
+          cat > dist/notes.md <<EOF
+          GramVault $version per Windows 10 e 11 e per Linux, a 64 bit.
 
-          **Installazione:** scarica ``GramVault-$env:VERSION-x64.msi`` e aprilo. Installa per tutti gli utenti in ``Program Files\GramVault`` e chiede i permessi di amministratore. Al primo avvio la configurazione guidata chiede le tue credenziali API di Telegram (api_id e api_hash da my.telegram.org) e l'accesso.
+          **Windows:** scarica \`$msi\` e aprilo. Installa per tutti gli utenti in \`Program Files\\GramVault\` e chiede i permessi di amministratore. Il pacchetto non è firmato: Windows SmartScreen può avvisare che l'editore è sconosciuto.
 
-          **Pacchetto non firmato:** Windows SmartScreen può avvisare che l'editore è sconosciuto. Prima di aprirlo puoi verificare che sia stato costruito da questo repository:
+          **Linux** (Ubuntu 22.04 e Debian 12 o successive, e derivate): scarica \`$deb\` e installalo con \`sudo apt install ./$deb\`. Serve un portachiavi di sistema, come GNOME Keyring o KWallet, per proteggere sessione e credenziali.
 
-          ``````
-          gh attestation verify GramVault-$env:VERSION-x64.msi -R $env:GITHUB_REPOSITORY
-          ``````
+          Al primo avvio la configurazione guidata chiede le tue credenziali API di Telegram (api_id e api_hash da my.telegram.org) e l'accesso.
+
+          Prima di installarli puoi verificare che i pacchetti siano stati costruiti da questo repository:
+
+          \`\`\`
+          gh attestation verify $msi -R $REPOSITORY
+          gh attestation verify $deb -R $REPOSITORY
+          \`\`\`
 
           GramVault usa l'API di Telegram, è gratuito e open source (AGPL-3.0-or-later) e non è affiliato a Telegram.
-          "@
-          Set-Content dist/notes.md $notes -Encoding utf8
-          gh release create $env:TAG dist/*.msi --draft --verify-tag --title "GramVault $env:VERSION" --notes-file dist/notes.md
+          EOF
+          gh release create "$TAG" "dist/$msi" "dist/$deb" --repo "$REPOSITORY" --draft --verify-tag \
+            --title "GramVault $version" --notes-file dist/notes.md

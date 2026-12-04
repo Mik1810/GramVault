@@ -61,11 +61,14 @@ GramVault puts a real file system on top of that channel:
 | 🔁 **New PC** | Connect to the same channel from a new PC and find folders and names as they were |
 | 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
 | 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
-| 🌐 **Languages** | English and Italian; it starts in the language of Windows and you can change it in Settings |
+| 🌐 **Languages** | English and Italian; it starts in the language of the system and you can change it in Settings |
+| 🐧 **Windows and Linux** | An installer for Windows 10 and 11, a .deb for Ubuntu 22.04, Debian 12 and later |
 
 ## Getting started
 
-1. **Download** `GramVault-<version>-x64.msi` from [Releases](https://github.com/Mik1810/GramVault/releases) and open it. It installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
+1. **Download** from [Releases](https://github.com/Mik1810/GramVault/releases).
+   - **Windows 10 and 11:** `GramVault-<version>-x64.msi`. Open it: it installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
+   - **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): `gramvault_<version>_amd64.deb`. Install it with `sudo apt install ./gramvault_<version>_amd64.deb`. A system keyring, such as GNOME Keyring or KWallet, protects your session and credentials.
 2. **Follow the setup.** On first launch GramVault walks you through five steps: what to know, API credentials, Telegram sign-in, archive, done.
 
    <img src="docs/images/readme-setup-welcome.png" alt="First-launch setup" width="720">
@@ -94,7 +97,7 @@ Next to your files the channel holds small GramVault control documents:
 
 ### On your PC
 
-Everything lives in `%LOCALAPPDATA%\GramVault`.
+Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share/gramvault` on Linux.
 
 | What | Space |
 | --- | --- |
@@ -103,15 +106,15 @@ Everything lives in `%LOCALAPPDATA%\GramVault`.
 | Telegram's temporary copies | about 256 MB, cleaned every 10 minutes; "Free up space" in Settings empties them |
 | Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; free space at least equal to the file is needed |
 
-Downloaded files go to your Windows Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB.
+Downloaded files go to your Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB.
 
 ## Privacy
 
 GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it only talks to Telegram, from your PC.
 
 - **What goes to Telegram:** your files, as they are, and the control documents with the structure of the archive (file and folder names, sizes, SHA-256 fingerprints). Everything goes into the private channel you chose, in your account.
-- **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted by Windows for your user account, so another user or another PC cannot read them.
-- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault`.
+- **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.
+- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`).
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
 
 > [!WARNING]
@@ -132,6 +135,7 @@ Every MSI is built by GitHub Actions from this repository, and GitHub records it
 
 ```
 gh attestation verify GramVault-<version>-x64.msi -R Mik1810/GramVault
+gh attestation verify gramvault_<version>_amd64.deb -R Mik1810/GramVault
 ```
 
 The SHA-256 of each file is shown next to the file on the release page.
