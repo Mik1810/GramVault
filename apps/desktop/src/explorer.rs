@@ -47,8 +47,14 @@ pub struct Explorer {
 struct Running {
     stop: Arc<AtomicBool>,
     unregister: Arc<AtomicBool>,
+    /// Signalled when the thread has finished.
+    done: std::sync::mpsc::Receiver<()>,
     thread: JoinHandle<()>,
 }
+
+/// Longest wait for the thread when stopping: exiting the app or turning the
+/// setting off must never hang on Windows.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 impl Explorer {
     pub fn is_on(&self) -> bool {
@@ -82,6 +88,7 @@ impl Explorer {
         let stop = Arc::new(AtomicBool::new(false));
         let unregister = Arc::new(AtomicBool::new(false));
         let (thread_stop, thread_unregister) = (stop.clone(), unregister.clone());
+        let (finished, done) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("gramvault-explorer".into())
             .spawn(move || {
@@ -92,12 +99,14 @@ impl Explorer {
                     sid,
                     thread_stop,
                     thread_unregister,
-                )
+                );
+                let _ = finished.send(());
             })
             .map_err(|error| error.to_string())?;
         *running = Some(Running {
             stop,
             unregister,
+            done,
             thread,
         });
         Ok(())
@@ -117,7 +126,11 @@ impl Explorer {
         };
         running.unregister.store(unregister, Ordering::Relaxed);
         running.stop.store(true, Ordering::Relaxed);
-        let _ = running.thread.join();
+        // Joined only once it has finished; otherwise left behind, and the
+        // process exit ends it.
+        if running.done.recv_timeout(STOP_WAIT).is_ok() {
+            let _ = running.thread.join();
+        }
         if let Ok(mut hydrations) = HYDRATIONS.lock() {
             *hydrations = None;
         }
@@ -216,9 +229,14 @@ fn keep(
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    let unregister = unregister.load(Ordering::Relaxed);
-    for root in roots.values() {
-        close_root(root, &sid, unregister);
+    // Closing the app: nothing to do, the process exit disconnects the folders
+    // and they stay registered. Disconnecting by hand there could wait on
+    // Windows and hold the exit. Turning the setting off: disconnect and
+    // unregister.
+    if unregister.load(Ordering::Relaxed) {
+        for root in roots.values() {
+            close_root(root, &sid, true);
+        }
     }
 }
 
