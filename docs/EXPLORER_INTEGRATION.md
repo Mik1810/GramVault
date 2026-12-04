@@ -37,15 +37,18 @@ I file nuovi copiati nella cartella non sono segnaposto: l'app li scopre osserva
 - **Conflitti quasi assenti.** Un archivio ha un solo PC che scrive, quindi non ci sono modifiche concorrenti da riconciliare. Restano i casi locali: un file modificato prima che Telegram confermi la versione precedente (si accoda la nuova versione) e i nomi già esistenti (si rifiuta come fa la finestra).
 - **GramVault deve restare acceso.** Senza il processo, i file già scaricati si aprono, quelli solo nella nuvola no. Deciso il 4 dicembre: icona nell'area di notifica; la X chiude la finestra ma GramVault resta acceso, e si esce con "Esci" dal menu dell'icona. **Niente avvio con Windows:** dopo un riavvio del PC, finché GramVault non viene riaperto, si aprono solo i file già scaricati. La guida lo deve dire chiaramente.
 - **Rust.** Le chiamate sono poche. Un sottile strato proprio sul crate `windows` (funzionalità `Win32_Storage_CloudFilters`) è più sicuro dei crate esistenti: `cloud-filter` (0.0.x) si dichiara sperimentale e non pronto per la produzione, `wincs` è il progetto da cui deriva.
-- **Una cartella per archivio,** per esempio `%USERPROFILE%\GramVault\<nome archivio>`, su NTFS.
-- **Solo Windows.** Su Linux non c'è un equivalente con le stesse garanzie; eventualmente FUSE, in un lavoro a parte.
+- **Una cartella per archivio, raggruppate sotto una voce GramVault** (soluzione A, decisa il 4 dicembre): ogni archivio è una sync root a sé, per esempio `%USERPROFILE%\GramVault\<nome archivio>` su NTFS, con `ShowSiblingsAsGroup`. Nel riquadro di navigazione compare "GramVault" accanto a OneDrive, con gli archivi sotto. Per questo GramVault deve servire i file di tutti gli archivi insieme, non solo di quello aperto nella finestra: i cataloghi sono già locali, uno per archivio, e la stessa sessione Telegram scarica da tutti i canali dell'account. È il cambiamento più grande nel cuore dell'app, nella fase 1.
+- **Un pacchetto MSIX sparso accanto all'MSI,** con l'estensione `windows.cloudFiles`, per avere la voce nel riquadro. L'MSI resta il programma di installazione; il pacchetto sparso si installa insieme e va firmato (#70).
+- **Codice:** su `dev`, in un modulo compilato solo su Windows e con l'integrazione spenta finché non è pronta; la parte che decide cosa mostrare e come tradurre le azioni in operazioni dell'archivio sta nel cuore condiviso, così un domani Linux richiede solo un altro adattatore.
+- **Solo Windows.** Su Linux non c'è un equivalente con segnaposto e icone di stato. Possibile più avanti FUSE (una cartella montata, file scaricati alla lettura), che però non funziona dentro il Flatpak; oppure KIO e GVfs, uno per desktop. Da valutare in una issue a parte, dopo la versione Windows.
 
 ## 4. Rischi
 
 | Rischio | Peso | Come si gestisce |
 | --- | --- | --- |
 | Registrazione senza pacchetto MSIX: GramVault è un MSI, senza *package identity* | risolto | lo spike l'ha fatto da un eseguibile qualsiasi, senza permessi di amministratore (sezione 5) |
-| La voce nel riquadro di navigazione non compare | medio | nello spike è registrata correttamente ma non appare, nemmeno dopo il riavvio di Esplora file e col programma collegato. Da capire nella fase 1: probabilmente serve l'identità di un pacchetto MSIX "sparso" accanto all'MSI, o manca un dettaglio della registrazione. Non blocca: la cartella funziona, si apre dal percorso e si fissa in Accesso rapido |
+| La voce nel riquadro di navigazione | risolto | serve l'identità di un pacchetto MSIX "sparso" con l'estensione `windows.cloudFiles` (sezione 5, secondo spike). Il pacchetto va firmato con un certificato attendibile: per la distribuzione torna in gioco la firma del codice (#70) |
+| Firma del pacchetto sparso | alto per la distribuzione | senza un certificato di cui Windows si fida, il pacchetto non si installa. Prima della fase 1 va deciso come firmarlo: Certum Open Source, SignPath o un'alternativa (#70). Senza voce nel riquadro la funzione resta usabile dal percorso della cartella |
 | Pulizia alla disinstallazione: senza pacchetto, la registrazione della sync root va rimossa da noi | medio | azione dell'MSI alla disinstallazione, più un comando nelle Impostazioni |
 | Callback concorrenti di Esplora file (anteprime, miniature, indicizzazione) che chiedono molti file insieme | medio | richieste dello stesso file unite (il download le unisce già), coda dei trasferimenti con limiti, nessun download per le sole miniature finché non serve |
 | Programmi che aprono e salvano spesso (Office, editor) | medio | raggruppare le modifiche: una nuova versione solo dopo la chiusura del file e qualche secondo di calma |
@@ -56,23 +59,30 @@ I file nuovi copiati nella cartella non sono segnaposto: l'app li scopre osserva
 
 Un programma di prova separato (Rust, crate `windows` 0.101, circa 200 righe), su Windows 11 con contenuto sintetico: niente Telegram, niente archivio vero.
 
-1. **Registrazione senza pacchetto: riuscita.** `StorageProviderSyncRootManager.Register` da un eseguibile normale, senza MSIX e senza permessi di amministratore, ha creato la sync root e la voce del riquadro di navigazione nel registro (`SyncRootManager` e `Desktop\NameSpace`, con nome, icona e `System.IsPinnedToNamespaceTree = 1`). Il segnaposto da 1,5 GB compare in Esplora file con l'icona della nuvola, senza occupare spazio. La voce nel riquadro di navigazione però non è comparsa: né nelle finestre aperte dopo, né dopo `SHChangeNotify`, né dopo un riavvio di Esplora file col programma collegato. Resta un punto aperto (sezione 4).
+1. **Registrazione senza pacchetto: riuscita.** `StorageProviderSyncRootManager.Register` da un eseguibile normale, senza MSIX e senza permessi di amministratore, ha creato la sync root e la voce del riquadro di navigazione nel registro (`SyncRootManager` e `Desktop\NameSpace`, con nome, icona e `System.IsPinnedToNamespaceTree = 1`). Il segnaposto da 1,5 GB compare in Esplora file con l'icona della nuvola, senza occupare spazio. La voce nel riquadro di navigazione però non è comparsa: né nelle finestre aperte dopo, né dopo `SHChangeNotify`, né dopo un riavvio di Esplora file col programma collegato. L'ha risolto il pacchetto sparso del secondo spike (punto 4).
 2. **Idratazione oltre 60 secondi: riuscita.** Aprire il segnaposto ha chiamato `FETCH_DATA` per l'intero file. Lo spike ha simulato un download di 90 secondi chiamando `CfReportProviderProgress` ogni 5 secondi, poi ha consegnato 1,5 GB a blocchi da 4 MB con `CfExecute`. La lettura è finita in 92 secondi con il contenuto identico byte per byte, e il file è diventato locale.
 3. **Controllo senza avanzamento.** Stessa prova senza `CfReportProviderProgress`: a 60 secondi Windows ha annullato la richiesta e ne ha mandata una nuova. Con un download vero il lavoro ripartirebbe da capo a ogni annullamento: la segnalazione dell'avanzamento è necessaria, e basta ogni 5 secondi.
 
 Le chiamate sono poche e la libreria `windows` le espone tutte: lo strato proprio su `windows` resta la scelta giusta.
+
+### Secondo spike, stesso giorno: voce nel riquadro e più archivi
+
+4. **Pacchetto sparso.** Un pacchetto MSIX con solo il manifest (identità, `uap10:AllowExternalContent`, l'applicazione che punta all'eseguibile esterno e l'estensione `desktop3:Extension Category="windows.cloudFiles"`), firmato con un certificato di prova messo tra le Persone attendibili e installato con `Add-AppxPackage -ExternalLocation`. L'eseguibile resta fuori dal pacchetto, con un manifest affiancato che lo collega al pacchetto (`<msix publisher packageName applicationId>`). Registrata così, la cartella **compare nel riquadro di navigazione** sopra "Questo PC", con l'icona, subito e senza riavviare Esplora file.
+5. **Più archivi raggruppati (soluzione A).** Due cartelle registrate dallo stesso programma con `ShowSiblingsAsGroup = true`: nel riquadro una sola voce del programma, e sotto un nodo per archivio ("Archivio A", "Archivio B"); la barra dell'indirizzo mostra "GramVaultSpike › Archivio A". È lo stesso schema di OneDrive con più account. Il nome della voce principale viene dal nome del programma nell'identificativo della sync root, quindi in GramVault sarà "GramVault".
+
+Alla fine sono stati tolti registrazioni, pacchetto, certificato e cartelle di prova.
 
 ## 6. Fasi e stima
 
 | Fase | Cosa | Stima |
 | --- | --- | --- |
 | 0. Spike | i due punti della sezione 5 | fatto il 4 dicembre |
-| 1. Sola lettura | cartella registrata, segnaposto dal catalogo e aggiornati quando cambia, idratazione verificata, Libera spazio e Mantieni sul dispositivo collegati alla cache | circa 1 settimana |
+| 1. Sola lettura | il cuore che serve più archivi insieme, una cartella per archivio raggruppate sotto GramVault, pacchetto sparso, segnaposto dal catalogo e aggiornati quando cambia, idratazione verificata, Libera spazio e Mantieni sul dispositivo collegati alla cache | 1-2 settimane |
 | 2. Scrittura | file nuovi caricati, rinomina, spostamento, cestino, nuove versioni, rifiuti con notifica | 1-2 settimane |
 | 3. In sottofondo | icona nell'area di notifica, la X che lascia GramVault acceso, pulizia alla disinstallazione, impostazione per attivare l'integrazione (niente avvio con Windows) | 2-3 giorni |
 | 4. Verifiche | test con un Telegram finto per callback e notifiche, prova sul canale di prova, documentazione | 2-3 giorni |
 
-In tutto circa un mese di lavoro. Ogni fase si può rilasciare da sola: già la fase 1 dà la cartella in Esplora file con i file che si aprono al bisogno.
+In tutto circa un mese e mezzo di lavoro, più la decisione sulla firma (#70) prima di distribuire il pacchetto sparso. Ogni fase si può rilasciare da sola: già la fase 1 dà la cartella in Esplora file con i file che si aprono al bisogno.
 
 ## Fonti
 
@@ -81,3 +91,5 @@ In tutto circa un mese di lavoro. Ogni fase si può rilasciare da sola: già la 
 - [unidrive-windows #38](https://github.com/gkrost/unidrive-windows/issues/38) (registrazione senza identità) e [#30](https://github.com/gkrost/unidrive-windows/issues/30) (download oltre i 60 secondi)
 - [Nextcloud desktop, cfapiwrapper.cpp](https://github.com/nextcloud/desktop/blob/6e41875fe1eb486813fb715c83aeaf59f5367d5d/src/libsync/vfs/cfapi/cfapiwrapper.cpp) (avanzamento durante il trasferimento)
 - [cloud-filter](https://docs.rs/cloud-filter) e [wincs](https://github.com/ok-nick/wincs) (crate Rust)
+- [homebase-id/filesync #47](https://github.com/homebase-id/filesync/pull/47) (la dichiarazione `windows.cloudFiles` fa comparire la voce nel riquadro)
+- [StorageProviderSyncRootInfo](https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovidersyncrootinfo) (`ShowSiblingsAsGroup`) e [Integrate a cloud storage provider](https://learn.microsoft.com/en-us/windows/win32/shell/integrate-cloud-storage)
