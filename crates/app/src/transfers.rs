@@ -17,5 +17,6 @@ pub use staging::{StagedFile, Stager, StagingError};
 pub(crate) use staging::{is_link, open_regular, read_stable, stream, verify_download};
 pub(crate) use tdlib::download_cached;
 pub(crate) use tdlib::restore_holds;
+pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step};
 pub use tdlib::{TD_CACHE_IMMUNITY_SECONDS, TdCacheLimit, TdDocuments};
 pub use upload::{ExpectedDocument, UploadError, UploadService, UploadStep, UploadTransport};

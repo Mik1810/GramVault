@@ -1094,6 +1094,83 @@ pub(crate) async fn download_cached(
     }
 }
 
+/// A step of a read-only download for the File Explorer mirror (#52).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MirrorStep {
+    /// TDLib is still fetching: how many bytes it has so far.
+    Running { downloaded: u64 },
+    /// The whole file was copied to the staging path.
+    Done,
+}
+
+/// The TDLib file of a data document in any channel of the signed-in
+/// account, for the mirror (#52). Unlike [`TdDocuments`] it is not bound to
+/// the open archive: nothing is trusted beyond the size and SHA-256 the
+/// catalog recorded, which the caller checks on the copy.
+pub(crate) async fn mirror_file(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    size: u64,
+) -> Result<i32, RemoteError> {
+    let request = Request::new(json!({"@type":"getMessage","chat_id":locator.chat_id.get(),"message_id":locator.message_id.get()}))
+        .map_err(|_| RemoteError::Unavailable)?;
+    let data = match live.perform(request).await {
+        Ok(response) => response.payload().clone(),
+        Err(LiveError::Telegram(Error::TdLib {
+            class: ErrorClass::Permission | ErrorClass::Authentication,
+            ..
+        })) => return Err(RemoteError::Denied),
+        Err(LiveError::Telegram(Error::TdLib {
+            class: ErrorClass::Parameters,
+            ..
+        })) => return Err(RemoteError::Missing),
+        Err(_) => return Err(RemoteError::Unavailable),
+    };
+    let file = &data["content"]["document"]["document"];
+    if data["@type"] != "message"
+        || data["content"]["@type"] != "messageDocument"
+        || file["@type"] != "file"
+        || file["size"].as_u64() != Some(size)
+    {
+        return Err(RemoteError::Missing);
+    }
+    file["id"]
+        .as_i64()
+        .and_then(|id| i32::try_from(id).ok())
+        .filter(|id| *id > 0)
+        .ok_or(RemoteError::Unavailable)
+}
+
+/// Starts or checks the download of `file`; once TDLib has it all, copies it
+/// to the new file `staging`. Never waits for the download itself.
+pub(crate) async fn mirror_step(
+    live: &mut LiveSession,
+    file: i32,
+    size: u64,
+    staging: &Path,
+) -> Result<MirrorStep, RemoteError> {
+    match download_cached(live, file, size, 0, false).await {
+        Ok(source) => {
+            let target = staging.to_path_buf();
+            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &target));
+            live.wait_for_input(copy)
+                .await
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)?;
+            Ok(MirrorStep::Done)
+        }
+        Err(RemoteError::InProgress) => {
+            let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
+            let downloaded = response.payload()["local"]["downloaded_size"]
+                .as_u64()
+                .unwrap_or(0);
+            Ok(MirrorStep::Running { downloaded })
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

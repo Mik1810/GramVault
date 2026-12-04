@@ -569,6 +569,11 @@ pub trait DriverSink<I> {
     fn catalog_changed(&mut self) {}
     /// Work started by the driver itself (completing pending uploads).
     fn background(&mut self, _label: &'static str, _outcome: Result<Value, UserError>) {}
+    /// File content requested from outside the window (the File Explorer
+    /// folder, #52), served by the driver with the session. None without it.
+    fn mirror(&self) -> Option<crate::mirror::Hydrations> {
+        None
+    }
 }
 
 /// Work left in the open vault: queued operations and interrupted jobs.
@@ -886,6 +891,8 @@ async fn drive<I>(
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
+    let mirror = sink.mirror();
+    let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
@@ -925,7 +932,9 @@ async fn drive<I>(
         // A short wait lets the snapshot follow changes that arrive without a
         // command (connection, authority revoked, session closed elsewhere).
         // With work queued the next step comes as soon as it is worth it.
-        let tick = if !reads.is_empty() {
+        // With the File Explorer folder on, requests arrive between commands:
+        // look at them as often as at downloads.
+        let tick = if !reads.is_empty() || mirror.is_some() {
             READ_POLL
         } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
@@ -935,6 +944,16 @@ async fn drive<I>(
         let next = tokio::time::timeout(tick, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
+            if let Some(mirror) = &mirror {
+                hydrating.extend(mirror.take().into_iter().map(crate::mirror::Hydration::new));
+                let mut still = Vec::with_capacity(hydrating.len());
+                for mut hydration in std::mem::take(&mut hydrating) {
+                    if !hydration.advance(live, data_root).await {
+                        still.push(hydration);
+                    }
+                }
+                hydrating = still;
+            }
             let now = Instant::now();
             // The connection is back but the write authority is not: get it
             // back now (one bootstrap check), at most every few seconds.

@@ -283,5 +283,235 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Vec<Change> {
     changes
 }
 
+/// What happens to a request for a file's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HydrationEvent {
+    /// Still downloading; sent at every check, so the adapter can keep the
+    /// system waiting.
+    Progress {
+        downloaded: u64,
+        total: u64,
+    },
+    /// The verified file, size and SHA-256 matching the catalog. The adapter
+    /// owns it and deletes it after use.
+    Ready(PathBuf),
+    Failed(HydrationError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HydrationError {
+    #[error("not signed in to Telegram")]
+    SignedOut,
+    #[error("the archive is not on this PC")]
+    NoArchive,
+    #[error("the file is not in the archive")]
+    NotFound,
+    #[error("no accessible copy of this file is known")]
+    NoCopy,
+    #[error("access to the archive channel was denied")]
+    Denied,
+    #[error("Telegram is unreachable")]
+    Offline,
+    #[error("every copy failed verification")]
+    Corrupt,
+    #[error("the file could not be prepared on this PC")]
+    Io,
+}
+
+/// A request for the content of one file of one archive.
+pub struct HydrationRequest {
+    pub vault: VaultId,
+    pub node: NodeId,
+    events: std::sync::mpsc::Sender<HydrationEvent>,
+}
+
+/// Requests from the adapter (File Explorer callbacks, any thread) to the
+/// driver, which owns the Telegram session and serves them in its loop.
+#[derive(Clone, Default)]
+pub struct Hydrations(std::sync::Arc<std::sync::Mutex<Vec<HydrationRequest>>>);
+
+impl Hydrations {
+    /// Queues a request; its events arrive on the returned receiver. Dropping
+    /// the receiver cancels the request.
+    pub fn request(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> std::sync::mpsc::Receiver<HydrationEvent> {
+        let (events, receiver) = std::sync::mpsc::channel();
+        if let Ok(mut queue) = self.0.lock() {
+            queue.push(HydrationRequest {
+                vault,
+                node,
+                events,
+            });
+        }
+        receiver
+    }
+
+    pub(crate) fn take(&self) -> Vec<HydrationRequest> {
+        self.0
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+}
+
+/// A request being served by the driver.
+pub(crate) struct Hydration {
+    request: HydrationRequest,
+    content: Option<gramvault_catalog::content::ContentRef>,
+    copy: usize,
+    file: Option<i32>,
+    staging: Option<PathBuf>,
+    failure: HydrationError,
+}
+
+impl Hydration {
+    pub(crate) fn new(request: HydrationRequest) -> Self {
+        Self {
+            request,
+            content: None,
+            copy: 0,
+            file: None,
+            staging: None,
+            failure: HydrationError::NoCopy,
+        }
+    }
+
+    /// False once the adapter stopped listening: the request is dropped.
+    fn send(&self, event: HydrationEvent) -> bool {
+        self.request.events.send(event).is_ok()
+    }
+
+    fn finish(&mut self, event: HydrationEvent) -> bool {
+        if !matches!(event, HydrationEvent::Ready(_))
+            && let Some(staging) = self.staging.take()
+        {
+            let _ = fs::remove_file(staging);
+        }
+        self.send(event);
+        true
+    }
+
+    /// One step: true when the request is over (answered or abandoned).
+    pub(crate) async fn advance(
+        &mut self,
+        live: &mut crate::live_session::LiveSession,
+        data_root: &Path,
+    ) -> bool {
+        use crate::{remote::RemoteError, transfers::MirrorStep};
+        use gramvault_catalog::queries::RemoteAvailability;
+        let Some(account) = live.session().account_id() else {
+            return self.finish(HydrationEvent::Failed(HydrationError::SignedOut));
+        };
+        if self.content.is_none() {
+            let Ok(paths) = AppPaths::for_vault(data_root, account, self.request.vault.as_uuid())
+            else {
+                return self.finish(HydrationEvent::Failed(HydrationError::NoArchive));
+            };
+            let found = CatalogReader::open(&paths.catalog.join("catalog.sqlite3"))
+                .map_err(|_| HydrationError::NoArchive)
+                .and_then(|reader| {
+                    reader
+                        .node_content(self.request.vault, self.request.node)
+                        .map_err(|error| match error {
+                            CatalogError::NotFound => HydrationError::NotFound,
+                            _ => HydrationError::NoArchive,
+                        })
+                });
+            match found {
+                Ok(content) => self.content = Some(content),
+                Err(error) => return self.finish(HydrationEvent::Failed(error)),
+            }
+        }
+        let Some(content) = self.content.clone() else {
+            return true;
+        };
+        while let Some(copy) = content.copies.get(self.copy) {
+            if matches!(
+                copy.availability,
+                RemoteAvailability::Missing | RemoteAvailability::Inaccessible
+            ) {
+                self.copy += 1;
+                continue;
+            }
+            let file = match self.file {
+                Some(file) => file,
+                None => match crate::transfers::mirror_file(live, copy.locator, content.size).await
+                {
+                    Ok(file) => *self.file.insert(file),
+                    Err(RemoteError::Missing) => {
+                        self.failure = HydrationError::NoCopy;
+                        self.copy += 1;
+                        continue;
+                    }
+                    Err(RemoteError::Denied) => {
+                        self.failure = HydrationError::Denied;
+                        self.copy += 1;
+                        continue;
+                    }
+                    Err(_) => return self.finish(HydrationEvent::Failed(HydrationError::Offline)),
+                },
+            };
+            let staging = match &self.staging {
+                Some(path) => path.clone(),
+                None => {
+                    let folder = data_root
+                        .join("accounts")
+                        .join(account.to_string())
+                        .join("mirror-staging");
+                    if fs::create_dir_all(&folder).is_err() {
+                        return self.finish(HydrationEvent::Failed(HydrationError::Io));
+                    }
+                    self.staging
+                        .insert(folder.join(format!("{}.part", uuid::Uuid::new_v4())))
+                        .clone()
+                }
+            };
+            match crate::transfers::mirror_step(live, file, content.size, &staging).await {
+                Ok(MirrorStep::Running { downloaded }) => {
+                    if !self.send(HydrationEvent::Progress {
+                        downloaded,
+                        total: content.size,
+                    }) {
+                        let _ = fs::remove_file(&staging);
+                        return true;
+                    }
+                    return false;
+                }
+                Ok(MirrorStep::Done) => {
+                    let (path, size, hash) = (staging.clone(), content.size, content.sha256);
+                    let verify = tokio::task::spawn_blocking(move || {
+                        crate::transfers::verify_download(&path, size, hash)
+                    });
+                    match live.wait_for_input(verify).await {
+                        Ok(Ok(Ok(()))) => {
+                            self.staging = None;
+                            return self.finish(HydrationEvent::Ready(staging));
+                        }
+                        _ => {
+                            // This copy's bytes differ: try the next one.
+                            let _ = fs::remove_file(&staging);
+                            self.staging = None;
+                            self.file = None;
+                            self.failure = HydrationError::Corrupt;
+                            self.copy += 1;
+                        }
+                    }
+                }
+                Err(RemoteError::Denied) => {
+                    self.failure = HydrationError::Denied;
+                    self.file = None;
+                    self.copy += 1;
+                }
+                Err(_) => return self.finish(HydrationEvent::Failed(HydrationError::Offline)),
+            }
+        }
+        let failure = self.failure;
+        self.finish(HydrationEvent::Failed(failure))
+    }
+}
+
 #[cfg(test)]
 mod tests;

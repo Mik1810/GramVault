@@ -135,6 +135,40 @@ fn an_unchanged_archive_has_no_changes() {
 }
 
 #[test]
+fn hydration_requests_reach_the_driver_in_order_and_a_closed_receiver_cancels() {
+    let queue = Hydrations::default();
+    let first = queue.request(vault(), id(1));
+    let second = queue.request(vault(), id(2));
+    let taken = queue.take();
+    assert_eq!(
+        taken.iter().map(|request| request.node).collect::<Vec<_>>(),
+        [id(1), id(2)]
+    );
+    assert!(queue.take().is_empty(), "each request is taken once");
+    let one = Hydration::new(taken.into_iter().next().unwrap());
+    assert!(one.send(HydrationEvent::Progress {
+        downloaded: 1,
+        total: 2
+    }));
+    assert_eq!(
+        first.try_recv().unwrap(),
+        HydrationEvent::Progress {
+            downloaded: 1,
+            total: 2
+        }
+    );
+    drop(first);
+    assert!(
+        !one.send(HydrationEvent::Progress {
+            downloaded: 2,
+            total: 2
+        }),
+        "nobody listens: the driver drops it"
+    );
+    drop(second);
+}
+
+#[test]
 fn archive_names_are_kept_and_updated_only_when_they_change() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("accounts/7")).unwrap();
