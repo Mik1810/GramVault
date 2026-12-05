@@ -6,7 +6,8 @@ import { PhoneField } from './PhoneField';
 import { t as translate, useI18n } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
-import { commandLabel, type Finished, type Live } from './live';
+import { commandLabel, type Finished, type Live, type RestoreProgress } from './live';
+import { remaining } from './EditBar';
 import { isWindows } from './platform';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
@@ -71,6 +72,38 @@ function Card({ children }: { children: ReactNode }) {
 
 function Waiting({ text }: { text: string }) {
   return <p className="waiting" role="status"><Loader2 aria-hidden="true" />{text}</p>;
+}
+
+/**
+ * A rebuild from the channel: its phase, a bar, the percentage and an
+ * estimated time from the pace of the last seconds. Nothing while no
+ * rebuild runs.
+ */
+function RestoreBar({ restore }: { restore: RestoreProgress | null }) {
+  const { t } = useI18n();
+  const samples = useRef<{ phase: string; list: { at: number; done: number }[] }>({ phase: '', list: [] });
+  if (!restore) return null;
+  const now = performance.now();
+  if (samples.current.phase !== restore.phase) samples.current = { phase: restore.phase, list: [] };
+  const list = samples.current.list;
+  if (list.length && restore.done < list[list.length - 1].done) list.length = 0;
+  if (!list.length || list[list.length - 1].done !== restore.done) list.push({ at: now, done: restore.done });
+  while (list.length > 2 && now - list[0].at > 20000) list.shift();
+  const first = list[0];
+  const rate = first && now - first.at > 2000 ? (restore.done - first.done) / ((now - first.at) / 1000) : 0;
+  const percent = restore.total > 0 ? Math.min(100, Math.floor((restore.done / restore.total) * 100)) : null;
+  const eta = rate > 0 ? remaining((restore.total - restore.done) / rate) : '';
+  const count = restore.phase === 'scan' ? '' : t(`restore.${restore.phase}Count`, { done: restore.done, total: restore.total });
+  return <div className="progress restore-progress">
+    <div className="progress-head">
+      <strong>{t(`restore.${restore.phase}`)}</strong>
+      <span>{percent !== null ? `${percent}%` : ''}</span>
+    </div>
+    <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
+      <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${percent}%` }} />
+    </div>
+    <p className="hint">{[count, eta].filter(Boolean).join(' · ') || t('restore.measuring')}</p>
+  </div>;
 }
 
 /**
@@ -334,6 +367,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
   if (quiet) return quietSlow ? <Card>
     <h1>{signedIn ? t('archive.opening') : t('signIn.starting')}</h1>
     <Waiting text={keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')} />
+    <RestoreBar restore={status.restore} />
     {!signedIn && offlineLink}
   </Card> : <main className="catalog-launcher" />;
 
@@ -390,6 +424,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
   if ((chat !== undefined || create !== undefined) && (awaitingPick || busy || vault || (lastStart?.ok && !adopt && !emptyChannel))) return <Card>
     <h1>{create !== undefined ? t('archive.creating') : t('archive.opening')}</h1>
     <Waiting text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')} />
+    <RestoreBar restore={status.restore} />
   </Card>;
 
   if (setup && vault) return show(STEP.ready, t('setup.ready.title'), <ReadyPage />,
@@ -398,14 +433,16 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
   // Re-reading the channel list keeps the list on screen instead of a wait card.
   const waiting = busy === 'list_channels' && channels !== null ? null : busy;
   if (!setup && (waiting || vault)) return show(STEP.archive, busy === 'create_archive' ? t('archive.creating') : busy === 'initialize_channel' ? t('archive.preparing') : t('archive.opening'),
-    <Waiting text={busy === 'start' ? t('archive.waitStart')
+    <><Waiting text={busy === 'start' ? t('archive.waitStart')
       : busy === 'create_archive' ? t('archive.waitCreate')
         : busy === 'initialize_channel' ? t('archive.waitInitialize')
-          : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />);
+          : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />
+    <RestoreBar restore={status.restore} /></>);
 
   if (adopt) return show(STEP.archive, t('archive.rebuildTitle'), <>
     <p>{t('archive.rebuildText')}</p>
     <p className="hint">{t('archive.rebuildHint')}</p>
+    <RestoreBar restore={status.restore} />
   </>, busy === 'adopt_vault' ? waitButton(t('archive.rebuild'), t('archive.rebuilding'))
     : { label: t('archive.rebuild'), disabled: !adopt.genesis_hash || !!busy, run: () => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash }) },
   { label: t('archive.otherChannel'), run: showChannels, disabled: !!busy });

@@ -24,6 +24,14 @@ export const it: Messages = {
     open: 'Apri GramVault',
     quit: 'Chiudi GramVault',
   },
+  restore: {
+    checkpoint: 'Download dell’ultimo checkpoint',
+    checkpointCount: 'parte {done} di {total}',
+    scan: 'Lettura della cronologia del canale',
+    replay: 'Applicazione delle modifiche successive',
+    replayCount: '{done} di {total} modifiche',
+    measuring: 'Calcolo del tempo rimanente…',
+  },
   setup: {
     steps: {
       welcome: 'Benvenuto',

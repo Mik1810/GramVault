@@ -14,11 +14,15 @@ export type Snapshot = {
   task: string | null;
 };
 export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
+/** A rebuild from the channel: its phase and done of total in that phase's unit. */
+export type RestoreProgress = { phase: 'checkpoint' | 'scan' | 'replay'; done: number; total: number };
 export type Status = {
   running: boolean; snapshot: Snapshot | null; problem: UserError | null;
   /** No usable API credentials: the setup asks for them. */
   needsCredentials: boolean;
   newProfile: boolean; transfer: Transfer | null;
+  /** While a rebuild from the channel runs. */
+  restore: RestoreProgress | null;
 };
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: UserError | null };
 export type Command = { command: string; [field: string]: unknown };

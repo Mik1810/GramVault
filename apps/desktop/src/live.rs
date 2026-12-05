@@ -307,6 +307,8 @@ pub struct LiveStatus {
     /// Bytes moving to or from Telegram right now, updated by the session
     /// itself so it advances while a long command runs.
     pub transfer: Option<gramvault_app::transfer_progress::TransferProgress>,
+    /// How far a rebuild from the channel has come, while it runs.
+    pub restore: Option<gramvault_app::recovery::RestoreProgress>,
 }
 
 struct Running {
@@ -397,6 +399,13 @@ async fn session(
     )
     .await
     .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
+    let restore_status = status.clone();
+    live.set_restore_hook(Some(std::sync::Arc::new(move |progress| {
+        restore_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore = progress;
+    })));
     live.set_progress_hook(Some(Box::new(move |progress| {
         status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
     })));
@@ -492,6 +501,7 @@ impl LiveCore {
             needs_credentials: false,
             new_profile: config.new_profile,
             transfer: None,
+            restore: None,
         };
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
         emit.state(&starting);

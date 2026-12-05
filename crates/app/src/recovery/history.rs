@@ -129,6 +129,18 @@ impl HistoryScanner {
         backend: &impl RemoteBackend,
         max_pages: u64,
     ) -> Result<ScanProgress, RecoveryError> {
+        self.scan_reporting(backend, max_pages, &super::no_report)
+            .await
+    }
+
+    /// Like `scan`, reporting after every page how far back the history has
+    /// been read, measured on message identifiers from the newest to zero.
+    pub async fn scan_reporting(
+        &self,
+        backend: &impl RemoteBackend,
+        max_pages: u64,
+        report: &(dyn Fn(super::RestoreProgress) + Sync),
+    ) -> Result<ScanProgress, RecoveryError> {
         let mut state = match self.catalog.scan_state(self.vault).await? {
             Some(state) if !state.complete => state,
             _ => {
@@ -177,6 +189,22 @@ impl HistoryScanner {
                     complete: page.is_empty(),
                 })
                 .await?;
+            let newest = state
+                .upper
+                .map(MessageId::get)
+                .and_then(|id| u64::try_from(id).ok());
+            if let Some(newest) = newest.filter(|&id| id > 0) {
+                let cursor = u64::try_from(state.cursor).unwrap_or(0);
+                let done = if state.complete || cursor == 0 {
+                    newest
+                } else {
+                    newest.saturating_sub(cursor)
+                };
+                report(super::RestoreProgress::Scan {
+                    done: done.min(newest),
+                    total: newest,
+                });
+            }
         }
         Ok(ScanProgress::Complete { pages, observed })
     }
@@ -189,10 +217,45 @@ impl HistoryScanner {
         backend: &impl RemoteBackend,
         work: &Path,
     ) -> Result<ReplayReport, RecoveryError> {
+        self.replay_reporting(backend, work, &super::no_report)
+            .await
+    }
+
+    /// Like `replay`, reporting after every event how many of the events
+    /// waiting at the start have been handled.
+    pub async fn replay_reporting(
+        &self,
+        backend: &impl RemoteBackend,
+        work: &Path,
+        progress: &(dyn Fn(super::RestoreProgress) + Sync),
+    ) -> Result<ReplayReport, RecoveryError> {
         if !work.is_absolute() {
             return Err(RecoveryError::Io);
         }
         fs::create_dir_all(work).map_err(|_| RecoveryError::Io)?;
+        // The events to handle, counted first in the local catalog: a read
+        // with no network, for an exact "done of total".
+        let mut total = 0_u64;
+        let mut counted_after = 0;
+        loop {
+            let batch = self
+                .catalog
+                .observations(
+                    self.vault,
+                    MarkerType::Event,
+                    Some(Validation::Unvalidated),
+                    counted_after,
+                    1000,
+                )
+                .await?;
+            let Some(last) = batch.last() else {
+                break;
+            };
+            counted_after = last.locator.message_id.get();
+            total += batch.len() as u64;
+        }
+        let mut handled = 0_u64;
+        progress(super::RestoreProgress::Replay { done: 0, total });
         let mut report = ReplayReport::default();
         let mut after = 0;
         loop {
@@ -211,6 +274,13 @@ impl HistoryScanner {
             };
             after = last.locator.message_id.get();
             for observation in batch {
+                // Before the download, the slow part: every event so far is
+                // handled, whatever its outcome.
+                progress(super::RestoreProgress::Replay {
+                    done: handled.min(total),
+                    total: total.max(handled),
+                });
+                handled += 1;
                 let path = work.join(format!(
                     "event-{}-{}.part",
                     observation.locator.message_id.get(),
@@ -292,6 +362,10 @@ impl HistoryScanner {
                 }
             }
         }
+        progress(super::RestoreProgress::Replay {
+            done: handled.max(total),
+            total: total.max(handled),
+        });
         Ok(report)
     }
 

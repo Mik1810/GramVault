@@ -44,6 +44,8 @@ pub struct LiveSession {
     initialized_generation: Option<u64>,
     effects: VecDeque<SessionEffect>,
     transfers: crate::transfer_progress::Transfers,
+    /// Told how far a rebuild from the channel has come.
+    restore_hook: Option<crate::recovery::RestoreHook>,
 }
 
 fn consume(
@@ -90,6 +92,7 @@ impl LiveSession {
             initialized_generation: None,
             effects: VecDeque::new(),
             transfers: Default::default(),
+            restore_hook: None,
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -130,6 +133,16 @@ impl LiveSession {
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {
         self.transfers.set_hook(hook);
+    }
+
+    /// Receives the progress of a rebuild from the channel while it runs,
+    /// even while the rebuild holds the session (None once it ended).
+    pub fn set_restore_hook(&mut self, hook: Option<crate::recovery::RestoreHook>) {
+        self.restore_hook = hook;
+    }
+
+    pub(crate) fn restore_hook(&self) -> Option<crate::recovery::RestoreHook> {
+        self.restore_hook.clone()
     }
 
     pub fn transfer_progress(&self) -> Option<crate::transfer_progress::TransferProgress> {

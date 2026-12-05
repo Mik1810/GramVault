@@ -24,6 +24,14 @@ export const en = {
     open: 'Open GramVault',
     quit: 'Quit GramVault',
   },
+  restore: {
+    checkpoint: 'Downloading the latest checkpoint',
+    checkpointCount: 'part {done} of {total}',
+    scan: 'Reading the channel history',
+    replay: 'Applying the changes since then',
+    replayCount: '{done} of {total} changes',
+    measuring: 'Measuring the time left…',
+  },
   setup: {
     steps: {
       welcome: 'Welcome',

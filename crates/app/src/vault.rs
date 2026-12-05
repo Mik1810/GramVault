@@ -12,7 +12,7 @@ use crate::{
         ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
     },
     live_session::{LiveError, LiveSession},
-    recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore},
+    recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint},
     session::{Connection, SessionError},
     transfers::{
         DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
@@ -1275,18 +1275,30 @@ impl LiveVault {
         candidates: &[RemoteLocator],
     ) -> Result<Value, VaultError> {
         let work = work_dir(&self.paths, "restore")?;
+        // The window follows the rebuild: the hook is taken before the
+        // session is lent to the channel reads.
+        let hook = live.restore_hook();
+        let tell = |progress| {
+            if let Some(hook) = &hook {
+                hook(Some(progress));
+            }
+        };
         let report = {
             let docs = self.documents(live).await?;
-            restore(
+            crate::recovery::restore_reporting(
                 target,
                 &self.seed,
                 &docs,
                 candidates,
                 &work,
                 &CheckpointBudget::default(),
+                &tell,
             )
             .await
         };
+        if let Some(hook) = &hook {
+            hook(None);
+        }
         let _ = std::fs::remove_dir_all(&work);
         let report = report?;
         Ok(json!({

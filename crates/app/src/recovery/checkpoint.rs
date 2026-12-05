@@ -344,6 +344,28 @@ pub async fn restore(
     work: &Path,
     budget: &CheckpointBudget,
 ) -> Result<RestoreReport, RecoveryError> {
+    restore_reporting(
+        target,
+        seed,
+        backend,
+        candidates,
+        work,
+        budget,
+        &super::no_report,
+    )
+    .await
+}
+
+/// Like `restore`, reporting the progress of each phase as it goes.
+pub async fn restore_reporting(
+    target: &CatalogHandle,
+    seed: &VaultSeed,
+    backend: &impl RemoteBackend,
+    candidates: &[RemoteLocator],
+    work: &Path,
+    budget: &CheckpointBudget,
+    report: &(dyn Fn(super::RestoreProgress) + Sync),
+) -> Result<RestoreReport, RecoveryError> {
     if !work.is_absolute() {
         return Err(RecoveryError::Io);
     }
@@ -354,7 +376,7 @@ pub async fn restore(
     for candidate in candidates {
         let dir = work.join(format!("restore-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).map_err(|_| RecoveryError::Io)?;
-        let attempt = try_checkpoint(target, seed, backend, *candidate, &dir, budget).await;
+        let attempt = try_checkpoint(target, seed, backend, *candidate, &dir, budget, report).await;
         let _ = fs::remove_dir_all(&dir);
         match attempt {
             Ok(seq) => {
@@ -372,16 +394,20 @@ pub async fn restore(
         target.create_local_vault(seed.clone()).await?;
     }
     let scanner = HistoryScanner::new(target.clone(), seed.vault_id, chat);
-    let mut scan = scanner.scan(backend, u64::MAX).await?;
+    let mut scan = scanner.scan_reporting(backend, u64::MAX, report).await?;
     if let ScanProgress::NoProgress { .. } = scan {
         // Reported as is: the replay below uses what was observed.
     } else {
         scan = match scan {
-            ScanProgress::Partial { .. } => scanner.scan(backend, u64::MAX).await?,
+            ScanProgress::Partial { .. } => {
+                scanner.scan_reporting(backend, u64::MAX, report).await?
+            }
             other => other,
         };
     }
-    let replay = scanner.replay(backend, &work.join("events")).await?;
+    let replay = scanner
+        .replay_reporting(backend, &work.join("events"), report)
+        .await?;
     let record = target.vault(seed.vault_id).await?;
     let mut unresolved = 0;
     let mut after = 0;
@@ -453,6 +479,7 @@ async fn try_checkpoint(
     locator: RemoteLocator,
     dir: &Path,
     budget: &CheckpointBudget,
+    report: &(dyn Fn(super::RestoreProgress) + Sync),
 ) -> Result<u64, Rejected> {
     if locator.chat_id.get() != seed.chat_id {
         return Err(Rejected::Reason("foreign_chat"));
@@ -486,7 +513,12 @@ async fn try_checkpoint(
             .open(&records)
             .map_err(|_| Rejected::Reason("io"))?,
     );
-    for part in &r.parts {
+    let parts = r.parts.len() as u64;
+    for (done, part) in r.parts.iter().enumerate() {
+        report(super::RestoreProgress::Checkpoint {
+            done: done as u64,
+            total: parts,
+        });
         let part_path = dir.join(format!("part-{}.jsonl", part.index.get()));
         fetch(backend, part.remote, &part_path, MAX_CHECKPOINT_PART_BYTES).await?;
         let file = File::open(&part_path).map_err(|_| Rejected::Reason("io"))?;
