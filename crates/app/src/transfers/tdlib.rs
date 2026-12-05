@@ -140,8 +140,19 @@ impl<'a> TdDocuments<'a> {
             return rejected(FailureCode::Permissions);
         };
         let (path, size) = match (marker, document.source) {
-            (Marker::Data { operation_id, .. }, DocumentSource::StagedFile(path)) => {
-                if path != self.staging.join(format!("{operation_id}.ready")) {
+            (
+                marker
+                @ (Marker::Data { operation_id, .. } | Marker::DataPart { operation_id, .. }),
+                DocumentSource::StagedFile(path),
+            ) => {
+                // A whole file, or one part of a file in parts (#87).
+                let staged = match marker {
+                    Marker::DataPart { part, .. } => {
+                        format!("{operation_id}.p{:03}.ready", part.get())
+                    }
+                    _ => format!("{operation_id}.ready"),
+                };
+                if path != self.staging.join(staged) {
                     return rejected(FailureCode::InvalidData);
                 }
                 let size = match fs::symlink_metadata(&path) {
@@ -1143,7 +1154,9 @@ pub(crate) async fn mirror_file(
 }
 
 /// Starts or checks the download of `file`; once TDLib has it all, copies it
-/// to the new file `staging`. Never waits for the download itself.
+/// to the new file `staging` and drops TDLib's copy, as `download_document`
+/// does: with a file in parts (#87) the copies would otherwise pile up.
+/// Never waits for the download itself.
 pub(crate) async fn mirror_step(
     live: &mut LiveSession,
     file: i32,
@@ -1159,6 +1172,7 @@ pub(crate) async fn mirror_step(
                 .map_err(|_| RemoteError::Unavailable)?
                 .map_err(|_| RemoteError::Unavailable)?
                 .map_err(|_| RemoteError::Unavailable)?;
+            release_tdlib_copy(live, file).await;
             Ok(MirrorStep::Done)
         }
         Err(RemoteError::InProgress) => {

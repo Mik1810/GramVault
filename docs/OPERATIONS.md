@@ -50,6 +50,20 @@ Retry, fallimento e cancellazione sono percorsi aggiuntivi, con regole descritte
 | failed | Intervento o nuovo draft; audit conservato |
 | cancelled | Nessun evento locale assegnato; possibili dati orfani, senza cancellazione remota automatica |
 
+### File a parti (#87, migrazione 0013)
+
+Un file oltre il limite di un documento (2000 MiB) viene preparato senza copiarlo: una sola lettura calcola lo SHA-256 del file intero e di ogni parte da 1900 MiB, e `PartsPrepared` salva in `transfer_parts` dimensione, hash e stato `pending` di ciascuna, accanto a size e hash del file in `transfers`. L'operazione resta poi in `data_sending` per tutte le parti, che si inviano una alla volta e in ordine:
+
+| Passo | Effetto |
+| --- | --- |
+| BeginDataSend | Una volta per giro di invio, come per un documento unico: deduplicazione e conteggio dei tentativi |
+| BeginPartSend | Durevole prima dell'invio; solo per la prossima parte e senza un'altra parte in volo |
+| PartPending | Registra il messaggio temporaneo della parte |
+| PartAmbiguous | La parte va in `unknown`, l'operazione in `data_unknown`: solo riconciliazione |
+| PartConfirmed | Ricevuta della parte (mai il messaggio di un'altra parte); l'ultima porta il trasferimento a `complete` e l'operazione a `ready_to_commit` |
+
+Un errore noto riporta a `pending` solo la parte in volo; dopo `ResumeRetry` si riparte dalla prima parte non confermata. `Cancel` lascia in dubbio solo una parte in volo: le confermate restano nel canale come orfane, le altre non partono più. `DataPending`, `DataAmbiguous` e `DataConfirmed` sono rifiutati per un'operazione a parti. Al congelamento l'evento `file_create_parts` o `file_version_add_parts` elenca le parti confermate in ordine, e `FreezeEvent` lo confronta parte per parte con `transfer_parts`. Lo staging tiene una parte alla volta (`<op>.pNNN.ready`), copiata dal file originale e controllata sull'hash del piano: un file cambiato nel frattempo fa fallire l'operazione con `source_changed` prima dell'invio della parte cambiata.
+
 Una ricezione tardiva di conferma dati/evento può risolvere un retry salvato. Conferme dati e conferme evento richiedono il chat_id del vault; quelle evento anche l'hash esatto congelato. Gli identificatori finali devono essere positivi; un temp ID non può essere usato come riferimento finale. Il futuro adattatore è responsabile di verificare la provenienza della ricevuta reale prima di chiamare queste API: qui non viene inventata una conferma Telegram.
 
 ## Congelamento dell'evento

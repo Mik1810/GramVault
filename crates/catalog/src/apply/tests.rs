@@ -272,6 +272,7 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
 
 #[test]
 fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
+    use crate::queries::RemoteAvailability;
     use gramvault_protocol::wire::{BlobPart, NewPartsBlob};
     let mut f = Fixture::new();
     let root = f.seed.root_id;
@@ -333,6 +334,44 @@ fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
     );
     let previous = one.encode().unwrap().event_hash;
 
+    // The channel check reads each part by its own size (P2), and the
+    // report counts parts among the documents to check.
+    let vault = f.seed.vault_id;
+    let to_check: Vec<_> =
+        crate::content::copies_to_check(&f.conn, vault, RemoteAvailability::Unknown, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.locator.message_id.get(), c.size, c.blob_id))
+            .collect();
+    assert_eq!(to_check, vec![(20, 5, blob), (21, 6, blob), (22, 1, blob)]);
+    assert_eq!(
+        crate::content::recovery_counts(&f.conn, vault)
+            .unwrap()
+            .copies_unknown,
+        3
+    );
+    // A part sent twice (same operation, another message) is not an orphan,
+    // even on a PC that never saw the upload; unknown data still is.
+    let observe = |message: i64, operation: [u8; 16]| {
+        f.conn
+            .execute(
+                "INSERT INTO observations(vault_id,chat_id,message_id,marker_type,marker_operation_id,validation_state) VALUES(?1,?2,?3,'data',?4,'unvalidated')",
+                params![vault.as_bytes(), f.seed.chat_id, message, operation],
+            )
+            .unwrap();
+    };
+    let upload = [0x42; 16];
+    for message in [20, 21, 22, 23] {
+        observe(message, upload);
+    }
+    observe(24, [0x43; 16]);
+    assert_eq!(
+        crate::content::recovery_counts(&f.conn, vault)
+            .unwrap()
+            .orphan_data,
+        1
+    );
+
     // A part that is already a document of the vault cannot be reused,
     // nor can the event message itself be one of the parts.
     for (first, message) in [(22, 102), (101, 102), (30, 31)] {
@@ -375,6 +414,36 @@ fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
         .unwrap();
     let sql = "SELECT blob_id,part_index,size,sha256,chat_id,message_id,availability FROM blob_parts ORDER BY blob_id,part_index";
     assert_eq!(rows_raw(&f.conn, sql), rows_raw(&target, sql));
+
+    // Availability (P2): the worst part counts in navigation, and only parts
+    // that are all available let an upload of the same content reuse it.
+    let shown = |f: &mut Fixture| {
+        let vault = f.seed.vault_id;
+        let page = crate::queries::children::list(
+            &mut f.conn,
+            &mut crate::queries::NavigationState::new(),
+            crate::queries::children::ChildrenQuery::new(vault, root),
+            None,
+        )
+        .unwrap();
+        page.items[0].availability.unwrap()
+    };
+    let mark = |f: &Fixture, message: i64, state| {
+        crate::content::mark_remote(&f.conn, f.seed.vault_id, locator(message), state, &time())
+            .unwrap()
+    };
+    assert_eq!(shown(&mut f), RemoteAvailability::Unknown);
+    for message in [20, 21] {
+        mark(&f, message, RemoteAvailability::Available);
+    }
+    assert_eq!(shown(&mut f), RemoteAvailability::Unknown);
+    assert!(!outbox::dedup_available(&f.conn, f.seed.vault_id, blob).unwrap());
+    mark(&f, 22, RemoteAvailability::Available);
+    assert_eq!(shown(&mut f), RemoteAvailability::Available);
+    assert!(outbox::dedup_available(&f.conn, f.seed.vault_id, blob).unwrap());
+    mark(&f, 21, RemoteAvailability::Missing);
+    assert_eq!(shown(&mut f), RemoteAvailability::Missing);
+    assert!(!outbox::dedup_available(&f.conn, f.seed.vault_id, blob).unwrap());
 
     // Purged with deletion: every part is queued with its own size.
     let mut previous = previous;

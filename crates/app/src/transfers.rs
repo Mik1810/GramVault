@@ -7,13 +7,14 @@ mod tdlib;
 mod upload;
 
 pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
+pub(crate) use download::append_part;
 pub use download::{DownloadError, DownloadService, DownloadTransport};
 pub use retry::{FailureClass, RetryDecision, RetryPolicy, classify};
 pub use scheduler::{
     Clock, JobKey, Lane, Limits, ParkReason, Placement, ReadyQueue, Scheduler, SchedulerHandle,
     SchedulerStats, SystemClock, placement,
 };
-pub use staging::{StagedFile, Stager, StagingError};
+pub use staging::{PartedFile, Prepared, StagedFile, Stager, StagingError};
 pub(crate) use staging::{is_link, open_regular, read_stable, stream, verify_download};
 pub(crate) use tdlib::download_cached;
 pub(crate) use tdlib::restore_holds;

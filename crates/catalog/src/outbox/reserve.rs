@@ -2,7 +2,7 @@ use super::*;
 use gramvault_protocol::{
     reducer,
     scalars::{ChatId, MessageId, RemoteLocator, WireInt},
-    wire::{BlobRef, Event, NewBlob},
+    wire::{BlobPart, BlobRef, Event, NewBlob, NewPartsBlob},
 };
 
 /// Load the outstanding event or reserve the oldest eligible operation in
@@ -85,6 +85,10 @@ fn build_event(
                 .as_ref()
                 .filter(|t| t.phase == TransferState::Complete)
                 .ok_or(CatalogError::Corrupt)?;
+            let chat_id = ChatId::new(record.chat_id).ok_or(CatalogError::Corrupt)?;
+            if !op.parts.is_empty() {
+                return parts_blob(id, transfer, &op.parts, chat_id);
+            }
             let message_id = transfer
                 .final_message_id
                 .and_then(MessageId::new)
@@ -94,7 +98,6 @@ fn build_event(
                 .and_then(WireInt::new)
                 .ok_or(CatalogError::Corrupt)?;
             let sha256 = transfer.sha256.ok_or(CatalogError::Corrupt)?.into();
-            let chat_id = ChatId::new(record.chat_id).ok_or(CatalogError::Corrupt)?;
             Ok(BlobRef::New(NewBlob {
                 blob_id: id.into(),
                 size,
@@ -120,4 +123,41 @@ fn build_event(
     }
     .encode()
     .map_err(|_| CatalogError::InvalidIntention)
+}
+
+/// The blob of a file in parts (#87), from its confirmed parts in order.
+fn parts_blob(
+    blob_id: BlobId,
+    transfer: &TransferSnapshot,
+    parts: &[PartSnapshot],
+    chat_id: ChatId,
+) -> Result<BlobRef, CatalogError> {
+    let parts = parts
+        .iter()
+        .map(|part| {
+            if part.phase != PartState::Complete {
+                return Err(CatalogError::Corrupt);
+            }
+            Ok(BlobPart {
+                size: WireInt::new(part.size).ok_or(CatalogError::Corrupt)?,
+                sha256: part.sha256.into(),
+                remote: RemoteLocator {
+                    chat_id,
+                    message_id: part
+                        .final_message_id
+                        .and_then(MessageId::new)
+                        .ok_or(CatalogError::Corrupt)?,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(BlobRef::NewParts(NewPartsBlob {
+        blob_id: blob_id.into(),
+        size: transfer
+            .size
+            .and_then(WireInt::new)
+            .ok_or(CatalogError::Corrupt)?,
+        sha256: transfer.sha256.ok_or(CatalogError::Corrupt)?.into(),
+        parts,
+    }))
 }

@@ -429,7 +429,7 @@ export const en = {
   },
   /** Why a dropped file or folder was skipped. */
   skipped: {
-    too_large: 'too large: Telegram accepts files up to 2000 MB',
+    too_large: 'too large: the limit is 999 parts of 1900 MB (about 1.85 TB)',
     no_space: 'not enough disk space to prepare it',
     name_taken: 'an item with this name already exists',
     link: 'it is a shortcut, not a file',
@@ -487,6 +487,7 @@ export const en = {
       cancelled: 'Cancelled',
     },
     sizeOf: '{done} of {total}',
+    part: 'part {part} of {parts}',
     retryIn: 'Retrying in {seconds} s',
     failedReason: 'Failed: {reason}',
     item: 'Item',

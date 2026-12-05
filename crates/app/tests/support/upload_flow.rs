@@ -312,3 +312,189 @@ async fn conflict_after_data_confirmation_keeps_orphan_and_assigns_no_sequence()
     );
     assert_eq!(rig.fake.requests(), 1);
 }
+
+const PART: u64 = 40 << 10;
+
+/// One document up to 64 KiB, larger files in parts of 40 KiB (#87).
+fn parts_service(rig: &Rig) -> UploadService {
+    let root = rig.path("staging-parts");
+    fs::create_dir_all(&root).unwrap();
+    UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(root, 1 << 20, 0, 64 << 10)
+            .unwrap()
+            .with_part_size(PART),
+    )
+}
+
+/// 100 KiB of varied bytes: parts of 40, 40 and 20 KiB.
+pub(super) fn large_file(rig: &Rig) -> (PathBuf, Vec<u8>) {
+    let source = rig.path("large");
+    let bytes: Vec<u8> = (0..100 * 1024_u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&source, &bytes).unwrap();
+    (source, bytes)
+}
+
+fn staged_files(rig: &Rig) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(rig.path("staging-parts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A file over the upload limit goes in parts (#87): planned without a
+/// copy, then each part staged, sent and confirmed in turn under its own
+/// caption. A lost response is recovered from the channel after a restart
+/// without sending again, and the applied event lists the parts in order.
+#[tokio::test]
+async fn a_file_over_the_limit_goes_in_parts_one_at_a_time() {
+    let rig = Rig::new().await;
+    let (source, bytes) = large_file(&rig);
+    let (intent, node) = draft(&rig, source, "large.bin");
+    let id = intent.command.operation_id;
+    let upload = parts_service(&rig);
+    upload.submit(intent).await.unwrap();
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    let op = rig.operation(id).await;
+    assert_eq!(
+        op.parts.iter().map(|p| p.size).collect::<Vec<_>>(),
+        [PART, PART, 20 << 10]
+    );
+    assert_eq!(op.transfer.as_ref().unwrap().size, Some(bytes.len() as u64));
+    assert!(staged_files(&rig).is_empty(), "planning copies nothing");
+
+    // Part 1 is confirmed at once; part 2's response is lost.
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    assert!(staged_files(&rig).is_empty(), "a sent part is dropped");
+    rig.fake.script([Mode::Lost]);
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Reconcile
+    );
+    assert_eq!(rig.operation(id).await.state, OperationState::DataUnknown);
+    assert_eq!(rig.fake.requests(), 2);
+
+    // After a restart the lost part is found on the channel, not resent.
+    let rig = rig.reopen();
+    let upload = parts_service(&rig);
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    assert_eq!(rig.fake.requests(), 2);
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::ReadyToCommit
+    );
+    assert_eq!(rig.fake.requests(), 3);
+    assert_eq!(
+        rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+    );
+    let applied = rig.operation(id).await;
+    let event = ValidatedEvent::parse(&applied.event.unwrap().bytes).unwrap();
+    assert_eq!(event.event.mutation.kind(), "file_create_parts");
+    let Mutation::FileCreate(FileCreate {
+        blob: BlobRef::NewParts(blob),
+        ..
+    }) = &event.event.mutation
+    else {
+        panic!("not a file in parts");
+    };
+    // Each part on the channel has its caption, and joined they are the file.
+    let mut joined = Vec::new();
+    for (index, part) in blob.parts.iter().enumerate() {
+        let message = rig.fake.fetch_message(part.remote).await.unwrap();
+        assert!(
+            message.caption.ends_with(&format!(" part={}", index + 1)),
+            "{}",
+            message.caption
+        );
+        let copy = rig.path(&format!("part-{index}"));
+        rig.fake
+            .download_document(part.remote, copy.clone(), PART)
+            .await
+            .unwrap();
+        joined.extend(fs::read(copy).unwrap());
+    }
+    assert_eq!(joined, bytes);
+    assert!(
+        rig.catalog
+            .handle()
+            .node(rig.seed.vault_id, node)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    upload.clean_completed(id).await.unwrap();
+    assert!(staged_files(&rig).is_empty());
+}
+
+/// The source must stay as it was read: a part that changed since fails
+/// the upload before it is sent. Parts already sent stay tracked.
+#[tokio::test]
+async fn a_file_changed_between_parts_fails_before_the_changed_part_is_sent() {
+    let rig = Rig::new().await;
+    let (source, mut bytes) = large_file(&rig);
+    let (intent, _) = draft(&rig, source.clone(), "large.bin");
+    let id = intent.command.operation_id;
+    let upload = parts_service(&rig);
+    upload.submit(intent).await.unwrap();
+    upload.advance(id, 0, &rig.fake).await.unwrap();
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    bytes[50 << 10] ^= 0xff;
+    fs::write(&source, &bytes).unwrap();
+    assert!(matches!(
+        upload.advance(id, 0, &rig.fake).await,
+        Err(gramvault_app::transfers::UploadError::Staging(
+            gramvault_app::transfers::StagingError::SourceChanged
+        ))
+    ));
+    let failed = rig.operation(id).await;
+    assert_eq!(failed.state, OperationState::Failed);
+    assert_eq!(failed.failure, Some(FailureCode::SourceChanged));
+    assert!(failed.parts[0].final_message_id.is_some());
+    assert_eq!(rig.fake.requests(), 1);
+    assert!(staged_files(&rig).is_empty());
+}
+
+/// A file that would need more than 999 parts is refused when queued.
+#[tokio::test]
+async fn a_file_needing_more_than_999_parts_is_refused() {
+    let rig = Rig::new().await;
+    let root = rig.path("staging-tiny");
+    fs::create_dir_all(&root).unwrap();
+    // Two bytes per document, one per part: at most 999 bytes.
+    let upload = UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(root, 1 << 20, 0, 2).unwrap().with_part_size(1),
+    );
+    for (size, accepted) in [(999, true), (1000, false)] {
+        let source = rig.path(&format!("tiny-{size}"));
+        fs::write(&source, vec![7; size]).unwrap();
+        let (intent, _) = draft(&rig, source, &format!("tiny-{size}"));
+        let result = upload.submit(intent).await;
+        assert_eq!(result.is_ok(), accepted, "{size} bytes");
+        if !accepted {
+            assert!(matches!(
+                result,
+                Err(gramvault_app::transfers::UploadError::Staging(
+                    gramvault_app::transfers::StagingError::Budget
+                ))
+            ));
+        }
+    }
+}

@@ -10,6 +10,8 @@ type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
   bytes_done: number | null; bytes_total: number | null; attempts: number; retry_in_ms: number | null;
   reason: string | null; at: string;
+  /** A file in parts: how many, the one being sent and its size. */
+  parts?: number | null; part?: number | null; part_bytes?: number | null;
 };
 type Listing = { active: Entry[]; recent: Entry[] };
 
@@ -64,11 +66,14 @@ function useTimeLeft(id: string | null, sent: Transfer | null): number | null {
 }
 
 function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer | null }) {
-  const left = useTimeLeft(sent ? entry.id : null, sent);
-  const kind = { label: operationKind(entry.kind), Icon: kindIcons[entry.kind] ?? Clock3 };
   const total = entry.bytes_total ?? 0;
   // While TDLib sends the file, the live counter is newer than the catalog's.
-  const bytesDone = sent ? sent.done : entry.bytes_done;
+  // For a file in parts it counts the current part only: add the parts
+  // already sent, so bar and time left cover the whole file.
+  const overall = sent && entry.parts ? { ...sent, done: (entry.bytes_done ?? 0) + sent.done, total } : sent;
+  const left = useTimeLeft(sent ? entry.id : null, overall);
+  const kind = { label: operationKind(entry.kind), Icon: kindIcons[entry.kind] ?? Clock3 };
+  const bytesDone = overall ? overall.done : entry.bytes_done;
   const percent = total > 0 && bytesDone !== null ? Math.min(100, Math.floor((bytesDone / total) * 100)) : null;
   const done = entry.stage === 'complete';
   const failed = entry.stage === 'failed' || entry.stage === 'cancelled';
@@ -77,7 +82,8 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   let detail = stageLabel(stage);
   if (sent && percent !== null) {
     const eta = left === null ? '' : remaining(left);
-    detail = [detail, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) }), eta].filter(Boolean).join(' · ');
+    const part = entry.parts && entry.part ? t('transfers.part', { part: entry.part, parts: entry.parts }) : '';
+    detail = [detail, part, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) }), eta].filter(Boolean).join(' · ');
   }
   if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = t('transfers.retryIn', { seconds: Math.ceil(entry.retry_in_ms / 1000) });
   if (entry.stage === 'failed' && entry.reason) detail = t('transfers.failedReason', { reason: failureReason(entry.reason) });
@@ -167,7 +173,8 @@ export function Transfers({ live }: { live: Live }) {
   // upload being sent, matched by size when several are.
   const upload = live.status?.transfer?.direction === 'upload' ? live.status.transfer : null;
   const candidates = upload ? listing.active.filter((entry) => entry.kind === 'upload' && sending.has(entry.stage)) : [];
-  const owner = candidates.length === 1 ? candidates[0] : candidates.find((entry) => entry.bytes_total === upload?.total);
+  const owner = candidates.length === 1 ? candidates[0]
+    : candidates.find((entry) => (entry.parts ? entry.part_bytes : entry.bytes_total) === upload?.total);
   const sentBy = (entry: Entry) => (owner && entry.id === owner.id ? upload : null);
   const received = live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
   // Opening a file or an export also runs in the background, without a row.

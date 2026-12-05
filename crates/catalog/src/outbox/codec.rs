@@ -109,6 +109,41 @@ pub(super) fn load(
         .transpose()?;
     let transfer=conn.query_row("SELECT phase,staging_path,bytes_total,sha256,bytes_done,temp_message_id,final_message_id,reused_blob_id FROM transfers WHERE operation_id=?1 AND direction='upload'",[id.as_bytes()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<Vec<u8>>>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,Option<i64>>(6)?,r.get::<_,Option<Vec<u8>>>(7)?))).optional()?
         .map(|(phase,path,size,sha,done,temp,final_id,reused)|Ok::<_,CatalogError>(TransferSnapshot {phase:TransferState::parse(&phase)?,staging_path:path.map(Into::into),size:size.map(number).transpose()?,sha256:sha.map(hash).transpose()?,bytes_done:number(done)?,temporary_message_id:temp,final_message_id:final_id,reused_blob_id:reused.map(|bytes| BlobId::from_bytes(queries::bytes16(bytes)?).map_err(CatalogError::from)).transpose()?})).transpose()?;
+    let mut part_stmt = conn.prepare_cached(
+        "SELECT part_index,size,sha256,phase,temp_message_id,final_message_id FROM transfer_parts WHERE operation_id=?1 ORDER BY part_index",
+    )?;
+    let parts = part_stmt
+        .query_map([id.as_bytes()], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })?
+        .map(|row| {
+            let (index, size, sha, phase, temp, final_id) = row?;
+            Ok(PartSnapshot {
+                index: u16::try_from(index).map_err(|_| CatalogError::Corrupt)?,
+                size: number(size)?,
+                sha256: hash(sha)?,
+                phase: PartState::parse(&phase)?,
+                temporary_message_id: temp,
+                final_message_id: final_id,
+            })
+        })
+        .collect::<Result<Vec<_>, CatalogError>>()?;
+    // Parts are numbered 1, 2, 3… without gaps, and belong to an upload.
+    if parts
+        .iter()
+        .enumerate()
+        .any(|(i, p)| usize::from(p.index) != i + 1)
+        || (!parts.is_empty() && transfer.is_none())
+    {
+        return Err(CatalogError::Corrupt);
+    }
     let event=conn.query_row("SELECT seq,event_id,event_hash,prev_hash,event_bytes,state,final_message_id,temp_message_id FROM outbox WHERE vault_id=?1 AND operation_id=?2",params![vault.as_bytes(),id.as_bytes()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<i64>>(6)?,r.get::<_,Option<i64>>(7)?))).optional()?
         .map(|(seq,event_id,event_hash,previous,bytes,state,final_id,temp_id)|Ok::<_,CatalogError>(FrozenEvent {temporary_message_id:temp_id,seq:number(seq)?,event_id:EventId::from_bytes(crate::queries::bytes16(event_id)?)?,hash:hash(event_hash)?,previous_hash:hash(previous)?,bytes,state:OutboxState::parse(&state)?,final_message_id:final_id})).transpose()?;
     if let Some(e) = &event {
@@ -168,6 +203,7 @@ pub(super) fn load(
         failure,
         cancel_requested: row.get(7)?,
         transfer,
+        parts,
         event,
         dependencies_complete: blocked == 0,
     })
@@ -194,6 +230,29 @@ pub(super) fn check_event_data(
                 || b.remote.chat_id.get() != chat
                 || transfer.size != Some(b.size.get())
                 || transfer.sha256 != Some(b.sha256.into())
+            {
+                return Err(CatalogError::InvalidIntention);
+            }
+        }
+        // A file in parts (#87): every part confirmed, in order, as listed.
+        (Some(BlobRef::NewParts(b)), true) => {
+            let transfer = op
+                .transfer
+                .as_ref()
+                .ok_or(CatalogError::InvalidTransition)?;
+            if transfer.phase != TransferState::Complete
+                || transfer.final_message_id.is_some()
+                || transfer.reused_blob_id.is_some()
+                || transfer.size != Some(b.size.get())
+                || transfer.sha256 != Some(b.sha256.into())
+                || op.parts.len() != b.parts.len()
+                || op.parts.iter().zip(&b.parts).any(|(local, wire)| {
+                    local.phase != PartState::Complete
+                        || local.size != wire.size.get()
+                        || local.sha256 != Hash256::from(wire.sha256)
+                        || local.final_message_id != Some(wire.remote.message_id.get())
+                        || wire.remote.chat_id.get() != chat
+                })
             {
                 return Err(CatalogError::InvalidIntention);
             }

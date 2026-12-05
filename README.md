@@ -84,7 +84,7 @@ From then on, drag files and folders into the window. On later launches GramVaul
 
 ### On Telegram
 
-Each file becomes one document in your channel, only once even if you upload it several times. Telegram states no limit on total storage; the limit is per file: 2 GB, or 4 GB with Telegram Premium. GramVault currently accepts files up to 2,000 MiB and refuses larger ones instead of splitting them.
+Each file is stored in your channel only once, even if you upload it several times. Telegram states no limit on total storage; the limit is per file: 2 GB, or 4 GB with Telegram Premium. A file up to 2,000 MiB becomes one document; a larger one is split into parts of 1,900 MiB (`film.mkv.001`, `film.mkv.002`…, up to 999 parts, about 1.85 TB), which joined in order are the original file, even without GramVault. GramVault 1.1.0 and earlier show an archive holding a file in parts read-only: update every PC that uses it.
 
 Next to your files the channel holds small GramVault control documents:
 

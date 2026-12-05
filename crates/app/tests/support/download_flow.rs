@@ -272,3 +272,159 @@ async fn missing_copies_are_recorded_and_exports_write_verified_bytes() {
         "second export is a cache hit"
     );
 }
+
+/// A file in parts (#87) on the channel and in the catalog: each part its
+/// own document, the blob listing them in order.
+async fn stored_in_parts(rig: &Rig, name: &str, bytes: &[u8], part: usize) -> NodeId {
+    let node = NodeId::new_random();
+    let blob = BlobId::new_random();
+    rig.catalog
+        .handle()
+        .materialize_file(FileMetadata {
+            vault_id: rig.seed.vault_id,
+            node_id: node,
+            parent_id: rig.seed.root_id,
+            name: LogicalName::new(name).unwrap(),
+            version_id: VersionId::new_random(),
+            blob_id: blob,
+            sha256: Hash256::from_bytes(Sha256::digest(bytes).into()),
+            size: bytes.len() as u64,
+            created_at: time(),
+        })
+        .await
+        .unwrap();
+    let db = Connection::open(rig.path("catalog.sqlite3")).unwrap();
+    for (index, chunk) in bytes.chunks(part).enumerate() {
+        let SendOutcome::Confirmed(locator) = rig
+            .fake
+            .send_document(Document {
+                chat: rig.chat(),
+                caption: format!("fixture {name} part {}", index + 1),
+                source: DocumentSource::Control(chunk.to_vec()),
+                name: None,
+            })
+            .await
+        else {
+            panic!("fixture part not confirmed");
+        };
+        db.execute(
+            "INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown')",
+            rusqlite::params![
+                rig.seed.vault_id.as_bytes(),
+                blob.as_bytes(),
+                index as i64 + 1,
+                chunk.len() as i64,
+                &Sha256::digest(chunk)[..],
+                rig.seed.chat_id,
+                locator.message_id.get()
+            ],
+        )
+        .unwrap();
+    }
+    node
+}
+
+/// 100 KiB of varied bytes.
+fn large() -> Vec<u8> {
+    (0..100 * 1024_u32).map(|i| (i % 251) as u8).collect()
+}
+
+/// Answers `InProgress` once for each part, as TDLib does while a part is
+/// still downloading, then delivers it.
+struct Slow<'a> {
+    fake: &'a Fake,
+    asked: std::sync::Mutex<std::collections::HashSet<i64>>,
+    calls: AtomicUsize,
+}
+
+impl DownloadTransport for Slow<'_> {
+    async fn download(
+        &self,
+        locator: RemoteLocator,
+        expected_bytes: u64,
+        staging: PathBuf,
+    ) -> Result<(), RemoteError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.asked.lock().unwrap().insert(locator.message_id.get()) {
+            return Err(RemoteError::InProgress);
+        }
+        self.fake.download(locator, expected_bytes, staging).await
+    }
+}
+
+/// Parts are fetched one at a time and each is checked before it joins the
+/// file; the whole file is verified before it reaches the cache, and every
+/// part is then known to be available.
+#[tokio::test]
+async fn a_file_in_parts_is_rebuilt_and_verified_part_by_part() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, 40 << 10).await;
+    let downloads = service(&rig);
+    let transport = Counting::new(&rig.fake);
+    let lease = downloads.fetch_node(node, &transport).await.unwrap();
+    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
+    let content = rig
+        .catalog
+        .handle()
+        .node_content(rig.seed.vault_id, node)
+        .await
+        .unwrap();
+    assert!(content.copies.is_empty());
+    assert!(
+        content
+            .parts
+            .iter()
+            .all(|part| part.availability == RemoteAvailability::Available)
+    );
+    drop(lease);
+    downloads.fetch_node(node, &transport).await.unwrap();
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 3, "a cache hit");
+}
+
+/// While TDLib downloads a part the call returns `InProgress`; the next one
+/// resumes at that part and never fetches an appended part again.
+#[tokio::test]
+async fn a_file_in_parts_resumes_at_the_part_still_downloading() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, 40 << 10).await;
+    let downloads = service(&rig);
+    let transport = Slow {
+        fake: &rig.fake,
+        asked: std::sync::Mutex::default(),
+        calls: AtomicUsize::new(0),
+    };
+    for _ in 0..3 {
+        assert!(matches!(
+            downloads.fetch_node(node, &transport).await,
+            Err(DownloadError::InProgress)
+        ));
+    }
+    let lease = downloads.fetch_node(node, &transport).await.unwrap();
+    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+    // One InProgress and one delivery per part.
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 6);
+}
+
+/// A part whose bytes differ is never joined: the call fails as corrupt and
+/// a later download rebuilds the file from where it was still correct.
+#[tokio::test]
+async fn a_corrupt_part_is_refused_and_the_file_is_rebuilt_later() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, 40 << 10).await;
+    let downloads = service(&rig);
+    let broken = Counting {
+        truncate: true,
+        ..Counting::new(&rig.fake)
+    };
+    assert!(matches!(
+        downloads.fetch_node(node, &broken).await,
+        Err(DownloadError::Corrupt)
+    ));
+    let good = Counting::new(&rig.fake);
+    let lease = downloads.fetch_node(node, &good).await.unwrap();
+    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+}

@@ -995,3 +995,266 @@ fn existing_blob_metadata_only_uses_the_same_immutable_outbox_without_transfer()
         2
     );
 }
+
+fn plan(sizes: &[u64]) -> Vec<PartPlan> {
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(i, &size)| PartPlan {
+            size,
+            sha256: Hash256::from_bytes([i as u8 + 1; 32]),
+        })
+        .collect()
+}
+
+fn prepared(f: &Fixture, sizes: &[u64]) -> OperationChange {
+    OperationChange::PartsPrepared {
+        staging_path: f.dir.path().join("parts"),
+        size: sizes.iter().sum(),
+        sha256: Hash256::from_bytes([9; 32]),
+        parts: plan(sizes),
+    }
+}
+
+/// A file in parts (#87): the parts go one at a time, each with its own
+/// receipt; a known failure sends again only the part in flight, an
+/// ambiguous part waits for its receipt, and the frozen event lists every
+/// part in order under `file_create_parts`.
+#[test]
+fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
+    use OperationChange as C;
+    let mut f = Fixture::new();
+    let chat = f.seed.chat_id;
+    let vault = f.seed.vault_id;
+    let op = f.upload();
+    let mut op = f.step(&op, C::BeginPreparation);
+    let refused = |f: &mut Fixture, op: &OperationSnapshot, change| {
+        super::change(f.conn(), Fixture::update(op, change)).unwrap_err()
+    };
+    // One part, an empty part, or sizes that do not add up.
+    for sizes in [&[100][..], &[100, 0]] {
+        let change = prepared(&f, sizes);
+        assert!(matches!(
+            refused(&mut f, &op, change),
+            CatalogError::InvalidOptions
+        ));
+    }
+    let C::PartsPrepared {
+        staging_path,
+        sha256,
+        parts,
+        ..
+    } = prepared(&f, &[100, 100, 23])
+    else {
+        unreachable!()
+    };
+    assert!(matches!(
+        refused(
+            &mut f,
+            &op,
+            C::PartsPrepared {
+                staging_path: staging_path.clone(),
+                size: 224,
+                sha256,
+                parts: parts.clone(),
+            }
+        ),
+        CatalogError::InvalidOptions
+    ));
+    op = f.crash_step(&op, prepared(&f, &[100, 100, 23]));
+    assert_eq!(op.parts.len(), 3);
+    assert_eq!(op.parts[2].offset(&op.parts), 200);
+    assert_eq!(op.next_step(), NextStep::DispatchPreparedData);
+    op = f.step(&op, C::BeginDataSend);
+    assert_eq!(op.state, OperationState::DataSending);
+    assert_eq!(op.next_part().map(|p| p.index), Some(1));
+    // A single-document receipt never completes a file in parts.
+    assert!(
+        super::change(
+            f.conn(),
+            Fixture::update(
+                &op,
+                C::DataConfirmed {
+                    chat_id: chat,
+                    message_id: 500
+                }
+            )
+        )
+        .is_err()
+    );
+    assert!(
+        super::change(
+            f.conn(),
+            Fixture::update(&op, C::BeginPartSend { index: 2 })
+        )
+        .is_err()
+    );
+    op = f.crash_step(&op, C::BeginPartSend { index: 1 });
+    assert_eq!(op.next_step(), NextStep::ReconcileData);
+    assert!(op.next_part().is_none());
+    op = f.step(
+        &op,
+        C::PartPending {
+            index: 1,
+            temporary_message_id: -5,
+        },
+    );
+    op = f.crash_step(
+        &op,
+        C::PartConfirmed {
+            index: 1,
+            chat_id: chat,
+            message_id: 501,
+        },
+    );
+    assert_eq!(op.state, OperationState::DataSending);
+    assert_eq!(op.transfer.as_ref().unwrap().bytes_done, 100);
+    assert_eq!(op.next_step(), NextStep::DispatchPreparedData);
+
+    // A known failure of part 2: it goes back to pending, part 1 stays sent.
+    op = f.step(&op, C::BeginPartSend { index: 2 });
+    op = f.step(
+        &op,
+        C::RetryKnownFailure {
+            not_before_ms: 1000,
+            code: FailureCode::Network,
+        },
+    );
+    assert_eq!(op.parts[1].phase, PartState::Pending);
+    assert_eq!(op.parts[0].phase, PartState::Complete);
+    op = f.step(&op, C::ResumeRetry { now_ms: 1000 });
+    assert_eq!(op.next_step(), NextStep::DispatchPreparedData);
+    op = f.step(&op, C::BeginDataSend);
+    assert_eq!(op.next_part().map(|p| p.index), Some(2));
+
+    // An ambiguous part 2, then its receipt (never another part's message).
+    op = f.step(&op, C::BeginPartSend { index: 2 });
+    op = f.crash_step(&op, C::PartAmbiguous { index: 2 });
+    assert_eq!(op.state, OperationState::DataUnknown);
+    assert_eq!(op.next_step(), NextStep::ReconcileData);
+    assert!(
+        super::change(
+            f.conn(),
+            Fixture::update(
+                &op,
+                C::PartConfirmed {
+                    index: 2,
+                    chat_id: chat,
+                    message_id: 501
+                }
+            )
+        )
+        .is_err()
+    );
+    op = f.step(
+        &op,
+        C::PartConfirmed {
+            index: 2,
+            chat_id: chat,
+            message_id: 502,
+        },
+    );
+    assert_eq!(op.state, OperationState::DataSending);
+    op = f.step(&op, C::BeginPartSend { index: 3 });
+    op = f.crash_step(
+        &op,
+        C::PartConfirmed {
+            index: 3,
+            chat_id: chat,
+            message_id: 503,
+        },
+    );
+    assert_eq!(op.state, OperationState::ReadyToCommit);
+    let transfer = op.transfer.as_ref().unwrap();
+    assert_eq!(transfer.phase, TransferState::Complete);
+    assert_eq!(transfer.bytes_done, 223);
+    assert_eq!(transfer.final_message_id, None);
+
+    let frozen = reserve(f.conn(), vault, time()).unwrap().unwrap();
+    let event = ValidatedEvent::parse(&frozen.event.unwrap().bytes).unwrap();
+    assert_eq!(event.event.mutation.kind(), "file_create_parts");
+    let Mutation::FileCreate(FileCreate {
+        blob: BlobRef::NewParts(blob),
+        ..
+    }) = &event.event.mutation
+    else {
+        panic!("not a file in parts");
+    };
+    assert_eq!(blob.size.get(), 223);
+    assert_eq!(
+        blob.parts
+            .iter()
+            .map(|p| (p.size.get(), p.remote.message_id.get()))
+            .collect::<Vec<_>>(),
+        [(100, 501), (100, 502), (23, 503)]
+    );
+    queries::integrity(f.conn()).unwrap();
+}
+
+/// After a cancellation nothing else of the upload is sent: a part in
+/// flight is still resolved by its receipt, the rest never leave.
+#[test]
+fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
+    use OperationChange as C;
+    let mut f = Fixture::new();
+    let chat = f.seed.chat_id;
+    // Between parts: no remote effect is in doubt.
+    let op = f.upload();
+    let mut op = f.step(&op, C::BeginPreparation);
+    op = f.step(&op, prepared(&f, &[10, 10, 10]));
+    op = f.step(&op, C::BeginDataSend);
+    op = f.step(&op, C::BeginPartSend { index: 1 });
+    op = f.step(
+        &op,
+        C::PartConfirmed {
+            index: 1,
+            chat_id: chat,
+            message_id: 601,
+        },
+    );
+    op = f.step(&op, C::Cancel);
+    assert_eq!(op.state, OperationState::Cancelled);
+    assert_eq!(
+        op.transfer.as_ref().unwrap().phase,
+        TransferState::Cancelled
+    );
+
+    // With part 2 in flight: its receipt may still come.
+    let op = f.upload();
+    let mut op = f.step(&op, C::BeginPreparation);
+    op = f.step(&op, prepared(&f, &[10, 10, 10]));
+    op = f.step(&op, C::BeginDataSend);
+    op = f.step(&op, C::BeginPartSend { index: 1 });
+    op = f.step(
+        &op,
+        C::PartConfirmed {
+            index: 1,
+            chat_id: chat,
+            message_id: 701,
+        },
+    );
+    op = f.step(&op, C::BeginPartSend { index: 2 });
+    op = f.step(&op, C::Cancel);
+    assert_eq!(op.transfer.as_ref().unwrap().phase, TransferState::Unknown);
+    assert!(
+        super::change(
+            f.conn(),
+            Fixture::update(&op, C::BeginPartSend { index: 3 })
+        )
+        .is_err()
+    );
+    op = f.step(
+        &op,
+        C::PartConfirmed {
+            index: 2,
+            chat_id: chat,
+            message_id: 702,
+        },
+    );
+    assert_eq!(op.state, OperationState::Cancelled);
+    assert_eq!(
+        op.transfer.as_ref().unwrap().phase,
+        TransferState::Cancelled
+    );
+    assert_eq!(op.parts[2].phase, PartState::Pending);
+}

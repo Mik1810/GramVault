@@ -78,6 +78,38 @@ pub(crate) fn close_deletion(
     require(changed == 1)
 }
 
+/// Whether an upload of the same content may reuse `blob` (tests only).
+#[cfg(test)]
+pub(crate) fn dedup_available(
+    conn: &Connection,
+    vault: VaultId,
+    blob: BlobId,
+) -> Result<bool, CatalogError> {
+    dedup::available(conn, vault, blob)
+}
+
+fn staging_text(path: &std::path::Path) -> Result<&str, CatalogError> {
+    if !path.is_absolute() {
+        return Err(CatalogError::InvalidOptions);
+    }
+    path.to_str()
+        .filter(|p| p.len() <= 32768 && !p.contains('\0'))
+        .ok_or(CatalogError::InvalidOptions)
+}
+
+fn set_part(
+    tx: &Connection,
+    id: OperationId,
+    index: u16,
+    phase: PartState,
+) -> Result<(), CatalogError> {
+    let changed = tx.execute(
+        "UPDATE transfer_parts SET phase=?1 WHERE operation_id=?2 AND part_index=?3",
+        params![phase.as_str(), id.as_bytes(), index],
+    )?;
+    require(changed == 1)
+}
+
 fn require(allowed: bool) -> Result<(), CatalogError> {
     if allowed {
         Ok(())
@@ -352,16 +384,168 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
             size,
             sha256,
         } => {
-            require(op.state == S::Preparing && op.intention.data.requires_upload())?;
-            let path = staging_path
-                .to_str()
-                .filter(|p| p.len() <= 32768 && !p.contains('\0'))
-                .ok_or(CatalogError::InvalidOptions)?;
-            if !staging_path.is_absolute() {
-                return Err(CatalogError::InvalidOptions);
-            }
+            require(
+                op.state == S::Preparing
+                    && op.intention.data.requires_upload()
+                    && op.parts.is_empty(),
+            )?;
+            let path = staging_text(&staging_path)?;
             let size = i64::try_from(size).map_err(|_| CatalogError::InvalidOptions)?;
             tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,bytes_done=0 WHERE operation_id=?4 AND direction='upload'",params![path,size,sha256.as_bytes(),id.as_bytes()])?;
+        }
+        C::PartsPrepared {
+            staging_path,
+            size,
+            sha256,
+            parts,
+        } => {
+            use gramvault_protocol::limits::{MAX_BLOB_PART_BYTES, MAX_BLOB_PARTS, MIN_BLOB_PARTS};
+            require(
+                op.state == S::Preparing
+                    && op.intention.data.requires_upload()
+                    && op
+                        .transfer
+                        .as_ref()
+                        .is_some_and(|t| t.phase == TransferState::Preparing),
+            )?;
+            if !(MIN_BLOB_PARTS..=MAX_BLOB_PARTS).contains(&parts.len())
+                || parts
+                    .iter()
+                    .any(|p| p.size == 0 || p.size > MAX_BLOB_PART_BYTES)
+                || parts
+                    .iter()
+                    .try_fold(0_u64, |total, p| total.checked_add(p.size))
+                    != Some(size)
+            {
+                return Err(CatalogError::InvalidOptions);
+            }
+            let path = staging_text(&staging_path)?;
+            let size = i64::try_from(size).map_err(|_| CatalogError::InvalidOptions)?;
+            tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,bytes_done=0 WHERE operation_id=?4 AND direction='upload'",params![path,size,sha256.as_bytes(),id.as_bytes()])?;
+            // Nothing was sent while Preparing: a new plan replaces an old one.
+            tx.execute(
+                "DELETE FROM transfer_parts WHERE operation_id=?1",
+                [id.as_bytes()],
+            )?;
+            for (index, part) in parts.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO transfer_parts(operation_id,part_index,size,sha256,phase) VALUES(?1,?2,?3,?4,'pending')",
+                    params![
+                        id.as_bytes(),
+                        (index + 1) as i64,
+                        i64::try_from(part.size).map_err(|_| CatalogError::InvalidOptions)?,
+                        part.sha256.as_bytes()
+                    ],
+                )?;
+            }
+        }
+        C::BeginPartSend { index } => {
+            require(
+                op.state == S::DataSending
+                    && !op.cancel_requested
+                    && op
+                        .transfer
+                        .as_ref()
+                        .is_some_and(|t| t.phase == TransferState::Sending)
+                    && op.next_part().is_some_and(|p| p.index == index),
+            )?;
+            set_part(tx, id, index, PartState::Sending)?;
+            tx.execute(
+                "UPDATE transfer_parts SET temp_message_id=NULL WHERE operation_id=?1 AND part_index=?2",
+                params![id.as_bytes(), index],
+            )?;
+        }
+        C::PartPending {
+            index,
+            temporary_message_id,
+        } => {
+            require(
+                op.state == S::DataSending
+                    && temporary_message_id != 0
+                    && op.part_in_flight().is_some_and(|p| {
+                        p.index == index
+                            && p.phase == PartState::Sending
+                            && p.temporary_message_id
+                                .is_none_or(|id| id == temporary_message_id)
+                    }),
+            )?;
+            tx.execute(
+                "UPDATE transfer_parts SET temp_message_id=?1 WHERE operation_id=?2 AND part_index=?3",
+                params![temporary_message_id, id.as_bytes(), index],
+            )?;
+        }
+        C::PartAmbiguous { index } => {
+            require(
+                op.state == S::DataSending
+                    && op
+                        .part_in_flight()
+                        .is_some_and(|p| p.index == index && p.phase == PartState::Sending),
+            )?;
+            set_part(tx, id, index, PartState::Unknown)?;
+            state = S::DataUnknown;
+            tx.execute(
+                "UPDATE transfers SET phase='unknown' WHERE operation_id=?1 AND direction='upload'",
+                [id.as_bytes()],
+            )?;
+        }
+        C::PartConfirmed {
+            index,
+            chat_id,
+            message_id,
+        } => {
+            require(
+                (matches!(op.state, S::DataSending | S::DataUnknown)
+                    || (op.state == S::Cancelled
+                        && op
+                            .transfer
+                            .as_ref()
+                            .is_some_and(|t| t.phase == TransferState::Unknown)))
+                    && op.part_in_flight().is_some_and(|p| p.index == index)
+                    && message_id > 0
+                    && queries::vault(tx, vault)?.chat_id == chat_id
+                    && !op
+                        .parts
+                        .iter()
+                        .any(|p| p.final_message_id == Some(message_id)),
+            )?;
+            tx.execute(
+                "UPDATE transfer_parts SET phase='complete',final_message_id=?1 WHERE operation_id=?2 AND part_index=?3",
+                params![message_id, id.as_bytes(), index],
+            )?;
+            let done: u64 = op
+                .parts
+                .iter()
+                .filter(|p| p.phase == PartState::Complete || p.index == index)
+                .map(|p| p.size)
+                .sum();
+            let last = op
+                .parts
+                .iter()
+                .all(|p| p.phase == PartState::Complete || p.index == index);
+            let phase = if last {
+                TransferState::Complete
+            } else if op.state == S::Cancelled {
+                // Nothing else of this upload is sent after a cancellation.
+                TransferState::Cancelled
+            } else {
+                TransferState::Sending
+            };
+            let previous = op.transfer.as_ref().map_or(0, |t| t.bytes_done);
+            tx.execute(
+                "UPDATE transfers SET phase=?1,bytes_done=?2 WHERE operation_id=?3 AND direction='upload'",
+                params![
+                    phase.as_str(),
+                    i64::try_from(done.max(previous)).map_err(|_| CatalogError::Corrupt)?,
+                    id.as_bytes()
+                ],
+            )?;
+            state = if op.state == S::Cancelled || (last && op.cancel_requested) {
+                S::Cancelled
+            } else if last {
+                S::ReadyToCommit
+            } else {
+                S::DataSending
+            };
         }
         C::BeginDataSend => {
             require(
@@ -398,6 +582,7 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
             require(
                 op.state == S::DataSending
                     && temporary_message_id != 0
+                    && op.parts.is_empty()
                     && op.transfer.as_ref().is_some_and(|t| {
                         t.phase == TransferState::Sending
                             && t.temporary_message_id
@@ -409,6 +594,7 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
         C::DataAmbiguous => {
             require(
                 op.state == S::DataSending
+                    && op.parts.is_empty()
                     && op
                         .transfer
                         .as_ref()
@@ -433,7 +619,11 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                             .is_some_and(|t| t.phase == TransferState::Unknown))
                     || (op.state == S::RetryWait && op.resume_state == Some(S::DataSending)),
             )?;
-            require(message_id > 0 && queries::vault(tx, vault)?.chat_id == chat_id)?;
+            require(
+                op.parts.is_empty()
+                    && message_id > 0
+                    && queries::vault(tx, vault)?.chat_id == chat_id,
+            )?;
             tx.execute("UPDATE transfers SET phase='complete',final_message_id=?1,bytes_done=bytes_total WHERE operation_id=?2 AND direction='upload'",params![message_id,id.as_bytes()])?;
             state = if op.cancel_requested {
                 S::Cancelled
@@ -601,6 +791,11 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                     [id.as_bytes()],
                 )?;
             }
+            // A known failure sent nothing: the part is sent again later.
+            tx.execute(
+                "UPDATE transfer_parts SET phase='pending',temp_message_id=NULL WHERE operation_id=?1 AND phase='sending'",
+                [id.as_bytes()],
+            )?;
             resume = Some(op.state);
             due = Some(not_before_ms);
             failure = Some(code);
@@ -634,12 +829,18 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
         C::Cancel => {
             require(!matches!(op.state, S::Complete | S::Cancelled | S::Failed))?;
             cancelled = true;
-            let remote_may_exist = op.state == S::DataUnknown
-                || (op.state == S::DataSending
-                    && op
-                        .transfer
-                        .as_ref()
-                        .is_some_and(|t| t.phase == TransferState::Sending));
+            // For a file in parts only a part in flight is in doubt: the
+            // confirmed ones are on the channel, the others were never sent.
+            let remote_may_exist = if op.parts.is_empty() {
+                op.state == S::DataUnknown
+                    || (op.state == S::DataSending
+                        && op
+                            .transfer
+                            .as_ref()
+                            .is_some_and(|t| t.phase == TransferState::Sending))
+            } else {
+                op.part_in_flight().is_some()
+            };
             if op.event.is_none() {
                 state = S::Cancelled;
                 let phase = if remote_may_exist {

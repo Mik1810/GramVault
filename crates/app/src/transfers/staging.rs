@@ -2,7 +2,7 @@ use gramvault_domain::{Hash256, OperationId};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -38,6 +38,21 @@ pub struct StagedFile {
     pub sha256: Hash256,
 }
 
+/// A file larger than one document (#87), read once: the size and SHA-256
+/// of the whole file and of each part, in order. Nothing is copied yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartedFile {
+    pub size: u64,
+    pub sha256: Hash256,
+    pub parts: Vec<(u64, Hash256)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prepared {
+    Whole(StagedFile),
+    Parts(PartedFile),
+}
+
 /// One shared stager per writer-owned vault. The lock covers quota checks and
 /// file publication, including two simultaneous preparations of the same job.
 #[derive(Clone)]
@@ -46,6 +61,9 @@ pub struct Stager {
     budget: u64,
     reserve: u64,
     upload_limit: u64,
+    /// Size of each part of a file over `upload_limit` (#87); 0 refuses
+    /// such a file as before.
+    part_bytes: u64,
     gate: Arc<Mutex<()>>,
 }
 
@@ -56,8 +74,30 @@ impl Stager {
         }
         Ok(Self {
             upload_limit: self.upload_limit.min(upload_limit),
+            part_bytes: self.part_bytes.min(upload_limit.saturating_sub(1)),
             ..self.clone()
         })
+    }
+
+    /// Splits a file over the upload limit into parts of `part_bytes`,
+    /// smaller than the limit so such a file always has at least two.
+    pub fn with_part_size(mut self, part_bytes: u64) -> Self {
+        self.part_bytes = part_bytes.min(self.upload_limit.saturating_sub(1));
+        self
+    }
+
+    /// The largest file accepted: one document, or 999 parts.
+    pub fn max_file_bytes(&self) -> u64 {
+        if self.part_bytes == 0 {
+            self.upload_limit
+        } else {
+            self.part_bytes
+                .saturating_mul(gramvault_protocol::limits::MAX_BLOB_PARTS as u64)
+        }
+    }
+
+    fn splits(&self, size: u64) -> bool {
+        self.part_bytes > 0 && size > self.upload_limit
     }
 
     pub fn new(
@@ -78,6 +118,7 @@ impl Stager {
             budget,
             reserve,
             upload_limit: upload_limit.min(i64::MAX as u64),
+            part_bytes: 0,
             gate: Arc::default(),
         })
     }
@@ -85,7 +126,19 @@ impl Stager {
     pub fn preflight(&self, source: &Path) -> Result<(), StagingError> {
         let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
         let (_, metadata) = open_regular(source)?;
-        self.check_budget(metadata.len())
+        self.check_budget(self.staged_at_once(metadata.len())?)
+    }
+
+    /// Bytes staged at the same time for a file of `size`: all of it, or
+    /// one part of a file in parts.
+    fn staged_at_once(&self, size: u64) -> Result<u64, StagingError> {
+        if !self.splits(size) {
+            return Ok(size);
+        }
+        if size > self.max_file_bytes() {
+            return Err(StagingError::Budget);
+        }
+        Ok(self.part_bytes)
     }
 
     fn check_budget(&self, bytes: u64) -> Result<(), StagingError> {
@@ -167,6 +220,160 @@ impl Stager {
         self.root.join(format!("{operation}.ready"))
     }
 
+    /// A whole copy as before, or (#87) the plan of a file over the upload
+    /// limit. A whole copy already staged wins on recovery.
+    pub fn prepare_any(
+        &self,
+        operation: OperationId,
+        source: &Path,
+    ) -> Result<Prepared, StagingError> {
+        if self.part_bytes > 0 && fs::symlink_metadata(self.ready_path(operation)).is_err() {
+            let (_, metadata) = open_regular(source)?;
+            if self.splits(metadata.len()) {
+                return self.plan_parts(source).map(Prepared::Parts);
+            }
+        }
+        self.prepare(operation, source).map(Prepared::Whole)
+    }
+
+    /// Reads the source once, hashing the whole file and each part.
+    fn plan_parts(&self, source: &Path) -> Result<PartedFile, StagingError> {
+        let (mut input, snapshot) = open_regular(source)?;
+        let size = snapshot.len();
+        {
+            let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+            self.check_budget(self.staged_at_once(size)?)?;
+        }
+        let mut whole = Sha256::new();
+        let mut buffer = vec![0; BUFFER_BYTES];
+        let mut parts = Vec::new();
+        let mut remaining = size;
+        while remaining > 0 {
+            let part = remaining.min(self.part_bytes);
+            let mut digest = Sha256::new();
+            let mut left = part;
+            while left > 0 {
+                let want = left.min(BUFFER_BYTES as u64) as usize;
+                let count = input.read(&mut buffer[..want])?;
+                if count == 0 {
+                    return Err(StagingError::SourceChanged);
+                }
+                digest.update(&buffer[..count]);
+                whole.update(&buffer[..count]);
+                left -= count as u64;
+            }
+            parts.push((part, Hash256::from_bytes(digest.finalize().into())));
+            remaining -= part;
+        }
+        if input.read(&mut buffer[..1])? != 0 {
+            return Err(StagingError::SourceChanged);
+        }
+        check_snapshot(source, &input, &snapshot)?;
+        Ok(PartedFile {
+            size,
+            sha256: Hash256::from_bytes(whole.finalize().into()),
+            parts,
+        })
+    }
+
+    /// Where the catalog records the parts of an upload: nothing is stored
+    /// at this path itself, each part is staged next to it in turn.
+    pub fn parts_path(&self, operation: OperationId) -> PathBuf {
+        self.root.join(format!("{operation}.parts"))
+    }
+
+    pub fn part_path(&self, operation: OperationId, index: u16) -> PathBuf {
+        self.root.join(format!("{operation}.p{index:03}.ready"))
+    }
+
+    /// Copies one part of the source into staging, `size` bytes from
+    /// `offset`, and checks its SHA-256 against the plan: a source changed
+    /// since it was read fails here, before anything is sent.
+    pub fn stage_part(
+        &self,
+        operation: OperationId,
+        source: &Path,
+        index: u16,
+        offset: u64,
+        size: u64,
+        sha256: Hash256,
+    ) -> Result<PathBuf, StagingError> {
+        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let ready = self.part_path(operation, index);
+        match fs::symlink_metadata(&ready) {
+            Ok(_) => {
+                let staged = self.inspect(&ready)?;
+                if staged.size == size && staged.sha256 == sha256 {
+                    return Ok(ready);
+                }
+                remove_regular(&ready)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let temp = self.root.join(format!("{operation}.p{index:03}.part"));
+        remove_regular(&temp)?;
+        let (mut input, snapshot) = open_regular(source)?;
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > snapshot.len())
+        {
+            return Err(StagingError::SourceChanged);
+        }
+        self.check_budget(size)?;
+        input.seek(SeekFrom::Start(offset))?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let copied = stream(&mut (&mut input).take(size), &mut output, size);
+        let result = copied.and_then(|hash| {
+            if hash != sha256 {
+                return Err(StagingError::SourceChanged);
+            }
+            check_snapshot(source, &input, &snapshot)?;
+            output.sync_all()?;
+            Ok(())
+        });
+        drop(output);
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        fs::rename(&temp, &ready)?;
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
+        Ok(ready)
+    }
+
+    /// Drops one sent part: confirmed on the channel, it is not needed here.
+    /// Parts are sent one at a time, so the folder of named copies holds
+    /// only this part's hard link, which would otherwise keep its space.
+    pub fn remove_part(&self, operation: OperationId, index: u16) -> Result<(), StagingError> {
+        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        remove_regular(&self.part_path(operation, index))?;
+        remove_regular(&self.root.join(format!("{operation}.p{index:03}.part")))?;
+        remove_named(&super::tdlib::named_dir(&self.root, operation))
+    }
+
+    /// Removes everything staged for a file in parts: parts, event and the
+    /// folder of named copies.
+    pub(super) fn remove_parts(&self, operation: OperationId) -> Result<(), StagingError> {
+        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let prefix = format!("{operation}.p");
+        for entry in fs::read_dir(&self.root)? {
+            let name = entry?.file_name();
+            if let Some(name) = name.to_str()
+                && name.starts_with(&prefix)
+                && (name.ends_with(".ready") || name.ends_with(".part"))
+            {
+                remove_regular(&self.root.join(name))?;
+            }
+        }
+        remove_regular(&self.root.join(format!("event-{operation}.json")))?;
+        remove_named(&super::tdlib::named_dir(&self.root, operation))
+    }
+
     fn inspect(&self, path: &Path) -> Result<StagedFile, StagingError> {
         let (mut file, snapshot) = open_regular(path)?;
         if snapshot.len() > self.upload_limit || snapshot.len() > self.budget {
@@ -201,15 +408,16 @@ impl Stager {
         remove_regular(path)?;
         remove_regular(&self.root.join(format!("event-{operation}.json")))?;
         // The same bytes under the original name, used only for the send.
-        let named = super::tdlib::named_dir(&self.root, operation);
-        match fs::symlink_metadata(&named) {
-            Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {
-                Ok(fs::remove_dir_all(&named)?)
-            }
-            Ok(_) => Err(StagingError::InvalidSource),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        remove_named(&super::tdlib::named_dir(&self.root, operation))
+    }
+}
+
+fn remove_named(named: &Path) -> Result<(), StagingError> {
+    match fs::symlink_metadata(named) {
+        Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => Ok(fs::remove_dir_all(named)?),
+        Ok(_) => Err(StagingError::InvalidSource),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

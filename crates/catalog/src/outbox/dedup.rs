@@ -11,7 +11,15 @@ pub(super) fn available(
     vault: VaultId,
     blob: BlobId,
 ) -> Result<bool, CatalogError> {
-    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM remote_objects r JOIN vaults v ON v.vault_id=r.vault_id AND v.chat_id=r.chat_id WHERE r.vault_id=?1 AND r.blob_id=?2 AND r.availability='available')", params![vault.as_bytes(), blob.as_bytes()], |row| row.get(0))?)
+    // A whole copy that is available, or (#87) parts that all are.
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_objects r JOIN vaults v ON v.vault_id=r.vault_id AND v.chat_id=r.chat_id WHERE r.vault_id=?1 AND r.blob_id=?2 AND r.availability='available')
+         OR (EXISTS(SELECT 1 FROM blob_parts q WHERE q.vault_id=?1 AND q.blob_id=?2)
+             AND NOT EXISTS(SELECT 1 FROM blob_parts q LEFT JOIN vaults v ON v.vault_id=q.vault_id AND v.chat_id=q.chat_id
+                            WHERE q.vault_id=?1 AND q.blob_id=?2 AND (q.availability<>'available' OR v.vault_id IS NULL)))",
+        params![vault.as_bytes(), blob.as_bytes()],
+        |row| row.get(0),
+    )?)
 }
 
 /// Runs inside the writer transaction before the phase changes to sending.

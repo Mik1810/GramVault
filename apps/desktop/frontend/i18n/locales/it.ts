@@ -416,7 +416,7 @@ export const it: Messages = {
     about: 'circa {time}',
   },
   skipped: {
-    too_large: 'troppo grande: Telegram accetta file fino a 2000 MB',
+    too_large: 'troppo grande: il limite è 999 parti da 1900 MB (circa 1,85 TB)',
     no_space: 'spazio su disco insufficiente per prepararlo',
     name_taken: 'esiste già un elemento con questo nome',
     link: 'è un collegamento, non un file',
@@ -471,6 +471,7 @@ export const it: Messages = {
       cancelled: 'Annullata',
     },
     sizeOf: '{done} di {total}',
+    part: 'parte {part} di {parts}',
     retryIn: 'Nuovo tentativo tra {seconds} s',
     failedReason: 'Non riuscita: {reason}',
     item: 'Elemento',

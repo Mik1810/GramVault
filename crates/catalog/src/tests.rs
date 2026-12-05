@@ -448,7 +448,7 @@ fn version_8_allows_purge_operations_and_keeps_existing_ones() {
         "ok"
     );
     // transfers, outbox, job_items and operation_dependencies still point
-    // at the same table.
+    // at the same table, like transfer_parts from schema 13.
     let references: i64 = f
         .conn
         .query_row(
@@ -457,7 +457,7 @@ fn version_8_allows_purge_operations_and_keeps_existing_ones() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(references, 4);
+    assert_eq!(references, 5);
 }
 
 #[test]

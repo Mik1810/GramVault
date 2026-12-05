@@ -4,6 +4,14 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Files over 2 GB**: a file larger than 2,000 MiB is uploaded in parts of 1,900 MiB, `name.001`, `name.002` and so on, up to 999 parts (about 1.85 TB). The parts go one at a time and an interrupted upload resumes at the next part; download, open, export and the File Explorer folders rebuild the file and check it by SHA-256. Joined in order, the parts are the original file even without GramVault.
+
+### Changed
+
+- An archive holding a file in parts opens read-only in GramVault 1.1.0 and earlier, as changes from a newer version: update every PC that uses it.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

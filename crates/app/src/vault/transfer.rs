@@ -6,7 +6,7 @@
 //! the driver's background steps upload and confirm. A download writes a
 //! verified copy into the destination folder and never replaces a file
 //! already there.
-use super::{LiveVault, UPLOAD_LIMIT, VaultError};
+use super::{LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
@@ -56,7 +56,7 @@ impl LiveVault {
                     continue;
                 }
             };
-            if metadata.is_file() && metadata.len() > UPLOAD_LIMIT {
+            if metadata.is_file() && metadata.len() > MAX_FILE_BYTES {
                 skipped_items.push(skipped(path, "too_large"));
                 continue;
             }
@@ -145,7 +145,7 @@ impl LiveVault {
         if crate::transfers::is_link(&metadata) || !metadata.is_file() {
             return Err(VaultError::SourceMissing);
         }
-        if metadata.len() > UPLOAD_LIMIT {
+        if metadata.len() > MAX_FILE_BYTES {
             return Err(crate::transfers::StagingError::Budget.into());
         }
         let current = self

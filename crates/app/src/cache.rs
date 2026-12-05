@@ -282,6 +282,16 @@ impl BlobCache {
             .join(format!("{blob}-{}.part", uuid::Uuid::new_v4()))
     }
 
+    /// Where a file in parts is rebuilt (#87): a stable name, so the parts
+    /// already appended survive between the steps of one download. Like
+    /// every partial file, it is removed by `reconcile` after a restart.
+    pub fn assembly_path(&self, blob: BlobId) -> PathBuf {
+        self.inner
+            .root
+            .join("partial")
+            .join(format!("{blob}.parts"))
+    }
+
     fn lease(&self, content: &ContentRef) -> Lease {
         *lock(&self.inner.leases).entry(content.blob_id).or_insert(0) += 1;
         Lease {

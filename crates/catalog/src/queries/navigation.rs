@@ -193,8 +193,9 @@ impl NavigationState {
 }
 
 // Join exactly the current version and its blob. The correlated aggregate
-// prevents multiple Telegram copies from duplicating a node in a page.
-const PROJECTION: &str = "SELECT n.node_id,n.parent_id,n.kind,n.name,n.name_key,n.revision,n.deleted_at IS NOT NULL,n.vault_id,v.version_id,b.blob_id,b.sha256,b.size,COALESCE((SELECT max(CASE r.availability WHEN 'available' THEN 4 WHEN 'unknown' THEN 3 WHEN 'inaccessible' THEN 2 ELSE 1 END) FROM remote_objects r WHERE r.vault_id=b.vault_id AND r.blob_id=b.blob_id),3),v.created_at FROM nodes n LEFT JOIN versions v ON v.vault_id=n.vault_id AND v.node_id=n.node_id AND v.version_id=n.current_version_id LEFT JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id WHERE n.vault_id=?";
+// prevents multiple Telegram copies from duplicating a node in a page: the
+// best whole copy counts, and for a file in parts (#87) the worst part.
+const PROJECTION: &str = "SELECT n.node_id,n.parent_id,n.kind,n.name,n.name_key,n.revision,n.deleted_at IS NOT NULL,n.vault_id,v.version_id,b.blob_id,b.sha256,b.size,COALESCE((SELECT max(CASE r.availability WHEN 'available' THEN 4 WHEN 'unknown' THEN 3 WHEN 'inaccessible' THEN 2 ELSE 1 END) FROM remote_objects r WHERE r.vault_id=b.vault_id AND r.blob_id=b.blob_id),(SELECT min(CASE q.availability WHEN 'available' THEN 4 WHEN 'unknown' THEN 3 WHEN 'inaccessible' THEN 2 ELSE 1 END) FROM blob_parts q WHERE q.vault_id=b.vault_id AND q.blob_id=b.blob_id),3),v.created_at FROM nodes n LEFT JOIN versions v ON v.vault_id=n.vault_id AND v.node_id=n.node_id AND v.version_id=n.current_version_id LEFT JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id WHERE n.vault_id=?";
 
 pub(super) struct PageSql {
     pub sql: String,
