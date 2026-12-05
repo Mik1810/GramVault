@@ -65,13 +65,17 @@ try {
     if (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256) fail(`${name} differs from the pinned manifest`);
   }
   if (!readFileSync(installed.get('license.txt').path, 'utf8').includes('GNU AFFERO GENERAL PUBLIC LICENSE')) fail('LICENSE.txt is not the AGPL');
-  // The package is signed by the certificate shipped beside it.
-  const signer = execFileSync('powershell', ['-NoProfile', '-Command',
-    `(Get-AuthenticodeSignature -LiteralPath '${installed.get('gramvault-explorer.msix').path.replace(/'/g, "''")}').SignerCertificate.Thumbprint`],
-  { encoding: 'utf8' }).trim();
-  const shipped = execFileSync('powershell', ['-NoProfile', '-Command',
-    `(New-Object Security.Cryptography.X509Certificates.X509Certificate2('${installed.get('gramvault-explorer.cer').path.replace(/'/g, "''")}')).Thumbprint`],
-  { encoding: 'utf8' }).trim();
+  // The package is signed by the certificate shipped beside it. Windows
+  // PowerShell started from PowerShell 7 (the CI runner's shell) inherits a
+  // module path where it cannot load its own modules: it gets its default.
+  const { PSModulePath: _, ...environment } = process.env;
+  const powershell = (command) => execFileSync('powershell', ['-NoProfile', '-Command', command],
+    { encoding: 'utf8', env: environment }).trim();
+  const quote = (path) => `'${path.replace(/'/g, "''")}'`;
+  const signer = powershell(
+    `(Get-AuthenticodeSignature -LiteralPath ${quote(installed.get('gramvault-explorer.msix').path)}).SignerCertificate.Thumbprint`);
+  const shipped = powershell(
+    `(New-Object Security.Cryptography.X509Certificates.X509Certificate2(${quote(installed.get('gramvault-explorer.cer').path)})).Thumbprint`);
   if (!signer || signer !== shipped) fail('GramVault-Explorer.msix is not signed by GramVault-Explorer.cer');
   let secret = 'not checked';
   if (secretEnv) {
