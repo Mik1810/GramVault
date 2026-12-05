@@ -53,6 +53,7 @@ export default defineConfig({
             { text: 'Downloading and opening', link: '/guide/downloading' },
             { text: 'Trash', link: '/guide/trash' },
             { text: 'Transfers', link: '/guide/transfers' },
+            { text: 'Archives in File Explorer', link: '/guide/file-explorer' },
             { text: 'Settings', link: '/guide/settings' },
           ],
         },
