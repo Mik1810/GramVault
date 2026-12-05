@@ -59,6 +59,8 @@ GramVault is signed with its own certificate, not by a paid certificate authorit
 
 If you decline the administrator request, nothing changes. The setting is available only in GramVault installed with its installer.
 
-::: tip Before uninstalling
-Turn off **Show in the navigation pane** and **Show in File Explorer** first, so the entry, the certificate and the folders go away with GramVault.
-:::
+## Uninstalling
+
+Uninstalling GramVault removes the archive folders from File Explorer, the navigation pane entry and GramVault's certificate. The folder `C:\Users\<you>\GramVault` stays with the files already downloaded, since some may not be uploaded yet: delete it yourself once you no longer need it.
+
+Only the Windows user who uninstalls is cleaned up. If other users of the same PC used GramVault, they can turn the settings off before it is uninstalled.

@@ -229,6 +229,24 @@ fn user_sid() -> Result<String, String> {
     }
 }
 
+/// GramVault is being uninstalled (the MSI runs `gramvault.exe
+/// --uninstall-cleanup` as the user): the archive folders leave File Explorer
+/// and the navigation pane package goes away. The files already in
+/// `%USERPROFILE%\GramVault` stay: some may not be uploaded yet.
+pub fn uninstall_cleanup_user() {
+    let ours = user_sid().map(|sid| format!("{PROVIDER}!{sid}!"));
+    if let (Ok(prefix), Ok(roots)) = (ours, StorageProviderSyncRootManager::GetCurrentSyncRoots()) {
+        for info in roots {
+            if let Ok(id) = info.Id()
+                && id.to_string().starts_with(&prefix)
+            {
+                let _ = StorageProviderSyncRootManager::Unregister(&id);
+            }
+        }
+    }
+    pane::remove_package_for_uninstall();
+}
+
 fn root_id(sid: &str, vault: VaultId) -> HSTRING {
     HSTRING::from(format!("{PROVIDER}!{sid}!{}", vault.as_uuid().simple()))
 }

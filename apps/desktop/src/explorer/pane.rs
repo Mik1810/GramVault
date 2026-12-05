@@ -169,8 +169,16 @@ pub fn disable() -> Result<Outcome, String> {
             }
         }
     }
+    if remove_package()? {
+        REMOVAL_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(Outcome::Done)
+}
+
+/// Removes the package for this user; false when it was not installed.
+fn remove_package() -> Result<bool, String> {
     let Some(full_name) = installed() else {
-        return Ok(Outcome::Done);
+        return Ok(false);
     };
     if has_identity() {
         // Windows closes every process of a package it removes, this one
@@ -185,8 +193,43 @@ pub fn disable() -> Result<Outcome, String> {
             .and_then(|operation| operation.join())
             .map_err(error)?;
     }
-    REMOVAL_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(Outcome::Done)
+    Ok(true)
+}
+
+/// Uninstalling, as the user: the package goes away.
+pub fn remove_package_for_uninstall() {
+    let _ = remove_package();
+}
+
+/// Uninstalling, as administrator (the MSI runs `gramvault.exe
+/// --uninstall-cleanup-machine` elevated, with no prompt of its own): the
+/// certificate leaves the local machine's Trusted People.
+pub fn forget_certificate_for_uninstall() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(cer) = folder()
+        .map(|folder| folder.join(CER))
+        .filter(|cer| cer.is_file())
+    else {
+        return;
+    };
+    let Ok(thumbprint) = thumbprint(&cer) else {
+        return;
+    };
+    if !trusted(&thumbprint) {
+        return;
+    }
+    let hex: String = thumbprint
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    let system = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let _ = std::process::Command::new(system.join("System32").join("certutil.exe"))
+        .args(["-delstore", "TrustedPeople", &hex])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 /// Starts a hidden PowerShell that waits for this process to end and then

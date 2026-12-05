@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uninstall cleanup of the File Explorer integration (#52). Before the
+     files are removed, the MSI runs gramvault.exe twice:
+     - as the user who uninstalls (the folders registered in File Explorer
+       and the navigation pane package are per user);
+     - as administrator, which uninstalling already is, without a prompt of
+       its own (the certificate is in the local machine's Trusted People).
+     Not on an upgrade: the next version keeps them. A failure never blocks
+     the uninstall (Return="ignore"). tauri.msi.conf.json links this file
+     through the GramVaultUninstallCleanup component group. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <ComponentGroup Id="GramVaultUninstallCleanup" />
+
+    <CustomAction Id="GramVaultCleanupUser" Directory="INSTALLDIR"
+      ExeCommand="&quot;[INSTALLDIR]gramvault.exe&quot; --uninstall-cleanup"
+      Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="GramVaultCleanupMachine" Directory="INSTALLDIR"
+      ExeCommand="&quot;[INSTALLDIR]gramvault.exe&quot; --uninstall-cleanup-machine"
+      Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="GramVaultCleanupUser" Before="RemoveFiles">
+        <![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]>
+      </Custom>
+      <Custom Action="GramVaultCleanupMachine" After="GramVaultCleanupUser">
+        <![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]>
+      </Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

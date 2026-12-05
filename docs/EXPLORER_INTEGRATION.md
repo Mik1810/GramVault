@@ -151,7 +151,9 @@ Iniziata il 5 dicembre 2026, solo Windows ([apps/desktop/src/background.rs](../a
 - **Secondo avvio:** se GramVault è già attivo sulla stessa cartella dati, il nuovo avvio lo segnala con un evento di Windows (uno per cartella dati) e si chiude; quello attivo riporta avanti la propria finestra. È l'app stessa a mostrare la finestra, così torna intatta.
 - **Niente avvio con Windows**, come deciso.
 
-Provato il 5 dicembre sulla build Windows: l'icona compare; la X nasconde la finestra con GramVault attivo; il clic sull'icona la riporta; un secondo avvio con la finestra nascosta la riporta senza un secondo processo; «Quit GramVault» chiude, e GramVault riparte senza errori. Restano la pulizia alla disinstallazione (cartelle registrate, pacchetto, certificato) e una notifica alla prima chiusura con la X, che richiede un plugin di Tauri in più.
+Provato il 5 dicembre sulla build Windows: l'icona compare; la X nasconde la finestra con GramVault attivo; il clic sull'icona la riporta; un secondo avvio con la finestra nascosta la riporta senza un secondo processo; «Quit GramVault» chiude, e GramVault riparte senza errori. **Pulizia alla disinstallazione** ([apps/desktop/installer/uninstall-cleanup.wxs](../apps/desktop/installer/uninstall-cleanup.wxs)): prima di togliere i file, l'MSI avvia `gramvault.exe --uninstall-cleanup` come l'utente che disinstalla, che toglie le cartelle registrate in Esplora file e il pacchetto, e `gramvault.exe --uninstall-cleanup-machine` come amministratore, che toglie il certificato. Solo alla disinstallazione completa, non a un aggiornamento; un errore non blocca la disinstallazione. La cartella `%USERPROFILE%\GramVault` resta, perché può contenere file non ancora caricati. Pulisce solo l'utente che disinstalla. Le due azioni sono nell'MSI costruito in locale (sequenze 3498 e 3499, prima di `RemoveFiles`); manca la prova con una disinstallazione vera.
+
+Resta una notifica alla prima chiusura con la X, che richiede un plugin di Tauri in più.
 
 ## Fonti
 
