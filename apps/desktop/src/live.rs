@@ -611,7 +611,7 @@ impl LiveCore {
 
     /// The data folder and the signed-in account, for the File Explorer
     /// folders (#52); None until signed in.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "desktop-ui")), allow(dead_code))]
     pub fn mirror_target(&self) -> Option<(PathBuf, i64)> {
         let account = self
             .status()
@@ -622,7 +622,7 @@ impl LiveCore {
 
     /// The archive open in the window, when it can be written: the only one
     /// File Explorer may change (#52).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "desktop-ui")), allow(dead_code))]
     pub fn writable_vault(&self) -> Option<gramvault_domain::VaultId> {
         let snapshot = self.status().snapshot?;
         if !(snapshot.vault_open && snapshot.write_authorized) {
@@ -632,7 +632,7 @@ impl LiveCore {
     }
 
     /// True when the session runs no command.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "desktop-ui")), allow(dead_code))]
     pub fn idle(&self) -> bool {
         self.status()
             .snapshot
