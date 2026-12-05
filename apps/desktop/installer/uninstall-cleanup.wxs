@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Uninstall cleanup of the File Explorer integration (#52). Before the
-     files are removed, the MSI runs gramvault.exe twice:
-     - as the user who uninstalls (the folders registered in File Explorer
-       and the navigation pane package are per user);
-     - as administrator, which uninstalling already is, without a prompt of
-       its own (the certificate is in the local machine's Trusted People).
+<!-- Uninstall cleanup of the File Explorer integration (#52), before the
+     files are removed:
+     - as the user who uninstalls, gramvault.exe removes the folders
+       registered in File Explorer and the navigation pane package (both are
+       per user);
+     - as administrator, which uninstalling already is, Windows PowerShell
+       removes GramVault's certificate from the local machine's Trusted
+       People: only the certificate in GramVault-Explorer.cer, found by its
+       thumbprint. Not gramvault.exe here: started by the system account it
+       did not run (error 1721), its manifest pointing at the package being
+       removed. A command, not a script file: execution policies do not
+       apply.
      Not on an upgrade: the next version keeps them. A failure never blocks
      the uninstall (Return="ignore"). tauri.msi.conf.json links this file
      through the GramVaultUninstallCleanup component group. -->
@@ -16,7 +22,7 @@
       ExeCommand="&quot;[INSTALLDIR]gramvault.exe&quot; --uninstall-cleanup"
       Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="GramVaultCleanupMachine" Directory="INSTALLDIR"
-      ExeCommand="&quot;[INSTALLDIR]gramvault.exe&quot; --uninstall-cleanup-machine"
+      ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2('[INSTALLDIR]GramVault-Explorer.cer'); Remove-Item -LiteralPath ('Cert:\LocalMachine\TrustedPeople\' + $c.Thumbprint) -ErrorAction SilentlyContinue&quot;"
       Execute="deferred" Impersonate="no" Return="ignore" />
 
     <InstallExecuteSequence>

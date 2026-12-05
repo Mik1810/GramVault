@@ -46,23 +46,14 @@ fn main() -> tauri::Result<()> {
         // SAFETY: still before any other thread exists.
         unsafe { std::env::set_var("GTK_THEME", "Adwaita:dark") };
     }
-    // Uninstalling (#52): the MSI runs these before removing the files. As
-    // the user: the File Explorer folders and package go away. As
-    // administrator: the certificate. No window opens.
+    // Uninstalling (#52): the MSI runs this as the user before removing the
+    // files: the File Explorer folders and package go away. No window opens.
+    // The certificate is removed by the MSI itself (installer/
+    // uninstall-cleanup.wxs).
     #[cfg(windows)]
-    {
-        let argument = std::env::args().nth(1);
-        match argument.as_deref() {
-            Some("--uninstall-cleanup") => {
-                explorer::uninstall_cleanup_user();
-                return Ok(());
-            }
-            Some("--uninstall-cleanup-machine") => {
-                explorer::pane::forget_certificate_for_uninstall();
-                return Ok(());
-            }
-            _ => {}
-        }
+    if std::env::args().nth(1).as_deref() == Some("--uninstall-cleanup") {
+        explorer::uninstall_cleanup_user();
+        return Ok(());
     }
     // GramVault already runs on this data folder: it shows its window, and
     // this launch ends.

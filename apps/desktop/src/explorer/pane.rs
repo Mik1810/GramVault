@@ -201,37 +201,6 @@ pub fn remove_package_for_uninstall() {
     let _ = remove_package();
 }
 
-/// Uninstalling, as administrator (the MSI runs `gramvault.exe
-/// --uninstall-cleanup-machine` elevated, with no prompt of its own): the
-/// certificate leaves the local machine's Trusted People.
-pub fn forget_certificate_for_uninstall() {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Some(cer) = folder()
-        .map(|folder| folder.join(CER))
-        .filter(|cer| cer.is_file())
-    else {
-        return;
-    };
-    let Ok(thumbprint) = thumbprint(&cer) else {
-        return;
-    };
-    if !trusted(&thumbprint) {
-        return;
-    }
-    let hex: String = thumbprint
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect();
-    let system = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let _ = std::process::Command::new(system.join("System32").join("certutil.exe"))
-        .args(["-delstore", "TrustedPeople", &hex])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
-}
-
 /// Starts a hidden PowerShell that waits for this process to end and then
 /// removes the package. A command, not a script file: execution policies
 /// do not apply. The package name is fixed and the full name comes from
