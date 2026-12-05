@@ -15,6 +15,14 @@ pub enum Marker {
         operation_id: WireId,
         blob_id: WireId,
     },
+    /// One part of a file in parts (#87), 1 to 999: the document named
+    /// `<name>.001` and so on.
+    DataPart {
+        vault_id: WireId,
+        operation_id: WireId,
+        blob_id: WireId,
+        part: WireInt,
+    },
     Event {
         vault_id: WireId,
         operation_id: WireId,
@@ -49,6 +57,7 @@ impl Marker {
         match *self {
             Self::Bootstrap { vault_id }
             | Self::Data { vault_id, .. }
+            | Self::DataPart { vault_id, .. }
             | Self::Event { vault_id, .. }
             | Self::CheckpointPart { vault_id, .. }
             | Self::Checkpoint { vault_id, .. } => vault_id,
@@ -67,6 +76,16 @@ impl fmt::Display for Marker {
             } => write!(
                 f,
                 "GV1 DATA vault={vault_id} op={operation_id} blob={blob_id}"
+            ),
+            Self::DataPart {
+                vault_id,
+                operation_id,
+                blob_id,
+                part,
+            } => write!(
+                f,
+                "GV1 DATA vault={vault_id} op={operation_id} blob={blob_id} part={}",
+                part.get()
             ),
             Self::Event {
                 vault_id,
@@ -150,11 +169,27 @@ fn parse_v1(text: &str) -> Option<Marker> {
         "BOOTSTRAP" => Marker::Bootstrap {
             vault_id: fields.id("vault")?,
         },
-        "DATA" => Marker::Data {
-            vault_id: fields.id("vault")?,
-            operation_id: fields.id("op")?,
-            blob_id: fields.id("blob")?,
-        },
+        "DATA" => {
+            let (vault_id, operation_id, blob_id) =
+                (fields.id("vault")?, fields.id("op")?, fields.id("blob")?);
+            // Optional part number, 1 to 999, for a file in parts (#87).
+            let mut rest = fields.0.clone();
+            match rest.next() {
+                None => Marker::Data {
+                    vault_id,
+                    operation_id,
+                    blob_id,
+                },
+                Some(_) => Marker::DataPart {
+                    vault_id,
+                    operation_id,
+                    blob_id,
+                    part: fields.int("part").filter(|part| {
+                        (1..=crate::limits::MAX_BLOB_PARTS as u64).contains(&part.get())
+                    })?,
+                },
+            }
+        }
         "EVENT" => Marker::Event {
             vault_id: fields.id("vault")?,
             operation_id: fields.id("op")?,
@@ -193,6 +228,12 @@ mod tests {
                 vault_id: id(V),
                 operation_id: id(O),
                 blob_id: id("88888888-8888-4888-8888-888888888888"),
+            },
+            Marker::DataPart {
+                vault_id: id(V),
+                operation_id: id(O),
+                blob_id: id("88888888-8888-4888-8888-888888888888"),
+                part: WireInt::new(999).unwrap(),
             },
             Marker::Event {
                 vault_id: id(V),
@@ -237,6 +278,11 @@ mod tests {
             format!("GV1 EVENT vault={V} seq=1 op={O}"),
             format!("GV1 EVENT vault={V} op={O} seq=9223372036854775808"),
             format!("GV1 CHECKPOINT_PART vault={V} cp={O} part=-1"),
+            format!("GV1 DATA vault={V} op={O} blob={O} part=0"),
+            format!("GV1 DATA vault={V} op={O} blob={O} part=1000"),
+            format!("GV1 DATA vault={V} op={O} blob={O} part=01"),
+            format!("GV1 DATA vault={V} op={O} blob={O} part=1 extra=1"),
+            format!("GV1 DATA vault={V} op={O} blob={O} index=1"),
             format!("GV1 BOOTSTRAP vault={V}\nsecond line"),
             "GV1 UNKNOWN vault=x".to_owned(),
             "GV1 ".to_owned(),

@@ -271,6 +271,190 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
 }
 
 #[test]
+fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
+    use gramvault_protocol::wire::{BlobPart, NewPartsBlob};
+    let mut f = Fixture::new();
+    let root = f.seed.root_id;
+    let rev = |n| Revision::new(n).unwrap();
+    let chat = ChatId::new(f.seed.chat_id).unwrap();
+    let locator = move |message| RemoteLocator {
+        chat_id: chat,
+        message_id: MessageId::new(message).unwrap(),
+    };
+    let chunks: [&[u8]; 3] = [b"first", b"second", b"3"];
+    let whole: Vec<u8> = chunks.concat();
+    let parts_of = |first: i64| {
+        chunks
+            .iter()
+            .enumerate()
+            .map(|(n, bytes)| BlobPart {
+                size: WireInt::new(bytes.len() as u64).unwrap(),
+                sha256: gramvault_protocol::sha256(bytes),
+                remote: locator(first + n as i64),
+            })
+            .collect::<Vec<_>>()
+    };
+    let (blob, node) = (BlobId::new_random(), NodeId::new_random());
+    let create = |blob_id: BlobId, first: i64| {
+        (
+            Action::CreateFile {
+                node_id: node,
+                parent_id: root,
+                name: LogicalName::new("large.bin").unwrap(),
+                version_id: VersionId::new_random(),
+                blob_id,
+            },
+            BlobRef::NewParts(NewPartsBlob {
+                blob_id: blob_id.into(),
+                size: WireInt::new(whole.len() as u64).unwrap(),
+                sha256: gramvault_protocol::sha256(&whole),
+                parts: parts_of(first),
+            }),
+        )
+    };
+    let (action, data) = create(blob, 20);
+    let one = f.envelope(
+        1,
+        f.seed.genesis_hash.into(),
+        reducer::mutation_from_action(&action, Some(data), &time()).unwrap(),
+    );
+    assert_eq!(f.apply(&one, 101), ApplyOutcome::Applied { seq: 1 });
+    assert_eq!(f.count("SELECT count(*) FROM remote_objects"), 0);
+    assert_eq!(
+        rows(
+            &f.conn,
+            "SELECT part_index,size,message_id,availability FROM blob_parts ORDER BY part_index"
+        ),
+        vec![
+            (1, 5, 20, "unknown".to_owned()),
+            (2, 6, 21, "unknown".to_owned()),
+            (3, 1, 22, "unknown".to_owned()),
+        ]
+    );
+    let previous = one.encode().unwrap().event_hash;
+
+    // A part that is already a document of the vault cannot be reused,
+    // nor can the event message itself be one of the parts.
+    for (first, message) in [(22, 102), (101, 102), (30, 31)] {
+        let (action, data) = create(BlobId::new_random(), first);
+        let mut taken = f.envelope(
+            2,
+            previous,
+            reducer::mutation_from_action(&action, Some(data), &time()).unwrap(),
+        );
+        if let Mutation::FileCreate(v) = &mut taken.mutation {
+            v.node_id = NodeId::new_random().into();
+            v.name = LogicalName::new(format!("other-{first}")).unwrap().into();
+        }
+        assert!(
+            matches!(f.apply(&taken, message), ApplyOutcome::Blocked { .. }),
+            "parts from {first}, event {message}"
+        );
+        unblock(&f);
+    }
+
+    // The checkpoint carries the parts and a restore rebuilds them.
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("records.jsonl");
+    let snapshot =
+        crate::checkpoint::snapshot_records(&mut f.conn, f.seed.vault_id, &records).unwrap();
+    assert_eq!(snapshot.counts.blob_parts.get(), 3);
+    assert_eq!(snapshot.counts.remote_objects.get(), 0);
+    let target_path = dir.path().join("target.sqlite3");
+    let mut target = connection::open(&target_path, Duration::from_secs(1)).unwrap();
+    migrations::migrate_to(
+        &mut target,
+        dir.path(),
+        Duration::from_secs(5),
+        0,
+        migrations::SCHEMA_VERSION,
+        None,
+    )
+    .unwrap();
+    crate::checkpoint::restore_records(&mut target, &f.seed, 1, snapshot.head_hash, &records)
+        .unwrap();
+    let sql = "SELECT blob_id,part_index,size,sha256,chat_id,message_id,availability FROM blob_parts ORDER BY blob_id,part_index";
+    assert_eq!(rows_raw(&f.conn, sql), rows_raw(&target, sql));
+
+    // Purged with deletion: every part is queued with its own size.
+    let mut previous = previous;
+    for (seq, action) in [
+        (
+            2,
+            Action::Trash {
+                node_id: node,
+                expected_revision: rev(1),
+            },
+        ),
+        (
+            3,
+            Action::Purge {
+                node_id: node,
+                expected_revision: rev(2),
+                delete_remote: true,
+            },
+        ),
+    ] {
+        let event = f.envelope(
+            seq,
+            previous,
+            reducer::mutation_from_action(&action, None, &time()).unwrap(),
+        );
+        assert_eq!(
+            f.apply(&event, 100 + seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        previous = event.encode().unwrap().event_hash;
+    }
+    assert_eq!(f.count("SELECT count(*) FROM blob_parts"), 0);
+    assert_eq!(f.count("SELECT count(*) FROM blobs"), 0);
+    let mut queued: Vec<_> = outbox::pending_deletions(&f.conn, f.seed.vault_id, 10)
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.message_id, d.size, d.blob_id, d.delete_remote))
+        .collect();
+    queued.sort();
+    assert_eq!(
+        queued,
+        vec![
+            (20, 5, blob, true),
+            (21, 6, blob, true),
+            (22, 1, blob, true)
+        ]
+    );
+    queries::integrity(&f.conn).unwrap();
+}
+
+/// A blocked apply leaves the vault read-only; the next case starts from
+/// the same state with the block cleared.
+fn unblock(f: &Fixture) {
+    f.conn
+        .execute(
+            "UPDATE vaults SET read_only_reason=NULL WHERE vault_id=?1",
+            [f.seed.vault_id.as_bytes()],
+        )
+        .unwrap();
+}
+
+fn rows(conn: &Connection, sql: &str) -> Vec<(i64, i64, i64, String)> {
+    conn.prepare(sql)
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn rows_raw(conn: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut stmt = conn.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |r| (0..columns).map(|c| r.get(c)).collect())
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
 fn every_v1_mutation_replays_with_the_same_semantic_result() {
     let mut f = Fixture::new();
     let root = f.seed.root_id;

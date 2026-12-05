@@ -308,6 +308,7 @@ fn make_root(
             blobs: int(blobs),
             versions: int(versions),
             remote_objects: int(remote_objects),
+            blob_parts: int(0),
             applied_events: int(applied_events),
         },
         parts: parts
@@ -709,11 +710,15 @@ fn events_chain_from_genesis_and_bind_to_the_vault() {
         .iter()
         .map(|e| e.event.mutation.kind())
         .collect();
-    // node_purge came after these fixtures were pinned; it has its own test.
+    // node_purge and the kinds of files in parts (#87) came after these
+    // fixtures were pinned; they have their own tests and fixtures.
     assert!(
         Mutation::KINDS
             .iter()
-            .filter(|kind| **kind != "node_purge")
+            .filter(|kind| !matches!(
+                **kind,
+                "node_purge" | "file_create_parts" | "file_version_add_parts"
+            ))
             .all(|kind| kinds.contains(kind))
     );
     for (index, event) in history.events.iter().enumerate() {

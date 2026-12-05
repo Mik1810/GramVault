@@ -181,14 +181,16 @@ impl ValidatedBootstrap {
 
 // ------------------------------------------------------------------- events
 
-/// How a file version refers to its content. Exactly one variant: either a
-/// blob already known to the vault, or a new blob whose data document is
-/// already confirmed remotely.
+/// How a file version refers to its content. Exactly one variant: a blob
+/// already known to the vault, a new blob whose data document is already
+/// confirmed remotely, or a new blob split into parts (#87), each its own
+/// confirmed document.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlobRef {
     Existing { blob_id: WireId },
     New(NewBlob),
+    NewParts(NewPartsBlob),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -200,12 +202,80 @@ pub struct NewBlob {
     pub remote: RemoteLocator,
 }
 
+/// A file too large for one Telegram document (#87): `size` and `sha256`
+/// are those of the whole file; `parts` lists the documents in order, the
+/// first being `.001`. Their bytes, joined in this order, are the file.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewPartsBlob {
+    pub blob_id: WireId,
+    pub size: WireInt,
+    pub sha256: Hash256,
+    pub parts: Vec<BlobPart>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlobPart {
+    pub size: WireInt,
+    pub sha256: Hash256,
+    pub remote: RemoteLocator,
+}
+
 impl BlobRef {
     pub fn blob_id(&self) -> WireId {
         match self {
             Self::Existing { blob_id } => *blob_id,
             Self::New(blob) => blob.blob_id,
+            Self::NewParts(blob) => blob.blob_id,
         }
+    }
+
+    /// A new blob split into parts: it travels under the `_parts` kinds.
+    pub fn is_parts(&self) -> bool {
+        matches!(self, Self::NewParts(_))
+    }
+
+    /// Parts: 2 to 999, none empty or larger than a Telegram document, with
+    /// distinct documents, adding up to the whole size.
+    fn validate(&self) -> Result<(), ProtocolError> {
+        let Self::NewParts(blob) = self else {
+            return Ok(());
+        };
+        let count = blob.parts.len();
+        if !(limits::MIN_BLOB_PARTS..=limits::MAX_BLOB_PARTS).contains(&count) {
+            return Err(ProtocolError::InvalidField {
+                field: "payload.blob.new_parts.parts",
+                reason: "must list 2 to 999 parts",
+            });
+        }
+        let mut total = 0u64;
+        let mut remotes = BTreeSet::new();
+        for part in &blob.parts {
+            let size = part.size.get();
+            if size == 0 || size > limits::MAX_BLOB_PART_BYTES {
+                return Err(ProtocolError::InvalidField {
+                    field: "payload.blob.new_parts.parts.size",
+                    reason: "must be between 1 byte and 4000 MiB",
+                });
+            }
+            total = total.checked_add(size).ok_or(ProtocolError::InvalidField {
+                field: "payload.blob.new_parts.size",
+                reason: "parts add up to more than the largest size",
+            })?;
+            if !remotes.insert(part.remote) {
+                return Err(ProtocolError::IdentityCollision {
+                    what: "remote locators of the parts",
+                });
+            }
+        }
+        if total != blob.size.get() {
+            return Err(ProtocolError::InvalidField {
+                field: "payload.blob.new_parts.size",
+                reason: "must equal the sum of the parts",
+            });
+        }
+        Ok(())
     }
 }
 
@@ -285,6 +355,11 @@ pub struct NodePurge {
 
 /// The v1 mutations. Precondition checks against catalog state
 /// (parent active, name free, cycle, depth, revision) are the reducer's.
+///
+/// A file in parts (#87) keeps the payload of `file_create` or
+/// `file_version_add` but travels under its own kind, `file_create_parts` or
+/// `file_version_add_parts`: a client from before parts then reports a
+/// newer version of GramVault instead of an invalid event.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mutation {
     DirCreate(DirCreate),
@@ -298,7 +373,7 @@ pub enum Mutation {
 }
 
 impl Mutation {
-    pub const KINDS: [&'static str; 8] = [
+    pub const KINDS: [&'static str; 10] = [
         "dir_create",
         "file_create",
         "node_rename",
@@ -307,14 +382,18 @@ impl Mutation {
         "node_trash",
         "node_restore",
         "node_purge",
+        "file_create_parts",
+        "file_version_add_parts",
     ];
 
     pub fn kind(&self) -> &'static str {
         match self {
             Self::DirCreate(_) => "dir_create",
+            Self::FileCreate(m) if m.blob.is_parts() => "file_create_parts",
             Self::FileCreate(_) => "file_create",
             Self::NodeRename(_) => "node_rename",
             Self::NodeMove(_) => "node_move",
+            Self::FileVersionAdd(m) if m.blob.is_parts() => "file_version_add_parts",
             Self::FileVersionAdd(_) => "file_version_add",
             Self::NodeTrash(_) => "node_trash",
             Self::NodeRestore(_) => "node_restore",
@@ -336,12 +415,12 @@ impl Mutation {
     }
 
     fn decode(kind: &str, payload: Value) -> Result<Self, ProtocolError> {
-        Ok(match kind {
+        let mutation = match kind {
             "dir_create" => Self::DirCreate(decode(payload)?),
-            "file_create" => Self::FileCreate(decode(payload)?),
+            "file_create" | "file_create_parts" => Self::FileCreate(decode(payload)?),
             "node_rename" => Self::NodeRename(decode(payload)?),
             "node_move" => Self::NodeMove(decode(payload)?),
-            "file_version_add" => Self::FileVersionAdd(decode(payload)?),
+            "file_version_add" | "file_version_add_parts" => Self::FileVersionAdd(decode(payload)?),
             "node_trash" => Self::NodeTrash(decode(payload)?),
             "node_restore" => Self::NodeRestore(decode(payload)?),
             "node_purge" => Self::NodePurge(decode(payload)?),
@@ -350,7 +429,15 @@ impl Mutation {
                     kind: other.chars().take(64).collect(),
                 });
             }
-        })
+        };
+        // `new_parts` goes with the `_parts` kinds, and only with them.
+        if mutation.kind() != kind {
+            return Err(ProtocolError::InvalidField {
+                field: "payload.blob",
+                reason: "new_parts requires a _parts kind, which requires new_parts",
+            });
+        }
+        Ok(mutation)
     }
 
     /// Identifiers introduced by this mutation, which must not collide with
@@ -358,6 +445,7 @@ impl Mutation {
     fn new_ids(&self) -> Vec<WireId> {
         let new_blob = |blob: &BlobRef| match blob {
             BlobRef::New(blob) => Some(blob.blob_id),
+            BlobRef::NewParts(blob) => Some(blob.blob_id),
             BlobRef::Existing { .. } => None,
         };
         match self {
@@ -399,7 +487,11 @@ impl Mutation {
                 what: "node_id and parent_id",
             });
         }
-        Ok(())
+        match self {
+            Self::FileCreate(m) => m.blob.validate(),
+            Self::FileVersionAdd(m) => m.blob.validate(),
+            _ => Ok(()),
+        }
     }
 
     fn name(&self) -> Option<&WireName> {

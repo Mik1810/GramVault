@@ -36,13 +36,21 @@ pub struct JsonBudget {
 }
 
 /// Budget for bootstrap and events: the deepest v1 path is
-/// envelope > payload > blob > new > remote (5).
+/// envelope > payload > blob > new_parts > parts[] > part > remote (7, #87;
+/// 5 before files in parts). The only array is the list of parts.
 pub const CONTROL_JSON: JsonBudget = JsonBudget {
-    max_depth: 6,
+    max_depth: 8,
     max_string_bytes: 1024,
-    max_array_len: 0,
+    max_array_len: MAX_BLOB_PARTS,
     max_object_keys: 16,
 };
+
+/// A file in parts (#87) has 2 to 999 of them: names end in .001 to .999.
+pub const MIN_BLOB_PARTS: usize = 2;
+pub const MAX_BLOB_PARTS: usize = 999;
+/// Largest single part: Telegram's limit with Premium (4000 MiB). The
+/// client picks a smaller default; this only rejects impossible parts.
+pub const MAX_BLOB_PART_BYTES: u64 = 4000 * MIB;
 
 /// Budget for checkpoint root: envelope > parts[] > part > remote (4).
 pub const CHECKPOINT_ROOT_JSON: JsonBudget = JsonBudget {

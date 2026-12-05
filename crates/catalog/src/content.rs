@@ -198,6 +198,8 @@ pub(crate) fn record_duplicate_copies(
          WHERE o.vault_id=?1 AND o.chat_id=?2 AND o.marker_type='data' AND o.marker_operation_id IS NOT NULL
            AND NOT EXISTS(SELECT 1 FROM remote_objects x
                           WHERE x.vault_id=o.vault_id AND x.chat_id=o.chat_id AND x.message_id=o.message_id)
+           AND NOT EXISTS(SELECT 1 FROM blob_parts q
+                          WHERE q.vault_id=o.vault_id AND q.chat_id=o.chat_id AND q.message_id=o.message_id)
          GROUP BY o.message_id
          HAVING count(DISTINCT r.blob_id)=1",
         params![vault.as_bytes(), record.chat_id],
@@ -251,6 +253,7 @@ pub(crate) fn recovery_counts(
         orphan_data: count(
             "SELECT count(*) FROM observations o WHERE o.vault_id=?1 AND o.chat_id=?2 AND o.marker_type='data'
              AND NOT EXISTS(SELECT 1 FROM remote_objects r WHERE r.vault_id=o.vault_id AND r.chat_id=o.chat_id AND r.message_id=o.message_id)
+             AND NOT EXISTS(SELECT 1 FROM blob_parts q WHERE q.vault_id=o.vault_id AND q.chat_id=o.chat_id AND q.message_id=o.message_id)
              AND NOT EXISTS(SELECT 1 FROM operations p WHERE p.vault_id=o.vault_id AND p.operation_id=o.marker_operation_id AND p.state NOT IN ('failed','cancelled'))",
         )?,
         unresolved_events: count(

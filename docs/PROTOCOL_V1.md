@@ -38,6 +38,7 @@ Hash e catena rilevano differenze e incoerenze; NON sono firme e non difendono c
 | --- | --- | --- |
 | Bootstrap | Identità/policy del vault | GV1 BOOTSTRAP vault=<uuid> |
 | Data | Byte originali del file come documento Telegram | GV1 DATA vault=<uuid> op=<uuid> blob=<uuid> |
+| Data, parte (#87) | Una parte dei byte originali, documento `<nome>.001`…`.999` | GV1 DATA vault=<uuid> op=<uuid> blob=<uuid> part=<n> |
 | Event | JSON envelope + mutazione | GV1 EVENT vault=<uuid> op=<uuid> seq=<n> |
 | Checkpoint part | JSONL di record snapshot | GV1 CHECKPOINT_PART vault=<uuid> cp=<uuid> part=<n> |
 | Checkpoint root | Riferimenti ordinati/hash delle parti | GV1 CHECKPOINT vault=<uuid> cp=<uuid> |
@@ -84,8 +85,10 @@ Lo schema esatto dei payload e dei campi opzionali viene congelato in GV-10; i r
 | node_trash | node_id, expected_revision, deleted_at | Nodo attivo non-root; directory senza figli attivi; soft delete e revisione+1 |
 | node_restore | node_id, expected_revision, parent_id e name finali | Nodo cestinato, parent attivo, niente ciclo/profondità invalida, nome disponibile; clear deleted_at e revisione+1 |
 | node_purge | node_id, expected_revision | Nodo cestinato senza figli; rimuove nodo e versioni, il contenuto non più usato va in coda per la cancellazione dal canale ([dettagli](PERMANENT_DELETE.md)) |
+| file_create_parts | Come file_create, con un nuovo blob a parti | Come file_create; ogni parte è un documento del canale non ancora usato (#87) |
+| file_version_add_parts | Come file_version_add, con un nuovo blob a parti | Come file_version_add; ogni parte è un documento del canale non ancora usato (#87) |
 
-Riferimento blob: lo schema DEVE distinguere esplicitamente due varianti senza combinazioni ambigue: blob esistente per blob_id nello stesso vault, oppure nuovo blob con blob_id, size, sha256 e locator remoto confermato. Nuovo ID con hash/size già presenti non crea un duplicato logico: il producer deve rivalidare dedup prima di assegnare la sequenza. Il reducer rifiuta la violazione della chiave unica invece di correggere silenziosamente il payload. Per blob esistente, l'accessibilità viene ricontrollata dal percorso upload prima del riuso; il replay può ricostruire una referenza ormai missing senza cambiare gli eventi storici.
+Riferimento blob: lo schema DEVE distinguere esplicitamente le varianti senza combinazioni ambigue: blob esistente per blob_id nello stesso vault, nuovo blob con blob_id, size, sha256 e locator remoto confermato, oppure (#87) nuovo blob a parti con blob_id, size, sha256 e la lista ordinata delle parti confermate. Il blob a parti viaggia solo con i tipi `_parts`. Nuovo ID con hash/size già presenti non crea un duplicato logico: il producer deve rivalidare dedup prima di assegnare la sequenza. Il reducer rifiuta la violazione della chiave unica invece di correggere silenziosamente il payload. Per blob esistente, l'accessibilità viene ricontrollata dal percorso upload prima del riuso; il replay può ricostruire una referenza ormai missing senza cambiare gli eventi storici.
 
 Versioni sono immutabili; version_id non si riutilizza. La versione corrente appartiene allo stesso node e vault. Inserire un figlio non incrementa automaticamente la revisione del parent. Non si creano percorsi persistenti da riscrivere per tutti i discendenti.
 
@@ -152,7 +155,7 @@ Questa issue verifica la presenza/coerenza del contratto; questi scenari saranno
 
 ## 12. Schema wire congelato (GV-10)
 
-Implementazione di riferimento: `crates/protocol` (`wire.rs`, `checkpoint.rs`, `caption.rs`, `scalars.rs`, `limits.rs`, `hashing.rs`). Fixture: [tests/fixtures/protocol/v1](../tests/fixtures/protocol/v1), con `manifest.json` che elenca hash dei positivi e codice d'errore atteso dei negativi. Il test `crates/protocol/tests/v1_fixtures.rs` fallisce se il producer scriverebbe byte diversi: cambiare le fixture è un cambio di formato da revisionare.
+Implementazione di riferimento: `crates/protocol` (`wire.rs`, `checkpoint.rs`, `caption.rs`, `scalars.rs`, `limits.rs`, `hashing.rs`). Fixture: [tests/fixtures/protocol/v1](../tests/fixtures/protocol/v1), con `manifest.json` che elenca hash dei positivi e codice d'errore atteso dei negativi. Il test `crates/protocol/tests/v1_fixtures.rs` fallisce se il producer scriverebbe byte diversi: cambiare le fixture è un cambio di formato da revisionare. I file a parti (#87) hanno fixture proprie in [tests/fixtures/protocol/v1-parts](../tests/fixtures/protocol/v1-parts), verificate da `v1_parts_fixtures.rs`; le fixture v1 restano invariate.
 
 ### 12.1 Regole comuni
 
@@ -166,7 +169,7 @@ Implementazione di riferimento: `crates/protocol` (`wire.rs`, `checkpoint.rs`, `
 
 | Documento | Byte massimi | Profondità | Stringa/chiave | Array | Chiavi per oggetto |
 | --- | --- | --- | --- | --- | --- |
-| Bootstrap, evento | 1 MiB | 6 | 1024 byte | nessun array | 16 |
+| Bootstrap, evento | 1 MiB | 8 (6 prima di #87) | 1024 byte | 999 elementi: solo la lista delle parti | 16 |
 | Root checkpoint | 1 MiB | 5 | 1024 byte | 1024 parti | 16 |
 | Record checkpoint (una riga) | 16 KiB, newline compreso | 4 | 1024 byte | nessun array | 16 |
 | Parte checkpoint | 16 MiB | — | — | — | — |
@@ -195,8 +198,14 @@ Aggiunta rispetto alla bozza: `created_at` (UTC, informativo) è obbligatorio ne
 | node_trash | node_id, expected_revision, deleted_at |
 | node_restore | node_id, expected_revision, parent_id, name |
 | node_purge | node_id, expected_revision |
+| file_create_parts | node_id, parent_id, name, version_id, blob (solo `new_parts`) |
+| file_version_add_parts | node_id, expected_revision, version_id, blob (solo `new_parts`) |
 
-`expected_revision >= 1`. `blob` è un oggetto con esattamente una chiave: `{"existing":{"blob_id"}}` oppure `{"new":{"blob_id","size","sha256","remote":{"chat_id","message_id"}}}`. Le due varianti non si combinano.
+`expected_revision >= 1`. `blob` è un oggetto con esattamente una chiave: `{"existing":{"blob_id"}}`, `{"new":{"blob_id","size","sha256","remote":{"chat_id","message_id"}}}` oppure, per un file a parti (#87), `{"new_parts":{"blob_id","size","sha256","parts":[{"size","sha256","remote"}]}}`. Le varianti non si combinano.
+
+File a parti (#87): `size` e `sha256` sono quelli del file intero; `parts` elenca da 2 a 999 documenti nell'ordine `.001`, `.002`…, e i loro byte uniti in quell'ordine sono il file. Ogni parte misura da 1 byte a 4000 MiB, le dimensioni sommate valgono `size` e i locator delle parti sono distinti (`identity_collision` altrimenti). `new_parts` è ammesso solo con `file_create_parts` e `file_version_add_parts`, che a loro volta lo richiedono: ogni altra combinazione dà `invalid_field`. Il reducer controlla inoltre che le parti stiano nel canale del vault, che nessuna sia già usata da un altro blob e che nessuna coincida con il documento dell'evento.
+
+Un client che non conosce i file a parti (fino alla 1.1.0) legge i due tipi nuovi come `unknown_event_kind`: si ferma prima dell'evento e apre il vault in sola lettura con `unknown_protocol`, che la finestra mostra come modifiche di una versione più recente di GramVault. Gli eventi senza parti restano identici al v1.
 
 ### 12.5 Caption
 
@@ -205,17 +214,19 @@ Grammatica esatta con spazi singoli, nessuno spazio finale e nessuna riga aggiun
 ```text
 GV1 BOOTSTRAP vault=<uuid>
 GV1 DATA vault=<uuid> op=<uuid> blob=<uuid>
+GV1 DATA vault=<uuid> op=<uuid> blob=<uuid> part=<intero 1–999>
 GV1 EVENT vault=<uuid> op=<uuid> seq=<intero >= 1>
 GV1 CHECKPOINT_PART vault=<uuid> cp=<uuid> part=<intero >= 0>
 GV1 CHECKPOINT vault=<uuid> cp=<uuid>
 ```
 
-Classificazione: testo che non inizia con `GV<cifre> ` → esterno; `GV<n>` con n diverso da 1 → versione sconosciuta; `GV1 ` fuori grammatica → marker invalido, che resta in diagnostica senza mutazione. Gli interi seguono la forma canonica.
+Classificazione: testo che non inizia con `GV<cifre> ` → esterno; `GV<n>` con n diverso da 1 → versione sconosciuta; `GV1 ` fuori grammatica → marker invalido, che resta in diagnostica senza mutazione. Gli interi seguono la forma canonica. Il campo `part=` (#87) è facoltativo solo dopo `blob=` e vale 1–999; un client fino alla 1.1.0 legge quella didascalia come marker invalido, senza conseguenze sul catalogo.
 
 ### 12.6 Checkpoint
 
-Root: `{"protocol_version":1,"checkpoint_version":1,"normalization_version":1,"vault_id","root_node_id","writer_id","checkpoint_id","created_at","seq","head_hash","genesis_hash","counts":{"nodes","blobs","versions","remote_objects","applied_events"},"parts":[{"index","size","sha256","remote"}]}`
+Root: `{"protocol_version":1,"checkpoint_version":1,"normalization_version":1,"vault_id","root_node_id","writer_id","checkpoint_id","created_at","seq","head_hash","genesis_hash","counts":{"nodes","blobs","versions","remote_objects","blob_parts","applied_events"},"parts":[{"index","size","sha256","remote"}]}`
 
+- `counts.blob_parts` (#87) si scrive solo se maggiore di zero; se manca vale 0. Così un checkpoint senza file a parti ha gli stessi byte di prima. Un client fino alla 1.1.0 rifiuta un root che lo contiene come campo inatteso, scarta quel checkpoint e ripiega su un altro percorso di recupero, dove incontra l'evento `_parts` e si ferma come sopra.
 - I quattro ID sono distinti. Con `seq=0` vale `head_hash=genesis_hash`. `counts.applied_events = seq`, cioè una voce di registro per evento applicato, e `counts.nodes >= 1`.
 - `parts` non è vuoto; gli indici sono 0, 1, 2… in ordine, ogni `size` vale 1 byte–16 MiB e i locator remoti sono distinti.
 
@@ -227,6 +238,7 @@ Parte: JSONL, con ogni riga terminata da LF (niente CRLF, righe vuote o ultima r
 | blob | blob_id, size, sha256 | blob_id |
 | version | version_id, node_id, blob_id, created_at | version_id |
 | remote_object | blob_id, remote | blob_id, message_id |
+| blob_part (#87) | blob_id, index 1–999, size 1 byte–4000 MiB, sha256, remote | blob_id, index |
 | applied_event | seq, event_id, operation_id, event_hash, prev_event_hash, remote | seq |
 
 Le sezioni compaiono nell'ordine della tabella, anche attraverso le parti, e dentro ciascuna sezione le chiavi sono strettamente crescenti: così l'unicità si prova senza memoria aggiuntiva. Solo la root ha `parent_id` e `name` null ed è una directory attiva a revision 1. Un file ha `current_version_id`, una directory no. La disponibilità dei blob è un'osservazione e non entra nello snapshot.

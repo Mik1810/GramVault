@@ -114,6 +114,7 @@ impl<'a> TdDocuments<'a> {
         let selection = self.destination.selection();
         let Caption::Marker(
             marker @ (Marker::Data { .. }
+            | Marker::DataPart { .. }
             | Marker::Event { .. }
             | Marker::CheckpointPart { .. }
             | Marker::Checkpoint { .. }),
@@ -526,7 +527,7 @@ impl TdDocuments<'_> {
                 && message.size == size
                 && matches!(
                     self.marker(locator.chat_id, &message.caption),
-                    Some(Marker::Data { .. })
+                    Some(Marker::Data { .. } | Marker::DataPart { .. })
                 )
         });
         if !ours {
