@@ -24,7 +24,11 @@
       "../../.local/tdlib/bin/vcruntime140_1.dll": "vcruntime140_1.dll",
       "../../.local/tdlib/bin/vcruntime140_threads.dll": "vcruntime140_threads.dll",
       "../../LICENSE": "LICENSE.txt",
-      "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+      "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "../../target/msi/GramVault-Explorer.msix": "GramVault-Explorer.msix",
+      "../../target/msi/GramVault-Explorer.cer": "GramVault-Explorer.cer",
+      "../../target/msi/explorer-external/resources.pri": "resources.pri",
+      "../../target/msi/explorer-external/Assets/": "Assets/"
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
@@ -32,7 +36,9 @@
         "language": "it-IT",
         "bannerPath": "installer/banner.bmp",
         "dialogImagePath": "installer/dialog.bmp",
-        "upgradeCode": "6729b2f4-e7d1-46db-8432-eb5da206fdca"
+        "upgradeCode": "6729b2f4-e7d1-46db-8432-eb5da206fdca",
+        "fragmentPaths": ["installer/uninstall-cleanup.wxs"],
+        "componentGroupRefs": ["GramVaultUninstallCleanup"]
       }
     }
   }

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sparse package of the File Explorer integration (#52): it holds no
+     program, only an identity for gramvault.exe installed by the MSI (the
+     external location) and the cloud files declaration File Explorer needs
+     to show the archive folders in its navigation pane.
+     scripts/build-explorer-package.ps1 fills in the version and signs it.
+     Windows looks for Assets and resources.pri beside gramvault.exe, where the
+     MSI puts them;
+     Identity Name and Publisher, and the Application Id, must match the msix
+     element of apps/desktop/windows/app.manifest. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop3="http://schemas.microsoft.com/appx/manifest/desktop/windows10/3"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 desktop3 desktop6 rescap">
+  <Identity Name="GramVault.FileExplorer" Publisher="CN=GramVault" Version="@VERSION@" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>GramVault in File Explorer</DisplayName>
+    <PublisherDisplayName>GramVault</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+    <!-- The data stays where GramVault keeps it without the package. -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26200.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+  <Applications>
+    <Application Id="GramVault" Executable="gramvault.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements DisplayName="GramVault" Description="Your Telegram archives as folders in File Explorer"
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" AppListEntry="none" />
+      <Extensions>
+        <desktop3:Extension Category="windows.cloudFiles">
+          <desktop3:CloudFiles />
+        </desktop3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

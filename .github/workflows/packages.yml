@@ -19,6 +19,13 @@ on:
         description: Attest the build provenance of each package
         type: boolean
         default: false
+    secrets:
+      EXPLORER_CERT_PFX:
+        description: The project certificate of the File Explorer package (base64 .pfx)
+        required: false
+      EXPLORER_CERT_PASSWORD:
+        description: Its password
+        required: false
 
 permissions:
   contents: read
@@ -59,6 +66,25 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/desktop
         run: npm ci
+      # The File Explorer package (#52), signed with the project certificate.
+      # Without the secret (a fork) a throwaway certificate signs it; a
+      # release refuses that.
+      - name: Build the File Explorer package
+        shell: pwsh
+        env:
+          EXPLORER_CERT_PFX: ${{ secrets.EXPLORER_CERT_PFX }}
+          EXPLORER_CERT_PASSWORD: ${{ secrets.EXPLORER_CERT_PASSWORD }}
+          RELEASE: ${{ inputs.release && 'true' || 'false' }}
+        run: |
+          if ($env:EXPLORER_CERT_PFX) {
+            $pfx = Join-Path $env:RUNNER_TEMP 'explorer.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:EXPLORER_CERT_PFX))
+            try { ./scripts/build-explorer-package.ps1 -Pfx $pfx } finally { Remove-Item $pfx }
+          } elseif ($env:RELEASE -eq 'true') {
+            throw 'a release needs the EXPLORER_CERT_PFX and EXPLORER_CERT_PASSWORD secrets'
+          } else {
+            ./scripts/build-explorer-package.ps1
+          }
       - name: Build the installer
         working-directory: apps/desktop
         run: npm run desktop:msi

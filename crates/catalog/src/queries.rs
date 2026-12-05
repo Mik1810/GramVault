@@ -15,6 +15,7 @@ mod navigation;
 pub mod search;
 #[cfg(test)]
 mod tests;
+pub mod tree;
 pub(crate) use navigation::NavigationState;
 pub use navigation::{
     CatalogPage, KindFilter, NavigationSnapshot, NodeEntry, PageCursor, PageSize,

@@ -6,6 +6,24 @@ export const it: Messages = {
     hint: 'La lingua di GramVault. La guida e il sito sono in inglese.',
     label: 'Lingua',
   },
+  shellFolders: {
+    title: 'Mostra in Esplora file',
+    hint: 'I tuoi archivi come cartelle in C:\\Users\\<tu>\\GramVault. I file si scaricano quando li apri, mentre GramVault è aperto.',
+    pane: {
+      title: 'Mostra nel riquadro di navigazione',
+      hint: 'Aggiunge GramVault accanto a OneDrive. Windows chiede una volta i permessi di amministratore per fidarsi del certificato di GramVault.',
+      unavailable: 'Solo con GramVault installato dal suo programma di installazione.',
+      restart: 'Riavvia GramVault per applicare.',
+      cancelled: 'Annullato: non è cambiato nulla.',
+      failed: 'Non è stato possibile cambiare la voce nel riquadro di navigazione: {error}',
+    },
+    signIn: 'Accedi a Telegram per attivarlo.',
+    failed: 'Non è stato possibile attivare le cartelle in Esplora file: {error}',
+  },
+  tray: {
+    open: 'Apri GramVault',
+    quit: 'Chiudi GramVault',
+  },
   setup: {
     steps: {
       welcome: 'Benvenuto',

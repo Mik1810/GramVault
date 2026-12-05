@@ -16,6 +16,12 @@ mod live;
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod ipc;
 
+#[cfg(all(windows, feature = "desktop-ui"))]
+mod explorer;
+
+#[cfg(all(windows, feature = "desktop-ui"))]
+mod background;
+
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
@@ -40,8 +46,33 @@ fn main() -> tauri::Result<()> {
         // SAFETY: still before any other thread exists.
         unsafe { std::env::set_var("GTK_THEME", "Adwaita:dark") };
     }
+    // Uninstalling (#52): the MSI runs this as the user before removing the
+    // files: the File Explorer folders and package go away. No window opens.
+    // The certificate is removed by the MSI itself (installer/
+    // uninstall-cleanup.wxs).
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--uninstall-cleanup") {
+        explorer::uninstall_cleanup_user();
+        return Ok(());
+    }
+    // GramVault already runs on this data folder: it shows its window, and
+    // this launch ends.
+    #[cfg(windows)]
+    if background::hand_over(ipc::data_root().as_deref()) {
+        return Ok(());
+    }
     let app = tauri::Builder::default()
-        .setup(|_| {
+        .setup(|app| {
+            // The icon in the notification area, and later launches bringing
+            // this window forward (#52).
+            #[cfg(windows)]
+            {
+                let tray = background::create_tray(app.handle())?;
+                app.manage(tray);
+                background::listen(app.handle().clone(), ipc::data_root().as_deref());
+            }
+            #[cfg(not(windows))]
+            let _ = app;
             // The window is dark; on Linux GTK draws its frame, so ask GTK for
             // the dark variant of the system theme, as dark GNOME apps do.
             #[cfg(target_os = "linux")]
@@ -61,10 +92,21 @@ fn main() -> tauri::Result<()> {
         })
         .manage(ipc::CatalogState::new())
         .manage(ipc::LiveState::new())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::DragDrop(drag) = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::DragDrop(drag) => {
                 window.state::<ipc::LiveState>().drag(drag);
             }
+            // With the archives as folders in File Explorer, files open only
+            // while GramVault runs: the X hides the window, the icon in the
+            // notification area brings it back or quits.
+            #[cfg(windows)]
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if window.state::<ipc::LiveState>().explorer.is_on() =>
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             ipc::catalog_sources,
@@ -79,7 +121,12 @@ fn main() -> tauri::Result<()> {
             ipc::live_submit,
             ipc::default_download_dir,
             ipc::pick_upload,
-            ipc::pick_folder
+            ipc::pick_folder,
+            ipc::explorer_status,
+            ipc::explorer_set,
+            ipc::explorer_pane_status,
+            ipc::explorer_pane_set,
+            ipc::tray_labels
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {
@@ -87,10 +134,12 @@ fn main() -> tauri::Result<()> {
         // ends; a command still running at the deadline is reconciled on the
         // next start.
         if let tauri::RunEvent::Exit = event {
-            handle
-                .state::<ipc::LiveState>()
-                .core
-                .stop(ipc::LIVE_SHUTDOWN);
+            let live = handle.state::<ipc::LiveState>();
+            // The folders stay registered: files already downloaded keep
+            // opening while the app is closed.
+            #[cfg(windows)]
+            live.explorer.stop(false);
+            live.core.stop(ipc::LIVE_SHUTDOWN);
         }
     });
     Ok(())

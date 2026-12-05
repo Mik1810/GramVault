@@ -61,6 +61,21 @@ impl CatalogReader {
         queries::ancestors::path(&mut self.connection, &mut self.navigation, vault, node)
     }
 
+    /// Every active folder and file of the vault, in one read (#52).
+    pub fn tree(&self, vault: VaultId) -> Result<Vec<queries::tree::TreeEntry>, CatalogError> {
+        queries::tree::tree(&self.connection, vault)
+    }
+
+    /// What a reader must download for a file: size, SHA-256 and the copies
+    /// in the channel, most promising first.
+    pub fn node_content(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<crate::content::ContentRef, CatalogError> {
+        crate::content::node_content(&self.connection, vault, node)
+    }
+
     /// How many active entries a folder holds, for the status bar while the
     /// list is still paged. ix_nodes_children holds only active entries, so
     /// the count never reads the table (left to itself SQLite picked an index

@@ -4,6 +4,20 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-05
+
+### Added
+
+- **Archives in File Explorer** (Windows, off by default): Settings, Show in File Explorer shows every archive as a folder in `C:\Users\<you>\GramVault`. Files download from Telegram when you open them and are checked by SHA-256.
+- Changes made there reach the archive open in the window: rename, move, delete (to the trash), new files and folders are uploaded, edited files become new versions. The other archives are read-only.
+- **Show in the navigation pane**: GramVault next to OneDrive, with your archives below it. GramVault trusts its own certificate on your PC (one administrator prompt) and installs a small package.
+- **Notification area icon** (Windows): while the folders are on, the X hides the window and the icon brings it back or quits. Opening GramVault again brings back the window already running.
+
+### Changed
+
+- Files in OneDrive and other cloud folders can be uploaded: only symbolic links and junctions are still skipped.
+- Uninstalling on Windows removes the folders, the navigation pane entry and the certificate. Your GramVault folder stays.
+
 ## [1.0.0] - 2026-12-04
 
 The first stable release. Every 1.x version opens the archives made by any earlier version, from 0.1.0 on: the channel format (protocol v1) and the local catalog are covered by compatibility tests, and [COMPATIBILITY.md](https://github.com/Mik1810/GramVault/blob/main/docs/COMPATIBILITY.md) says what is guaranteed.

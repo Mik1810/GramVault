@@ -9,6 +9,7 @@ pub mod driver;
 pub mod folders;
 pub mod live_session;
 pub mod logging;
+pub mod mirror;
 pub mod operations;
 pub mod probe;
 pub mod profile;
