@@ -1,7 +1,7 @@
 # Builds and signs the sparse package of the File Explorer integration (#52):
 # target/msi/GramVault-Explorer.msix, plus GramVault-Explorer.cer, the public
 # certificate users trust to install it. The MSI ships both beside
-# gramvault.exe, with packaging/windows/explorer/Install-ExplorerIntegration.ps1.
+# gramvault.exe; the setting "Show in the navigation pane" installs them.
 #
 #   -Pfx <file>  the project certificate (CN=GramVault, private key), password
 #                in the EXPLORER_CERT_PASSWORD environment variable. The CI
@@ -11,7 +11,10 @@
 #                build. It is removed from the store at the end: only its .cer
 #                is left, for testing on this PC.
 #
-# Needs the Windows SDK (makeappx.exe, signtool.exe). Writes only below
+# Also target/msi/explorer-external: the logos and their index, which the MSI
+# installs beside gramvault.exe.
+#
+# Needs the Windows SDK (makepri.exe, makeappx.exe, signtool.exe). Writes only below
 # target/msi and, for a moment, to the current user's certificate store.
 param([string]$Pfx)
 
@@ -36,6 +39,7 @@ function Invoke-Tool([string]$tool, [string[]]$arguments) {
 }
 
 $makeappx = Find-SdkTool 'makeappx.exe'
+$makepri = Find-SdkTool 'makepri.exe'
 $signtool = Find-SdkTool 'signtool.exe'
 
 # The package version follows the app's: 1.0.0 -> 1.0.0.0.
@@ -47,7 +51,21 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 $manifest = (Get-Content (Join-Path $source 'AppxManifest.xml') -Raw).Replace('@VERSION@', "$version.0")
 [IO.File]::WriteAllText((Join-Path $stage 'AppxManifest.xml'), $manifest, (New-Object Text.UTF8Encoding($false)))
-Copy-Item (Join-Path $source 'logo150.png'), (Join-Path $source 'logo44.png') $stage
+Copy-Item (Join-Path $source 'Assets') $stage -Recurse
+# resources.pri: how Windows finds Assets\Square44x44Logo.png at the size it
+# needs and without a plate (scripts/Make-ExplorerIcons.ps1).
+$priConfig = Join-Path $out 'explorer-priconfig.xml'
+Invoke-Tool $makepri @('createconfig', '/cf', $priConfig, '/dq', 'en-US', '/pv', '10.0.0', '/o')
+Invoke-Tool $makepri @('new', '/pr', $stage, '/cf', $priConfig, '/mn', (Join-Path $stage 'AppxManifest.xml'),
+    '/of', (Join-Path $stage 'resources.pri'), '/o')
+Remove-Item $priConfig
+# Windows looks for the logos and their index in the external location, the
+# folder of gramvault.exe: the MSI installs this copy there
+# (tauri.msi.conf.json).
+$external = Join-Path $out 'explorer-external'
+if (Test-Path $external) { Remove-Item -Recurse -Force $external }
+New-Item -ItemType Directory -Force $external | Out-Null
+Copy-Item (Join-Path $stage 'Assets'), (Join-Path $stage 'resources.pri') $external -Recurse
 
 $msix = Join-Path $out 'GramVault-Explorer.msix'
 $cer = Join-Path $out 'GramVault-Explorer.cer'

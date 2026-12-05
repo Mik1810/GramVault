@@ -124,10 +124,9 @@ Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen
 
 ### Il pacchetto di Esplora file
 
-Per la voce GramVault nel riquadro di navigazione di Esplora file (#52) l'MSI porta anche tre file:
+Per la voce GramVault nel riquadro di navigazione di Esplora file (#52) l'MSI porta anche due file:
 - `GramVault-Explorer.msix`, un pacchetto MSIX sparso;
-- `GramVault-Explorer.cer`, il certificato che lo firma;
-- `Install-ExplorerIntegration.ps1`, lo script che l'utente lancia se vuole l'integrazione.
+- `GramVault-Explorer.cer`, il certificato che lo firma.
 
 Il pacchetto sparso non contiene programmi. Dà a `gramvault.exe`, installato dall'MSI nella stessa cartella, l'identità che serve a Esplora file. Il collegamento sta nel manifest incorporato nell'eseguibile ([apps/desktop/windows/app.manifest](../apps/desktop/windows/app.manifest), elemento `msix`), che `build.rs` passa a Tauri al posto del suo. Senza pacchetto installato, Windows ignora quell'elemento.
 
@@ -135,11 +134,11 @@ Il pacchetto sparso non contiene programmi. Dà a `gramvault.exe`, installato da
 
 **Firma.** GramVault non paga un certificato di firma del codice (#70). Il pacchetto è firmato con un certificato autoprodotto del progetto, valido 10 anni, che il maintainer crea una volta con [scripts/new-explorer-certificate.ps1](../scripts/new-explorer-certificate.ps1). Il `.pfx` (chiave privata) non va nel repository. Va nei secret di GitHub `EXPLORER_CERT_PFX` (in base64) ed `EXPLORER_CERT_PASSWORD`. Il workflow Packages lo usa per firmare. Senza secret (per esempio da un fork) firma con un certificato usa e getta, e una release si ferma. `verify-msi.mjs` controlla che il pacchetto sia firmato proprio dal `.cer` che l'MSI porta accanto.
 
-**Installazione da parte dell'utente.** Tasto destro su `Install-ExplorerIntegration.ps1` nella cartella di GramVault, poi «Esegui con PowerShell». Lo script fa due cose:
-1. mette il certificato tra le Persone attendibili del computer (`LocalMachine\TrustedPeople`), con una richiesta di permessi di amministratore. Windows si fida così dei pacchetti firmati da quel certificato preciso: non è un'autorità di certificazione e non rende attendibile nient'altro;
-2. installa il pacchetto per l'utente con `Add-AppxPackage -ExternalLocation <cartella di GramVault>`.
+**Attivazione da parte dell'utente.** Nelle Impostazioni → Avanzate, sotto «Show in File Explorer», l'interruttore «Show in the navigation pane» (solo su Windows, e solo quando il pacchetto è accanto all'eseguibile) fa due cose ([apps/desktop/src/explorer/pane.rs](../apps/desktop/src/explorer/pane.rs)):
+1. mette il certificato tra le Persone attendibili del computer (`LocalMachine\TrustedPeople`) con `certutil`, lanciato come amministratore: Windows mostra una sola richiesta UAC. Windows si fida così dei pacchetti firmati da quel certificato preciso: non è un'autorità di certificazione e non rende attendibile nient'altro;
+2. installa il pacchetto per l'utente con `PackageManager.AddPackageByUriAsync` e la cartella dell'eseguibile come posizione esterna.
 
-Poi si chiude GramVault (Esci) e lo si riapre. `-Remove` toglie pacchetto e certificato. Le cartelle degli archivi in `%USERPROFILE%\GramVault` funzionano anche senza.
+La voce compare dal successivo avvio di GramVault, perché l'identità vale dall'avvio. Spegnere l'interruttore toglie il certificato, con un'altra richiesta UAC, e il pacchetto: subito se GramVault gira senza la sua identità, altrimenti appena GramVault si chiude, con un processo nascosto che aspetta la chiusura (Windows chiude tutti i processi di un pacchetto che toglie). I tre loghi del pacchetto (`ExplorerLogo44.png`, `ExplorerLogo150.png`, `ExplorerStoreLogo.png`, disegnati da [scripts/Make-ExplorerIcons.ps1](../scripts/Make-ExplorerIcons.ps1)) stanno anche accanto all'eseguibile, perché Windows li cerca nella posizione esterna. GramVault si dà un proprio identificativo per la barra delle applicazioni (`SetCurrentProcessExplicitAppUserModelID`), così la barra mostra l'icona dell'eseguibile e non il logo del pacchetto su una piastra. Le cartelle degli archivi in `%USERPROFILE%\GramVault` funzionano anche senza.
 
 ## Pubblicazione
 

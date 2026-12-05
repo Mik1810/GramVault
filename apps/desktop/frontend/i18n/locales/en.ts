@@ -8,10 +8,17 @@ export const en = {
   },
   shellFolders: {
     title: 'Show in File Explorer',
-    hint: 'Your archives appear as folders in the GramVault folder of your user (C:\\Users\\<you>\\GramVault), with a cloud next to files not downloaded yet. Files download from Telegram when you open them. In the archive open here you can also rename, move and delete, and files you copy or change there are uploaded once they are closed; the other archives are read-only.',
-    running: 'Files not downloaded yet open only while GramVault is open; files already downloaded open anytime.',
+    hint: 'Your archives as folders in C:\\Users\\<you>\\GramVault. Files download when you open them, while GramVault is open.',
     signIn: 'Sign in to Telegram to turn it on.',
     failed: 'File Explorer folders could not be turned on: {error}',
+    pane: {
+      title: 'Show in the navigation pane',
+      hint: 'Adds GramVault next to OneDrive. Windows asks once for administrator rights to trust GramVault’s certificate.',
+      unavailable: 'Only in GramVault installed with its installer.',
+      restart: 'Restart GramVault to apply.',
+      cancelled: 'Cancelled: nothing changed.',
+      failed: 'The navigation pane entry could not be changed: {error}',
+    },
   },
   setup: {
     steps: {

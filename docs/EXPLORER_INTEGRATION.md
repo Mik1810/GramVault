@@ -128,15 +128,19 @@ Provato il 5 dicembre sulla build Windows con l'archivio di prova, su un file di
 
 ## 9. Voce nel riquadro di navigazione: firma autoprodotta
 
-Decisa il 5 dicembre 2026 (soluzione B). Niente certificato a pagamento: il pacchetto sparso è firmato con un certificato del progetto, e chi vuole la voce nel riquadro di navigazione si fida di quel certificato sul proprio PC con uno script. Come si costruisce, firma e installa: [BUILD_WINDOWS](BUILD_WINDOWS.md#il-pacchetto-di-esplora-file).
+Decisa il 5 dicembre 2026 (soluzione B). Niente certificato a pagamento: il pacchetto sparso è firmato con un certificato del progetto, e chi vuole la voce nel riquadro di navigazione si fida di quel certificato sul proprio PC. Prima con uno script accanto all'eseguibile; dallo stesso giorno con un interruttore nelle Impostazioni («Show in the navigation pane», solo su Windows), che fa gli stessi due passi con una richiesta UAC e non ha i problemi dei criteri di esecuzione di PowerShell. Come si costruisce, firma e installa: [BUILD_WINDOWS](BUILD_WINDOWS.md#il-pacchetto-di-esplora-file).
 
 - L'identità è `GramVault.FileExplorer`, editore `CN=GramVault`, applicazione `GramVault`. Sono uguali nel manifest del pacchetto e nell'elemento `msix` del manifest incorporato in `gramvault.exe`.
 - Le scritture del pacchetto su file e registro non vengono virtualizzate (`desktop6:FileSystemWriteVirtualization` e `RegistryWriteVirtualization` disattivati): i dati restano dove GramVault li tiene senza pacchetto.
 - Gli archivi registrati dopo l'installazione del pacchetto compaiono sotto la voce GramVault al successivo avvio dell'app.
 
-Provato il 5 dicembre sulla build Windows con un certificato usa e getta. L'eseguibile con l'elemento `msix` parte normalmente senza pacchetto. Dopo lo script (una richiesta UAC) e un riavvio di GramVault, nel riquadro di navigazione compare «GramVault», sopra «Questo PC», con i quattro archivi sotto. Dentro le cartelle, nuvole e spunte come prima. La cartella WebView in `%LOCALAPPDATA%` continua a essere scritta: nessuna virtualizzazione.
+Provato il 5 dicembre sulla build Windows con un certificato usa e getta. L'eseguibile con l'elemento `msix` parte normalmente senza pacchetto. Dopo l'installazione del pacchetto (una richiesta UAC) e un riavvio di GramVault, nel riquadro di navigazione compare «GramVault», sopra «Questo PC», con i quattro archivi sotto. Dentro le cartelle, nuvole e spunte come prima. La cartella WebView in `%LOCALAPPDATA%` continua a essere scritta: nessuna virtualizzazione.
 
 Problema noto: nella vista della voce GramVault, le cartelle degli archivi mostrano l'icona «sincronizzazione in attesa». Windows dà loro lo stato «in attesa» (10) anche con la cartella radice in sync e il provider dichiarato inattivo (`CfUpdateSyncProviderStatus` con `CF_PROVIDER_STATUS_IDLE`). È solo un'icona: i file all'interno hanno lo stato giusto.
+
+Con il pacchetto installato, Windows raggruppa la finestra sotto il pacchetto e ne prende il logo per la barra delle applicazioni. Primi tentativi: con il logo solo dentro il pacchetto l'icona era un quadrato grigio, perché con `AllowExternalContent` Windows cerca i loghi accanto all'eseguibile; con i loghi lì, compariva su una piastra scura. Soluzione: GramVault si dà un proprio identificativo per la barra (`SetCurrentProcessExplicitAppUserModelID`), e la barra torna a mostrare l'icona dell'eseguibile. I loghi restano accanto all'eseguibile per le Impostazioni di Windows.
+
+Togliere il pacchetto mentre GramVault gira con la sua identità chiude GramVault: è successo nella prova, a metà dell'operazione. La rimozione rimandata di Windows (`DeferRemovalWhenPackagesAreInUse`) non è avvenuta alla chiusura. Ora un processo nascosto aspetta che GramVault si chiuda e poi toglie il pacchetto; il certificato si toglie prima, con l'app ancora aperta.
 
 ## Fonti
 

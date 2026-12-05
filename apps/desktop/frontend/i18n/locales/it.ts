@@ -8,8 +8,15 @@ export const it: Messages = {
   },
   shellFolders: {
     title: 'Mostra in Esplora file',
-    hint: 'I tuoi archivi compaiono come cartelle nella cartella GramVault del tuo utente (C:\\Users\\<tu>\\GramVault), con una nuvola accanto ai file non ancora scaricati. I file si scaricano da Telegram quando li apri. Nell’archivio aperto qui puoi anche rinominare, spostare ed eliminare, e i file che copi o modifichi lì si caricano appena li chiudi; gli altri archivi sono in sola lettura.',
-    running: 'I file non ancora scaricati si aprono solo mentre GramVault è aperto; quelli già scaricati sempre.',
+    hint: 'I tuoi archivi come cartelle in C:\\Users\\<tu>\\GramVault. I file si scaricano quando li apri, mentre GramVault è aperto.',
+    pane: {
+      title: 'Mostra nel riquadro di navigazione',
+      hint: 'Aggiunge GramVault accanto a OneDrive. Windows chiede una volta i permessi di amministratore per fidarsi del certificato di GramVault.',
+      unavailable: 'Solo con GramVault installato dal suo programma di installazione.',
+      restart: 'Riavvia GramVault per applicare.',
+      cancelled: 'Annullato: non è cambiato nulla.',
+      failed: 'Non è stato possibile cambiare la voce nel riquadro di navigazione: {error}',
+    },
     signIn: 'Accedi a Telegram per attivarlo.',
     failed: 'Non è stato possibile attivare le cartelle in Esplora file: {error}',
   },

@@ -35,20 +35,31 @@ try {
     .filter((file) => !file.name.toLowerCase().endsWith('.msi'));
   const manifest = JSON.parse(readFileSync(join(root, 'native/artifacts.windows-x64.json'), 'utf8'));
   const pinned = new Map(manifest.files.map((file) => [file.name.toLowerCase(), file]));
-  // With the File Explorer package (#52) and the script that installs it.
-  const explorer = ['gramvault-explorer.msix', 'gramvault-explorer.cer', 'install-explorerintegration.ps1'];
+  // With the File Explorer package (#52), its certificate, and its logos with
+  // their index, which Windows looks for beside the executable (Assets).
+  const explorer = ['gramvault-explorer.msix', 'gramvault-explorer.cer', 'resources.pri'];
+  const logos = readdirSync(join(root, 'packaging/windows/explorer/Assets')).map((name) => name.toLowerCase());
   const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...explorer, ...pinned.keys()]);
   const installed = new Map();
+  // All files sit in one folder, the DLLs beside the executable; only the
+  // logos are in its Assets subfolder.
+  const folder = dirname(files.find((file) => file.name.toLowerCase().endsWith('/gramvault.exe'))?.name ?? '');
   for (const file of files) {
     const base = file.name.split('/').pop().toLowerCase();
+    const inAssets = dirname(file.name) === `${folder}/Assets`;
+    if (inAssets) {
+      if (!logos.includes(base)) fail(`unexpected file in Assets: ${file.name}`);
+      continue;
+    }
+    if (dirname(file.name) !== folder) fail(`file outside the program folder: ${file.name}`);
     if (installed.has(base)) fail(`${base} appears twice`);
     installed.set(base, file);
     if (!allowed.has(base)) fail(`unexpected file in the package: ${file.name}`);
   }
   for (const name of allowed) if (!installed.has(name)) fail(`missing from the package: ${name}`);
-  // All files sit in one folder: the DLLs beside the executable.
-  const folders = new Set(files.map((file) => dirname(file.name)));
-  if (folders.size !== 1) fail(`files spread over several folders: ${[...folders].join(', ')}`);
+  const assets = files.filter((file) => dirname(file.name) === `${folder}/Assets`).length;
+  if (assets !== logos.length) fail(`Assets holds ${assets} logos, expected ${logos.length}`);
+  const folders = new Set([folder]);
   for (const [name, pin] of pinned) {
     const bytes = readFileSync(installed.get(name).path);
     if (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256) fail(`${name} differs from the pinned manifest`);

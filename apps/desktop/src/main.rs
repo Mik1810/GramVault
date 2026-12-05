@@ -84,7 +84,9 @@ fn main() -> tauri::Result<()> {
             ipc::pick_upload,
             ipc::pick_folder,
             ipc::explorer_status,
-            ipc::explorer_set
+            ipc::explorer_set,
+            ipc::explorer_pane_status,
+            ipc::explorer_pane_set
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {

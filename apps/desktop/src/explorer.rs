@@ -6,6 +6,8 @@
 //! 2); in the other archives they are refused. What to show, what to
 //! download and what a change means comes from `gramvault_app::mirror`; this
 //! module only speaks to Windows. See docs/EXPLORER_INTEGRATION.md.
+pub mod pane;
+
 use gramvault_app::driver::Command;
 use gramvault_app::folders::paths::NameMapper;
 use gramvault_app::mirror::{

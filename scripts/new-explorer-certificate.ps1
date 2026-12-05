@@ -1,15 +1,15 @@
 # Makes the project certificate that signs the File Explorer package (#52),
 # once, on the maintainer's PC. Self-signed: GramVault pays for no code
 # signing certificate (#70), so users who want the integration trust this
-# certificate on their own PC with Install-ExplorerIntegration.ps1.
+# certificate on their own PC from the setting "Show in the navigation pane".
 #
 #   -Out <folder>  where to write GramVault-Explorer.pfx (private key, keep it
 #                  out of the repository) and GramVault-Explorer.cer (public)
 #
 # Asks for a password for the .pfx. Then, in the repository settings
 # (Settings > Secrets and variables > Actions), or with gh:
-#   gh secret set EXPLORER_CERT_PFX < GramVault-Explorer.pfx.base64
-#   gh secret set EXPLORER_CERT_PASSWORD
+#   gh secret set EXPLORER_CERT_PFX --repo Mik1810/GramVault < GramVault-Explorer.pfx.base64
+#   gh secret set EXPLORER_CERT_PASSWORD --repo Mik1810/GramVault
 # The certificate is removed from the store at the end: the .pfx is the only
 # copy of the private key. Valid 10 years; a new one means every user trusts
 # the new .cer again.

@@ -3,7 +3,9 @@
      program, only an identity for gramvault.exe installed by the MSI (the
      external location) and the cloud files declaration File Explorer needs
      to show the archive folders in its navigation pane.
-     scripts/build-explorer-package.ps1 fills in the version and signs it;
+     scripts/build-explorer-package.ps1 fills in the version and signs it.
+     Windows looks for Assets and resources.pri beside gramvault.exe, where the
+     MSI puts them;
      Identity Name and Publisher, and the Application Id, must match the msix
      element of apps/desktop/windows/app.manifest. -->
 <Package
@@ -18,7 +20,7 @@
   <Properties>
     <DisplayName>GramVault in File Explorer</DisplayName>
     <PublisherDisplayName>GramVault</PublisherDisplayName>
-    <Logo>logo150.png</Logo>
+    <Logo>Assets\StoreLogo.png</Logo>
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
     <!-- The data stays where GramVault keeps it without the package. -->
     <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
@@ -37,7 +39,7 @@
   <Applications>
     <Application Id="GramVault" Executable="gramvault.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
       <uap:VisualElements DisplayName="GramVault" Description="Your Telegram archives as folders in File Explorer"
-        BackgroundColor="transparent" Square150x150Logo="logo150.png" Square44x44Logo="logo44.png" AppListEntry="none" />
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" AppListEntry="none" />
       <Extensions>
         <desktop3:Extension Category="windows.cloudFiles">
           <desktop3:CloudFiles />

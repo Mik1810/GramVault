@@ -27,7 +27,8 @@
       "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
       "../../target/msi/GramVault-Explorer.msix": "GramVault-Explorer.msix",
       "../../target/msi/GramVault-Explorer.cer": "GramVault-Explorer.cer",
-      "../../packaging/windows/explorer/Install-ExplorerIntegration.ps1": "Install-ExplorerIntegration.ps1"
+      "../../target/msi/explorer-external/resources.pri": "resources.pri",
+      "../../target/msi/explorer-external/Assets/": "Assets/"
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },

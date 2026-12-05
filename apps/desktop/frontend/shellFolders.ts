@@ -30,6 +30,26 @@ export async function setExplorer(on: boolean): Promise<boolean> {
   return state;
 }
 
+/** The GramVault entry in File Explorer's navigation pane. */
+export interface PaneState {
+  /** The package is beside the app (installed from the MSI). */
+  available: boolean;
+  installed: boolean;
+  /** Shown in this run: the package's identity applies from the next launch. */
+  active: boolean;
+  /** The administrator request was declined: nothing changed. */
+  cancelled: boolean;
+}
+
+export async function paneState(): Promise<PaneState> {
+  return invoke<PaneState>('explorer_pane_status');
+}
+
+/** Trusts GramVault's certificate and installs the package, or removes both. */
+export async function setPane(on: boolean): Promise<PaneState> {
+  return invoke<PaneState>('explorer_pane_set', { enabled: on });
+}
+
 /** At launch, once signed in: back on if it was on. Errors stay silent here. */
 export async function restoreExplorer(): Promise<void> {
   if (!explorerAvailable || !explorerWanted()) return;

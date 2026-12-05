@@ -93,6 +93,61 @@ pub fn explorer_status(state: tauri::State<'_, LiveState>) -> bool {
     }
 }
 
+/// The GramVault entry in File Explorer's navigation pane (#52): whether it
+/// can be turned on, is installed, and shows in this run.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneView {
+    pub available: bool,
+    pub installed: bool,
+    pub active: bool,
+    /// The last change was declined at the administrator prompt.
+    pub cancelled: bool,
+}
+
+#[tauri::command]
+pub fn explorer_pane_status() -> PaneView {
+    #[cfg(windows)]
+    {
+        let status = crate::explorer::pane::status();
+        PaneView {
+            available: status.available,
+            installed: status.installed,
+            active: status.active,
+            cancelled: false,
+        }
+    }
+    #[cfg(not(windows))]
+    PaneView::default()
+}
+
+/// Adds or removes the entry: trusts or forgets GramVault's certificate (one
+/// administrator prompt) and installs or removes the package. Takes effect at
+/// the next launch.
+#[tauri::command]
+pub async fn explorer_pane_set(enabled: bool) -> Result<PaneView, UserError> {
+    #[cfg(windows)]
+    {
+        use crate::explorer::pane;
+        let outcome = if enabled {
+            pane::enable()
+        } else {
+            pane::disable()
+        }
+        .map_err(|error| UserError::new(Code::Unexpected).detail(error))?;
+        Ok(PaneView {
+            cancelled: matches!(outcome, pane::Outcome::Cancelled),
+            ..explorer_pane_status()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err(UserError::new(Code::InvalidRequest)
+            .detail("the navigation pane entry exists only on Windows"))
+    }
+}
+
 /// Turns the File Explorer folders on (signed in) or off (they leave File
 /// Explorer). Windows only.
 #[tauri::command]

@@ -162,7 +162,13 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .about-text span { color: var(--subtle); font-size: 12px; }
 .about-end { color: var(--subtle); }
 .settings-switch-head { display: flex; align-items: center; gap: 16px; }
-.settings-switch-head h2 { flex: 1; min-width: 0; }
+.settings-switch-head h2, .settings-switch-head h3 { flex: 1; min-width: 0; }
+/* A setting that belongs to the card above it, below a thin line. */
+.settings-subsetting { display: grid; gap: 10px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--stroke); }
+.settings-subsetting h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.settings-subsetting p { margin: 0; }
+/* Something left for the user to do, such as a restart. */
+.hint.attention { color: var(--danger); }
 /* As wide as "Disattivato" in both states, so the text beside never moves. */
 .settings-switch-state { flex: none; min-width: 6.5em; text-align: right; color: var(--text); font-size: 14px; }
 /* Windows 11 toggle switch. */
