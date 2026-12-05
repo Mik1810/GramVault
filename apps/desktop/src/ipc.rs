@@ -98,12 +98,7 @@ pub fn explorer_status(state: tauri::State<'_, LiveState>) -> bool {
 #[tauri::command]
 pub fn tray_labels(app: tauri::AppHandle, open: String, quit: String) {
     #[cfg(windows)]
-    {
-        use tauri::Manager;
-        if let Some(tray) = app.try_state::<crate::background::Tray>() {
-            tray.set_labels(&open, &quit);
-        }
-    }
+    crate::background::set_labels(&app, open, quit);
     #[cfg(not(windows))]
     let _ = (app, open, quit);
 }

@@ -67,8 +67,9 @@ fn main() -> tauri::Result<()> {
             // this window forward (#52).
             #[cfg(windows)]
             {
-                let tray = background::create_tray(app.handle())?;
-                app.manage(tray);
+                if let Err(error) = background::create_tray(app.handle()) {
+                    eprintln!("gramvault: notification area icon: {error}");
+                }
                 background::listen(app.handle().clone(), ipc::data_root().as_deref());
             }
             #[cfg(not(windows))]

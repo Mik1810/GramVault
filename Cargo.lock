@@ -1489,6 +1489,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "tray-icon",
  "uuid",
  "windows",
 ]

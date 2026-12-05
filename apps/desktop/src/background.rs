@@ -7,10 +7,11 @@
 //!
 //! Launching GramVault again while it runs brings the running window forward
 //! instead of a second window that would find the profile in use.
+use std::cell::RefCell;
 use std::path::Path;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
+use tray_icon::menu::{Menu, MenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
@@ -21,18 +22,10 @@ use windows::core::HSTRING;
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
 
-/// The menu of the icon, kept to translate it when the window's language
-/// changes.
-pub struct Tray {
-    open: MenuItem<tauri::Wry>,
-    quit: MenuItem<tauri::Wry>,
-}
-
-impl Tray {
-    pub fn set_labels(&self, open: &str, quit: &str) {
-        let _ = self.open.set_text(open);
-        let _ = self.quit.set_text(quit);
-    }
+thread_local! {
+    /// The icon and its two menu entries. They belong to the main thread,
+    /// whose message loop runs them, and live as long as the process.
+    static TRAY: RefCell<Option<(TrayIcon, MenuItem, MenuItem)>> = const { RefCell::new(None) };
 }
 
 /// Shows the main window again, in front.
@@ -44,37 +37,63 @@ pub fn show_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// The icon in the notification area, with English labels until the window
-/// sends its own.
-pub fn create_tray(app: &AppHandle) -> tauri::Result<Tray> {
-    let open = MenuItem::with_id(app, OPEN, "Open GramVault", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT, "Quit GramVault", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
-    let mut builder = TrayIconBuilder::with_id("gramvault")
-        .tooltip("GramVault")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            OPEN => show_window(app),
-            // The same clean exit as the X with the folders off.
-            QUIT => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_window(tray.app_handle());
+/// Puts the menu in the window's language.
+pub fn set_labels(app: &AppHandle, open: String, quit: String) {
+    let _ = app.run_on_main_thread(move || {
+        TRAY.with(|tray| {
+            if let Some((_, open_item, quit_item)) = tray.borrow().as_ref() {
+                open_item.set_text(&open);
+                quit_item.set_text(&quit);
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    });
+}
+
+/// The icon in the notification area, with English labels until the window
+/// sends its own. Called on the main thread (Tauri's setup).
+///
+/// The tray-icon crate is used directly, the one Tauri itself wraps: Tauri's
+/// own tray-icon feature would make its bundler require the appindicator
+/// library for the Linux packages.
+pub fn create_tray(app: &AppHandle) -> Result<(), String> {
+    let open = MenuItem::with_id(OPEN, "Open GramVault", true, None);
+    let quit = MenuItem::with_id(QUIT, "Quit GramVault", true, None);
+    let menu = Menu::new();
+    menu.append_items(&[&open, &quit])
+        .map_err(|error| error.to_string())?;
+    let mut builder = TrayIconBuilder::new()
+        .with_id("gramvault")
+        .with_tooltip("GramVault")
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false);
+    if let Some(image) = app.default_window_icon()
+        && let Ok(icon) = Icon::from_rgba(image.rgba().to_vec(), image.width(), image.height())
+    {
+        builder = builder.with_icon(icon);
     }
-    builder.build(app)?;
-    Ok(Tray { open, quit })
+    let tray = builder.build().map_err(|error| error.to_string())?;
+    // Tauri takes every menu event of the process for itself, and passes
+    // them on here: a handler set on the menu crate directly is replaced.
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        OPEN => show_window(app),
+        // The same clean exit as the X with the folders off.
+        QUIT => app.exit(0),
+        _ => {}
+    });
+    let handle = app.clone();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let shown = handle.clone();
+            let _ = handle.run_on_main_thread(move || show_window(&shown));
+        }
+    }));
+    TRAY.with(|slot| *slot.borrow_mut() = Some((tray, open, quit)));
+    Ok(())
 }
 
 /// The name of the signal the running GramVault listens to: one per data
