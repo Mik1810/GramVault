@@ -11,7 +11,7 @@ Every download is checked against the file's SHA-256 fingerprint before it is sa
 Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program the system associates with its type. If an intact copy saved by GramVault is already there, it opens that one without downloading again.
 
 ::: warning Copies do not sync back
-The file that opens is a copy on your PC. Editing it does not change the archive. To keep your changes, upload the edited file again.
+The file that opens is a copy on your PC. Editing it does not change the archive. To keep your changes, upload the edited file again. On Windows, files opened from the [archive folders in File Explorer](./file-explorer) are different: your changes are uploaded as a new version.
 :::
 
 ## While a download runs

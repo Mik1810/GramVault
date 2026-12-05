@@ -6,6 +6,24 @@ export const en = {
     hint: 'The language of GramVault. The guide and the website are in English.',
     label: 'Language',
   },
+  shellFolders: {
+    title: 'Show in File Explorer',
+    hint: 'Your archives as folders in C:\\Users\\<you>\\GramVault. Files download when you open them, while GramVault is open.',
+    signIn: 'Sign in to Telegram to turn it on.',
+    failed: 'File Explorer folders could not be turned on: {error}',
+    pane: {
+      title: 'Show in the navigation pane',
+      hint: 'Adds GramVault next to OneDrive. Windows asks once for administrator rights to trust GramVault’s certificate.',
+      unavailable: 'Only in GramVault installed with its installer.',
+      restart: 'Restart GramVault to apply.',
+      cancelled: 'Cancelled: nothing changed.',
+      failed: 'The navigation pane entry could not be changed: {error}',
+    },
+  },
+  tray: {
+    open: 'Open GramVault',
+    quit: 'Quit GramVault',
+  },
   setup: {
     steps: {
       welcome: 'Welcome',

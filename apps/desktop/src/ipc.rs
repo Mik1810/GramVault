@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Time given to the session to close the vault and TDLib when the app exits.
 pub const LIVE_SHUTDOWN: Duration = Duration::from_secs(15);
 
-fn data_root() -> Option<PathBuf> {
+pub fn data_root() -> Option<PathBuf> {
     std::env::var_os("GRAMVAULT_DATA_ROOT")
         .map(PathBuf::from)
         .or_else(|| gramvault_platform::paths::default_data_root().ok())
@@ -62,6 +62,9 @@ pub async fn catalog_view(
 pub struct LiveState {
     pub core: LiveCore,
     inbox: Inbox,
+    /// The archives as folders in File Explorer (#52).
+    #[cfg(windows)]
+    pub explorer: crate::explorer::Explorer,
 }
 
 impl LiveState {
@@ -72,7 +75,130 @@ impl LiveState {
         Self {
             core: LiveCore::new(data_root(), exe_dir),
             inbox: Inbox::default(),
+            #[cfg(windows)]
+            explorer: crate::explorer::Explorer::default(),
         }
+    }
+}
+
+/// Whether the archives are shown as folders in File Explorer (#52).
+#[tauri::command]
+pub fn explorer_status(state: tauri::State<'_, LiveState>) -> bool {
+    #[cfg(windows)]
+    return state.explorer.is_on();
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// The menu of the icon in the notification area, in the window's language
+/// (Windows; nothing elsewhere).
+#[tauri::command]
+pub fn tray_labels(app: tauri::AppHandle, open: String, quit: String) {
+    #[cfg(windows)]
+    crate::background::set_labels(&app, open, quit);
+    #[cfg(not(windows))]
+    let _ = (app, open, quit);
+}
+
+/// The GramVault entry in File Explorer's navigation pane (#52): whether it
+/// can be turned on, is installed, and shows in this run.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneView {
+    pub available: bool,
+    pub installed: bool,
+    pub active: bool,
+    /// The last change was declined at the administrator prompt.
+    pub cancelled: bool,
+}
+
+#[tauri::command]
+pub fn explorer_pane_status() -> PaneView {
+    #[cfg(windows)]
+    {
+        let status = crate::explorer::pane::status();
+        PaneView {
+            available: status.available,
+            installed: status.installed,
+            active: status.active,
+            cancelled: false,
+        }
+    }
+    #[cfg(not(windows))]
+    PaneView::default()
+}
+
+/// Adds or removes the entry: trusts or forgets GramVault's certificate (one
+/// administrator prompt) and installs or removes the package. Takes effect at
+/// the next launch.
+#[tauri::command]
+pub async fn explorer_pane_set(enabled: bool) -> Result<PaneView, UserError> {
+    #[cfg(windows)]
+    {
+        use crate::explorer::pane;
+        let outcome = if enabled {
+            pane::enable()
+        } else {
+            pane::disable()
+        }
+        .map_err(|error| UserError::new(Code::Unexpected).detail(error))?;
+        Ok(PaneView {
+            cancelled: matches!(outcome, pane::Outcome::Cancelled),
+            ..explorer_pane_status()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err(UserError::new(Code::InvalidRequest)
+            .detail("the navigation pane entry exists only on Windows"))
+    }
+}
+
+/// Turns the File Explorer folders on (signed in) or off (they leave File
+/// Explorer). Windows only.
+#[tauri::command]
+pub async fn explorer_set(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, LiveState>,
+    enabled: bool,
+) -> Result<bool, UserError> {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        if enabled {
+            let (data_root, account) = state.core.mirror_target().ok_or_else(|| {
+                UserError::new(Code::InvalidRequest).detail("sign in to Telegram first")
+            })?;
+            // Changes made in File Explorer go to the driver like the window's.
+            let (submit, open, idle) = (app.clone(), app.clone(), app);
+            let edits = crate::explorer::Edits {
+                submit: Box::new(move |command| {
+                    matches!(
+                        submit.state::<LiveState>().core.submit(command),
+                        Ok(Submit::Accepted(_))
+                    )
+                }),
+                open_vault: Box::new(move || open.state::<LiveState>().core.writable_vault()),
+                idle: Box::new(move || idle.state::<LiveState>().core.idle()),
+            };
+            state
+                .explorer
+                .start(data_root, account, state.core.mirror.clone(), edits)
+                .map_err(|error| UserError::new(Code::Unexpected).detail(error))?;
+        } else {
+            state.explorer.stop(true);
+        }
+        Ok(state.explorer.is_on())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, enabled);
+        Err(UserError::new(Code::InvalidRequest)
+            .detail("File Explorer folders exist only on Windows"))
     }
 }
 

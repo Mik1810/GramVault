@@ -22,6 +22,10 @@ A checkpoint is a full copy of the catalog saved in the channel. It makes rebuil
 - The slider sets how often: every 100, 200, 500, 1,000 or 2,000 changes. More frequent checkpoints make recovery faster and use a little more space in the channel.
 - The card shows when the latest checkpoint was made. **Create now** saves one immediately.
 
+## Show in File Explorer
+
+Windows only. Your archives as folders in File Explorer, with files that download when you open them; below it, **Show in the navigation pane** adds GramVault next to OneDrive. See [Archives in File Explorer](./file-explorer).
+
 ## Account
 
 To open another archive or create a new one, use the menu at the top of the folder tree (see [Files and folders](./files)).

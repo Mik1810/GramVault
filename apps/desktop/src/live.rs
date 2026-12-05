@@ -319,12 +319,15 @@ pub struct LiveCore {
     exe_dir: Option<PathBuf>,
     running: Mutex<Option<Running>>,
     status: Arc<Mutex<LiveStatus>>,
+    /// File content asked from File Explorer (#52), served by the session.
+    pub mirror: gramvault_app::mirror::Hydrations,
 }
 
 /// Holds no command sender: dropping the bus in `stop` must end the queue.
 struct ThreadSink<E> {
     emit: Arc<E>,
     status: Arc<Mutex<LiveStatus>>,
+    mirror: gramvault_app::mirror::Hydrations,
 }
 
 impl<E: Emit> ThreadSink<E> {
@@ -372,6 +375,10 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     fn background(&mut self, label: &'static str, outcome: Result<Value, UserError>) {
         self.finished(CommandId(0), label, outcome);
     }
+
+    fn mirror(&self) -> Option<gramvault_app::mirror::Hydrations> {
+        Some(self.mirror.clone())
+    }
 }
 
 async fn session(
@@ -413,6 +420,7 @@ impl LiveCore {
             exe_dir,
             running: Mutex::new(None),
             status: Arc::new(Mutex::new(LiveStatus::default())),
+            mirror: gramvault_app::mirror::Hydrations::default(),
         }
     }
 
@@ -491,6 +499,7 @@ impl LiveCore {
         let mut sink = ThreadSink {
             emit,
             status: self.status.clone(),
+            mirror: self.mirror.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("gramvault-telegram".into())
@@ -598,6 +607,36 @@ impl LiveCore {
         )?;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = LiveStatus::default();
         Ok(())
+    }
+
+    /// The data folder and the signed-in account, for the File Explorer
+    /// folders (#52); None until signed in.
+    #[cfg_attr(not(all(windows, feature = "desktop-ui")), allow(dead_code))]
+    pub fn mirror_target(&self) -> Option<(PathBuf, i64)> {
+        let account = self
+            .status()
+            .snapshot
+            .and_then(|snapshot| snapshot.account_id)?;
+        Some((self.data_root.clone()?, account))
+    }
+
+    /// The archive open in the window, when it can be written: the only one
+    /// File Explorer may change (#52).
+    #[cfg_attr(not(all(windows, feature = "desktop-ui")), allow(dead_code))]
+    pub fn writable_vault(&self) -> Option<gramvault_domain::VaultId> {
+        let snapshot = self.status().snapshot?;
+        if !(snapshot.vault_open && snapshot.write_authorized) {
+            return None;
+        }
+        gramvault_domain::VaultId::from_uuid(snapshot.selection?.vault_id).ok()
+    }
+
+    /// True when the session runs no command.
+    #[cfg_attr(not(all(windows, feature = "desktop-ui")), allow(dead_code))]
+    pub fn idle(&self) -> bool {
+        self.status()
+            .snapshot
+            .is_none_or(|snapshot| snapshot.busy.is_none())
     }
 
     fn data_root(&self) -> Result<&Path, UserError> {

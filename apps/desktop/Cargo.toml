@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk"]
+desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:windows", "dep:tray-icon"]
 custom-protocol = ["tauri?/custom-protocol"]
 
 [dependencies]
@@ -22,8 +22,37 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "=2.12.5", optional = true, default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+# The icon in the notification area (#52): the crate Tauri itself uses, the
+# same version, taken directly and not through Tauri's tray-icon feature, which
+# would make Tauri's bundler require the appindicator library for the Linux
+# packages too.
+tray-icon = { version = "=0.25.1", optional = true, default-features = false }
 # Native Windows file and folder pickers for uploads and the download folder.
 rfd = { version = "=0.18.0", optional = true, default-features = false }
+# The archives as folders in File Explorer (#52): Cloud Files API. The same
+# version Tauri already brings, so no second copy of the crate.
+windows = { version = "=0.62.2", optional = true, features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Management_Deployment",
+  "ApplicationModel",
+  "Storage",
+  "Storage_Provider",
+  "Storage_Search",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_CloudFilters",
+  "Win32_Storage_FileSystem",
+  "Win32_Storage_Packaging_Appx",
+  "Win32_System_CorrelationVector",
+  "Win32_System_IO",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 # Linux (#60): the same app on WebKitGTK. The pickers go through the XDG
 # desktop portal over D-Bus: rfd's GTK backend would link a second GTK

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
 import { loadApiInfo, type ApiInfo } from './Setup';
@@ -22,6 +23,67 @@ function LanguageCard() {
     </div>
     <LanguagePicker />
   </section>;
+}
+
+/** Windows only: the archives as folders in File Explorer (#52). */
+function ExplorerCard({ live }: { live: Live }) {
+  const { t } = useI18n();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<UserError | null>(null);
+  const signedIn = !!live.status?.snapshot?.account_verified;
+  useEffect(() => { void explorerOn().then(setOn, () => setOn(false)); }, []);
+  const toggle = () => {
+    if (on === null || busy) return;
+    setBusy(true);
+    setProblem(null);
+    void setExplorer(!on).then(setOn, (reason: unknown) => setProblem(toUserError(reason))).finally(() => setBusy(false));
+  };
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="explorer-title"><FolderOpen aria-hidden="true" />{t('shellFolders.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={!!on} aria-labelledby="explorer-title"
+        disabled={on === null || busy || (!on && !signedIn)} onClick={toggle}><span /></button>
+    </div>
+    <p className="hint">{t('shellFolders.hint')}</p>
+    {!on && !signedIn && <p className="hint">{t('shellFolders.signIn')}</p>}
+    {problem && <p role="alert" className="error">{t('shellFolders.failed', { error: errorText(problem) })}</p>}
+    <PaneSetting />
+  </section>;
+}
+
+/**
+ * Windows only: GramVault next to OneDrive in File Explorer's navigation
+ * pane. Turning it on trusts GramVault's own certificate (one administrator
+ * prompt) and installs a small package; it shows from the next launch.
+ */
+function PaneSetting() {
+  const { t } = useI18n();
+  const [state, setState] = useState<PaneState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<UserError | null>(null);
+  useEffect(() => { void paneState().then(setState, () => setState(null)); }, []);
+  const on = !!state?.installed;
+  const toggle = () => {
+    if (!state || busy) return;
+    setBusy(true);
+    setProblem(null);
+    void setPane(!on).then(setState, (reason: unknown) => setProblem(toUserError(reason))).finally(() => setBusy(false));
+  };
+  return <div className="settings-subsetting">
+    <div className="settings-switch-head">
+      <h3 id="pane-title">{t('shellFolders.pane.title')}</h3>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby="pane-title"
+        disabled={!state?.available || busy} onClick={toggle}><span /></button>
+    </div>
+    <p className="hint">{t('shellFolders.pane.hint')}</p>
+    {state && !state.available && <p className="hint">{t('shellFolders.pane.unavailable')}</p>}
+    {state && state.installed !== state.active && <p className="hint attention">{t('shellFolders.pane.restart')}</p>}
+    {state?.cancelled && <p className="hint">{t('shellFolders.pane.cancelled')}</p>}
+    {problem && <p role="alert" className="error">{t('shellFolders.pane.failed', { error: errorText(problem) })}</p>}
+  </div>;
 }
 
 /** The rows of the About card: web pages open in the browser, license files beside the app. */
@@ -278,6 +340,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         </section>
 
         <LanguageCard />
+
+        {explorerAvailable && <ExplorerCard live={live} />}
 
         <AboutCard />
       </div>

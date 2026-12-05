@@ -107,6 +107,12 @@ pub enum Command {
         #[serde(default)]
         parent: Option<NodeId>,
     },
+    /// Uploads `source` as the new content of the file `node`, which keeps
+    /// its name and place: a file changed in a folder outside the app (#52).
+    UploadVersion {
+        node: NodeId,
+        source: PathBuf,
+    },
     /// Saves a verified copy of a file; without `destination` it goes to the
     /// user's Downloads folder.
     DownloadFile {
@@ -283,6 +289,7 @@ impl Command {
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
+            Self::UploadVersion { .. } => "upload_version",
             Self::CacheUsage => "cache_usage",
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
@@ -341,7 +348,9 @@ impl Command {
             } if *confirm_chat_id >= 0 || genesis_hash.trim().is_empty() => {
                 Err(CommandError::Confirmation)
             }
-            Self::ImportFolder { source: path, .. } | Self::ExportVault { destination: path }
+            Self::ImportFolder { source: path, .. }
+            | Self::UploadVersion { source: path, .. }
+            | Self::ExportVault { destination: path }
                 if !path.is_absolute() =>
             {
                 Err(CommandError::RelativePath)
@@ -428,6 +437,7 @@ impl Command {
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
                 | Self::ImportPaths { .. }
+                | Self::UploadVersion { .. }
                 | Self::CreateFolder { .. }
                 | Self::Rename { .. }
                 | Self::Move { .. }
@@ -490,6 +500,10 @@ pub struct Snapshot {
     pub busy: Option<&'static str>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
     pub connection: String,
+    /// The signed-in Telegram account, for the File Explorer folders (#52).
+    /// Never sent to the window.
+    #[serde(skip)]
+    pub account_id: Option<i64>,
     /// Local intentions not yet confirmed on the channel (open vault only).
     /// They are not part of the confirmed catalog until their event lands.
     pub pending_operations: Option<u64>,
@@ -534,6 +548,7 @@ impl Snapshot {
             vault_open,
             busy,
             connection: format!("{:?}", session.connection()),
+            account_id: session.account_id(),
             pending_operations: work.operations,
             interrupted_jobs: work.jobs,
             task,
@@ -553,6 +568,7 @@ impl Snapshot {
             vault_open: false,
             busy: None,
             connection: "Unknown".into(),
+            account_id: None,
             pending_operations: None,
             interrupted_jobs: None,
             task: None,
@@ -569,6 +585,11 @@ pub trait DriverSink<I> {
     fn catalog_changed(&mut self) {}
     /// Work started by the driver itself (completing pending uploads).
     fn background(&mut self, _label: &'static str, _outcome: Result<Value, UserError>) {}
+    /// File content requested from outside the window (the File Explorer
+    /// folder, #52), served by the driver with the session. None without it.
+    fn mirror(&self) -> Option<crate::mirror::Hydrations> {
+        None
+    }
 }
 
 /// Work left in the open vault: queued operations and interrupted jobs.
@@ -886,6 +907,8 @@ async fn drive<I>(
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
+    let mirror = sink.mirror();
+    let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
@@ -925,7 +948,9 @@ async fn drive<I>(
         // A short wait lets the snapshot follow changes that arrive without a
         // command (connection, authority revoked, session closed elsewhere).
         // With work queued the next step comes as soon as it is worth it.
-        let tick = if !reads.is_empty() {
+        // File Explorer requests (#52) are picked up within REFRESH, then
+        // followed as often as downloads.
+        let tick = if !reads.is_empty() || !hydrating.is_empty() {
             READ_POLL
         } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
@@ -935,6 +960,16 @@ async fn drive<I>(
         let next = tokio::time::timeout(tick, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
+            if let Some(mirror) = &mirror {
+                hydrating.extend(mirror.take().into_iter().map(crate::mirror::Hydration::new));
+                let mut still = Vec::with_capacity(hydrating.len());
+                for mut hydration in std::mem::take(&mut hydrating) {
+                    if !hydration.advance(live, data_root).await {
+                        still.push(hydration);
+                    }
+                }
+                hydrating = still;
+            }
             let now = Instant::now();
             // The connection is back but the write authority is not: get it
             // back now (one bootstrap check), at most every few seconds.
@@ -1241,9 +1276,19 @@ async fn execute(
             live.observe_until(Duration::from_millis(300), |_| false)
                 .await
                 .map_err(UserError::from)?;
-            let channels = live
-                .channel_page(offset, limit)
-                .map_err(UserError::from)?
+            let page = live.channel_page(offset, limit).map_err(UserError::from)?;
+            // The titles name the archive folders in File Explorer (#52),
+            // also offline later. Best effort: a failure changes nothing here.
+            if let Some(account) = live.session().account_id() {
+                let titles: Vec<(i64, String)> = page
+                    .iter()
+                    .map(|channel| (channel.chat_id, channel.title.clone()))
+                    .collect();
+                if let Err(error) = crate::mirror::remember_names(data_root, account, &titles) {
+                    tracing::warn!(event = "mirror_names_failed", error = %error);
+                }
+            }
+            let channels = page
                 .into_iter()
                 .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
                 .collect::<Vec<_>>();
@@ -1341,6 +1386,7 @@ async fn execute(
                     Err(error) => Err(error),
                 },
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
+                Command::UploadVersion { node, source } => open.upload_version(node, &source).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,

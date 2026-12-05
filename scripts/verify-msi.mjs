@@ -35,23 +35,48 @@ try {
     .filter((file) => !file.name.toLowerCase().endsWith('.msi'));
   const manifest = JSON.parse(readFileSync(join(root, 'native/artifacts.windows-x64.json'), 'utf8'));
   const pinned = new Map(manifest.files.map((file) => [file.name.toLowerCase(), file]));
-  const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...pinned.keys()]);
+  // With the File Explorer package (#52), its certificate, and its logos with
+  // their index, which Windows looks for beside the executable (Assets).
+  const explorer = ['gramvault-explorer.msix', 'gramvault-explorer.cer', 'resources.pri'];
+  const logos = readdirSync(join(root, 'packaging/windows/explorer/Assets')).map((name) => name.toLowerCase());
+  const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...explorer, ...pinned.keys()]);
   const installed = new Map();
+  // All files sit in one folder, the DLLs beside the executable; only the
+  // logos are in its Assets subfolder.
+  const folder = dirname(files.find((file) => file.name.toLowerCase().endsWith('/gramvault.exe'))?.name ?? '');
   for (const file of files) {
     const base = file.name.split('/').pop().toLowerCase();
+    const inAssets = dirname(file.name) === `${folder}/Assets`;
+    if (inAssets) {
+      if (!logos.includes(base)) fail(`unexpected file in Assets: ${file.name}`);
+      continue;
+    }
+    if (dirname(file.name) !== folder) fail(`file outside the program folder: ${file.name}`);
     if (installed.has(base)) fail(`${base} appears twice`);
     installed.set(base, file);
     if (!allowed.has(base)) fail(`unexpected file in the package: ${file.name}`);
   }
   for (const name of allowed) if (!installed.has(name)) fail(`missing from the package: ${name}`);
-  // All files sit in one folder: the DLLs beside the executable.
-  const folders = new Set(files.map((file) => dirname(file.name)));
-  if (folders.size !== 1) fail(`files spread over several folders: ${[...folders].join(', ')}`);
+  const assets = files.filter((file) => dirname(file.name) === `${folder}/Assets`).length;
+  if (assets !== logos.length) fail(`Assets holds ${assets} logos, expected ${logos.length}`);
+  const folders = new Set([folder]);
   for (const [name, pin] of pinned) {
     const bytes = readFileSync(installed.get(name).path);
     if (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256) fail(`${name} differs from the pinned manifest`);
   }
   if (!readFileSync(installed.get('license.txt').path, 'utf8').includes('GNU AFFERO GENERAL PUBLIC LICENSE')) fail('LICENSE.txt is not the AGPL');
+  // The package is signed by the certificate shipped beside it. Windows
+  // PowerShell started from PowerShell 7 (the CI runner's shell) inherits a
+  // module path where it cannot load its own modules: it gets its default.
+  const { PSModulePath: _, ...environment } = process.env;
+  const powershell = (command) => execFileSync('powershell', ['-NoProfile', '-Command', command],
+    { encoding: 'utf8', env: environment }).trim();
+  const quote = (path) => `'${path.replace(/'/g, "''")}'`;
+  const signer = powershell(
+    `(Get-AuthenticodeSignature -LiteralPath ${quote(installed.get('gramvault-explorer.msix').path)}).SignerCertificate.Thumbprint`);
+  const shipped = powershell(
+    `(New-Object Security.Cryptography.X509Certificates.X509Certificate2(${quote(installed.get('gramvault-explorer.cer').path)})).Thumbprint`);
+  if (!signer || signer !== shipped) fail('GramVault-Explorer.msix is not signed by GramVault-Explorer.cer');
   let secret = 'not checked';
   if (secretEnv) {
     const hash = /^\s*TELEGRAM_API_HASH\s*=\s*"?([0-9a-fA-F]{32})"?\s*$/m.exec(readFileSync(secretEnv, 'utf8'))?.[1];
@@ -61,7 +86,7 @@ try {
     if (found) fail('the developer api_hash was found inside the package');
     secret = 'absent';
   }
-  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, api_hash: secret }));
+  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, explorer_signer: signer, api_hash: secret }));
 } catch (error) {
   if (!process.exitCode) { console.error(`verify-msi: ${error.message}`); process.exitCode = 1; }
 } finally {
