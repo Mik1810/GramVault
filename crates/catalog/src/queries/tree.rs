@@ -3,16 +3,18 @@
 //! the root are left out; parents are not ordered before their children.
 use super::{NODE_COLUMNS, decode};
 use crate::CatalogError;
-use gramvault_domain::{Node, VaultId, VersionId};
+use gramvault_domain::{Hash256, Node, VaultId, VersionId};
 use rusqlite::{Connection, params};
 
 /// One active node, with its current content for a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeEntry {
     pub node: Node,
-    /// Files only: the current version, its size and when it was uploaded.
+    /// Files only: the current version, its size, its SHA-256 and when it
+    /// was uploaded.
     pub version_id: Option<VersionId>,
     pub size: Option<u64>,
+    pub sha256: Option<Hash256>,
     pub uploaded_at: Option<String>,
 }
 
@@ -23,7 +25,7 @@ pub(crate) fn tree(conn: &Connection, vault: VaultId) -> Result<Vec<TreeEntry>, 
         .collect::<Vec<_>>()
         .join(",");
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {columns},v.version_id,b.size,v.created_at FROM nodes n \
+        "SELECT {columns},v.version_id,b.size,v.created_at,b.sha256 FROM nodes n \
          LEFT JOIN versions v ON v.vault_id=n.vault_id AND v.version_id=n.current_version_id \
          LEFT JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id \
          WHERE n.vault_id=?1 AND n.deleted_at IS NULL AND n.parent_id IS NOT NULL"
@@ -40,10 +42,19 @@ pub(crate) fn tree(conn: &Connection, vault: VaultId) -> Result<Vec<TreeEntry>, 
             .get::<_, Option<i64>>(9)?
             .map(|size| u64::try_from(size).map_err(|_| CatalogError::Corrupt))
             .transpose()?;
+        let sha256 = row
+            .get::<_, Option<Vec<u8>>>(11)?
+            .map(|bytes| {
+                <[u8; 32]>::try_from(bytes)
+                    .map(Hash256::from_bytes)
+                    .map_err(|_| CatalogError::Corrupt)
+            })
+            .transpose()?;
         entries.push(TreeEntry {
             node,
             version_id,
             size,
+            sha256,
             uploaded_at: row.get(10)?,
         });
     }
@@ -104,6 +115,8 @@ mod tests {
         assert_eq!(found[1].node.name.as_ref().unwrap().as_str(), "report.pdf");
         assert_eq!(found[1].size, Some(file.size));
         assert_eq!(found[1].version_id, Some(file.version_id));
+        assert_eq!(found[1].sha256, Some(file.sha256));
+        assert_eq!(found[0].sha256, None);
         assert_eq!(
             found[1].uploaded_at.as_deref(),
             Some("2026-11-06T00:00:00Z")

@@ -8,7 +8,7 @@ export const en = {
   },
   shellFolders: {
     title: 'Show in File Explorer',
-    hint: 'Your archives appear as folders in the GramVault folder of your user (C:\\Users\\<you>\\GramVault), with a cloud next to files not downloaded yet. Files download from Telegram when you open them. For now the folders are read-only: change the archive here in GramVault.',
+    hint: 'Your archives appear as folders in the GramVault folder of your user (C:\\Users\\<you>\\GramVault), with a cloud next to files not downloaded yet. Files download from Telegram when you open them. In the archive open here you can also rename, move and delete, and files you copy or change there are uploaded once they are closed; the other archives are read-only.',
     running: 'Files not downloaded yet open only while GramVault is open; files already downloaded open anytime.',
     signIn: 'Sign in to Telegram to turn it on.',
     failed: 'File Explorer folders could not be turned on: {error}',

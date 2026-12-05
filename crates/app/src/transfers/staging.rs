@@ -222,14 +222,20 @@ fn remove_regular(path: &Path) -> Result<(), StagingError> {
     }
 }
 
+/// A symbolic link or, on Windows, a junction: an entry that leads somewhere
+/// else. Other Windows reparse points hold their own data and are regular
+/// files or folders here, such as the File Explorer folders' placeholders
+/// (#52) or OneDrive's files: std reports a link only for a name-surrogate
+/// reparse tag.
 pub(crate) fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
     metadata.file_type().is_symlink()
+}
+
+/// A Windows reparse point that is not a link (see `is_link`).
+#[cfg(windows)]
+fn is_data_reparse_point(metadata: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0 && !is_link(metadata)
 }
 
 pub(crate) fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError> {
@@ -261,8 +267,14 @@ pub(crate) fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ only, FILE_FLAG_OPEN_REPARSE_POINT.
-        options.share_mode(1).custom_flags(0x0020_0000);
+        // FILE_SHARE_READ only.
+        options.share_mode(1);
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link swapped in after the check is
+        // opened as itself, never followed. Not for a placeholder (cloud
+        // file): opened normally so its owner provides the real bytes.
+        if !is_data_reparse_point(&before) {
+            options.custom_flags(0x0020_0000);
+        }
     }
     #[cfg(unix)]
     {

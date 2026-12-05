@@ -97,18 +97,32 @@ pub fn explorer_status(state: tauri::State<'_, LiveState>) -> bool {
 /// Explorer). Windows only.
 #[tauri::command]
 pub async fn explorer_set(
+    app: tauri::AppHandle,
     state: tauri::State<'_, LiveState>,
     enabled: bool,
 ) -> Result<bool, UserError> {
     #[cfg(windows)]
     {
+        use tauri::Manager;
         if enabled {
             let (data_root, account) = state.core.mirror_target().ok_or_else(|| {
                 UserError::new(Code::InvalidRequest).detail("sign in to Telegram first")
             })?;
+            // Changes made in File Explorer go to the driver like the window's.
+            let (submit, open, idle) = (app.clone(), app.clone(), app);
+            let edits = crate::explorer::Edits {
+                submit: Box::new(move |command| {
+                    matches!(
+                        submit.state::<LiveState>().core.submit(command),
+                        Ok(Submit::Accepted(_))
+                    )
+                }),
+                open_vault: Box::new(move || open.state::<LiveState>().core.writable_vault()),
+                idle: Box::new(move || idle.state::<LiveState>().core.idle()),
+            };
             state
                 .explorer
-                .start(data_root, account, state.core.mirror.clone())
+                .start(data_root, account, state.core.mirror.clone(), edits)
                 .map_err(|error| UserError::new(Code::Unexpected).detail(error))?;
         } else {
             state.explorer.stop(true);
@@ -117,7 +131,7 @@ pub async fn explorer_set(
     }
     #[cfg(not(windows))]
     {
-        let _ = (state, enabled);
+        let _ = (app, state, enabled);
         Err(UserError::new(Code::InvalidRequest)
             .detail("File Explorer folders exist only on Windows"))
     }

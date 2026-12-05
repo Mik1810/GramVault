@@ -1,17 +1,20 @@
 //! The archives as folders in File Explorer (#52), Windows only: one Cloud
 //! Files sync root per archive under `%USERPROFILE%\GramVault`, grouped under
 //! one GramVault entry, with placeholders that follow the catalog and are
-//! filled from Telegram when opened. Phase 1 is read-only: renames and
-//! deletions made in File Explorer are refused. What to show and what to
-//! download comes from `gramvault_app::mirror`; this module only speaks to
-//! Windows. See docs/EXPLORER_INTEGRATION.md.
+//! filled from Telegram when opened. Renames, moves and deletions made in
+//! File Explorer become commands for the archive open in the window (phase
+//! 2); in the other archives they are refused. What to show, what to
+//! download and what a change means comes from `gramvault_app::mirror`; this
+//! module only speaks to Windows. See docs/EXPLORER_INTEGRATION.md.
+use gramvault_app::driver::Command;
 use gramvault_app::folders::paths::NameMapper;
 use gramvault_app::mirror::{
-    self, Change, HydrationError, HydrationEvent, Hydrations, Item, Snapshot,
+    self, Change, Decision, EditQueue, Found, HydrationError, HydrationEvent, Hydrations, Item,
+    Snapshot, Upload, Watch,
 };
 use gramvault_catalog::CatalogReader;
 use gramvault_domain::{NodeId, NodeKind, VaultId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +40,40 @@ const HEARTBEAT: Duration = Duration::from_secs(5);
 
 /// Where FETCH_DATA callbacks, on Windows' threads, send their requests.
 static HYDRATIONS: Mutex<Option<Hydrations>> = Mutex::new(None);
+
+/// How changes made in File Explorer reach the archive (phase 2): a command
+/// sent to the driver, as the window does, and the archive it can write,
+/// the one open in the window. The others stay read-only.
+pub struct Edits {
+    /// True when the driver accepted the command.
+    pub submit: Box<dyn Fn(Command) -> bool + Send + Sync>,
+    /// The archive open in the window, when it can be written.
+    pub open_vault: Box<dyn Fn() -> Option<VaultId> + Send + Sync>,
+    /// True when the driver runs no command.
+    pub idle: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+static EDITS: Mutex<Option<Arc<Edits>>> = Mutex::new(None);
+
+/// Changes from File Explorer waiting for their burst to settle.
+static QUEUE: Mutex<EditQueue> = Mutex::new(EditQueue::new());
+
+/// Archives changed from File Explorer, and when: compared again with the
+/// catalog once the driver is idle.
+static EDITED: Mutex<BTreeMap<VaultId, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Least wait after a change from File Explorer before comparing again.
+const RECHECK: Duration = Duration::from_secs(3);
+
+/// The latest tree of every folder, for the callbacks: folder, archive, tree.
+static TREES: Mutex<Vec<(PathBuf, VaultId, Arc<Snapshot>)>> = Mutex::new(Vec::new());
+
+fn publish_tree(folder: &Path, vault: VaultId, snapshot: &Snapshot) {
+    if let Ok(mut trees) = TREES.lock() {
+        trees.retain(|(known, _, _)| known != folder);
+        trees.push((folder.to_owned(), vault, Arc::new(snapshot.clone())));
+    }
+}
 
 /// The File Explorer folders: on or off, and the thread that keeps them.
 #[derive(Default)]
@@ -71,6 +108,7 @@ impl Explorer {
         data_root: PathBuf,
         account: i64,
         hydrations: Hydrations,
+        edits: Edits,
     ) -> Result<(), String> {
         let mut running = self
             .running
@@ -85,6 +123,9 @@ impl Explorer {
         *HYDRATIONS
             .lock()
             .map_err(|_| "explorer state poisoned".to_owned())? = Some(hydrations);
+        *EDITS
+            .lock()
+            .map_err(|_| "explorer state poisoned".to_owned())? = Some(Arc::new(edits));
         let stop = Arc::new(AtomicBool::new(false));
         let unregister = Arc::new(AtomicBool::new(false));
         let (thread_stop, thread_unregister) = (stop.clone(), unregister.clone());
@@ -133,6 +174,18 @@ impl Explorer {
         }
         if let Ok(mut hydrations) = HYDRATIONS.lock() {
             *hydrations = None;
+        }
+        if let Ok(mut edits) = EDITS.lock() {
+            *edits = None;
+        }
+        if let Ok(mut trees) = TREES.lock() {
+            trees.clear();
+        }
+        if let Ok(mut queue) = QUEUE.lock() {
+            *queue = EditQueue::new();
+        }
+        if let Ok(mut edited) = EDITED.lock() {
+            edited.clear();
         }
     }
 }
@@ -186,6 +239,8 @@ struct Root {
     key: CF_CONNECTION_KEY,
     head: u64,
     snapshot: Snapshot,
+    /// Files added or changed in the folder, waiting to settle.
+    watch: Watch,
 }
 
 fn keep(
@@ -197,6 +252,8 @@ fn keep(
     unregister: Arc<AtomicBool>,
 ) {
     let mut roots: HashMap<VaultId, Root> = HashMap::new();
+    let copies = mirror::upload_copies(&data_root, account);
+    mirror::clean_upload_copies(&copies);
     while !stop.load(Ordering::Relaxed) {
         match mirror::archives(&data_root, account) {
             Ok(archives) => {
@@ -205,7 +262,15 @@ fn keep(
                 for archive in &archives {
                     let name = names.assign(&(), &archive.name);
                     match roots.get_mut(&archive.vault) {
-                        Some(root) => refresh(root),
+                        Some(root) => {
+                            refresh(root);
+                            if recheck_due(root.vault) {
+                                reconcile(root);
+                            }
+                            if writable(root.vault) {
+                                upload_local(root, &copies);
+                            }
+                        }
                         None => match open_root(&base.join(&name), &sid, archive) {
                             Ok(root) => {
                                 roots.insert(archive.vault, root);
@@ -227,6 +292,7 @@ fn keep(
         let start = Instant::now();
         while start.elapsed() < LOOK_EVERY && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(200));
+            flush_edits();
         }
     }
     // Closing the app: nothing to do, the process exit disconnects the folders
@@ -290,7 +356,9 @@ fn open_root(folder: &Path, sid: &str, archive: &mirror::Archive) -> Result<Root
         key,
         head,
         snapshot,
+        watch: Watch::default(),
     };
+    publish_tree(&root.folder, root.vault, &root.snapshot);
     reconcile(&root);
     Ok(root)
 }
@@ -356,6 +424,9 @@ fn refresh(root: &mut Root) {
     let changes = mirror::diff(&root.snapshot, &snapshot);
     root.snapshot = snapshot;
     root.head = head;
+    publish_tree(&root.folder, root.vault, &root.snapshot);
+    // A change made in File Explorer is already on disk: applying it again
+    // fails, and the comparison with the catalog finds nothing to do.
     if changes.iter().any(|change| apply(root, change).is_err()) {
         reconcile(root);
     }
@@ -369,9 +440,38 @@ fn apply(root: &Root, change: &Change) -> std::io::Result<()> {
         }
         Change::Added(item) => create(root, item),
         Change::Updated(item) => {
-            remove(&root.folder.join(&item.path), item.kind)?;
-            create(root, item)
+            let full = root.folder.join(&item.path);
+            match local_state(&full) {
+                // Unchanged here: the old content gives way to the new.
+                None | Some((true, true)) => {
+                    remove(&full, item.kind)?;
+                    create(root, item)
+                }
+                // Changed or saved here: the archive now holds these bytes
+                // (the upload from this folder), or newer ones are still to
+                // be uploaded at the next look.
+                Some(_) => {
+                    if item
+                        .sha256
+                        .is_some_and(|sha256| mirror::same_content(&full, item.size, sha256))
+                    {
+                        mark_in_sync(root, item, &full)?;
+                    }
+                    Ok(())
+                }
+            }
         }
+    }
+}
+
+/// The archive now holds what the file at `full` holds: a placeholder is
+/// marked in sync, a file of the user's becomes the item's placeholder.
+fn mark_in_sync(root: &Root, item: &Item, full: &Path) -> std::io::Result<()> {
+    let directory = item.kind == NodeKind::Directory;
+    match local_state(full) {
+        Some((true, _)) => set_in_sync(full, directory),
+        Some((false, _)) => convert(full, root.vault, item.id, directory),
+        None => Err(std::io::ErrorKind::NotFound.into()),
     }
 }
 
@@ -386,17 +486,12 @@ fn remove(path: &Path, kind: NodeKind) -> std::io::Result<()> {
     }
 }
 
-fn is_placeholder(path: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .map(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
-        .unwrap_or(false)
-}
-
 /// Makes the folder match the catalog without trusting what happened while
-/// the app was closed: creates missing placeholders, replaces those of
-/// another size, removes placeholders the catalog no longer has. A file the
-/// user put there (not a placeholder) is never touched.
+/// the app was closed: creates missing placeholders, replaces unchanged ones
+/// of another size, removes unchanged ones the catalog no longer has, and
+/// makes a file already holding an item's exact content (just uploaded from
+/// this folder) its placeholder. A changed placeholder or another file of
+/// the user's is never removed.
 fn reconcile(root: &Root) {
     let expected: HashMap<PathBuf, &Item> = root
         .snapshot
@@ -409,7 +504,7 @@ fn reconcile(root: &Root) {
     found.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     for relative in &found {
         let full = root.folder.join(relative);
-        if !expected.contains_key(relative) && is_placeholder(&full) {
+        if !expected.contains_key(relative) && local_state(&full) == Some((true, true)) {
             let _ = if full.is_dir() {
                 std::fs::remove_dir(&full)
             } else {
@@ -421,20 +516,265 @@ fn reconcile(root: &Root) {
     items.sort_by_key(|item| item.path.components().count());
     for item in items {
         let full = root.folder.join(&item.path);
+        let directory = item.kind == NodeKind::Directory;
         match std::fs::symlink_metadata(&full) {
             Err(_) => {
                 let _ = create(root, item);
             }
-            Ok(metadata)
-                if item.kind == NodeKind::File
-                    && metadata.len() != item.size
-                    && is_placeholder(&full) =>
-            {
-                let _ = std::fs::remove_file(&full).and_then(|()| create(root, item));
-            }
-            Ok(_) => {}
+            Ok(metadata) if metadata.is_dir() != directory => {}
+            Ok(metadata) => match local_state(&full) {
+                Some((true, true)) if !directory && metadata.len() != item.size => {
+                    let _ = std::fs::remove_file(&full).and_then(|()| create(root, item));
+                }
+                Some((false, _))
+                    if directory
+                        || item.sha256.is_some_and(|sha256| {
+                            mirror::same_content(&full, item.size, sha256)
+                        }) =>
+                {
+                    let _ = convert(&full, root.vault, item.id, directory);
+                }
+                _ => {}
+            },
         }
     }
+}
+
+/// Whether the entry at `path` is a placeholder and, if so, still in sync;
+/// None when nothing is there. Read from the folder listing: nothing is
+/// opened or downloaded.
+fn local_state(path: &Path) -> Option<(bool, bool)> {
+    let mut state = None;
+    find(path, |data| state = Some(placeholder_flags(data)));
+    state
+}
+
+fn placeholder_flags(data: &WIN32_FIND_DATAW) -> (bool, bool) {
+    let state =
+        unsafe { CfGetPlaceholderStateFromAttributeTag(data.dwFileAttributes, data.dwReserved0) };
+    (
+        state.0 & CF_PLACEHOLDER_STATE_PLACEHOLDER.0 != 0,
+        state.0 & CF_PLACEHOLDER_STATE_IN_SYNC.0 != 0,
+    )
+}
+
+/// Calls `each` for every entry matching `pattern` (a path, or a folder
+/// followed by `*`).
+fn find(pattern: &Path, mut each: impl FnMut(&WIN32_FIND_DATAW)) {
+    let mut data = WIN32_FIND_DATAW::default();
+    let Ok(handle) = (unsafe { FindFirstFileW(&HSTRING::from(pattern.as_os_str()), &mut data) })
+    else {
+        return;
+    };
+    loop {
+        each(&data);
+        if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
+            break;
+        }
+    }
+    unsafe {
+        let _ = FindClose(handle);
+    }
+}
+
+/// Every entry below the folder, with what tells the user's files from the
+/// placeholders, for `Watch`.
+fn scan(folder: &Path) -> Vec<Found> {
+    let mut found = Vec::new();
+    scan_into(folder, Path::new(""), &mut found);
+    // A folder changes while anything inside does.
+    let mut inside: HashMap<PathBuf, (u64, u64, bool)> = HashMap::new();
+    for entry in found.iter().filter(|entry| entry.kind == NodeKind::File) {
+        for ancestor in entry.path.ancestors().skip(1) {
+            if ancestor.as_os_str().is_empty() {
+                break;
+            }
+            let slot = inside.entry(ancestor.to_owned()).or_default();
+            slot.0 += entry.signature.0 + 1;
+            slot.1 = slot.1.max(entry.signature.1);
+            slot.2 |= entry.busy;
+        }
+    }
+    for entry in found
+        .iter_mut()
+        .filter(|entry| entry.kind == NodeKind::Directory)
+    {
+        if let Some(&(size, time, busy)) = inside.get(&entry.path) {
+            entry.signature = (size, entry.signature.1.max(time));
+            entry.busy = busy;
+        }
+    }
+    found
+}
+
+fn scan_into(folder: &Path, relative: &Path, found: &mut Vec<Found>) {
+    use std::os::windows::ffi::OsStringExt;
+    let mut folders = Vec::new();
+    find(&folder.join(relative).join("*"), |data| {
+        let length = data
+            .cFileName
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(data.cFileName.len());
+        let name = std::ffi::OsString::from_wide(&data.cFileName[..length]);
+        if name == "." || name == ".." {
+            return;
+        }
+        let path = relative.join(&name);
+        let directory = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        let (placeholder, in_sync) = placeholder_flags(data);
+        let hidden =
+            data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0;
+        let size = (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow);
+        let time = (u64::from(data.ftLastWriteTime.dwHighDateTime) << 32)
+            | u64::from(data.ftLastWriteTime.dwLowDateTime);
+        let busy =
+            !directory && !hidden && (!placeholder || !in_sync) && in_use(&folder.join(&path));
+        if directory {
+            folders.push(path.clone());
+        }
+        found.push(Found {
+            path,
+            kind: if directory {
+                NodeKind::Directory
+            } else {
+                NodeKind::File
+            },
+            placeholder,
+            in_sync,
+            hidden,
+            busy,
+            signature: (size, time),
+        });
+    });
+    for path in folders {
+        scan_into(folder, &path, found);
+    }
+}
+
+/// True while another application holds the file open for writing (a copy
+/// in progress, a document being edited), or it cannot be read.
+fn in_use(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .is_err()
+}
+
+fn open_for_sync(path: &Path, directory: bool) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .access_mode(FILE_WRITE_DATA.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0);
+    if directory {
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+    }
+    options.open(path)
+}
+
+/// Makes a file or folder of the user's the placeholder of `node`, in sync:
+/// its content is the archive's.
+fn convert(path: &Path, vault: VaultId, node: NodeId, directory: bool) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    let file = open_for_sync(path, directory)?;
+    let identity = identity(vault, node);
+    unsafe {
+        CfConvertToPlaceholder(
+            HANDLE(file.as_raw_handle()),
+            Some(identity.as_ptr() as *const c_void),
+            identity.len() as u32,
+            CF_CONVERT_FLAG_MARK_IN_SYNC,
+            None,
+            None,
+        )
+    }
+    .map_err(std::io::Error::other)
+}
+
+fn set_in_sync(path: &Path, directory: bool) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    let file = open_for_sync(path, directory)?;
+    unsafe {
+        CfSetInSyncState(
+            HANDLE(file.as_raw_handle()),
+            CF_IN_SYNC_STATE_IN_SYNC,
+            CF_SET_IN_SYNC_FLAG_NONE,
+            None,
+        )
+    }
+    .map_err(std::io::Error::other)
+}
+
+/// True when File Explorer may change this archive: it is open in the
+/// window and can be written.
+fn writable(vault: VaultId) -> bool {
+    EDITS
+        .lock()
+        .ok()
+        .and_then(|edits| edits.clone())
+        .is_some_and(|edits| (edits.open_vault)() == Some(vault))
+}
+
+/// Uploads what was added or changed in the folder once it settled: new
+/// files and folders as a drop on the window, changed files as new
+/// versions. A changed placeholder is uploaded from a copy (the upload
+/// refuses reparse points).
+fn upload_local(root: &mut Root, copies: &Path) {
+    let found = scan(&root.folder);
+    let uploads = root.watch.look(&root.snapshot, &found);
+    if uploads.is_empty() {
+        return;
+    }
+    let Some(edits) = EDITS.lock().ok().and_then(|edits| edits.clone()) else {
+        return;
+    };
+    for upload in uploads {
+        let commands = match upload {
+            Upload::New { parent, paths } => paths
+                .chunks(500)
+                .map(|chunk| Command::ImportPaths {
+                    paths: chunk.iter().map(|path| root.folder.join(path)).collect(),
+                    parent: Some(parent),
+                })
+                .collect(),
+            Upload::Version { node, path } => version_command(root, node, &path, copies)
+                .into_iter()
+                .collect::<Vec<_>>(),
+        };
+        for command in commands {
+            if !(edits.submit)(command) {
+                eprintln!("gramvault explorer: an upload from File Explorer was not accepted");
+            }
+        }
+        if let Ok(mut edited) = EDITED.lock() {
+            edited.insert(root.vault, Instant::now());
+        }
+    }
+}
+
+fn version_command(root: &Root, node: NodeId, path: &Path, copies: &Path) -> Option<Command> {
+    let item = root.snapshot.items.get(&node)?;
+    let full = root.folder.join(path);
+    // The same bytes as the archive's: nothing to upload.
+    if item
+        .sha256
+        .is_some_and(|sha256| mirror::same_content(&full, item.size, sha256))
+    {
+        let _ = mark_in_sync(root, item, &full);
+        return None;
+    }
+    let source = if local_state(&full).is_some_and(|(placeholder, _)| placeholder) {
+        std::fs::create_dir_all(copies).ok()?;
+        let copy = copies.join(format!("{}.upload", uuid::Uuid::new_v4().simple()));
+        std::fs::copy(&full, &copy).ok()?;
+        copy
+    } else {
+        full
+    };
+    Some(Command::UploadVersion { node, source })
 }
 
 fn walk(base: &Path, relative: &Path, found: &mut Vec<PathBuf>) {
@@ -757,16 +1097,134 @@ fn ours(info: &CF_CALLBACK_INFO) -> bool {
     !info.ProcessInfo.is_null() && unsafe { (*info.ProcessInfo).ProcessId } == std::process::id()
 }
 
+/// "C:\Users\me\GramVault\X" as Windows names it in callbacks: without the
+/// drive.
+fn volume_relative(folder: &Path) -> String {
+    let text = folder.to_string_lossy();
+    match text.as_bytes() {
+        [_, b':', ..] => text[2..].to_owned(),
+        _ => text.into_owned(),
+    }
+}
+
+/// The folder holding `path` (as in callbacks): its archive, its latest tree
+/// and the path below it.
+fn locate(path: &str) -> Option<(VaultId, Arc<Snapshot>, PathBuf)> {
+    let trees = TREES.lock().ok()?;
+    trees.iter().find_map(|(folder, vault, snapshot)| {
+        let rest = below(path, &volume_relative(folder))?;
+        Some((*vault, snapshot.clone(), PathBuf::from(rest)))
+    })
+}
+
+/// `path` below `base`, names compared ignoring case as Windows does.
+fn below<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+    let mut rest = path;
+    for expected in base.chars() {
+        let mut chars = rest.chars();
+        let found = chars.next()?;
+        if !found.to_lowercase().eq(expected.to_lowercase()) {
+            return None;
+        }
+        rest = chars.as_str();
+    }
+    match rest.strip_prefix('\\') {
+        Some(inner) => Some(inner),
+        None if rest.is_empty() => Some(""),
+        None => None,
+    }
+}
+
+/// A rename or deletion in File Explorer: done in the archive open in the
+/// window, refused elsewhere. `target` is where a rename goes (as in
+/// callbacks); None for a deletion.
+fn local_change(info: &CF_CALLBACK_INFO, target: Option<String>) -> NTSTATUS {
+    if ours(info) {
+        return STATUS_SUCCESS;
+    }
+    let source = unsafe { info.NormalizedPath.to_string() }.unwrap_or_default();
+    let (Some((vault, snapshot, source)), Some((owner, node))) =
+        (locate(&source), decode_identity(info))
+    else {
+        return STATUS_CLOUD_FILE_ACCESS_DENIED;
+    };
+    let writable = EDITS
+        .lock()
+        .ok()
+        .and_then(|edits| edits.clone())
+        .is_some_and(|edits| (edits.open_vault)() == Some(vault));
+    if owner != vault || !writable {
+        return STATUS_CLOUD_FILE_ACCESS_DENIED;
+    }
+    // Leaving the folder (the Recycle Bin, another place) trashes the item.
+    let below = target
+        .as_deref()
+        .and_then(locate)
+        .filter(|(known, _, _)| *known == vault)
+        .map(|(_, _, path)| path);
+    match mirror::decide(&snapshot, node, &source, below.as_deref()) {
+        Decision::Allow => STATUS_SUCCESS,
+        Decision::Refuse => STATUS_CLOUD_FILE_ACCESS_DENIED,
+        Decision::Edit(edit) => match QUEUE.lock() {
+            Ok(mut queue) => {
+                queue.push(vault, edit, Instant::now());
+                STATUS_SUCCESS
+            }
+            Err(_) => STATUS_CLOUD_FILE_ACCESS_DENIED,
+        },
+    }
+}
+
+/// Sends the changes made in File Explorer once a burst has settled, and
+/// marks their archives to be compared again with the catalog: a command the
+/// archive refused leaves the folder as it was.
+fn flush_edits() {
+    let due = QUEUE
+        .lock()
+        .map(|mut queue| queue.due(Instant::now()))
+        .unwrap_or_default();
+    if due.is_empty() {
+        return;
+    }
+    let Some(edits) = EDITS.lock().ok().and_then(|edits| edits.clone()) else {
+        return;
+    };
+    for (vault, command) in due {
+        if (edits.open_vault)() == Some(vault) && !(edits.submit)(command) {
+            eprintln!("gramvault explorer: a change from File Explorer was not accepted");
+        }
+        if let Ok(mut edited) = EDITED.lock() {
+            edited.insert(vault, Instant::now());
+        }
+    }
+}
+
+/// True once an archive changed from File Explorer has nothing left in
+/// flight: then the folder is compared again with the catalog.
+fn recheck_due(vault: VaultId) -> bool {
+    let idle = EDITS
+        .lock()
+        .ok()
+        .and_then(|edits| edits.clone())
+        .is_none_or(|edits| (edits.idle)());
+    let Ok(mut edited) = EDITED.lock() else {
+        return false;
+    };
+    let due = edited
+        .get(&vault)
+        .is_some_and(|since| since.elapsed() >= RECHECK && idle);
+    if due {
+        edited.remove(&vault);
+    }
+    due
+}
+
 unsafe extern "system" fn on_delete(
     info: *const CF_CALLBACK_INFO,
     _params: *const CF_CALLBACK_PARAMETERS,
 ) {
     let info = unsafe { &*info };
-    let status = if ours(info) {
-        STATUS_SUCCESS
-    } else {
-        STATUS_CLOUD_FILE_ACCESS_DENIED
-    };
+    let status = local_change(info, None);
     let operation = CF_OPERATION_INFO {
         StructSize: std::mem::size_of::<CF_OPERATION_INFO>() as u32,
         Type: CF_OPERATION_TYPE_ACK_DELETE,
@@ -789,14 +1247,11 @@ unsafe extern "system" fn on_delete(
 
 unsafe extern "system" fn on_rename(
     info: *const CF_CALLBACK_INFO,
-    _params: *const CF_CALLBACK_PARAMETERS,
+    params: *const CF_CALLBACK_PARAMETERS,
 ) {
-    let info = unsafe { &*info };
-    let status = if ours(info) {
-        STATUS_SUCCESS
-    } else {
-        STATUS_CLOUD_FILE_ACCESS_DENIED
-    };
+    let (info, params) = unsafe { (&*info, &*params) };
+    let target = unsafe { params.Anonymous.Rename.TargetPath.to_string() }.unwrap_or_default();
+    let status = local_change(info, Some(target));
     let operation = CF_OPERATION_INFO {
         StructSize: std::mem::size_of::<CF_OPERATION_INFO>() as u32,
         Type: CF_OPERATION_TYPE_ACK_RENAME,
@@ -832,6 +1287,19 @@ mod tests {
             filetime(Some("2026-12-04T10:00:00.123Z")),
             (1_796_378_400 + 11_644_473_600) * 10_000_000
         );
+    }
+
+    #[test]
+    fn callback_paths_are_found_below_a_folder_ignoring_case() {
+        let base = volume_relative(Path::new(r"C:\Users\me\GramVault\Work"));
+        assert_eq!(base, r"\Users\me\GramVault\Work");
+        assert_eq!(
+            below(r"\users\ME\gramvault\work\Docs\a.txt", &base),
+            Some(r"Docs\a.txt")
+        );
+        assert_eq!(below(r"\Users\me\GramVault\Work", &base), Some(""));
+        assert_eq!(below(r"\Users\me\GramVault\Workshop\a.txt", &base), None);
+        assert_eq!(below(r"\$Recycle.Bin\S-1\$R1.txt", &base), None);
     }
 
     #[test]

@@ -107,6 +107,12 @@ pub enum Command {
         #[serde(default)]
         parent: Option<NodeId>,
     },
+    /// Uploads `source` as the new content of the file `node`, which keeps
+    /// its name and place: a file changed in a folder outside the app (#52).
+    UploadVersion {
+        node: NodeId,
+        source: PathBuf,
+    },
     /// Saves a verified copy of a file; without `destination` it goes to the
     /// user's Downloads folder.
     DownloadFile {
@@ -283,6 +289,7 @@ impl Command {
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
+            Self::UploadVersion { .. } => "upload_version",
             Self::CacheUsage => "cache_usage",
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
@@ -341,7 +348,9 @@ impl Command {
             } if *confirm_chat_id >= 0 || genesis_hash.trim().is_empty() => {
                 Err(CommandError::Confirmation)
             }
-            Self::ImportFolder { source: path, .. } | Self::ExportVault { destination: path }
+            Self::ImportFolder { source: path, .. }
+            | Self::UploadVersion { source: path, .. }
+            | Self::ExportVault { destination: path }
                 if !path.is_absolute() =>
             {
                 Err(CommandError::RelativePath)
@@ -428,6 +437,7 @@ impl Command {
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
                 | Self::ImportPaths { .. }
+                | Self::UploadVersion { .. }
                 | Self::CreateFolder { .. }
                 | Self::Rename { .. }
                 | Self::Move { .. }
@@ -1376,6 +1386,7 @@ async fn execute(
                     Err(error) => Err(error),
                 },
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
+                Command::UploadVersion { node, source } => open.upload_version(node, &source).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,

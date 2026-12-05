@@ -6,12 +6,19 @@
 //! only the one open in the window.
 use crate::folders::paths::NameMapper;
 use gramvault_catalog::{CatalogError, CatalogReader, queries::tree::TreeEntry};
-use gramvault_domain::{NodeId, NodeKind, VaultId, VersionId};
+use gramvault_domain::{Hash256, NodeId, NodeKind, VaultId, VersionId};
 use gramvault_platform::paths::AppPaths;
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
+};
+
+mod edits;
+mod local;
+pub use edits::{Decision, EditQueue, LocalEdit, decide};
+pub use local::{
+    Found, Upload, Watch, clean_upload_copies, same_content, temporary, upload_copies,
 };
 
 /// One local archive of the signed-in account.
@@ -137,13 +144,31 @@ pub struct Item {
     pub path: PathBuf,
     pub size: u64,
     pub version: Option<VersionId>,
+    /// Files only: the content's SHA-256, to recognise a copy already there.
+    pub sha256: Option<Hash256>,
     pub uploaded_at: Option<String>,
 }
 
 /// One look at an archive's active tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    /// The archive's root folder, the parent of the top-level items.
+    pub root: Option<NodeId>,
     pub items: BTreeMap<NodeId, Item>,
+}
+
+impl Snapshot {
+    /// The folder at `path` below the archive folder: the root for an empty
+    /// path, None when no folder of the archive is there.
+    pub fn folder_at(&self, path: &Path) -> Option<NodeId> {
+        if path.as_os_str().is_empty() {
+            return self.root;
+        }
+        self.items
+            .values()
+            .find(|item| item.kind == NodeKind::Directory && edits::same_path(&item.path, path))
+            .map(|item| item.id)
+    }
 }
 
 impl Snapshot {
@@ -200,12 +225,16 @@ impl Snapshot {
                         path,
                         size: entry.size.unwrap_or(0),
                         version: entry.version_id,
+                        sha256: entry.sha256,
                         uploaded_at: entry.uploaded_at,
                     },
                 );
             }
         }
-        Self { items }
+        Self {
+            root: Some(root),
+            items,
+        }
     }
 }
 
@@ -514,4 +543,4 @@ impl Hydration {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

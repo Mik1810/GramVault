@@ -1,15 +1,15 @@
 use super::*;
 use gramvault_domain::{LogicalName, Node, Revision};
 
-fn id(n: u128) -> NodeId {
+pub(crate) fn id(n: u128) -> NodeId {
     NodeId::from_uuid(uuid::Uuid::from_u128(0x52_0000 + n)).unwrap()
 }
 
-fn vault() -> VaultId {
+pub(crate) fn vault() -> VaultId {
     VaultId::from_uuid(uuid::Uuid::from_u128(0x52)).unwrap()
 }
 
-const ROOT: u128 = 0;
+pub(crate) const ROOT: u128 = 0;
 
 fn entry(n: u128, parent: u128, name: &str, kind: NodeKind, version: u128) -> TreeEntry {
     TreeEntry {
@@ -25,15 +25,16 @@ fn entry(n: u128, parent: u128, name: &str, kind: NodeKind, version: u128) -> Tr
         version_id: (kind == NodeKind::File)
             .then(|| VersionId::from_uuid(uuid::Uuid::from_u128(0x5200 + version)).unwrap()),
         size: (kind == NodeKind::File).then_some(n as u64 * 10),
+        sha256: None,
         uploaded_at: None,
     }
 }
 
-fn dir(n: u128, parent: u128, name: &str) -> TreeEntry {
+pub(crate) fn dir(n: u128, parent: u128, name: &str) -> TreeEntry {
     entry(n, parent, name, NodeKind::Directory, 0)
 }
 
-fn file(n: u128, parent: u128, name: &str) -> TreeEntry {
+pub(crate) fn file(n: u128, parent: u128, name: &str) -> TreeEntry {
     entry(n, parent, name, NodeKind::File, n)
 }
 
@@ -124,6 +125,29 @@ fn diff_lists_removals_moves_additions_and_new_content_once() {
             "updated c.txt",
         ]
     );
+}
+
+#[test]
+fn a_folder_path_leads_to_its_node_and_the_empty_path_to_the_root() {
+    let snapshot = Snapshot::from_tree(
+        id(ROOT),
+        vec![
+            dir(1, ROOT, "Docs"),
+            dir(2, 1, "Inner"),
+            file(3, 1, "a.txt"),
+        ],
+    );
+    assert_eq!(snapshot.folder_at(Path::new("")), Some(id(ROOT)));
+    assert_eq!(
+        snapshot.folder_at(&Path::new("Docs").join("Inner")),
+        Some(id(2))
+    );
+    assert_eq!(
+        snapshot.folder_at(&Path::new("Docs").join("a.txt")),
+        None,
+        "a file is not a folder"
+    );
+    assert_eq!(snapshot.folder_at(Path::new("Nope")), None);
 }
 
 #[test]

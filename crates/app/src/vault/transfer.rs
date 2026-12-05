@@ -15,7 +15,7 @@ use gramvault_catalog::{
     outbox::{DataPlan, Intention},
 };
 use gramvault_domain::{
-    BlobId, LogicalName, NodeId, OperationId, VersionId,
+    BlobId, LogicalName, NodeId, NodeKind, OperationId, VersionId,
     commands::{Action, Command},
 };
 use serde_json::{Value, json};
@@ -135,6 +135,52 @@ impl LiveVault {
             "folders": folders,
             "skipped": skipped_items,
         }))
+    }
+
+    /// Uploads `source` as the new content of the file `node`, which keeps
+    /// its name and place (a file changed in a folder outside the app, #52).
+    /// Returns once queued, like a drop.
+    pub async fn upload_version(&self, node: NodeId, source: &Path) -> Result<Value, VaultError> {
+        let metadata = std::fs::symlink_metadata(source).map_err(|_| VaultError::SourceMissing)?;
+        if crate::transfers::is_link(&metadata) || !metadata.is_file() {
+            return Err(VaultError::SourceMissing);
+        }
+        if metadata.len() > UPLOAD_LIMIT {
+            return Err(crate::transfers::StagingError::Budget.into());
+        }
+        let current = self
+            .handle()
+            .node(self.vault(), node)
+            .await?
+            .filter(|current| current.kind == NodeKind::File && !current.trashed)
+            .ok_or(CatalogError::NotFound)?;
+        let command = Command {
+            operation_id: OperationId::new_random(),
+            vault_id: self.vault(),
+            action: Action::AddFileVersion {
+                node_id: node,
+                expected_revision: current.revision,
+                version_id: VersionId::new_random(),
+                blob_id: BlobId::new_random(),
+            },
+        };
+        self.handle().validate(command.clone()).await?;
+        match self
+            .uploads()?
+            .submit(Intention::new(
+                command,
+                DataPlan::Upload {
+                    source: source.to_owned(),
+                },
+            ))
+            .await
+        {
+            Ok(_) => Ok(json!({ "queued": true })),
+            Err(crate::transfers::UploadError::Staging(error)) => Err(error.into()),
+            Err(crate::transfers::UploadError::Catalog(error)) => Err(error.into()),
+            Err(crate::transfers::UploadError::Remote(error)) => Err(VaultError::Remote(error)),
+            Err(crate::transfers::UploadError::Worker) => Err(VaultError::Io),
+        }
     }
 
     /// Writes the current version of a file into `destination` (Scarica) and,

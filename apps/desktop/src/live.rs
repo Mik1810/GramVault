@@ -620,6 +620,25 @@ impl LiveCore {
         Some((self.data_root.clone()?, account))
     }
 
+    /// The archive open in the window, when it can be written: the only one
+    /// File Explorer may change (#52).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn writable_vault(&self) -> Option<gramvault_domain::VaultId> {
+        let snapshot = self.status().snapshot?;
+        if !(snapshot.vault_open && snapshot.write_authorized) {
+            return None;
+        }
+        gramvault_domain::VaultId::from_uuid(snapshot.selection?.vault_id).ok()
+    }
+
+    /// True when the session runs no command.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn idle(&self) -> bool {
+        self.status()
+            .snapshot
+            .is_none_or(|snapshot| snapshot.busy.is_none())
+    }
+
     fn data_root(&self) -> Result<&Path, UserError> {
         self.data_root.as_deref().ok_or_else(|| {
             UserError::new(Code::DataFolderUnavailable).detail("the data folder is unknown")
