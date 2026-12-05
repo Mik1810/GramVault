@@ -126,6 +126,18 @@ Scelte:
 
 Provato il 5 dicembre sulla build Windows con l'archivio di prova, su un file di testo creato per il test: copiato nella cartella, caricato e diventato segnaposto; rinominato; spostato in una sottocartella; modificato e caricato come nuova versione (47 B → 86 B); mandato nel Cestino di Windows e finito nel cestino di GramVault. Ogni passo è comparso nella finestra entro pochi secondi, confermato sul canale e una sola volta. Non provato: il rifiuto negli archivi non aperti, perché sul PC di prova gli altri archivi sono vuoti (il percorso è lo stesso della fase 1, provata).
 
+## 9. Voce nel riquadro di navigazione: firma autoprodotta
+
+Decisa il 5 dicembre 2026 (soluzione B). Niente certificato a pagamento: il pacchetto sparso è firmato con un certificato del progetto, e chi vuole la voce nel riquadro di navigazione si fida di quel certificato sul proprio PC con uno script. Come si costruisce, firma e installa: [BUILD_WINDOWS](BUILD_WINDOWS.md#il-pacchetto-di-esplora-file).
+
+- L'identità è `GramVault.FileExplorer`, editore `CN=GramVault`, applicazione `GramVault`. Sono uguali nel manifest del pacchetto e nell'elemento `msix` del manifest incorporato in `gramvault.exe`.
+- Le scritture del pacchetto su file e registro non vengono virtualizzate (`desktop6:FileSystemWriteVirtualization` e `RegistryWriteVirtualization` disattivati): i dati restano dove GramVault li tiene senza pacchetto.
+- Gli archivi registrati dopo l'installazione del pacchetto compaiono sotto la voce GramVault al successivo avvio dell'app.
+
+Provato il 5 dicembre sulla build Windows con un certificato usa e getta. L'eseguibile con l'elemento `msix` parte normalmente senza pacchetto. Dopo lo script (una richiesta UAC) e un riavvio di GramVault, nel riquadro di navigazione compare «GramVault», sopra «Questo PC», con i quattro archivi sotto. Dentro le cartelle, nuvole e spunte come prima. La cartella WebView in `%LOCALAPPDATA%` continua a essere scritta: nessuna virtualizzazione.
+
+Problema noto: nella vista della voce GramVault, le cartelle degli archivi mostrano l'icona «sincronizzazione in attesa». Windows dà loro lo stato «in attesa» (10) anche con la cartella radice in sync e il provider dichiarato inattivo (`CfUpdateSyncProviderStatus` con `CF_PROVIDER_STATUS_IDLE`). È solo un'icona: i file all'interno hanno lo stato giusto.
+
 ## Fonti
 
 - Microsoft Learn: [StorageProviderSyncRootManager](https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovidersyncrootmanager), [CfReportProviderProgress](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfreportproviderprogress) (azzera i 60 secondi di `FETCH_DATA`), [CF_CALLBACK_PARAMETERS](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ns-cfapi-cf_callback_parameters), [Cloud File API FAQ](https://learn.microsoft.com/en-au/answers/questions/2288103/cloud-file-api-faq) (timeout non configurabile, trasferimento a blocchi)

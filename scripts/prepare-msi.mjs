@@ -31,6 +31,14 @@ for (const file of manifest.files) {
 const dlls = manifest.files.map((file) => file.name).filter((name) => name.endsWith('.dll'));
 if (!dlls.includes('tdjson.dll')) fail('tdjson.dll is not in the manifest');
 
+// The File Explorer package (#52), built and signed before: by the CI with
+// the project certificate, locally with a throwaway one.
+for (const name of ['GramVault-Explorer.msix', 'GramVault-Explorer.cer']) {
+  if (!existsSync(join(root, 'target/msi', name))) {
+    fail(`target/msi/${name} is missing: run scripts/build-explorer-package.ps1 first.`);
+  }
+}
+
 // 2. Notices.
 const licenses = join(root, '.local/tdlib/licenses');
 const notices = buildNotices({

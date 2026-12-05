@@ -24,7 +24,10 @@
       "../../.local/tdlib/bin/vcruntime140_1.dll": "vcruntime140_1.dll",
       "../../.local/tdlib/bin/vcruntime140_threads.dll": "vcruntime140_threads.dll",
       "../../LICENSE": "LICENSE.txt",
-      "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+      "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "../../target/msi/GramVault-Explorer.msix": "GramVault-Explorer.msix",
+      "../../target/msi/GramVault-Explorer.cer": "GramVault-Explorer.cer",
+      "../../packaging/windows/explorer/Install-ExplorerIntegration.ps1": "Install-ExplorerIntegration.ps1"
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },

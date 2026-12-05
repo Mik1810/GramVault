@@ -44,6 +44,9 @@ jobs:
     uses: ./.github/workflows/packages.yml
     with:
       release: true
+    secrets:
+      EXPLORER_CERT_PFX: ${{ secrets.EXPLORER_CERT_PFX }}
+      EXPLORER_CERT_PASSWORD: ${{ secrets.EXPLORER_CERT_PASSWORD }}
     permissions:
       contents: read
       id-token: write      # sign the build provenance

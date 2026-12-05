@@ -108,7 +108,7 @@ Il comando esegue due passi:
    Scrive anche `target/msi/LICENSE-installer.txt`: l'AGPL con un paragrafo per riga e nessuna riga vuota, per la pagina della licenza dell'installer. Tauri avvolge il file in un suo RTF e trasforma ogni a capo in un paragrafo spaziato. Con il LICENSE originale, che va a capo a mano e separa i paragrafi con righe vuote, ogni riga si spezzerebbe e gli spazi raddoppierebbero.
 2. `tauri build` costruisce l'MSI con [tauri.msi.conf.json](../apps/desktop/tauri.msi.conf.json). Al primo uso Tauri scarica WiX Toolset 3.14 da GitHub e ne controlla l'hash.
 
-Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt` e `THIRD_PARTY_NOTICES.txt`. Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
+Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` e i tre file del pacchetto di Esplora file (sotto). Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
 
 Controllo del contenuto, senza installare:
 
@@ -121,6 +121,25 @@ Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta so
 Le immagini delle pagine dell'installer sono in `apps/desktop/installer/`. `banner.bmp` (493×58) è l'intestazione delle pagine interne, `dialog.bmp` (493×312) l'immagine delle pagine di benvenuto e di fine. Le disegna [scripts/Make-InstallerArt.ps1](../scripts/Make-InstallerArt.ps1) partendo da `icon/gramvault-master.png`. Contengono solo il nome «GramVault», così non vanno tradotte. Si rigenerano con `powershell -File scripts/Make-InstallerArt.ps1` quando cambia l'icona.
 
 Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen per editore sconosciuto.
+
+### Il pacchetto di Esplora file
+
+Per la voce GramVault nel riquadro di navigazione di Esplora file (#52) l'MSI porta anche tre file:
+- `GramVault-Explorer.msix`, un pacchetto MSIX sparso;
+- `GramVault-Explorer.cer`, il certificato che lo firma;
+- `Install-ExplorerIntegration.ps1`, lo script che l'utente lancia se vuole l'integrazione.
+
+Il pacchetto sparso non contiene programmi. Dà a `gramvault.exe`, installato dall'MSI nella stessa cartella, l'identità che serve a Esplora file. Il collegamento sta nel manifest incorporato nell'eseguibile ([apps/desktop/windows/app.manifest](../apps/desktop/windows/app.manifest), elemento `msix`), che `build.rs` passa a Tauri al posto del suo. Senza pacchetto installato, Windows ignora quell'elemento.
+
+[scripts/build-explorer-package.ps1](../scripts/build-explorer-package.ps1) costruisce il pacchetto da [packaging/windows/explorer](../packaging/windows/explorer) con `makeappx` e lo firma con `signtool` dell'SDK di Windows, in `target/msi`. `prepare-msi.mjs` si ferma se il pacchetto manca. In locale, senza argomenti, lo firma un certificato usa e getta con lo stesso soggetto (`CN=GramVault`), tolto dall'archivio dei certificati alla fine: va bene solo per provare su questo PC.
+
+**Firma.** GramVault non paga un certificato di firma del codice (#70). Il pacchetto è firmato con un certificato autoprodotto del progetto, valido 10 anni, che il maintainer crea una volta con [scripts/new-explorer-certificate.ps1](../scripts/new-explorer-certificate.ps1). Il `.pfx` (chiave privata) non va nel repository. Va nei secret di GitHub `EXPLORER_CERT_PFX` (in base64) ed `EXPLORER_CERT_PASSWORD`. Il workflow Packages lo usa per firmare. Senza secret (per esempio da un fork) firma con un certificato usa e getta, e una release si ferma. `verify-msi.mjs` controlla che il pacchetto sia firmato proprio dal `.cer` che l'MSI porta accanto.
+
+**Installazione da parte dell'utente.** Tasto destro su `Install-ExplorerIntegration.ps1` nella cartella di GramVault, poi «Esegui con PowerShell». Lo script fa due cose:
+1. mette il certificato tra le Persone attendibili del computer (`LocalMachine\TrustedPeople`), con una richiesta di permessi di amministratore. Windows si fida così dei pacchetti firmati da quel certificato preciso: non è un'autorità di certificazione e non rende attendibile nient'altro;
+2. installa il pacchetto per l'utente con `Add-AppxPackage -ExternalLocation <cartella di GramVault>`.
+
+Poi si chiude GramVault (Esci) e lo si riapre. `-Remove` toglie pacchetto e certificato. Le cartelle degli archivi in `%USERPROFILE%\GramVault` funzionano anche senza.
 
 ## Pubblicazione
 

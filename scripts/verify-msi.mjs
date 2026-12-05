@@ -35,7 +35,9 @@ try {
     .filter((file) => !file.name.toLowerCase().endsWith('.msi'));
   const manifest = JSON.parse(readFileSync(join(root, 'native/artifacts.windows-x64.json'), 'utf8'));
   const pinned = new Map(manifest.files.map((file) => [file.name.toLowerCase(), file]));
-  const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...pinned.keys()]);
+  // With the File Explorer package (#52) and the script that installs it.
+  const explorer = ['gramvault-explorer.msix', 'gramvault-explorer.cer', 'install-explorerintegration.ps1'];
+  const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...explorer, ...pinned.keys()]);
   const installed = new Map();
   for (const file of files) {
     const base = file.name.split('/').pop().toLowerCase();
@@ -52,6 +54,14 @@ try {
     if (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256) fail(`${name} differs from the pinned manifest`);
   }
   if (!readFileSync(installed.get('license.txt').path, 'utf8').includes('GNU AFFERO GENERAL PUBLIC LICENSE')) fail('LICENSE.txt is not the AGPL');
+  // The package is signed by the certificate shipped beside it.
+  const signer = execFileSync('powershell', ['-NoProfile', '-Command',
+    `(Get-AuthenticodeSignature -LiteralPath '${installed.get('gramvault-explorer.msix').path.replace(/'/g, "''")}').SignerCertificate.Thumbprint`],
+  { encoding: 'utf8' }).trim();
+  const shipped = execFileSync('powershell', ['-NoProfile', '-Command',
+    `(New-Object Security.Cryptography.X509Certificates.X509Certificate2('${installed.get('gramvault-explorer.cer').path.replace(/'/g, "''")}')).Thumbprint`],
+  { encoding: 'utf8' }).trim();
+  if (!signer || signer !== shipped) fail('GramVault-Explorer.msix is not signed by GramVault-Explorer.cer');
   let secret = 'not checked';
   if (secretEnv) {
     const hash = /^\s*TELEGRAM_API_HASH\s*=\s*"?([0-9a-fA-F]{32})"?\s*$/m.exec(readFileSync(secretEnv, 'utf8'))?.[1];
@@ -61,7 +71,7 @@ try {
     if (found) fail('the developer api_hash was found inside the package');
     secret = 'absent';
   }
-  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, api_hash: secret }));
+  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, explorer_signer: signer, api_hash: secret }));
 } catch (error) {
   if (!process.exitCode) { console.error(`verify-msi: ${error.message}`); process.exitCode = 1; }
 } finally {

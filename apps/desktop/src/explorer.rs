@@ -360,6 +360,12 @@ fn open_root(folder: &Path, sid: &str, archive: &mirror::Archive) -> Result<Root
     };
     publish_tree(&root.folder, root.vault, &root.snapshot);
     reconcile(&root);
+    // Caught up with the catalog: without this File Explorer shows the
+    // archive folder as syncing forever.
+    let _ = set_in_sync(&root.folder, true);
+    unsafe {
+        let _ = CfUpdateSyncProviderStatus(root.key, CF_PROVIDER_STATUS_IDLE);
+    }
     Ok(root)
 }
 
