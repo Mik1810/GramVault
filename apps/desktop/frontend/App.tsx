@@ -8,7 +8,7 @@ import { Start } from './Start';
 import { useLive } from './live';
 import { restoreExplorer } from './shellFolders';
 import { folderEntries, folderPath } from './demo';
-import { locale, sorter, t } from './i18n';
+import { locale, sorter, t, useI18n } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
 
 const collator = sorter({ numeric: true, sensitivity: 'base' });
@@ -91,6 +91,11 @@ function CatalogLauncher() {
   // File Explorer folders (#52): back on at launch once signed in, if they were on.
   const signedIn = !!live.status?.snapshot?.account_verified;
   useEffect(() => { if (signedIn) void restoreExplorer(); }, [signedIn]);
+  // The menu of the icon in the notification area follows the language (Windows).
+  const { language } = useI18n();
+  useEffect(() => {
+    void invoke('tray_labels', { open: t('tray.open'), quit: t('tray.quit') }).catch(() => undefined);
+  }, [language]);
   // After "Esci da Telegram" the session is gone: back to sign-in.
   const loggedOut = live.results.find((item) => item.command === 'logout' && item.ok);
   const seenLogout = useRef(loggedOut);

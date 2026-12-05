@@ -20,6 +20,10 @@ export const en = {
       failed: 'The navigation pane entry could not be changed: {error}',
     },
   },
+  tray: {
+    open: 'Open GramVault',
+    quit: 'Quit GramVault',
+  },
   setup: {
     steps: {
       welcome: 'Welcome',

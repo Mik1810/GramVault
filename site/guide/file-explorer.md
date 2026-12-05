@@ -14,9 +14,19 @@ Turning the setting off removes the folders from File Explorer. The files stay i
 
 A file not downloaded yet has a cloud next to its name and takes no space on your PC. Opening it downloads it, checks it against its SHA-256 fingerprint, and then opens it; a file that fails the check never opens. A downloaded file has a green check and opens at once, even offline.
 
-::: warning GramVault must be open
+::: warning GramVault must be running
 Files not downloaded yet open only while GramVault is running. Files already downloaded open anytime. GramVault does not start with Windows: after a restart of your PC, open it once.
 :::
+
+## GramVault in the notification area
+
+While the archives are folders in File Explorer, closing the window with the **X** only hides it: GramVault keeps running, so files keep opening. Its icon stays in the notification area next to the clock (it may be among the hidden icons, under the arrow).
+
+- Click the icon to open the window again.
+- Right-click it and choose **Quit GramVault** to close GramVault completely.
+- Opening GramVault again from the Start menu brings back the window already running.
+
+With **Show in File Explorer** off, the X closes GramVault as usual.
 
 ## Changing the archive from File Explorer
 

@@ -20,6 +20,10 @@ export const it: Messages = {
     signIn: 'Accedi a Telegram per attivarlo.',
     failed: 'Non è stato possibile attivare le cartelle in Esplora file: {error}',
   },
+  tray: {
+    open: 'Apri GramVault',
+    quit: 'Chiudi GramVault',
+  },
   setup: {
     steps: {
       welcome: 'Benvenuto',

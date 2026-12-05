@@ -142,6 +142,17 @@ Con il pacchetto installato, Windows raggruppa la finestra sotto il pacchetto e 
 
 Togliere il pacchetto mentre GramVault gira con la sua identità chiude GramVault: è successo nella prova, a metà dell'operazione. La rimozione rimandata di Windows (`DeferRemovalWhenPackagesAreInUse`) non è avvenuta alla chiusura. Ora un processo nascosto aspetta che GramVault si chiuda e poi toglie il pacchetto; il certificato si toglie prima, con l'app ancora aperta. Riaccendere l'opzione prima di chiudere annulla quel processo.
 
+## 10. Fase 3: GramVault in sottofondo
+
+Iniziata il 5 dicembre 2026, solo Windows ([apps/desktop/src/background.rs](../apps/desktop/src/background.rs)).
+
+- **Icona nell'area di notifica** per tutto il tempo in cui GramVault è attivo. Clic sinistro: riapre la finestra. Clic destro: menu con «Open GramVault» e «Quit GramVault» («Apri GramVault», «Chiudi GramVault»; non «Esci», che sembrava la disconnessione), nella lingua della finestra. «Quit» passa dalla stessa uscita della X: ferma le cartelle e chiude la sessione Telegram.
+- **La X** nasconde la finestra solo quando «Show in File Explorer» è acceso, perché solo allora serve che GramVault resti attivo; altrimenti chiude come prima. Deciso con l'utente il 5 dicembre.
+- **Secondo avvio:** se GramVault è già attivo sulla stessa cartella dati, il nuovo avvio lo segnala con un evento di Windows (uno per cartella dati) e si chiude; quello attivo riporta avanti la propria finestra. È l'app stessa a mostrare la finestra, così torna intatta.
+- **Niente avvio con Windows**, come deciso.
+
+Provato il 5 dicembre sulla build Windows: l'icona compare; la X nasconde la finestra con GramVault attivo; il clic sull'icona la riporta; un secondo avvio con la finestra nascosta la riporta senza un secondo processo; «Quit GramVault» chiude, e GramVault riparte senza errori. Restano la pulizia alla disinstallazione (cartelle registrate, pacchetto, certificato) e una notifica alla prima chiusura con la X, che richiede un plugin di Tauri in più.
+
 ## Fonti
 
 - Microsoft Learn: [StorageProviderSyncRootManager](https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovidersyncrootmanager), [CfReportProviderProgress](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfreportproviderprogress) (azzera i 60 secondi di `FETCH_DATA`), [CF_CALLBACK_PARAMETERS](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ns-cfapi-cf_callback_parameters), [Cloud File API FAQ](https://learn.microsoft.com/en-au/answers/questions/2288103/cloud-file-api-faq) (timeout non configurabile, trasferimento a blocchi)

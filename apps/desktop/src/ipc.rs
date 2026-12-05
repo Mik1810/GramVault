@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Time given to the session to close the vault and TDLib when the app exits.
 pub const LIVE_SHUTDOWN: Duration = Duration::from_secs(15);
 
-fn data_root() -> Option<PathBuf> {
+pub fn data_root() -> Option<PathBuf> {
     std::env::var_os("GRAMVAULT_DATA_ROOT")
         .map(PathBuf::from)
         .or_else(|| gramvault_platform::paths::default_data_root().ok())
@@ -91,6 +91,21 @@ pub fn explorer_status(state: tauri::State<'_, LiveState>) -> bool {
         let _ = state;
         false
     }
+}
+
+/// The menu of the icon in the notification area, in the window's language
+/// (Windows; nothing elsewhere).
+#[tauri::command]
+pub fn tray_labels(app: tauri::AppHandle, open: String, quit: String) {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        if let Some(tray) = app.try_state::<crate::background::Tray>() {
+            tray.set_labels(&open, &quit);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, open, quit);
 }
 
 /// The GramVault entry in File Explorer's navigation pane (#52): whether it
