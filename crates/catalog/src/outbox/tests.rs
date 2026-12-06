@@ -88,11 +88,11 @@ impl Fixture {
         }
     }
     fn step(&mut self, op: &OperationSnapshot, change: OperationChange) -> OperationSnapshot {
-        super::change(self.conn(), Self::update(op, change)).unwrap()
+        super::change(self.conn(), &Keys::default(), Self::update(op, change)).unwrap()
     }
     fn crash_step(&mut self, op: &OperationSnapshot, change: OperationChange) -> OperationSnapshot {
         let update = Self::update(op, change);
-        assert!(super::change_inner(self.conn(), update.clone(), true).is_err());
+        assert!(super::change_inner(self.conn(), &Keys::default(), update.clone(), true).is_err());
         self.reopen();
         assert_eq!(
             &get(self.conn(), update.vault_id, update.operation_id).unwrap(),
@@ -269,7 +269,7 @@ fn applied_fixture(f: &mut Fixture, op: &OperationSnapshot) {
         } => {
             let t = op.transfer.as_ref().unwrap();
             tx.execute(
-                "INSERT INTO blobs VALUES(?1,?2,?3,?4)",
+                "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
                 params![
                     c.vault_id.as_bytes(),
                     blob_id.as_bytes(),
@@ -323,7 +323,7 @@ fn crash_after_committed_transition() {
     assert!(bytes.len() < 4 * 1024 * 1024);
     let update: OperationUpdate = serde_json::from_slice(&bytes).unwrap();
     let mut conn = connection::open(&directory.join("db.sqlite3"), Duration::from_secs(1)).unwrap();
-    super::change(&mut conn, update).unwrap();
+    super::change(&mut conn, &Keys::default(), update).unwrap();
     // Deliberately bypass Connection drop/checkpoint and test harness cleanup.
     std::process::exit(91);
 }
@@ -369,6 +369,7 @@ fn committed_upload_and_event_transitions_survive_real_process_exit_and_faults()
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &op,
                 C::RetryKnownFailure {
@@ -430,7 +431,14 @@ fn committed_upload_and_event_transitions_survive_real_process_exit_and_faults()
         },
     );
     assert_eq!(op.next_step(), NextStep::ApplyConfirmedEvent);
-    assert!(super::change(f.conn(), Fixture::update(&op, C::MarkApplied)).is_err());
+    assert!(
+        super::change(
+            f.conn(),
+            &Keys::default(),
+            Fixture::update(&op, C::MarkApplied)
+        )
+        .is_err()
+    );
     applied_fixture(&mut f, &op);
     op = f.crash_step(&op, C::MarkApplied);
     assert_eq!(op.next_step(), NextStep::Done);
@@ -470,6 +478,7 @@ fn retries_keep_frozen_bytes_and_unknown_events_block_the_next_intention() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(&first, C::ResumeRetry { now_ms: 999 })
         )
         .is_err()
@@ -484,6 +493,7 @@ fn retries_keep_frozen_bytes_and_unknown_events_block_the_next_intention() {
     assert!(matches!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &second,
                 C::FreezeEvent {
@@ -496,6 +506,7 @@ fn retries_keep_frozen_bytes_and_unknown_events_block_the_next_intention() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &first,
                 C::RetryKnownFailure {
@@ -590,7 +601,11 @@ fn dependency_and_revision_preconditions_are_persisted_and_revalidated() {
     let mut child = enqueue(f.conn(), intention, time()).unwrap();
     assert_eq!(child.next_step(), NextStep::WaitForDependencies);
     assert!(matches!(
-        super::change(f.conn(), Fixture::update(&child, C::BeginPreparation)),
+        super::change(
+            f.conn(),
+            &Keys::default(),
+            Fixture::update(&child, C::BeginPreparation)
+        ),
         Err(CatalogError::DependenciesPending)
     ));
     parent = f.step(&parent, C::MetadataReady);
@@ -619,7 +634,11 @@ fn dependency_and_revision_preconditions_are_persisted_and_revalidated() {
         )
         .unwrap();
     assert!(matches!(
-        super::change(f.conn(), Fixture::update(&child, C::FreezeEvent { bytes })),
+        super::change(
+            f.conn(),
+            &Keys::default(),
+            Fixture::update(&child, C::FreezeEvent { bytes })
+        ),
         Err(CatalogError::Domain(DomainError::RevisionMismatch { .. }))
     ));
     assert!(
@@ -660,7 +679,7 @@ fn stale_transitions_and_non_monotone_progress_cannot_overwrite_newer_work() {
     let op = f.upload();
     let mut current = f.step(&op, C::BeginPreparation);
     assert!(matches!(
-        super::change(f.conn(), Fixture::update(&op, C::Cancel)),
+        super::change(f.conn(), &Keys::default(), Fixture::update(&op, C::Cancel)),
         Err(CatalogError::OperationChanged)
     ));
     let path = f.dir.path().join("staging.bin");
@@ -748,7 +767,12 @@ fn event_envelope_action_hash_and_data_receipt_must_match_the_intention() {
         };
         let bytes = bad.encode().unwrap().bytes;
         assert!(
-            super::change(f.conn(), Fixture::update(&ready, C::FreezeEvent { bytes })).is_err()
+            super::change(
+                f.conn(),
+                &Keys::default(),
+                Fixture::update(&ready, C::FreezeEvent { bytes })
+            )
+            .is_err()
         );
     }
     let other = f.directory("B");
@@ -756,6 +780,7 @@ fn event_envelope_action_hash_and_data_receipt_must_match_the_intention() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(&ready, C::FreezeEvent { bytes: wrong })
         )
         .is_err()
@@ -766,6 +791,7 @@ fn event_envelope_action_hash_and_data_receipt_must_match_the_intention() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &op,
                 C::EventConfirmed {
@@ -798,6 +824,7 @@ fn uploaded_data_receipt_and_event_confirmation_cannot_switch_channel_or_content
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &op,
                 C::DataConfirmed {
@@ -831,6 +858,7 @@ fn uploaded_data_receipt_and_event_confirmation_cannot_switch_channel_or_content
         assert!(
             super::change(
                 f.conn(),
+                &Keys::default(),
                 Fixture::update(
                     &op,
                     C::FreezeEvent {
@@ -847,6 +875,7 @@ fn uploaded_data_receipt_and_event_confirmation_cannot_switch_channel_or_content
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &op,
                 C::EventConfirmed {
@@ -1030,7 +1059,7 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     let op = f.upload();
     let mut op = f.step(&op, C::BeginPreparation);
     let refused = |f: &mut Fixture, op: &OperationSnapshot, change| {
-        super::change(f.conn(), Fixture::update(op, change)).unwrap_err()
+        super::change(f.conn(), &Keys::default(), Fixture::update(op, change)).unwrap_err()
     };
     // One part, an empty part, or sizes that do not add up.
     for sizes in [&[100][..], &[100, 0]] {
@@ -1073,6 +1102,7 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &op,
                 C::DataConfirmed {
@@ -1086,6 +1116,7 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(&op, C::BeginPartSend { index: 2 })
         )
         .is_err()
@@ -1136,6 +1167,7 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(
                 &op,
                 C::PartConfirmed {
@@ -1171,7 +1203,9 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     assert_eq!(transfer.bytes_done, 223);
     assert_eq!(transfer.final_message_id, None);
 
-    let frozen = reserve(f.conn(), vault, time()).unwrap().unwrap();
+    let frozen = reserve(f.conn(), &Keys::default(), vault, time())
+        .unwrap()
+        .unwrap();
     let event = ValidatedEvent::parse(&frozen.event.unwrap().bytes).unwrap();
     assert_eq!(event.event.mutation.kind(), "file_create_parts");
     let Mutation::FileCreate(FileCreate {
@@ -1240,6 +1274,7 @@ fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
     assert!(
         super::change(
             f.conn(),
+            &Keys::default(),
             Fixture::update(&op, C::BeginPartSend { index: 3 })
         )
         .is_err()

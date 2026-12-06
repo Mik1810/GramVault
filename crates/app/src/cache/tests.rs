@@ -30,6 +30,7 @@ impl Bed {
             writer_id: WriterId::new_random(),
             genesis_hash: Hash256::from_bytes([1; 32]),
             policy: VaultPolicy::default(),
+            recipient_sha256: None,
         };
         catalog
             .handle()

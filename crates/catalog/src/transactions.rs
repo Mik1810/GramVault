@@ -20,6 +20,19 @@ pub struct VaultSeed {
     pub writer_id: WriterId,
     pub genesis_hash: Hash256,
     pub policy: VaultPolicy,
+    /// An encrypted archive (#90): the SHA-256 of its archive key's
+    /// recipient, from its v2 bootstrap. `None` for a protocol 1 archive.
+    pub recipient_sha256: Option<Hash256>,
+}
+
+impl VaultSeed {
+    pub(crate) fn protocol_version(&self) -> i64 {
+        if self.recipient_sha256.is_some() {
+            2
+        } else {
+            1
+        }
+    }
 }
 
 pub(crate) fn create_vault(conn: &mut Connection, seed: &VaultSeed) -> Result<(), CatalogError> {
@@ -28,6 +41,19 @@ pub(crate) fn create_vault(conn: &mut Connection, seed: &VaultSeed) -> Result<()
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("INSERT INTO vaults(vault_id,account_id,chat_id,root_id,writer_id,protocol_version,normalization_version,max_depth,max_name_utf8_bytes,head_seq,head_hash) VALUES(?1,?2,?3,?4,?5,1,1,?6,?7,0,?8)",params![seed.vault_id.as_bytes(),seed.account_id,seed.chat_id,seed.root_id.as_bytes(),seed.writer_id.as_bytes(),seed.policy.max_depth(),seed.policy.max_name_utf8_bytes() as i64,seed.genesis_hash.as_bytes()])?;
+    // An encrypted archive (#90) is written as protocol 1 first, then
+    // marked: only schema 14 knows the column, older test schemas never
+    // see it.
+    if let Some(recipient) = &seed.recipient_sha256 {
+        tx.execute(
+            "UPDATE vaults SET protocol_version=?2,recipient_sha256=?3 WHERE vault_id=?1",
+            params![
+                seed.vault_id.as_bytes(),
+                seed.protocol_version(),
+                recipient.as_bytes()
+            ],
+        )?;
+    }
     tx.execute("INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision) VALUES(?1,?2,NULL,'dir',NULL,NULL,1)",params![seed.vault_id.as_bytes(),seed.root_id.as_bytes()])?;
     tx.commit()?;
     Ok(())

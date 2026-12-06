@@ -1,6 +1,6 @@
 use super::*;
 use gramvault_domain::commands::{Action, ValidatedCommand};
-use gramvault_protocol::wire::{BlobRef, Mutation};
+use gramvault_protocol::wire::{BlobRef, Mutation, Stored};
 
 fn file_ref(event: &ValidatedEvent) -> Option<(&BlobRef, VersionId)> {
     match &event.event.mutation {
@@ -83,11 +83,20 @@ pub(super) fn write(
     let command = validated.command();
     let vault = command.vault_id.as_bytes();
     let revision = validated.resulting_revision().get() as i64;
+    // `stored`, the sealed file on the channel, comes only in protocol 2
+    // events (#90): the whole document, or each part.
+    let stored = |stored: Option<Stored>| {
+        (
+            stored.map(|s| s.size.get() as i64),
+            stored.map(|s| s.sha256.as_bytes().to_vec()),
+        )
+    };
     if let Some((BlobRef::New(blob), _)) = file_ref(event) {
         let id = blob.blob_id.as_uuid().as_bytes();
+        let (stored_size, stored_sha256) = stored(blob.stored);
         conn.execute(
-            "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
-            params![vault, id, blob.sha256.as_bytes(), blob.size.get() as i64],
+            "INSERT INTO blobs(vault_id,blob_id,sha256,size,stored_size,stored_sha256) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![vault, id, blob.sha256.as_bytes(), blob.size.get() as i64, stored_size, stored_sha256],
         )?;
         conn.execute("INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,'unknown')",params![vault,id,blob.remote.chat_id.get(),blob.remote.message_id.get()])?;
     }
@@ -98,7 +107,8 @@ pub(super) fn write(
             params![vault, id, blob.sha256.as_bytes(), blob.size.get() as i64],
         )?;
         for (index, part) in blob.parts.iter().enumerate() {
-            conn.execute("INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown')",params![vault,id,index as i64+1,part.size.get() as i64,part.sha256.as_bytes(),part.remote.chat_id.get(),part.remote.message_id.get()])?;
+            let (stored_size, stored_sha256) = stored(part.stored);
+            conn.execute("INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability,stored_size,stored_sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown',?8,?9)",params![vault,id,index as i64+1,part.size.get() as i64,part.sha256.as_bytes(),part.remote.chat_id.get(),part.remote.message_id.get(),stored_size,stored_sha256])?;
         }
     }
     let changed=match &command.action {

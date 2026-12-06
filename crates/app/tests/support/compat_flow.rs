@@ -1,7 +1,8 @@
 //! One catalog per schema is kept in the repository, in
 //! tests/fixtures/catalog/schema-<N>: schema 11 made by GramVault 0.3.0,
 //! schemas 12 (files in parts) and 13 (their upload one part at a time, #87)
-//! by the versions that introduced them. Every later version must open each
+//! by the versions that introduced them, schema 14 (encrypted archives, #90)
+//! with a protocol 1 archive. Every later version must open each
 //! one, migrate it when its schema is newer and find the same archive (#83).
 //!
 //! A file is made once, by the ignored test below, and never regenerated
@@ -16,7 +17,7 @@ use gramvault_app::usecases::JobProgress;
 use gramvault_catalog::FileMetadata;
 
 /// The schemas a fixture was made with, oldest first.
-const FIXTURE_SCHEMAS: &[u32] = &[11, 12, 13];
+const FIXTURE_SCHEMAS: &[u32] = &[11, 12, 13, 14];
 
 fn fixture(schema: u32) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(

@@ -26,6 +26,7 @@ async fn new_input_and_cancel_supersede_old_pages_and_foreign_tickets_are_reject
             writer_id: WriterId::new_random(),
             genesis_hash: Hash256::from_bytes([0; 32]),
             policy: VaultPolicy::default(),
+            recipient_sha256: None,
         })
         .await
         .unwrap();

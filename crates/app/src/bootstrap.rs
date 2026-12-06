@@ -828,6 +828,11 @@ fn validate_identity(
         || record.writer_id != WriterId::from(bootstrap.writer_id)
         || u64::from(record.policy.max_depth()) != bootstrap.policy.max_depth.get()
         || record.policy.max_name_utf8_bytes() as u64 != bootstrap.policy.max_name_utf8_bytes.get()
+        || record.recipient_sha256
+            != bootstrap
+                .encryption
+                .as_ref()
+                .map(|encryption| Hash256::from(encryption.recipient_sha256))
     {
         return Err(BootstrapError::CatalogMismatch);
     }
@@ -853,6 +858,11 @@ fn seed_of(
         writer_id: bootstrap.writer_id.into(),
         genesis_hash: verified.genesis_hash.into(),
         policy,
+        // A v2 bootstrap names its archive key by fingerprint (#90).
+        recipient_sha256: bootstrap
+            .encryption
+            .as_ref()
+            .map(|encryption| encryption.recipient_sha256.into()),
     })
 }
 

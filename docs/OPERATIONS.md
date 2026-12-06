@@ -64,6 +64,12 @@ Un file oltre il limite di un documento (2000 MiB) viene preparato senza copiarl
 
 Un errore noto riporta a `pending` solo la parte in volo; dopo `ResumeRetry` si riparte dalla prima parte non confermata. `Cancel` lascia in dubbio solo una parte in volo: le confermate restano nel canale come orfane, le altre non partono più. `DataPending`, `DataAmbiguous` e `DataConfirmed` sono rifiutati per un'operazione a parti. Al congelamento l'evento `file_create_parts` o `file_version_add_parts` elenca le parti confermate in ordine, e `FreezeEvent` lo confronta parte per parte con `transfer_parts`. Lo staging tiene una parte alla volta (`<op>.pNNN.ready`), copiata dal file originale e controllata sull'hash del piano: un file cambiato nel frattempo fa fallire l'operazione con `source_changed` prima dell'invio della parte cambiata.
 
+### Archivi cifrati (#90, migrazione 0014)
+
+Un archivio cifrato (protocollo v2) ha `protocol_version` 2 e in `vaults.recipient_sha256` l'impronta della chiave pubblicata dal bootstrap. Il catalogo non salva la chiave: la riceve in memoria con `CatalogHandle::unlock`, che la confronta con l'impronta. Senza chiave l'archivio è bloccato: `reserve_event` e `apply_confirmed` rispondono `Locked` e nessun evento viene congelato o applicato. Con la chiave l'evento si cifra al congelamento (`Event::seal`) e si apre al replay (`ValidatedEvent::open`); l'outbox tiene i byte cifrati, e al caricamento ne controlla solo lo SHA-256, perché il chiaro è stato confrontato con l'intenzione al congelamento. Un evento in chiaro in un archivio cifrato è rifiutato come non valido.
+
+Dimensione e SHA-256 del file cifrato stanno in `stored_size` e `stored_sha256`: in `blobs` per un file intero, in `blob_parts` per ogni parte, in `transfers` e `transfer_parts` per un invio, accanto a quelli del chiaro. `FreezeEvent` li confronta con il `stored` dell'evento. I checkpoint li esportano nei record `blob` e `blob_part`; il ripristino li rifiuta in un archivio v1 e controlla che in un archivio cifrato ogni blob abbia il suo documento cifrato oppure le sue parti.
+
 Una ricezione tardiva di conferma dati/evento può risolvere un retry salvato. Conferme dati e conferme evento richiedono il chat_id del vault; quelle evento anche l'hash esatto congelato. Gli identificatori finali devono essere positivi; un temp ID non può essere usato come riferimento finale. Il futuro adattatore è responsabile di verificare la provenienza della ricevuta reale prima di chiamare queste API: qui non viene inventata una conferma Telegram.
 
 ## Congelamento dell'evento

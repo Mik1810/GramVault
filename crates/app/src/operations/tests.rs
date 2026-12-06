@@ -28,6 +28,7 @@ async fn acceptance_is_durable_idempotent_and_does_not_materialize_pending_inten
             writer_id: WriterId::new_random(),
             genesis_hash: Hash256::from_bytes([1; 32]),
             policy: VaultPolicy::default(),
+            recipient_sha256: None,
         })
         .await
         .unwrap();

@@ -308,6 +308,7 @@ fn authorization_requires_exact_local_genesis_and_identity() {
         head_seq: 0,
         head_hash: verified.genesis_hash.into(),
         read_only: None,
+        recipient_sha256: None,
     };
     assert!(validate_local(&record, selection, &verified).is_ok());
     record.head_seq = 1;

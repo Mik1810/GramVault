@@ -1,14 +1,16 @@
 use super::*;
+use crate::seal::Codec;
 use gramvault_protocol::{
     reducer,
     scalars::{ChatId, MessageId, RemoteLocator, WireInt},
-    wire::{BlobPart, BlobRef, Event, NewBlob, NewPartsBlob},
+    wire::{BlobPart, BlobRef, Event, NewBlob, NewPartsBlob, Stored},
 };
 
 /// Load the outstanding event or reserve the oldest eligible operation in
 /// one writer transaction. No network is involved in this decision.
 pub(crate) fn reserve(
     conn: &mut Connection,
+    keys: &Keys,
     vault: VaultId,
     now: Timestamp,
 ) -> Result<Option<OperationSnapshot>, CatalogError> {
@@ -41,9 +43,12 @@ pub(crate) fn reserve(
         expected_revision: op.revision,
         change,
     };
-    let frozen = build_event(&record, &op, now).and_then(|event| {
+    // An encrypted archive without its key freezes nothing (#90).
+    let codec = keys.codec(&record)?;
+    let frozen = build_event(&record, &op, now, codec).and_then(|event| {
         change_in(
             &tx,
+            keys,
             update(OperationChange::FreezeEvent { bytes: event.bytes }),
         )
     });
@@ -53,6 +58,7 @@ pub(crate) fn reserve(
         }
         Err(CatalogError::Domain(_) | CatalogError::InvalidIntention) => change_in(
             &tx,
+            keys,
             update(OperationChange::FailKnown {
                 code: FailureCode::Precondition,
             }),
@@ -67,7 +73,9 @@ fn build_event(
     record: &queries::VaultRecord,
     op: &OperationSnapshot,
     now: Timestamp,
+    codec: Codec<'_>,
 ) -> Result<ValidatedEvent, CatalogError> {
+    let encrypted = record.is_encrypted();
     let command = &op.intention.command;
     let action = codec::effective_action(op);
     let blob = codec::blob_id(&action)
@@ -87,7 +95,7 @@ fn build_event(
                 .ok_or(CatalogError::Corrupt)?;
             let chat_id = ChatId::new(record.chat_id).ok_or(CatalogError::Corrupt)?;
             if !op.parts.is_empty() {
-                return parts_blob(id, transfer, &op.parts, chat_id);
+                return parts_blob(id, transfer, &op.parts, chat_id, encrypted);
             }
             let message_id = transfer
                 .final_message_id
@@ -102,7 +110,7 @@ fn build_event(
                 blob_id: id.into(),
                 size,
                 sha256,
-                stored: None,
+                stored: stored(transfer.stored, encrypted)?,
                 remote: RemoteLocator {
                     chat_id,
                     message_id,
@@ -112,7 +120,7 @@ fn build_event(
         .transpose()?;
     let mutation = reducer::mutation_from_action(&action, blob, &now)
         .map_err(|_| CatalogError::InvalidIntention)?;
-    Event {
+    let event = Event {
         vault_id: record.vault_id.into(),
         writer_id: record.writer_id.into(),
         seq: WireInt::new(record.head_seq + 1).ok_or(CatalogError::InvalidTransition)?,
@@ -121,9 +129,23 @@ fn build_event(
         prev_event_hash: record.head_hash.into(),
         created_at: now,
         mutation,
+    };
+    codec
+        .encode(&event)
+        .map_err(|_| CatalogError::InvalidIntention)
+}
+
+/// `stored`, the sealed file recorded before its upload, in an encrypted
+/// archive only (#90).
+fn stored(sealed: Option<(u64, Hash256)>, encrypted: bool) -> Result<Option<Stored>, CatalogError> {
+    match (sealed, encrypted) {
+        (None, false) => Ok(None),
+        (Some((size, sha256)), true) => Ok(Some(Stored {
+            size: WireInt::new(size).ok_or(CatalogError::Corrupt)?,
+            sha256: sha256.into(),
+        })),
+        _ => Err(CatalogError::Corrupt),
     }
-    .encode()
-    .map_err(|_| CatalogError::InvalidIntention)
 }
 
 /// The blob of a file in parts (#87), from its confirmed parts in order.
@@ -132,6 +154,7 @@ fn parts_blob(
     transfer: &TransferSnapshot,
     parts: &[PartSnapshot],
     chat_id: ChatId,
+    encrypted: bool,
 ) -> Result<BlobRef, CatalogError> {
     let parts = parts
         .iter()
@@ -142,7 +165,7 @@ fn parts_blob(
             Ok(BlobPart {
                 size: WireInt::new(part.size).ok_or(CatalogError::Corrupt)?,
                 sha256: part.sha256.into(),
-                stored: None,
+                stored: stored(part.stored, encrypted)?,
                 remote: RemoteLocator {
                     chat_id,
                     message_id: part

@@ -36,8 +36,14 @@ pub struct VaultRecord {
     pub head_seq: u64,
     pub head_hash: Hash256,
     pub read_only: Option<ReadOnlyReason>,
+    /// An encrypted archive (#90, protocol 2): the SHA-256 of its archive
+    /// key's recipient, from its bootstrap. `None` for protocol 1.
+    pub recipient_sha256: Option<Hash256>,
 }
 impl VaultRecord {
+    pub fn is_encrypted(&self) -> bool {
+        self.recipient_sha256.is_some()
+    }
     pub fn context(&self) -> ValidationContext {
         ValidationContext {
             vault_id: self.vault_id,
@@ -80,7 +86,34 @@ pub(crate) fn vault(conn: &Connection, id: VaultId) -> Result<VaultRecord, Catal
                 .map_err(|_| CatalogError::Corrupt)?,
         ),
         read_only: readonly(row.get(8)?)?,
+        recipient_sha256: recipient(conn, id)?,
     })
+}
+/// The recipient fingerprint of an encrypted archive (#90). A catalog is
+/// migrated before use; only one held at a schema before 14, as tests do,
+/// has no such column, and no encrypted archive.
+pub(crate) fn recipient(conn: &Connection, id: VaultId) -> Result<Option<Hash256>, CatalogError> {
+    let mut stmt =
+        match conn.prepare_cached("SELECT recipient_sha256 FROM vaults WHERE vault_id=?1") {
+            Ok(stmt) => stmt,
+            Err(error) => {
+                let schema: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                return if schema < 14 {
+                    Ok(None)
+                } else {
+                    Err(error.into())
+                };
+            }
+        };
+    let bytes: Option<Vec<u8>> = stmt.query_row([id.as_bytes()], |r| r.get(0))?;
+    bytes
+        .map(|bytes| {
+            bytes
+                .try_into()
+                .map(Hash256::from_bytes)
+                .map_err(|_| CatalogError::Corrupt)
+        })
+        .transpose()
 }
 fn decode(row: &rusqlite::Row<'_>) -> Result<Node, CatalogError> {
     let name = row

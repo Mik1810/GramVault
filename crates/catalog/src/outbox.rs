@@ -7,6 +7,7 @@ mod types;
 use crate::{
     CatalogError,
     queries::{self, SqlTreeView},
+    seal::Keys,
 };
 use gramvault_domain::{commands::Action, *};
 use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
@@ -338,24 +339,30 @@ pub(crate) fn recent_closed(
 
 pub(crate) fn change(
     conn: &mut Connection,
+    keys: &Keys,
     update: OperationUpdate,
 ) -> Result<OperationSnapshot, CatalogError> {
-    change_inner(conn, update, false)
+    change_inner(conn, keys, update, false)
 }
 fn change_inner(
     conn: &mut Connection,
+    keys: &Keys,
     update: OperationUpdate,
     fault: bool,
 ) -> Result<OperationSnapshot, CatalogError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let result = change_in(&tx, update)?;
+    let result = change_in(&tx, keys, update)?;
     if fault {
         return Err(CatalogError::Worker);
     }
     tx.commit()?;
     Ok(result)
 }
-fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapshot, CatalogError> {
+fn change_in(
+    tx: &Connection,
+    keys: &Keys,
+    update: OperationUpdate,
+) -> Result<OperationSnapshot, CatalogError> {
     use OperationChange as C;
     use OperationState as S;
     let op = codec::load(tx, update.vault_id, update.operation_id)?;
@@ -658,9 +665,12 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
             if occupied {
                 return Err(CatalogError::CommitterOccupied);
             }
-            let event =
-                ValidatedEvent::parse(&bytes).map_err(|_| CatalogError::InvalidIntention)?;
             let record = queries::vault(tx, vault)?;
+            // Sealed with the archive key in an encrypted archive (#90).
+            let event = keys
+                .codec(&record)?
+                .parse(&bytes)
+                .map_err(|_| CatalogError::InvalidIntention)?;
             if OperationId::from(event.event.operation_id) != id
                 || VaultId::from(event.event.vault_id) != vault
                 || WriterId::from(event.event.writer_id) != record.writer_id
