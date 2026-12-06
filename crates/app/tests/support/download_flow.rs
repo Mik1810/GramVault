@@ -408,6 +408,71 @@ async fn a_file_in_parts_resumes_at_the_part_still_downloading() {
     assert_eq!(transport.calls.load(Ordering::SeqCst), 6);
 }
 
+/// Records the progress frames; with `slow`, answers `InProgress` once per
+/// part like `Slow`.
+struct Framed<'a> {
+    fake: &'a Fake,
+    slow: bool,
+    asked: std::sync::Mutex<std::collections::HashSet<i64>>,
+    frames: std::sync::Mutex<Vec<Option<(u64, u64, u64)>>>,
+}
+
+impl DownloadTransport for Framed<'_> {
+    async fn download(
+        &self,
+        locator: RemoteLocator,
+        expected_bytes: u64,
+        staging: PathBuf,
+    ) -> Result<(), RemoteError> {
+        if self.slow && self.asked.lock().unwrap().insert(locator.message_id.get()) {
+            return Err(RemoteError::InProgress);
+        }
+        self.fake.download(locator, expected_bytes, staging).await
+    }
+
+    async fn download_frame(&self, frame: Option<gramvault_app::transfer_progress::Frame>) {
+        self.frames
+            .lock()
+            .unwrap()
+            .push(frame.map(|f| (f.before, f.part, f.whole)));
+    }
+}
+
+/// The bar of a file in parts covers the whole file (#87): before each part
+/// the transport learns the bytes already rebuilt, the part's size and the
+/// whole size; the frame stays while TDLib downloads and goes at the end.
+#[tokio::test]
+async fn a_file_in_parts_reports_its_progress_as_the_whole_file() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, 40 << 10).await;
+    let whole = bytes.len() as u64;
+    let frame = |before: u64, part: u64| Some((before << 10, part << 10, whole));
+    let downloads = service(&rig);
+    let transport = Framed {
+        fake: &rig.fake,
+        slow: true,
+        asked: std::sync::Mutex::default(),
+        frames: std::sync::Mutex::default(),
+    };
+    while matches!(
+        downloads.fetch_node(node, &transport).await,
+        Err(DownloadError::InProgress)
+    ) {}
+    assert_eq!(
+        *transport.frames.lock().unwrap(),
+        vec![
+            frame(0, 40),
+            frame(0, 40),
+            frame(40, 40),
+            frame(40, 40),
+            frame(80, 20),
+            frame(80, 20),
+            None
+        ]
+    );
+}
+
 /// A part whose bytes differ is never joined: the call fails as corrupt and
 /// a later download rebuilds the file from where it was still correct.
 #[tokio::test]

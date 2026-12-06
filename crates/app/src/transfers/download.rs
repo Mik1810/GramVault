@@ -4,6 +4,7 @@
 use crate::{
     cache::{BlobCache, CacheError, Conflict, ExportOutcome, Lease},
     remote::{RemoteBackend, RemoteError},
+    transfer_progress::Frame,
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle, content::ContentRef, queries::RemoteAvailability,
@@ -26,6 +27,12 @@ pub trait DownloadTransport {
         expected_bytes: u64,
         staging: PathBuf,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+
+    /// For the progress bar only (#87): the part of a file in parts about to
+    /// be downloaded, `None` once the file is done. Ignored by default.
+    fn download_frame(&self, _frame: Option<Frame>) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 impl<T: RemoteBackend> DownloadTransport for T {
@@ -36,6 +43,10 @@ impl<T: RemoteBackend> DownloadTransport for T {
         staging: PathBuf,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send {
         self.download_document(locator, staging, expected_bytes)
+    }
+
+    fn download_frame(&self, frame: Option<Frame>) -> impl Future<Output = ()> + Send {
+        RemoteBackend::download_frame(self, frame)
     }
 }
 
@@ -168,6 +179,19 @@ impl DownloadService {
         content: &ContentRef,
         transport: &impl DownloadTransport,
     ) -> Result<Lease, DownloadError> {
+        let result = self.fetch_parts_in(content, transport).await;
+        // While TDLib still downloads, the frame stays for the next call.
+        if !matches!(result, Err(DownloadError::InProgress)) {
+            transport.download_frame(None).await;
+        }
+        result
+    }
+
+    async fn fetch_parts_in(
+        &self,
+        content: &ContentRef,
+        transport: &impl DownloadTransport,
+    ) -> Result<Lease, DownloadError> {
         let assembly = self.cache.assembly_path(content.blob_id);
         let sizes: Vec<u64> = content.parts.iter().map(|p| p.size).collect();
         let path = assembly.clone();
@@ -182,12 +206,19 @@ impl DownloadService {
                 _ => {}
             }
             let partial = self.cache.partial_path(content.blob_id);
+            let offset = part.offset(&content.parts);
+            transport
+                .download_frame(Some(Frame {
+                    before: offset,
+                    part: part.size,
+                    whole: content.size,
+                }))
+                .await;
             match transport
                 .download(part.locator, part.size, partial.clone())
                 .await
             {
                 Ok(()) => {
-                    let offset = part.offset(&content.parts);
                     let (from, to, size, hash) =
                         (partial.clone(), assembly.clone(), part.size, part.sha256);
                     let appended = tokio::task::spawn_blocking(move || {

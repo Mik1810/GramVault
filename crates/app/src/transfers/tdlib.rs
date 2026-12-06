@@ -668,6 +668,12 @@ impl RemoteBackend for TdDocuments<'_> {
     /// only while TDLib still reports it as pending, which also stops the
     /// file upload. A message already on the channel (or no longer known)
     /// is never touched and stays to be reconciled from the history.
+    /// The bar counts the whole file in parts (#87), not only TDLib's part.
+    async fn download_frame(&self, frame: Option<crate::transfer_progress::Frame>) {
+        let mut state = self.state.lock().await;
+        state.live.set_download_frame(frame);
+    }
+
     async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
         self.ours(chat)?;
         let mut state = self.state.lock().await;
