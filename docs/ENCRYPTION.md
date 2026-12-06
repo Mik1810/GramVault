@@ -9,6 +9,8 @@ Studio del 5 dicembre 2026 per le sezioni A e B di #30, che le decisioni del 29 
 - **Ordine:** prima i file in parti, poi la cifratura. Il riferimento a parti si progetta già perché l'archivio cifrato lo riusi così com'è (il file intero si cifra, poi si taglia nelle stesse parti).
 - **Numerazione delle parti:** tre cifre da `.001` a `.999`, come 7-Zip e gli altri programmi che dividono i file; con parti da 1900 MB fanno circa 1,85 TB per file. Un file che richiederebbe più di 999 parti si rifiuta con un messaggio chiaro.
 
+**Decisioni del 6 dicembre 2026:** D1, D2, D3, D4, D5, D8 e D9 confermate come proposte nella [sezione 9](#9-decisioni-da-prendere). I file in parti sono usciti con la 1.2.0 (#87); la cifratura prosegue in #90. Lo [spike C0](#10-spike-c0-6-dicembre-2026) porta una correzione: le chiavi sono post-quantum, non X25519.
+
 ## 1. Com'è oggi
 
 | Cosa | Oggi (protocollo v1) |
@@ -54,10 +56,10 @@ Alternativa considerata: XChaCha20-Poly1305 con lo STREAM di RustCrypto (crate `
 
 | Livello | Cos'è | Dove sta |
 | --- | --- | --- |
-| Identità dell'archivio | Chiave age X25519 generata a caso alla creazione dell'archivio cifrato; ogni documento è cifrato per lei | Mai in chiaro sul canale |
+| Identità dell'archivio | Chiave age post-quantum ibrida (ML-KEM-768 + X25519, `mlkem768x25519`), generata a caso alla creazione dell'archivio cifrato; ogni documento è cifrato per lei. È il tipo predefinito di age 0.13, dove X25519 è "legacy" (spike C0) | Mai in chiaro sul canale |
 | Password | Scelta dall'utente | Solo nella sua testa |
 | Documento chiave | L'identità cifrata con la password (destinatario age scrypt, con parametri robusti) | Sul canale, accanto al bootstrap |
-| Chiave di recupero | L'identità stessa, in forma testuale (`AGE-SECRET-KEY-1…`), mostrata una volta alla creazione da stampare o salvare | Dove la conserva l'utente |
+| Chiave di recupero | L'identità stessa, in forma testuale (`AGE-SECRET-KEY-PQ-1…`, 77 caratteri), mostrata una volta alla creazione da stampare o salvare | Dove la conserva l'utente |
 | Copia locale | L'identità protetta come la sessione: DPAPI su Windows, keyring su Linux | Sul PC, nella cartella dati |
 
 - **Su un PC nuovo** GramVault trova il documento chiave e chiede la password, oppure la chiave di recupero.
@@ -132,17 +134,40 @@ In tutto circa due mesi. I file in parti si possono rilasciare da soli dopo P3.
 
 ## 9. Decisioni da prendere
 
-| # | Domanda | Proposta |
+Tutte decise: D6 e la numerazione di D7 il 5 dicembre, le altre il 6 dicembre come proposte.
+
+| # | Domanda | Decisione |
 | --- | --- | --- |
 | D1 | Cifratura solo per archivi nuovi, o anche conversione di quelli esistenti? | Solo archivi nuovi; conversione via export e nuovo caricamento |
 | D2 | Come si sblocca l'archivio? | Password più chiave di recupero mostrata alla creazione |
 | D3 | Quando si chiede la password? | Solo su un PC nuovo o dopo l'uscita da Telegram; altrimenti la chiave resta protetta sul PC come la sessione |
 | D4 | Nome dei documenti su Telegram negli archivi cifrati | Opaco (`<id>.age`): il nome originale rivelerebbe il contenuto |
 | D5 | Didascalie | Brevi e tecniche, con il tipo di documento: servono a riconoscere i documenti senza scaricarli |
-| D6 | File oltre 2 GB anche negli archivi **non** cifrati, compresi quelli v1 esistenti? | **Deciso il 5 dicembre: sì**, con un'estensione del formato v1; e prima della cifratura |
-| D7 | Dimensione delle parti | 1900 MB di default, configurabile; più grande con Premium. Numerazione `.001`–`.999` (**decisa**) |
+| D6 | File oltre 2 GB anche negli archivi **non** cifrati, compresi quelli v1 esistenti? | Sì, con un'estensione del formato v1, e prima della cifratura: uscito con la 1.2.0 (#87) |
+| D7 | Dimensione delle parti | 1900 MB, numerazione `.001`–`.999`; configurabile e più grande con Premium in #88 |
 | D8 | Nascondere le dimensioni con un riempimento? | No nella prima versione |
-| D9 | Formato: age o STREAM di RustCrypto? | age |
+| D9 | Formato: age o STREAM di RustCrypto? | age, con chiavi post-quantum (spike C0) |
+
+## 10. Spike C0 (6 dicembre 2026)
+
+Programma a parte, fuori dal workspace (non nel repository), con il crate **age =0.13.0** su Windows 11. File: i 2.202.009.600 byte casuali della [prova reale di #87](validation/LIVE_VAULT.md#file-oltre-2-gb-a-parti-5-6-dicembre-2026-87). Strumento esterno: **rage 0.13.0** (`cargo install rage`).
+
+| Prova | Esito |
+| --- | --- |
+| Cifratura in streaming, chiave post-quantum | 5,9 s (355 MiB/s), memoria massima 7 MiB |
+| Cifratura in streaming, chiave X25519 | 4,4 s (474 MiB/s), 7 MiB |
+| Spazio in più | +539.358 byte (0,024%): 16 byte ogni blocco da 64 KiB, più l'intestazione (circa 1,7 KB post-quantum, 0,3 KB X25519) |
+| File cifrato tagliato in parti da 1900 MiB | 2 parti; ricomposte e decifrate in streaming in 5,1 s (412 MiB/s), 6 MiB, SHA-256 identico all'originale |
+| Parti unite a mano (`copy /b`) e decifrate con rage | Stessi byte del file cifrato; rage lo decifra in 4 s con la chiave di recupero, SHA-256 identico |
+| Chiave sbagliata | rage risponde "nessuna chiave corrispondente" e non scrive nulla |
+| Documento chiave (identità cifrata con password, scrypt) | 259 byte; aperto con la password giusta in 0,38 s, rifiutato con quella sbagliata; circa 260 MiB di memoria per l'apertura, voluti da scrypt |
+
+Conseguenze per C1 e C2:
+- **Chiavi post-quantum.** In age 0.13 il tipo predefinito è l'ibrido ML-KEM-768 + X25519 (`mlkem768x25519`); X25519 sta dietro la feature `legacy`, la sua generazione è deprecata e rage avverte che quei file "potrebbero essere decifrati da un futuro computer quantistico". La chiave di recupero inizia con `AGE-SECRET-KEY-PQ-1`. La chiave pubblica è lunga (1959 caratteri), ma non serve sul canale: si ricava dall'identità.
+- **Decifrare senza GramVault** richiede uno strumento che conosce le chiavi post-quantum, come rage 0.13; la guida dirà quale versione serve.
+- **Soglia delle parti sulla dimensione cifrata.** Il file cifrato è un po' più grande dell'originale: il confine fra "un documento" e "parti" va calcolato dopo la cifratura.
+- **Crate in versione 0.x**, che si dichiara "beta, solo per test". Si fissa a una versione esatta, con `default-features = false` (post-quantum e scrypt, senza `legacy`); le fixture byte per byte del protocollo v2 e una decifrazione con rage nei test fermano un aggiornamento che cambiasse il formato. Licenza MIT OR Apache-2.0, MSRV 1.87 (il progetto usa 1.99.1). Con `legacy` lo spike porta 141 crate in tutto, molti già nel workspace: quelli nuovi si contano e si registrano in [DEPENDENCIES.md](DEPENDENCIES.md) quando il crate entra nel workspace.
+- **Prestazioni e memoria** non sono un limite: cifratura e decifrazione vanno più veloci della linea verso Telegram e usano pochi MiB per qualunque dimensione.
 
 ## Fonti
 
