@@ -219,8 +219,19 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
         Err(BootstrapError::Conflict)
     ));
     assert_eq!(history.downloads, 0);
+    // A document of a later protocol (an encrypted archive's GV2 for a
+    // reader without it, #90): never opened, and reported as newer.
     let mut history = FakeHistory::new(
         [(None, vec![message(20, Caption::UnknownVersion)])],
+        Some(20),
+    );
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::NewerVersion)
+    ));
+    // A malformed v1 marker stays an archive that cannot be verified.
+    let mut history = FakeHistory::new(
+        [(None, vec![message(20, Caption::InvalidMarker)])],
         Some(20),
     );
     assert!(matches!(

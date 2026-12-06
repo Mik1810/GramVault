@@ -117,6 +117,7 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
             blob_id: id.into(),
             size: WireInt::new(bytes.len() as u64).unwrap(),
             sha256: gramvault_protocol::sha256(bytes),
+            stored: None,
             remote: RemoteLocator {
                 chat_id: ChatId::new(f.seed.chat_id).unwrap(),
                 message_id: MessageId::new(message).unwrap(),
@@ -309,6 +310,7 @@ fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
                 blob_id: blob_id.into(),
                 size: WireInt::new(whole.len() as u64).unwrap(),
                 sha256: gramvault_protocol::sha256(&whole),
+                stored: None,
                 parts: parts_of(first),
             }),
         )
@@ -538,6 +540,7 @@ fn every_v1_mutation_replays_with_the_same_semantic_result() {
         blob_id: blob.into(),
         size: WireInt::new(42).unwrap(),
         sha256: gramvault_protocol::sha256(b"fixture"),
+        stored: None,
         remote: RemoteLocator {
             chat_id: ChatId::new(f.seed.chat_id).unwrap(),
             message_id: MessageId::new(10).unwrap(),

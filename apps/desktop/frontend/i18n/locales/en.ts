@@ -699,6 +699,7 @@ export const en = {
     no_archive: 'No archive is open: open one first.',
     archive_changed: 'Stopped: another archive was opened.',
     archive_unverified: 'The archive in this channel cannot be verified, so GramVault does not open it.',
+    archive_newer: 'This channel holds an archive of a newer version of GramVault: update GramVault to open it.',
     archive_in_use: 'This archive is already open in another GramVault window.',
     archive_title_invalid: 'The archive name is empty or too long (at most {max} characters).',
     no_saved_channel: 'No channel is saved: choose one.',

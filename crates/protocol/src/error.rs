@@ -48,6 +48,10 @@ pub enum ProtocolError {
     PartFormat { reason: &'static str },
     #[error("checkpoint content disagrees with its root: {reason}")]
     CheckpointMismatch { reason: &'static str },
+    /// An encrypted (v2) document that does not open with the archive's key
+    /// or passphrase, or is damaged: invalid, never "a newer version".
+    #[error("encrypted document cannot be opened: {reason}")]
+    Sealed { reason: &'static str },
     #[error("checkpoint exceeds the restore budget: {what}")]
     BudgetExceeded { what: &'static str },
     #[error("I/O error while reading a checkpoint part: {0}")]
@@ -89,6 +93,7 @@ impl ProtocolError {
             Self::ContextMismatch { .. } => "context_mismatch",
             Self::PartFormat { .. } => "part_format",
             Self::CheckpointMismatch { .. } => "checkpoint_mismatch",
+            Self::Sealed { .. } => "sealed",
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::Io(_) => "io",
         }

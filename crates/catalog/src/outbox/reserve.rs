@@ -102,6 +102,7 @@ fn build_event(
                 blob_id: id.into(),
                 size,
                 sha256,
+                stored: None,
                 remote: RemoteLocator {
                     chat_id,
                     message_id,
@@ -158,6 +159,7 @@ fn parts_blob(
             .and_then(WireInt::new)
             .ok_or(CatalogError::Corrupt)?,
         sha256: transfer.sha256.ok_or(CatalogError::Corrupt)?.into(),
+        stored: None,
         parts,
     }))
 }

@@ -50,6 +50,11 @@ pub enum BootstrapError {
     Lock(#[from] LockError),
     #[error("invalid channel history or bootstrap document")]
     InvalidDocument,
+    /// A document of a later protocol (`GV2` before encrypted archives are
+    /// read, `GV3` and later after): the archive is never opened, and the
+    /// user is told to update (#90).
+    #[error("the channel holds an archive of a newer GramVault")]
+    NewerVersion,
     #[error("channel contains a different vault or conflicting bootstrap bytes")]
     Conflict,
     #[error("channel history did not reach a verifiable end")]
@@ -224,9 +229,8 @@ async fn scan(
             result.creation_events += usize::from(item.is_channel_creation);
             match item.caption {
                 Caption::External => {}
-                Caption::InvalidMarker | Caption::UnknownVersion => {
-                    return Err(BootstrapError::InvalidDocument);
-                }
+                Caption::InvalidMarker => return Err(BootstrapError::InvalidDocument),
+                Caption::UnknownVersion => return Err(BootstrapError::NewerVersion),
                 Caption::Marker(marker) if marker.vault_id() != vault => {
                     return Err(BootstrapError::Conflict);
                 }

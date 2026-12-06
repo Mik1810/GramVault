@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+age.workspace = true
 gramvault-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true

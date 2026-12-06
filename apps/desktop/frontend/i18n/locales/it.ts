@@ -674,6 +674,7 @@ export const it: Messages = {
     no_archive: 'Nessun archivio aperto: aprine uno.',
     archive_changed: 'Interrotto: è stato aperto un altro archivio.',
     archive_unverified: 'L’archivio in questo canale non è verificabile, quindi GramVault non lo apre.',
+    archive_newer: 'Questo canale contiene un archivio di una versione più recente di GramVault: aggiorna GramVault per aprirlo.',
     archive_in_use: 'Questo archivio è già aperto in un’altra finestra di GramVault.',
     archive_title_invalid: 'Il nome dell’archivio è vuoto o troppo lungo (al massimo {max} caratteri).',
     no_saved_channel: 'Nessun canale salvato: scegline uno.',

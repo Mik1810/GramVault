@@ -1,20 +1,24 @@
 //! Checkpoint v1: a root JSON document referencing ordered JSONL parts.
+//! In an encrypted archive (protocol 2, #90) root and parts are age files
+//! of the same plaintexts, and the root's part references are those of the
+//! sealed part documents.
 //!
 //! Parts are read record by record. Records yielded before
 //! [`CheckpointAssembler::end_part`] and [`CheckpointAssembler::finish`] are
 //! provisional: a restore must write them to a temporary database only and
 //! discard it unless both calls succeed.
 
+use crate::crypto::{ArchiveKey, SEAL_OVERHEAD};
 use crate::limits::{self, CheckpointBudget};
 use crate::scalars::{RemoteLocator, Timestamp, WireId, WireInt, WireName, required_nullable};
 use crate::wire::{check_size, decode, encode_json, peek_version};
 use crate::{
-    CHECKPOINT_VERSION, Hash256, NORMALIZATION_VERSION, PROTOCOL_VERSION, ProtocolError,
-    Sha256Stream, sha256, strict,
+    CHECKPOINT_VERSION, Hash256, NORMALIZATION_VERSION, PROTOCOL_VERSION,
+    PROTOCOL_VERSION_ENCRYPTED, ProtocolError, Sha256Stream, sha256, strict,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Cursor, Read};
 
 // --------------------------------------------------------------------- root
 
@@ -96,7 +100,7 @@ fn invalid(field: &'static str, reason: &'static str) -> ProtocolError {
 
 impl CheckpointRoot {
     fn validate(&self) -> Result<(), ProtocolError> {
-        if self.protocol_version != PROTOCOL_VERSION {
+        if ![PROTOCOL_VERSION, PROTOCOL_VERSION_ENCRYPTED].contains(&self.protocol_version) {
             return Err(ProtocolError::UnknownProtocolVersion {
                 found: self.protocol_version,
             });
@@ -140,12 +144,18 @@ impl CheckpointRoot {
         if self.parts.is_empty() {
             return Err(invalid("parts", "at least one part is required"));
         }
+        // A sealed part (protocol 2) is its plaintext plus age's overhead.
+        let max_part = if self.protocol_version == PROTOCOL_VERSION_ENCRYPTED {
+            limits::MAX_CHECKPOINT_PART_BYTES + SEAL_OVERHEAD
+        } else {
+            limits::MAX_CHECKPOINT_PART_BYTES
+        };
         let mut locators = BTreeSet::new();
         for (expected, part) in self.parts.iter().enumerate() {
             if part.index.get() != expected as u64 {
                 return Err(invalid("parts.index", "must be 0, 1, 2, ... in order"));
             }
-            if part.size.get() == 0 || part.size.get() > limits::MAX_CHECKPOINT_PART_BYTES {
+            if part.size.get() == 0 || part.size.get() > max_part {
                 return Err(invalid("parts.size", "must be between 1 byte and 16 MiB"));
             }
             if !locators.insert(part.remote) {
@@ -160,17 +170,62 @@ impl CheckpointRoot {
     /// Produces the immutable root bytes; publish only after every part
     /// is remotely confirmed.
     pub fn encode(&self) -> Result<ValidatedCheckpointRoot, ProtocolError> {
+        if self.protocol_version != PROTOCOL_VERSION {
+            return Err(ProtocolError::UnknownProtocolVersion {
+                found: self.protocol_version,
+            });
+        }
         self.validate()?;
         ValidatedCheckpointRoot::parse(&encode_json(self))
+    }
+
+    /// The root of an encrypted archive's checkpoint (#90), sealed for the
+    /// archive; `parts` must reference the sealed part documents.
+    pub fn seal(&self, key: &ArchiveKey) -> Result<ValidatedCheckpointRoot, ProtocolError> {
+        if self.protocol_version != PROTOCOL_VERSION_ENCRYPTED {
+            return Err(ProtocolError::UnknownProtocolVersion {
+                found: self.protocol_version,
+            });
+        }
+        self.validate()?;
+        let plaintext = encode_json(self);
+        let root = ValidatedCheckpointRoot::parse_root(&plaintext, PROTOCOL_VERSION_ENCRYPTED)?;
+        let bytes = key.seal(&plaintext);
+        Ok(ValidatedCheckpointRoot {
+            root,
+            root_hash: sha256(&bytes),
+            bytes,
+        })
     }
 }
 
 impl ValidatedCheckpointRoot {
+    /// A protocol 1 root.
     pub fn parse(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            root: Self::parse_root(bytes, PROTOCOL_VERSION)?,
+            bytes: bytes.to_vec(),
+            root_hash: sha256(bytes),
+        })
+    }
+
+    /// The sealed root of an encrypted archive's checkpoint (#90). `bytes`
+    /// and `root_hash` are those of the sealed document.
+    pub fn open(sealed: &[u8], key: &ArchiveKey) -> Result<Self, ProtocolError> {
+        check_size(sealed, limits::MAX_CONTROL_DOCUMENT_BYTES + SEAL_OVERHEAD)?;
+        let plaintext = key.open(sealed, limits::MAX_CONTROL_DOCUMENT_BYTES)?;
+        Ok(Self {
+            root: Self::parse_root(&plaintext, PROTOCOL_VERSION_ENCRYPTED)?,
+            bytes: sealed.to_vec(),
+            root_hash: sha256(sealed),
+        })
+    }
+
+    fn parse_root(bytes: &[u8], version: u64) -> Result<CheckpointRoot, ProtocolError> {
         check_size(bytes, limits::MAX_CONTROL_DOCUMENT_BYTES)?;
         let value = strict::parse(bytes, &limits::CHECKPOINT_ROOT_JSON)?;
         if let Some(found) = peek_version(&value, "protocol_version")
-            && found != PROTOCOL_VERSION
+            && found != version
         {
             return Err(ProtocolError::UnknownProtocolVersion { found });
         }
@@ -181,11 +236,7 @@ impl ValidatedCheckpointRoot {
         }
         let root: CheckpointRoot = decode(value)?;
         root.validate()?;
-        Ok(Self {
-            root,
-            bytes: bytes.to_vec(),
-            root_hash: sha256(bytes),
-        })
+        Ok(root)
     }
 
     /// Aggregate limits chosen by the restoring client.
@@ -258,6 +309,12 @@ pub struct BlobRecord {
     pub blob_id: WireId,
     pub size: WireInt,
     pub sha256: Hash256,
+    /// The sealed (age) form in an encrypted archive (#90): size and
+    /// SHA-256 of what is on the channel. Not written in protocol 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_size: Option<WireInt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_sha256: Option<Hash256>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -445,6 +502,21 @@ fn check_record(record: &Record, root: &CheckpointRoot) -> Result<(), ProtocolEr
                 ));
             }
         }
+        Record::Blob(blob) => {
+            let stored = (blob.stored_size, blob.stored_sha256);
+            match (root.protocol_version, stored) {
+                (PROTOCOL_VERSION, (None, None)) => {}
+                (PROTOCOL_VERSION_ENCRYPTED, (Some(size), Some(_)))
+                    if size.get() > blob.size.get() => {}
+                (PROTOCOL_VERSION_ENCRYPTED, _) => {
+                    return Err(invalid(
+                        "blob.stored_size",
+                        "required in protocol 2 and larger than the plaintext",
+                    ));
+                }
+                _ => return Err(invalid("blob.stored_size", "only in protocol 2")),
+            }
+        }
         Record::AppliedEvent(event) if event.event_id == event.operation_id => {
             return Err(ProtocolError::IdentityCollision {
                 what: "event_id and operation_id",
@@ -613,6 +685,55 @@ impl CheckpointAssembler {
                 })?;
         Ok(PartReader {
             reader,
+            part,
+            vault_id: self.root.vault_id,
+            checkpoint_id: self.root.checkpoint_id,
+            hasher: Sha256Stream::new(),
+            header_seen: false,
+            buffer: Vec::new(),
+        })
+    }
+
+    /// Opens the next part of an encrypted archive's checkpoint (#90): the
+    /// sealed document is checked against the root's reference (size and
+    /// SHA-256 of what is on the channel) before it is decrypted; then its
+    /// plaintext is read like a protocol 1 part.
+    pub fn begin_sealed_part(
+        &self,
+        sealed: &[u8],
+        key: &ArchiveKey,
+    ) -> Result<PartReader<Cursor<Vec<u8>>>, ProtocolError> {
+        if self.root.protocol_version != PROTOCOL_VERSION_ENCRYPTED {
+            return Err(ProtocolError::CheckpointMismatch {
+                reason: "sealed part in a protocol 1 checkpoint",
+            });
+        }
+        let reference =
+            *self
+                .root
+                .parts
+                .get(self.next_part)
+                .ok_or(ProtocolError::CheckpointMismatch {
+                    reason: "more parts than the root declares",
+                })?;
+        if sealed.len() as u64 != reference.size.get() || sha256(sealed) != reference.sha256 {
+            return Err(ProtocolError::CheckpointMismatch {
+                reason: "part size or sha256 differs from the root",
+            });
+        }
+        let plaintext = key.open(sealed, limits::MAX_CHECKPOINT_PART_BYTES)?;
+        // The sealed bytes were checked: the reader checks the plaintext.
+        let part = PartRef {
+            size: WireInt::new(plaintext.len() as u64).ok_or(
+                ProtocolError::CheckpointMismatch {
+                    reason: "part too large",
+                },
+            )?,
+            sha256: sha256(&plaintext),
+            ..reference
+        };
+        Ok(PartReader {
+            reader: Cursor::new(plaintext),
             part,
             vault_id: self.root.vault_id,
             checkpoint_id: self.root.checkpoint_id,

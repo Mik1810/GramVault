@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- A channel holding an archive of a newer version of GramVault now says so and asks to update GramVault, instead of saying that the archive cannot be verified.
+
 ## [1.2.0] - 2026-12-06
 
 ### Added

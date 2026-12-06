@@ -110,7 +110,7 @@ Resta com'è, dentro lo stesso archivio: lo SHA-256 del contenuto in chiaro e la
 ## 7. Compatibilità
 
 - Gli archivi v1 esistenti **restano come sono** e continuano ad aprirsi.
-- La cifratura si sceglie **alla creazione di un archivio nuovo** (decisione D1). Un archivio cifrato è un archivio v2: GramVault 1.x precedenti non lo aprono e lo dicono ("versione più nuova").
+- La cifratura si sceglie **alla creazione di un archivio nuovo** (decisione D1). Un archivio cifrato è un archivio v2: GramVault 1.x precedenti non lo aprono. La 1.2.0 dice che l'archivio "non è verificabile"; dalla versione successiva il messaggio dice che è di una versione più recente e va aggiornato ([PROTOCOL_V2](PROTOCOL_V2.md#8-compatibilità)).
 - Per portare un archivio esistente in un archivio cifrato basta l'export e un nuovo caricamento, come già oggi tra archivi. Una conversione automatica è possibile più avanti.
 
 ## 8. Fasi e stima

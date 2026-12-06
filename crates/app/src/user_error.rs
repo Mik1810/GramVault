@@ -68,6 +68,7 @@ codes! {
     NoArchive = "no_archive",
     ArchiveChanged = "archive_changed",
     ArchiveUnverified = "archive_unverified",
+    ArchiveNewer = "archive_newer",
     ArchiveInUse = "archive_in_use",
     ArchiveTitleInvalid = "archive_title_invalid",
     NoSavedChannel = "no_saved_channel",
@@ -443,6 +444,7 @@ impl From<BootstrapError> for UserError {
             E::Paths(_) => Code::LocalFiles,
             E::IncompleteHistory | E::HistoryChanged => Code::ChannelChanging,
             E::ChannelNotEmpty => Code::ChannelNotEmpty,
+            E::NewerVersion => Code::ArchiveNewer,
             E::PublicationPending => Code::PublicationPending,
             E::InvalidDocument
             | E::Conflict

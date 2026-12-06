@@ -139,7 +139,53 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// A protocol v2 marker (#90): the kinds of v1, written `GV2`, plus the
+/// key document of an encrypted archive.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MarkerV2 {
+    Document(Marker),
+    Key { vault_id: WireId, key_id: WireId },
+}
+
+impl MarkerV2 {
+    pub fn vault_id(&self) -> WireId {
+        match self {
+            Self::Document(marker) => marker.vault_id(),
+            Self::Key { vault_id, .. } => *vault_id,
+        }
+    }
+}
+
+impl fmt::Display for MarkerV2 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // The v1 grammar with another version: "GV1 …" becomes "GV2 …".
+            Self::Document(marker) => write!(f, "GV2{}", &marker.to_string()[3..]),
+            Self::Key { vault_id, key_id } => write!(f, "GV2 KEY vault={vault_id} key={key_id}"),
+        }
+    }
+}
+
 impl Caption {
+    /// A marker of protocol v2, for readers that open encrypted archives
+    /// (#90). [`Caption::classify`] keeps reporting these captions as an
+    /// unknown version, as readers that predate v2 do.
+    pub fn classify_v2(text: &str) -> Option<MarkerV2> {
+        let rest = text.strip_prefix("GV2 ")?;
+        if text.len() > MAX_CAPTION_BYTES {
+            return None;
+        }
+        if let Some(fields) = rest.strip_prefix("KEY ") {
+            let mut fields = Fields(fields.split(' '));
+            let marker = MarkerV2::Key {
+                vault_id: fields.id("vault")?,
+                key_id: fields.id("key")?,
+            };
+            return fields.end(marker);
+        }
+        parse_v1(rest).map(MarkerV2::Document)
+    }
+
     pub fn classify(text: &str) -> Self {
         let Some(rest) = text.strip_prefix("GV") else {
             return Self::External;
@@ -306,6 +352,61 @@ mod tests {
         assert_eq!(
             Caption::classify(&format!("GV2 BOOTSTRAP vault={V}")),
             Caption::UnknownVersion
+        );
+    }
+
+    /// Protocol v2 (#90): every v1 kind as `GV2`, plus `KEY`. `classify`
+    /// keeps calling them an unknown version; v1 and v2 never mix.
+    #[test]
+    fn v2_markers_round_trip_and_stay_unknown_to_v1_readers() {
+        let blob = id("88888888-8888-4888-8888-888888888888");
+        let markers = [
+            MarkerV2::Document(Marker::Bootstrap { vault_id: id(V) }),
+            MarkerV2::Key {
+                vault_id: id(V),
+                key_id: id(O),
+            },
+            MarkerV2::Document(Marker::Data {
+                vault_id: id(V),
+                operation_id: id(O),
+                blob_id: blob,
+            }),
+            MarkerV2::Document(Marker::DataPart {
+                vault_id: id(V),
+                operation_id: id(O),
+                blob_id: blob,
+                part: WireInt::new(3).unwrap(),
+            }),
+            MarkerV2::Document(Marker::Event {
+                vault_id: id(V),
+                operation_id: id(O),
+                seq: WireInt::new(7).unwrap(),
+            }),
+        ];
+        for marker in markers {
+            let text = marker.to_string();
+            assert!(text.starts_with("GV2 "), "{text}");
+            assert_eq!(Caption::classify_v2(&text), Some(marker), "{text}");
+            assert_eq!(Caption::classify(&text), Caption::UnknownVersion, "{text}");
+            assert_eq!(marker.vault_id(), id(V));
+        }
+        assert_eq!(
+            Caption::classify_v2(&format!("GV2 KEY vault={V} key={O}")).map(|m| m.to_string()),
+            Some(format!("GV2 KEY vault={V} key={O}"))
+        );
+        for text in [
+            format!("GV1 BOOTSTRAP vault={V}"),
+            format!("GV2 KEY vault={V}"),
+            format!("GV2 KEY vault={V} key={O} extra=1"),
+            format!("GV1 KEY vault={V} key={O}"),
+            format!("GV3 BOOTSTRAP vault={V}"),
+        ] {
+            assert_eq!(Caption::classify_v2(&text), None, "{text}");
+        }
+        // A key marker is never a v1 marker.
+        assert_eq!(
+            Caption::classify(&format!("GV1 KEY vault={V} key={O}")),
+            Caption::InvalidMarker
         );
     }
 }

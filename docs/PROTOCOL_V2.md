@@ -65,7 +65,8 @@ Che il canale è un archivio GramVault cifrato; il tipo di ogni documento e gli 
 
 ## 8. Compatibilità
 
-- GramVault fino alla 1.2.0 classifica le didascalie `GV2` come versione sconosciuta e non apre un archivio v2: lo dice come archivio di una versione più recente.
+- GramVault fino alla 1.2.0 classifica le didascalie `GV2` come versione sconosciuta e non apre un archivio v2: la scansione del canale si ferma e la finestra dice che l'archivio "non è verificabile". Dalla versione successiva una didascalia di un protocollo più recente ferma la scansione con `archive_newer`: "questo canale contiene un archivio di una versione più recente di GramVault: aggiornalo per aprirlo". Vale per `GV2` finché l'app non legge gli archivi cifrati (C2), poi per `GV3` e oltre.
+- Il crate tiene separati i due mondi: `Caption::classify` e i `parse` del v1 rifiutano il v2 come versione sconosciuta; il v2 si legge solo con `Caption::classify_v2`, `ValidatedBootstrap::parse_any` e le funzioni `open` con la chiave dell'archivio.
 - Le versioni che conoscono il v2 leggono anche gli archivi v1, che non cambiano.
 - Le fixture v2 usano un'identità e una password **sintetiche**, solo per i test. I documenti cifrati non si possono rigenerare uguali, perché age usa chiavi di file casuali: si generano una volta e il test verifica che si decifrino nei chiari attesi e che la catena degli hash torni.
 

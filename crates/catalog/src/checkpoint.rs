@@ -110,6 +110,8 @@ pub(crate) fn snapshot_records(
                 blob_id: wire(row.get(0)?)?,
                 size: int(row.get(1)?)?,
                 sha256: hash(row.get(2)?)?.into(),
+                stored_size: None,
+                stored_sha256: None,
             }))?;
             counts[1] += 1;
         }

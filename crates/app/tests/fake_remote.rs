@@ -424,6 +424,7 @@ async fn file_scenario(cut: Cut) -> Vec<Vec<Vec<Value>>> {
                 blob_id: blob_id.into(),
                 size: WireInt::new(FILE.len() as u64).unwrap(),
                 sha256: file_hash().into(),
+                stored: None,
                 remote: data,
             }),
         }),

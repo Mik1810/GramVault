@@ -104,6 +104,7 @@ fn history() -> History {
                 blob_id: blob,
                 size: int(WHOLE),
                 sha256: whole_hash,
+                stored: None,
                 parts: parts(),
             }),
         }),
@@ -141,6 +142,8 @@ fn history() -> History {
             blob_id: blob,
             size: int(WHOLE),
             sha256: whole_hash,
+            stored_size: None,
+            stored_sha256: None,
         })])
         .chain([Record::Version(VersionRecord {
             version_id: id(VERSION, 1),
@@ -221,6 +224,7 @@ fn history() -> History {
                 blob_id: id(BLOB, 2),
                 size: int(PART + LAST),
                 sha256: sha256(b"synthetic film bytes, second cut"),
+                stored: None,
                 parts: parts_of(&[PART, LAST], 4, "second cut part"),
             }),
         }),

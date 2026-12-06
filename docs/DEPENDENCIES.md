@@ -2,6 +2,13 @@
 
 GramVault è distribuito con licenza AGPL-3.0-or-later ([LICENSE](../LICENSE), decisione del 2 dicembre 2026 in [TELEGRAM_TERMS.md](TELEGRAM_TERMS.md#decisione-del-2-dicembre-2026)). Le licenze adottate finora (MIT, Apache-2.0, Zlib, BSL-1.0, public domain di SQLite) sono compatibili. gperf è solo uno strumento di build e non finisce nel pacchetto. Ogni nuova dipendenza deve avere una licenza compatibile con l'AGPL.
 
+## Adozione #90 — cifratura degli archivi (C1)
+
+- **age =0.13.0** (progetto rage), licenza MIT OR Apache-2.0, MSRV 1.87, con `default-features = false`: identità post-quantum `mlkem768x25519` e password `scrypt`, senza la feature `legacy` (chiavi solo X25519, deprecate). Usato nel crate `gramvault-protocol` (`crypto.rs`) per cifrare i documenti del protocollo v2 ([PROTOCOL_V2](PROTOCOL_V2.md)). Il crate si dichiara 0.x "beta, solo per test": per questo è fissato a una versione esatta, e le fixture cifrate in `tests/fixtures/protocol/v2` fermano un aggiornamento che cambiasse il formato.
+- Prova: lo [spike C0](ENCRYPTION.md#10-spike-c0-6-dicembre-2026) su un file da 2,2 GB, e le fixture v2 decifrate anche con lo strumento esterno rage 0.13.0 (identici: nota, file a parti unito con `copy /b`, evento).
+- Nel lockfile entrano 71 pacchetti. Primitive: age-core, ml-kem, module-lattice, kem, x-wing, hpke, curve25519-dalek, x25519-dalek, scrypt, salsa20, pbkdf2, sha3, keccak, turboshake, secrecy, zeroize_derive e i crate RustCrypto delle curve (p256, p384, p521, elliptic-curve e dipendenze), che hpke porta con sé ma GramVault non usa. age porta anche la localizzazione dei propri messaggi (fluent, i18n-embed, rust-embed, unic-langid). Licenze: MIT, Apache-2.0, BSD-3-Clause (curve25519-dalek, x25519-dalek, subtle), MIT OR Apache-2.0 OR BSD-1-Clause (fiat-crypto) e Apache-2.0 OR GPL-2.0-only (self_cell, adottato con Apache-2.0): tutte compatibili con l'AGPL-3.0. Gli avvisi dei pacchetti si generano da `cargo metadata`, quindi li includono da soli.
+- Verifica: test del protocollo su Linux (WSL) e su Windows; il resto dell'app non usa ancora la cifratura (C2).
+
 ## Adozione #60 — segreti su Linux
 
 Solo per il target Linux (`cfg(target_os = "linux")` in `crates/platform`): non entrano nella build Windows né negli avvisi dell'MSI, che `prepare-msi.mjs` filtra sulla piattaforma Windows.

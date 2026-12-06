@@ -143,6 +143,7 @@ fn event(f: &Fixture, op: &OperationSnapshot) -> ValidatedEvent {
             blob_id: id.into(),
             size: WireInt::new(t.size.unwrap()).unwrap(),
             sha256: t.sha256.unwrap().into(),
+            stored: None,
             remote: RemoteLocator {
                 chat_id: ChatId::new(f.seed.chat_id).unwrap(),
                 message_id: MessageId::new(t.final_message_id.unwrap()).unwrap(),
