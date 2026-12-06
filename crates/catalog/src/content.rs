@@ -14,14 +14,38 @@ pub struct RemoteCopy {
     pub availability: RemoteAvailability,
 }
 
+/// One part of a file in parts (#87): joined in `index` order, the parts
+/// are the file. Each has its own document, size and SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartCopy {
+    pub index: u16,
+    pub size: u64,
+    pub sha256: Hash256,
+    pub locator: RemoteLocator,
+    pub availability: RemoteAvailability,
+}
+
+impl PartCopy {
+    /// Bytes of the file before this part.
+    pub fn offset(&self, parts: &[PartCopy]) -> u64 {
+        parts
+            .iter()
+            .take_while(|p| p.index < self.index)
+            .map(|p| p.size)
+            .sum()
+    }
+}
+
 /// Bytes a reader must obtain: identity, expected size and hash, and the
-/// physical copies in the vault channel, most promising first.
+/// physical copies in the vault channel, most promising first. A file in
+/// parts has no whole copy: its `parts` are all needed, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentRef {
     pub blob_id: BlobId,
     pub size: u64,
     pub sha256: Hash256,
     pub copies: Vec<RemoteCopy>,
+    pub parts: Vec<PartCopy>,
 }
 
 fn availability(text: &str) -> Result<RemoteAvailability, CatalogError> {
@@ -95,16 +119,50 @@ pub(crate) fn blob_content(
             availability: availability(&row.get::<_, String>(2)?)?,
         });
     }
+    let mut stmt = conn.prepare_cached(
+        "SELECT q.part_index,q.size,q.sha256,q.chat_id,q.message_id,q.availability FROM blob_parts q JOIN vaults v ON v.vault_id=q.vault_id AND v.chat_id=q.chat_id WHERE q.vault_id=?1 AND q.blob_id=?2 ORDER BY q.part_index",
+    )?;
+    let mut rows = stmt.query(params![vault.as_bytes(), blob_id.as_bytes()])?;
+    let mut parts = Vec::new();
+    while let Some(row) = rows.next()? {
+        parts.push(PartCopy {
+            index: u16::try_from(row.get::<_, i64>(0)?).map_err(|_| CatalogError::Corrupt)?,
+            size: unsigned(row.get(1)?)?,
+            sha256: Hash256::from_bytes(
+                row.get::<_, Vec<u8>>(2)?
+                    .try_into()
+                    .map_err(|_| CatalogError::Corrupt)?,
+            ),
+            locator: RemoteLocator {
+                chat_id: ChatId::new(row.get(3)?).ok_or(CatalogError::Corrupt)?,
+                message_id: MessageId::new(row.get(4)?).ok_or(CatalogError::Corrupt)?,
+            },
+            availability: availability(&row.get::<_, String>(5)?)?,
+        });
+    }
+    let size = unsigned(size)?;
+    // All parts, numbered from 1, adding up to the file.
+    if !parts.is_empty()
+        && (parts
+            .iter()
+            .enumerate()
+            .any(|(i, p)| usize::from(p.index) != i + 1)
+            || parts.iter().map(|p| p.size).sum::<u64>() != size)
+    {
+        return Err(CatalogError::Corrupt);
+    }
     Ok(ContentRef {
         blob_id,
-        size: unsigned(size)?,
+        size,
         sha256: Hash256::from_bytes(sha256.try_into().map_err(|_| CatalogError::Corrupt)?),
         copies,
+        parts,
     })
 }
 
-/// Records the observed state of one physical copy. Only a definitive answer
-/// should be recorded; a transient failure leaves the previous state.
+/// Records the observed state of one physical copy, a whole copy or (#87)
+/// one part. Only a definitive answer should be recorded; a transient
+/// failure leaves the previous state.
 pub(crate) fn mark_remote(
     conn: &Connection,
     vault: VaultId,
@@ -112,23 +170,31 @@ pub(crate) fn mark_remote(
     state: RemoteAvailability,
     checked_at: &Timestamp,
 ) -> Result<(), CatalogError> {
-    let changed = conn.execute(
+    let values = params![
+        availability_str(state),
+        checked_at.as_str(),
+        vault.as_bytes(),
+        locator.chat_id.get(),
+        locator.message_id.get()
+    ];
+    let mut changed = conn.execute(
         "UPDATE remote_objects SET availability=?1,last_checked_at=?2 WHERE vault_id=?3 AND chat_id=?4 AND message_id=?5",
-        params![
-            availability_str(state),
-            checked_at.as_str(),
-            vault.as_bytes(),
-            locator.chat_id.get(),
-            locator.message_id.get()
-        ],
+        values,
     )?;
+    if changed == 0 {
+        changed = conn.execute(
+            "UPDATE blob_parts SET availability=?1,last_checked_at=?2 WHERE vault_id=?3 AND chat_id=?4 AND message_id=?5",
+            values,
+        )?;
+    }
     if changed == 0 {
         return Err(CatalogError::NotFound);
     }
     Ok(())
 }
 
-/// One physical copy to (re)check, with the size its blob must have.
+/// One physical copy to (re)check, with the size its document must have:
+/// the blob's for a whole copy, the part's for a part (#87).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyToCheck {
     pub blob_id: BlobId,
@@ -149,10 +215,14 @@ pub(crate) fn copies_to_check(
         return Err(CatalogError::InvalidOptions);
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT r.blob_id,r.chat_id,r.message_id,b.size,r.availability FROM remote_objects r
-         JOIN vaults v ON v.vault_id=r.vault_id AND v.chat_id=r.chat_id
-         JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id
-         WHERE r.vault_id=?1 AND r.availability=?2 AND r.message_id>?3 ORDER BY r.message_id LIMIT ?4",
+        "SELECT c.blob_id,c.chat_id,c.message_id,c.size,c.availability FROM (
+             SELECT r.vault_id,r.blob_id,r.chat_id,r.message_id,b.size,r.availability FROM remote_objects r
+             JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id
+             UNION ALL
+             SELECT q.vault_id,q.blob_id,q.chat_id,q.message_id,q.size,q.availability FROM blob_parts q
+         ) c
+         JOIN vaults v ON v.vault_id=c.vault_id AND v.chat_id=c.chat_id
+         WHERE c.vault_id=?1 AND c.availability=?2 AND c.message_id>?3 ORDER BY c.message_id LIMIT ?4",
     )?;
     let mut rows = stmt.query(params![
         vault.as_bytes(),
@@ -198,6 +268,8 @@ pub(crate) fn record_duplicate_copies(
          WHERE o.vault_id=?1 AND o.chat_id=?2 AND o.marker_type='data' AND o.marker_operation_id IS NOT NULL
            AND NOT EXISTS(SELECT 1 FROM remote_objects x
                           WHERE x.vault_id=o.vault_id AND x.chat_id=o.chat_id AND x.message_id=o.message_id)
+           AND NOT EXISTS(SELECT 1 FROM blob_parts q
+                          WHERE q.vault_id=o.vault_id AND q.chat_id=o.chat_id AND q.message_id=o.message_id)
          GROUP BY o.message_id
          HAVING count(DISTINCT r.blob_id)=1",
         params![vault.as_bytes(), record.chat_id],
@@ -231,9 +303,11 @@ pub(crate) fn recovery_counts(
             conn.query_row(sql, params![vault.as_bytes(), record.chat_id], |r| r.get(0))?;
         unsigned(value)
     };
+    // Whole copies and (#87) parts: each is one document to check.
     let copies = |state: &str| {
         count(&format!(
-            "SELECT count(*) FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND availability='{state}'"
+            "SELECT (SELECT count(*) FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND availability='{state}')
+                  + (SELECT count(*) FROM blob_parts WHERE vault_id=?1 AND chat_id=?2 AND availability='{state}')"
         ))
     };
     Ok(RecoveryCounts {
@@ -251,7 +325,10 @@ pub(crate) fn recovery_counts(
         orphan_data: count(
             "SELECT count(*) FROM observations o WHERE o.vault_id=?1 AND o.chat_id=?2 AND o.marker_type='data'
              AND NOT EXISTS(SELECT 1 FROM remote_objects r WHERE r.vault_id=o.vault_id AND r.chat_id=o.chat_id AND r.message_id=o.message_id)
-             AND NOT EXISTS(SELECT 1 FROM operations p WHERE p.vault_id=o.vault_id AND p.operation_id=o.marker_operation_id AND p.state NOT IN ('failed','cancelled'))",
+             AND NOT EXISTS(SELECT 1 FROM blob_parts q WHERE q.vault_id=o.vault_id AND q.chat_id=o.chat_id AND q.message_id=o.message_id)
+             AND NOT EXISTS(SELECT 1 FROM operations p WHERE p.vault_id=o.vault_id AND p.operation_id=o.marker_operation_id AND p.state NOT IN ('failed','cancelled'))
+             AND NOT EXISTS(SELECT 1 FROM observations k JOIN blob_parts q ON q.vault_id=k.vault_id AND q.chat_id=k.chat_id AND q.message_id=k.message_id
+                            WHERE k.vault_id=o.vault_id AND k.chat_id=o.chat_id AND k.marker_type='data' AND k.marker_operation_id=o.marker_operation_id)",
         )?,
         unresolved_events: count(
             "SELECT (SELECT count(*) FROM observations WHERE vault_id=?1 AND chat_id=?2 AND marker_type='event' AND validation_state='unvalidated')

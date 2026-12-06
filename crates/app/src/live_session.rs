@@ -136,6 +136,11 @@ impl LiveSession {
         self.transfers.current()
     }
 
+    /// The frame of a file in parts being downloaded (#87), for the bar.
+    pub fn set_download_frame(&mut self, frame: Option<crate::transfer_progress::Frame>) {
+        self.transfers.set_frame(frame);
+    }
+
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()
     }

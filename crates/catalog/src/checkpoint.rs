@@ -6,8 +6,8 @@ use gramvault_domain::{
 };
 use gramvault_protocol::{
     checkpoint::{
-        AppliedEventRecord, BlobRecord, Counts, NodeKind, NodeRecord, Record, RemoteObjectRecord,
-        VersionRecord,
+        AppliedEventRecord, BlobPartRecord, BlobRecord, Counts, NodeKind, NodeRecord, Record,
+        RemoteObjectRecord, VersionRecord,
     },
     scalars::{ChatId, MessageId, RemoteLocator, Timestamp, WireId, WireInt, WireName},
 };
@@ -71,7 +71,8 @@ pub(crate) fn snapshot_records(
         writer.write_all(&record.encode_line())?;
         Ok(())
     };
-    let mut counts = [0_u64; 5];
+    // nodes, blobs, versions, remote objects, applied events, blob parts.
+    let mut counts = [0_u64; 6];
     {
         let mut stmt = tx.prepare(
             "SELECT node_id,parent_id,kind,name,revision,current_version_id,deleted_at FROM nodes WHERE vault_id=?1 ORDER BY node_id",
@@ -145,6 +146,26 @@ pub(crate) fn snapshot_records(
             counts[3] += 1;
         }
     }
+    {
+        // Parts of large files (#87), after the whole copies.
+        let mut stmt = tx.prepare(
+            "SELECT blob_id,part_index,size,sha256,message_id FROM blob_parts WHERE vault_id=?1 AND chat_id=?2 ORDER BY blob_id,part_index",
+        )?;
+        let mut rows = stmt.query(params![vault.as_bytes(), record.chat_id])?;
+        while let Some(row) = rows.next()? {
+            emit(Record::BlobPart(BlobPartRecord {
+                blob_id: wire(row.get(0)?)?,
+                index: int(row.get(1)?)?,
+                size: int(row.get(2)?)?,
+                sha256: hash(row.get(3)?)?.into(),
+                remote: RemoteLocator {
+                    chat_id: chat,
+                    message_id: MessageId::new(row.get(4)?).ok_or(CatalogError::Corrupt)?,
+                },
+            }))?;
+            counts[5] += 1;
+        }
+    }
     let mut genesis = record.head_hash;
     {
         let mut stmt = tx.prepare(
@@ -191,6 +212,7 @@ pub(crate) fn snapshot_records(
             blobs: count(counts[1])?,
             versions: count(counts[2])?,
             remote_objects: count(counts[3])?,
+            blob_parts: count(counts[5])?,
             applied_events: count(counts[4])?,
         },
     })
@@ -328,6 +350,24 @@ fn restore_inner(
                         BlobId::from_bytes(bytes(object.blob_id))?.as_bytes(),
                         seed.chat_id,
                         object.remote.message_id.get()
+                    ],
+                )?;
+            }
+            Record::BlobPart(part) => {
+                if part.remote.chat_id.get() != seed.chat_id {
+                    return Err(CatalogError::InvalidEvent);
+                }
+                tx.prepare_cached(
+                    "INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown')",
+                )?.execute(
+                    params![
+                        vault.as_bytes(),
+                        BlobId::from_bytes(bytes(part.blob_id))?.as_bytes(),
+                        i64::try_from(part.index.get()).map_err(|_| CatalogError::InvalidEvent)?,
+                        i64::try_from(part.size.get()).map_err(|_| CatalogError::InvalidEvent)?,
+                        Hash256::from(part.sha256).as_bytes(),
+                        seed.chat_id,
+                        part.remote.message_id.get()
                     ],
                 )?;
             }

@@ -114,6 +114,7 @@ impl<'a> TdDocuments<'a> {
         let selection = self.destination.selection();
         let Caption::Marker(
             marker @ (Marker::Data { .. }
+            | Marker::DataPart { .. }
             | Marker::Event { .. }
             | Marker::CheckpointPart { .. }
             | Marker::Checkpoint { .. }),
@@ -139,8 +140,19 @@ impl<'a> TdDocuments<'a> {
             return rejected(FailureCode::Permissions);
         };
         let (path, size) = match (marker, document.source) {
-            (Marker::Data { operation_id, .. }, DocumentSource::StagedFile(path)) => {
-                if path != self.staging.join(format!("{operation_id}.ready")) {
+            (
+                marker
+                @ (Marker::Data { operation_id, .. } | Marker::DataPart { operation_id, .. }),
+                DocumentSource::StagedFile(path),
+            ) => {
+                // A whole file, or one part of a file in parts (#87).
+                let staged = match marker {
+                    Marker::DataPart { part, .. } => {
+                        format!("{operation_id}.p{:03}.ready", part.get())
+                    }
+                    _ => format!("{operation_id}.ready"),
+                };
+                if path != self.staging.join(staged) {
                     return rejected(FailureCode::InvalidData);
                 }
                 let size = match fs::symlink_metadata(&path) {
@@ -526,7 +538,7 @@ impl TdDocuments<'_> {
                 && message.size == size
                 && matches!(
                     self.marker(locator.chat_id, &message.caption),
-                    Some(Marker::Data { .. })
+                    Some(Marker::Data { .. } | Marker::DataPart { .. })
                 )
         });
         if !ours {
@@ -656,6 +668,12 @@ impl RemoteBackend for TdDocuments<'_> {
     /// only while TDLib still reports it as pending, which also stops the
     /// file upload. A message already on the channel (or no longer known)
     /// is never touched and stays to be reconciled from the history.
+    /// The bar counts the whole file in parts (#87), not only TDLib's part.
+    async fn download_frame(&self, frame: Option<crate::transfer_progress::Frame>) {
+        let mut state = self.state.lock().await;
+        state.live.set_download_frame(frame);
+    }
+
     async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
         self.ours(chat)?;
         let mut state = self.state.lock().await;
@@ -1142,7 +1160,9 @@ pub(crate) async fn mirror_file(
 }
 
 /// Starts or checks the download of `file`; once TDLib has it all, copies it
-/// to the new file `staging`. Never waits for the download itself.
+/// to the new file `staging` and drops TDLib's copy, as `download_document`
+/// does: with a file in parts (#87) the copies would otherwise pile up.
+/// Never waits for the download itself.
 pub(crate) async fn mirror_step(
     live: &mut LiveSession,
     file: i32,
@@ -1158,6 +1178,7 @@ pub(crate) async fn mirror_step(
                 .map_err(|_| RemoteError::Unavailable)?
                 .map_err(|_| RemoteError::Unavailable)?
                 .map_err(|_| RemoteError::Unavailable)?;
+            release_tdlib_copy(live, file).await;
             Ok(MirrorStep::Done)
         }
         Err(RemoteError::InProgress) => {

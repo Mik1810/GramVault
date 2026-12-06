@@ -25,7 +25,19 @@ pub struct Counts {
     pub blobs: WireInt,
     pub versions: WireInt,
     pub remote_objects: WireInt,
+    /// Parts of files in parts (#87). Written only when there are some, so
+    /// earlier checkpoints keep their exact bytes; absent means 0.
+    #[serde(default = "no_parts", skip_serializing_if = "is_zero")]
+    pub blob_parts: WireInt,
     pub applied_events: WireInt,
+}
+
+fn no_parts() -> WireInt {
+    WireInt::ZERO
+}
+
+fn is_zero(count: &WireInt) -> bool {
+    count.get() == 0
 }
 
 impl Counts {
@@ -35,6 +47,7 @@ impl Counts {
             self.blobs,
             self.versions,
             self.remote_objects,
+            self.blob_parts,
             self.applied_events,
         ]
         .iter()
@@ -265,6 +278,18 @@ pub struct RemoteObjectRecord {
     pub remote: RemoteLocator,
 }
 
+/// One part of a file in parts (#87): its position (1 for `.001`), size,
+/// SHA-256 and document. Like copies, availability is not snapshotted.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlobPartRecord {
+    pub blob_id: WireId,
+    pub index: WireInt,
+    pub size: WireInt,
+    pub sha256: Hash256,
+    pub remote: RemoteLocator,
+}
+
 /// Replay registry entry, needed to recognise duplicates and forks of
 /// events older than the checkpoint.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -287,15 +312,17 @@ pub enum Record {
     Blob(BlobRecord),
     Version(VersionRecord),
     RemoteObject(RemoteObjectRecord),
+    BlobPart(BlobPartRecord),
     AppliedEvent(AppliedEventRecord),
 }
 
-const RECORD_TYPES: [&str; 6] = [
+const RECORD_TYPES: [&str; 7] = [
     "header",
     "node",
     "blob",
     "version",
     "remote_object",
+    "blob_part",
     "applied_event",
 ];
 
@@ -315,6 +342,7 @@ enum LineIn {
     Blob(BlobRecord),
     Version(VersionRecord),
     RemoteObject(RemoteObjectRecord),
+    BlobPart(BlobPartRecord),
     AppliedEvent(AppliedEventRecord),
 }
 
@@ -342,7 +370,8 @@ impl Record {
             Self::Blob(_) => 2,
             Self::Version(_) => 3,
             Self::RemoteObject(_) => 4,
-            Self::AppliedEvent(_) => 5,
+            Self::BlobPart(_) => 5,
+            Self::AppliedEvent(_) => 6,
         }
     }
 
@@ -354,7 +383,8 @@ impl Record {
             Self::Blob(r) => (2, id(&r.blob_id), 0, 0),
             Self::Version(r) => (3, id(&r.version_id), 0, 0),
             Self::RemoteObject(r) => (4, id(&r.blob_id), r.remote.message_id.get(), 0),
-            Self::AppliedEvent(r) => (5, [0; 16], 0, r.seq.get()),
+            Self::BlobPart(r) => (5, id(&r.blob_id), 0, r.index.get()),
+            Self::AppliedEvent(r) => (6, [0; 16], 0, r.seq.get()),
         }
     }
 }
@@ -401,6 +431,17 @@ fn check_record(record: &Record, root: &CheckpointRoot) -> Result<(), ProtocolEr
                 return Err(invalid(
                     "node.current_version_id",
                     "files have a current version, directories none",
+                ));
+            }
+        }
+        Record::BlobPart(part) => {
+            if !(1..=limits::MAX_BLOB_PARTS as u64).contains(&part.index.get()) {
+                return Err(invalid("blob_part.index", "must be between 1 and 999"));
+            }
+            if part.size.get() == 0 || part.size.get() > limits::MAX_BLOB_PART_BYTES {
+                return Err(invalid(
+                    "blob_part.size",
+                    "must be between 1 byte and 4000 MiB",
                 ));
             }
         }
@@ -501,6 +542,7 @@ impl<R: BufRead> PartReader<R> {
             LineIn::Blob(r) => Record::Blob(r),
             LineIn::Version(r) => Record::Version(r),
             LineIn::RemoteObject(r) => Record::RemoteObject(r),
+            LineIn::BlobPart(r) => Record::BlobPart(r),
             LineIn::AppliedEvent(r) => Record::AppliedEvent(r),
         }))
     }
@@ -537,7 +579,7 @@ pub struct CheckpointAssembler {
     next_part: usize,
     last_key: Option<(u8, [u8; 16], i64, u64)>,
     root_seen: bool,
-    seen: [u64; 6],
+    seen: [u64; 7],
     chain_head: Hash256,
     chain_seq: u64,
 }
@@ -553,7 +595,7 @@ impl CheckpointAssembler {
             next_part: 0,
             last_key: None,
             root_seen: false,
-            seen: [0; 6],
+            seen: [0; 7],
             chain_head: root.root.genesis_hash,
             chain_seq: 0,
         })
@@ -597,6 +639,7 @@ impl CheckpointAssembler {
             Record::Blob(_) => self.root.counts.blobs,
             Record::Version(_) => self.root.counts.versions,
             Record::RemoteObject(_) => self.root.counts.remote_objects,
+            Record::BlobPart(_) => self.root.counts.blob_parts,
             Record::AppliedEvent(_) => self.root.counts.applied_events,
         };
         if self.seen[section] > declared.get() {
@@ -641,6 +684,7 @@ impl CheckpointAssembler {
             counts.blobs,
             counts.versions,
             counts.remote_objects,
+            counts.blob_parts,
             counts.applied_events,
         ];
         if self.next_part != self.root.parts.len() {

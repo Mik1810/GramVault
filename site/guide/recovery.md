@@ -39,6 +39,31 @@ After signing out, or if the session is ended from another device, GramVault sto
 
 Its **Copy** shows **Missing**. The file stays in the catalog, but opening or downloading it reports the problem instead of giving damaged data. If you have an [export](./backup), take the file from there and upload it again.
 
+A file over 2,000 MiB is stored in parts and needs every one of them: if a single part is deleted, the file shows **Missing** and a download stops at once with the reason, without fetching the other parts.
+
 ### The archive became read-only
 
 GramVault reads the changes in the channel in order. If one is missing, for example because a control document was deleted, it stops at the last complete change and opens the archive read-only, with an explanation. Do not delete GramVault's documents from the channel; if it happens, an [export](./backup) keeps your files safe while you investigate.
+
+The same happens in GramVault 1.1.0 and earlier when the channel holds a file over 2,000 MiB: they do not know files in parts, and show the archive read-only as changes from a newer version. Update GramVault on that PC.
+
+## Rebuilding a file without GramVault
+
+Your files are ordinary Telegram documents, so you can always save them from a Telegram app, even without GramVault. A file up to 2,000 MiB is a single document with its own name.
+
+A larger file is in parts named `film.mkv.001`, `film.mkv.002` and so on. Save all of them into one folder, then join them in order:
+
+- **Windows, Command Prompt:** `copy /b film.mkv.001 + film.mkv.002 + film.mkv.003 film.mkv`, listing every part with `+`.
+- **Windows, PowerShell**, for any number of parts:
+
+  ```powershell
+  $out = [IO.File]::Create("$PWD\film.mkv")
+  Get-ChildItem film.mkv.??? | Sort-Object Name | ForEach-Object {
+      $in = [IO.File]::OpenRead($_.FullName); $in.CopyTo($out); $in.Dispose()
+  }
+  $out.Dispose()
+  ```
+
+- **Linux and macOS:** `cat film.mkv.[0-9][0-9][0-9] > film.mkv`
+
+The three-digit numbers keep the parts in the right order in any sorted list. Every part is needed: with one missing, the joined file is incomplete.

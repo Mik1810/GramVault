@@ -17,6 +17,7 @@ states!(OperationState {Queued=>"queued",Preparing=>"preparing",DataSending=>"da
 states!(FailureCode {Network=>"network",RateLimited=>"rate_limited",Permissions=>"permissions",Precondition=>"precondition",SourceChanged=>"source_changed",DiskBudget=>"disk_budget",InvalidData=>"invalid_data",SourceUnreadable=>"source_unreadable"});
 states!(TransferState {Queued=>"queued",Preparing=>"preparing",Sending=>"sending",Unknown=>"unknown",Downloading=>"downloading",Verifying=>"verifying",Complete=>"complete",Failed=>"failed",Cancelled=>"cancelled"});
 states!(OutboxState {Prepared=>"prepared",Sending=>"sending",Unknown=>"unknown",Confirmed=>"confirmed",Applied=>"applied",Failed=>"failed"});
+states!(PartState {Pending=>"pending",Sending=>"sending",Unknown=>"unknown",Complete=>"complete"});
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -67,6 +68,33 @@ pub struct TransferSnapshot {
     pub final_message_id: Option<i64>,
     pub reused_blob_id: Option<BlobId>,
 }
+/// One part of a file in parts (#87), as planned when the file was hashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartPlan {
+    pub size: u64,
+    pub sha256: Hash256,
+}
+/// The upload state of one part; `index` 1 is the document `.001`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartSnapshot {
+    pub index: u16,
+    pub size: u64,
+    pub sha256: Hash256,
+    pub phase: PartState,
+    pub temporary_message_id: Option<i64>,
+    pub final_message_id: Option<i64>,
+}
+impl PartSnapshot {
+    /// Bytes of the whole file before this part.
+    pub fn offset(&self, parts: &[PartSnapshot]) -> u64 {
+        parts
+            .iter()
+            .take_while(|p| p.index < self.index)
+            .map(|p| p.size)
+            .sum()
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenEvent {
     pub temporary_message_id: Option<i64>,
@@ -93,6 +121,8 @@ pub struct OperationSnapshot {
     pub failure: Option<FailureCode>,
     pub cancel_requested: bool,
     pub transfer: Option<TransferSnapshot>,
+    /// Parts of a file in parts (#87), in order; empty for a single document.
+    pub parts: Vec<PartSnapshot>,
     pub event: Option<FrozenEvent>,
     pub dependencies_complete: bool,
 }
@@ -135,6 +165,7 @@ impl OperationSnapshot {
                     .transfer
                     .as_ref()
                     .is_some_and(|t| t.phase == TransferState::Preparing)
+                    || self.next_part().is_some()
                 {
                     NextStep::DispatchPreparedData
                 } else {
@@ -156,6 +187,25 @@ impl OperationSnapshot {
             Failed => NextStep::Intervention,
             Cancelled => NextStep::Cancelled,
         }
+    }
+
+    /// The part to send next: the first one not complete, while no part is
+    /// in flight (sending or unknown). None for a single document.
+    pub fn next_part(&self) -> Option<&PartSnapshot> {
+        let first = self.parts.iter().find(|p| p.phase != PartState::Complete)?;
+        (first.phase == PartState::Pending
+            && !self
+                .parts
+                .iter()
+                .any(|p| matches!(p.phase, PartState::Sending | PartState::Unknown)))
+        .then_some(first)
+    }
+
+    /// The part sent but not yet confirmed, if any.
+    pub fn part_in_flight(&self) -> Option<&PartSnapshot> {
+        self.parts
+            .iter()
+            .find(|p| matches!(p.phase, PartState::Sending | PartState::Unknown))
     }
 }
 /// Compare-and-swap revision is required for each transition. Remote effects
@@ -181,6 +231,32 @@ pub enum OperationChange {
     },
     DataAmbiguous,
     DataConfirmed {
+        chat_id: i64,
+        message_id: i64,
+    },
+    /// A file in parts (#87): the whole file's size and hash, and its parts
+    /// in order. `staging_path` is where the parts are staged one at a time.
+    PartsPrepared {
+        staging_path: PathBuf,
+        size: u64,
+        sha256: Hash256,
+        parts: Vec<PartPlan>,
+    },
+    /// Durable before the part's document is sent. `index` must be the
+    /// operation's next part.
+    BeginPartSend {
+        index: u16,
+    },
+    PartPending {
+        index: u16,
+        temporary_message_id: i64,
+    },
+    PartAmbiguous {
+        index: u16,
+    },
+    /// The part is on the channel; the last one completes the data.
+    PartConfirmed {
+        index: u16,
         chat_id: i64,
         message_id: i64,
     },

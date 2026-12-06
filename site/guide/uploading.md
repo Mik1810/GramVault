@@ -16,9 +16,15 @@ GramVault adds the files to a queue and returns control right away: you can keep
 
 The working copy is deleted as soon as Telegram confirms the upload.
 
+### Files over 2,000 MiB
+
+A larger file is uploaded in parts of 1,900 MiB, which appear in the channel as `name.001`, `name.002` and so on (see [Storage used](./storage#on-telegram)). GramVault reads the file once to compute the fingerprints of the file and of each part, without copying it. Then each part in turn is copied, checked, sent and deleted once Telegram confirms it, so the working copy is never larger than one part. In the archive it stays a single file.
+
+Because the parts are read from the original, **leave the file unchanged until the upload is done**: if it changes meanwhile, the upload stops before sending the changed part, with the reason "the file changed while it was being prepared or uploaded". Upload it again once it is ready.
+
 ## Limits and checks
 
-- **Size:** up to 2,000 MiB per file. Larger files are refused, not split.
+- **Size:** a file up to 2,000 MiB becomes one document; a larger one goes in parts, up to 999 of them (about 1.85 TB). A file that would need more is refused with the reason.
 - **Same name:** if the folder already has an item with that name, the file is skipped and the reason is shown. Nothing is ever replaced.
 - **Same content:** if the archive already holds the same bytes, the new file points to the copy already in the channel and nothing is uploaded again.
 - **Files in use:** a file kept open with exclusive access by another program cannot be read. Close the program and upload it again.
@@ -26,6 +32,6 @@ The working copy is deleted as soon as Telegram confirms the upload.
 
 ## Interruptions
 
-If you close GramVault or the PC restarts during an upload, the queue resumes on the next launch. A folder upload continues where it stopped, without duplicating the files already uploaded.
+If you close GramVault or the PC restarts during an upload, the queue resumes on the next launch. A folder upload continues where it stopped, without duplicating the files already uploaded. A file in parts continues from the first part not yet confirmed: the parts already in the channel are not sent again.
 
 Uploading needs a connection. Without one, the commands that change the archive are disabled until it comes back.

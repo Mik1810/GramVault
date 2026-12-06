@@ -1,0 +1,152 @@
+# Cifratura lato client e file oltre 2 GB: studio di fattibilità
+
+Studio del 5 dicembre 2026 per le sezioni A e B di #30, che le decisioni del 29 novembre indicano come le prime estensioni dopo la 1.0. Le due si progettano insieme perché cambiano entrambe il formato del contenuto, e i file grandi di un archivio cifrato vanno cifrati anch'essi (decisione del 5 dicembre).
+
+**Esito: fattibile** con librerie consolidate, senza crittografia propria. Richiede un formato nuovo del canale (protocollo v2) accanto al v1, come prevede [COMPATIBILITY.md](COMPATIBILITY.md). Le scelte che spettano al proprietario del progetto sono raccolte nella [sezione 9](#9-decisioni-da-prendere).
+
+**Decisioni del 5 dicembre 2026:**
+- I file oltre 2 GB si caricano in **tutti** gli archivi, anche non cifrati e anche quelli v1 esistenti (D6, opzione 3): il formato v1 riceve un nuovo tipo di riferimento al contenuto, "file in parti".
+- **Ordine:** prima i file in parti, poi la cifratura. Il riferimento a parti si progetta già perché l'archivio cifrato lo riusi così com'è (il file intero si cifra, poi si taglia nelle stesse parti).
+- **Numerazione delle parti:** tre cifre da `.001` a `.999`, come 7-Zip e gli altri programmi che dividono i file; con parti da 1900 MB fanno circa 1,85 TB per file. Un file che richiederebbe più di 999 parti si rifiuta con un messaggio chiaro.
+
+## 1. Com'è oggi
+
+| Cosa | Oggi (protocollo v1) |
+| --- | --- |
+| Contenuto dei file | Documenti Telegram con i byte originali e il **nome originale** del file |
+| Nomi, cartelle, versioni | Eventi JSON in chiaro (`file_create`, `node_rename`…) e checkpoint JSONL in chiaro |
+| Didascalie | `GV1 DATA vault=… op=… blob=…`, `GV1 EVENT … seq=…`: dicono di che documento si tratta |
+| Integrità | SHA-256 dei byte originali nel riferimento al blob; catena di hash degli eventi |
+| Deduplicazione | Stesso SHA-256 e dimensione nello stesso archivio = stesso blob |
+| File grandi | Un file = un documento, al massimo 2000 MB (`UPLOAD_LIMIT`); lo staging copia il file intero prima di inviarlo |
+| Ricostruzione su un PC nuovo | Bootstrap → ultimo checkpoint → eventi successivi |
+
+Telegram vede quindi tutto: contenuti, nomi, struttura delle cartelle. Lo vede anche chiunque ottenga accesso all'account o al canale.
+
+## 2. Modello delle minacce
+
+**Da cosa protegge la cifratura:**
+- Telegram e chi accede ai suoi server: nessun contenuto, nome o struttura leggibile.
+- Chi ottiene la sessione Telegram o viene aggiunto al canale per errore: vede documenti illeggibili.
+- Un archivio esportato o copiato altrove: resta illeggibile senza la chiave.
+
+**Da cosa non protegge:**
+- Un PC già compromesso (malware, accesso fisico con la sessione aperta): lì la chiave è in uso.
+- L'analisi del traffico: numero di file, dimensioni (quasi esatte), orari e frequenza dei caricamenti restano visibili.
+- Il fatto che il canale sia un archivio GramVault: le didascalie restano riconoscibili (sezione 5).
+- La perdita della chiave: senza password né chiave di recupero i dati sono **irrecuperabili**, per costruzione.
+
+## 3. Proposta tecnica
+
+### 3.1 Formato: age
+
+Proposta: cifrare ogni documento con il formato **[age](https://age-encryption.org/v1)**, tramite la sua implementazione Rust di riferimento (crate `age`, progetto rage).
+
+- È un formato pubblico, specificato e revisionato, pensato proprio per file: ChaCha20-Poly1305 a blocchi da 64 KiB (costruzione STREAM), con ogni blocco autenticato e la fine del file protetta contro il troncamento.
+- Cifra e decifra in streaming: niente file intero in memoria, adatto ai file da molti GB.
+- Esiste lo strumento a riga di comando `age`/`rage` per Windows, macOS e Linux: con la chiave di recupero un utente può decifrare i propri file **anche senza GramVault**. È la versione cifrata della "leggibilità senza client" chiesta per i file in parti.
+- Nessuna primitiva scelta o combinata a mano da noi.
+- Da verificare nello spike: il crate è ancora in versione 0.x. Il formato è stabile e specificato, ma la libreria va fissata a una versione esatta, come le altre dipendenze, e controllata per licenza e dipendenze secondo [DEPENDENCIES.md](DEPENDENCIES.md).
+
+Alternativa considerata: XChaCha20-Poly1305 con lo STREAM di RustCrypto (crate `chacha20poly1305`, `aead::stream`). Va bene per la crittografia, ma il formato del file sarebbe nostro, e non ci sarebbe uno strumento standard per decifrare senza GramVault.
+
+### 3.2 Chiavi
+
+| Livello | Cos'è | Dove sta |
+| --- | --- | --- |
+| Identità dell'archivio | Chiave age X25519 generata a caso alla creazione dell'archivio cifrato; ogni documento è cifrato per lei | Mai in chiaro sul canale |
+| Password | Scelta dall'utente | Solo nella sua testa |
+| Documento chiave | L'identità cifrata con la password (destinatario age scrypt, con parametri robusti) | Sul canale, accanto al bootstrap |
+| Chiave di recupero | L'identità stessa, in forma testuale (`AGE-SECRET-KEY-1…`), mostrata una volta alla creazione da stampare o salvare | Dove la conserva l'utente |
+| Copia locale | L'identità protetta come la sessione: DPAPI su Windows, keyring su Linux | Sul PC, nella cartella dati |
+
+- **Su un PC nuovo** GramVault trova il documento chiave e chiede la password, oppure la chiave di recupero.
+- **Cambiare password** pubblica un nuovo documento chiave per la stessa identità: nessun file va ricifrato.
+- **Password persa ma chiave di recupero conservata**: si entra con la chiave di recupero e si sceglie una password nuova.
+- **Entrambe perse**: i dati sono persi. La creazione dell'archivio cifrato lo deve dire con chiarezza e chiedere conferma che la chiave di recupero è stata salvata.
+
+### 3.3 Cosa si cifra
+
+- **Contenuto dei file**: sempre.
+- **Eventi e checkpoint**: interi. Così nomi, cartelle, versioni e anche gli SHA-256 del contenuto in chiaro non sono visibili a Telegram.
+- **Bootstrap**: resta in chiaro, perché serve a riconoscere l'archivio e a sapere che è cifrato, prima di avere la chiave. Contiene solo identificativi casuali e i parametri del formato.
+- **Nome del documento su Telegram**: opaco, per esempio `<id>.age`, al posto del nome originale (decisione D4).
+- **Didascalie**: restano brevi e tecniche (`GV2 DATA vault=…`), con identificativi casuali, perché servono a riconoscere i documenti senza scaricarli. Rivelano il tipo di documento, non il contenuto (decisione D5).
+
+### 3.4 Integrità
+
+La cifratura age autentica ogni blocco: un byte cambiato, un blocco tolto o un file troncato fanno fallire la decifrazione. Il catalogo, nell'evento cifrato, tiene lo SHA-256 del contenuto **in chiaro**, che si verifica dopo la decifrazione come oggi. La catena di hash degli eventi resta, calcolata sui byte cifrati dei documenti evento.
+
+## 4. File oltre 2 GB
+
+Proposta, valida per archivi cifrati e no:
+
+- Un file oltre il limite diventa **più documenti** ("parti"), ciascuno sotto il limite dell'account: 2000 MB, o 4000 MB con Premium. La dimensione delle parti si può configurare (default proposto: 1900 MB, per stare lontani dal limite).
+- **Archivio cifrato**: si cifra il file **intero** in un solo flusso age, poi si taglia il risultato in parti. Ricomporre e decifrare senza GramVault diventa un comando: unire le parti in ordine e passarle ad `age -d`. Cifrare le parti una per una moltiplicherebbe le intestazioni e renderebbe più fragile la ricomposizione.
+- **Archivio non cifrato**: parti dei byte originali, con nomi `nome.ext.001`, `.002`… fino a `.999`. Le tre cifre fisse tengono le parti in ordine anche negli elenchi alfabetici, così si ricompongono con gli strumenti di sistema (`copy /b` su Windows, `cat nome.ext.*` su Linux), e la guida spiegherà come.
+- **Negli archivi v1 esistenti** il riferimento a parti è un'estensione del formato v1: le versioni di GramVault precedenti lo vedono come sconosciuto e aprono l'archivio in sola lettura fino a quell'evento. Chi usa l'archivio su più PC li aggiorna tutti.
+- Il riferimento al contenuto nell'evento elenca le parti in ordine, con locator, dimensione e SHA-256 di ciascuna, più lo SHA-256 del file completo. Il file diventa disponibile solo quando **tutte** le parti sono confermate.
+- **Upload**: niente più copia intera nello staging. Si prepara, si cifra se serve, e si invia **una parte alla volta**; ogni parte confermata resta tale dopo un riavvio, e si riprende dalla successiva.
+- **Download, export e apertura da Esplora file**: una parte alla volta in TDLib, ricomposizione su un file temporaneo, decifrazione in streaming, verifica dello SHA-256 completo. Le cartelle in Esplora file funzionano allo stesso modo, ma un file da 10 GB richiede di essere scaricato tutto prima di aprirsi.
+
+## 5. Cosa resta visibile su Telegram
+
+| Visibile | Non visibile (archivio cifrato) |
+| --- | --- |
+| Che il canale è un archivio GramVault cifrato | Nomi di file e cartelle |
+| Numero di documenti e di parti | Struttura delle cartelle |
+| Dimensione di ogni documento (quella reale più pochi byte) | Contenuto dei file |
+| Orari dei caricamenti | Versioni, cestino, SHA-256 del contenuto |
+| Identificativi casuali nelle didascalie | Quale documento appartiene a quale file, salvo dagli identificativi delle didascalie |
+
+Nascondere anche le dimensioni (riempimento a misure fisse) è possibile, ma costa spazio e tempo di caricamento: non lo propongo per la prima versione.
+
+## 6. Deduplicazione
+
+Resta com'è, dentro lo stesso archivio: lo SHA-256 del contenuto in chiaro e la dimensione stanno negli eventi cifrati, quindi Telegram non li vede, e due copie dello stesso file nello stesso archivio continuano a condividere lo stesso documento. **Niente cifratura convergente**: il testo cifrato non dipende dal contenuto e non permette di riconoscere file uguali tra archivi o persone diverse.
+
+## 7. Compatibilità
+
+- Gli archivi v1 esistenti **restano come sono** e continuano ad aprirsi.
+- La cifratura si sceglie **alla creazione di un archivio nuovo** (decisione D1). Un archivio cifrato è un archivio v2: GramVault 1.x precedenti non lo aprono e lo dicono ("versione più nuova").
+- Per portare un archivio esistente in un archivio cifrato basta l'export e un nuovo caricamento, come già oggi tra archivi. Una conversione automatica è possibile più avanti.
+
+## 8. Fasi e stima
+
+| Fase | Cosa | Stima |
+| --- | --- | --- |
+Nell'ordine deciso il 5 dicembre: prima i file in parti, poi la cifratura.
+
+| Fase | Cosa | Stima |
+| --- | --- | --- |
+| P0. Spike delle parti | Un file di qualche GB diviso in parti, inviato con TDLib sul canale di prova e ricomposto; misure di velocità e di spazio temporaneo | 2 giorni |
+| P1. Formato | Riferimento "file in parti" nel v1: specifica, parser, fixture byte per byte, reducer; versioni precedenti in sola lettura | 3-4 giorni |
+| P2. Upload e download | Upload una parte alla volta con ripresa, senza copia intera nello staging; download, apertura, export, verifica dello SHA-256 completo, cartelle in Esplora file | 1-2 settimane |
+| P3. Verifiche e guida | Parti mancanti, duplicate o in ordine sbagliato, interruzioni, file da molti GB; ricomposizione a mano nella guida | 3-4 giorni |
+| C0. Spike della cifratura | Crate `age` in streaming su un file di qualche GB, decifrazione con lo strumento `age` esterno | 2 giorni |
+| C1. Protocollo v2 | Bootstrap, documento chiave, eventi e checkpoint cifrati, didascalie; parser, fixture, compatibilità con il v1 | 1 settimana |
+| C2. Archivi cifrati | Creazione con password e chiave di recupero, copia locale protetta, upload e download cifrati (anche a parti), PC nuovo, cambio password | 2 settimane |
+| C3. Verifiche | Chiave sbagliata, documenti corrotti o troncati, PC nuovo; guida e avvisi sulla perdita della chiave | 1 settimana |
+
+In tutto circa due mesi. I file in parti si possono rilasciare da soli dopo P3.
+
+## 9. Decisioni da prendere
+
+| # | Domanda | Proposta |
+| --- | --- | --- |
+| D1 | Cifratura solo per archivi nuovi, o anche conversione di quelli esistenti? | Solo archivi nuovi; conversione via export e nuovo caricamento |
+| D2 | Come si sblocca l'archivio? | Password più chiave di recupero mostrata alla creazione |
+| D3 | Quando si chiede la password? | Solo su un PC nuovo o dopo l'uscita da Telegram; altrimenti la chiave resta protetta sul PC come la sessione |
+| D4 | Nome dei documenti su Telegram negli archivi cifrati | Opaco (`<id>.age`): il nome originale rivelerebbe il contenuto |
+| D5 | Didascalie | Brevi e tecniche, con il tipo di documento: servono a riconoscere i documenti senza scaricarli |
+| D6 | File oltre 2 GB anche negli archivi **non** cifrati, compresi quelli v1 esistenti? | **Deciso il 5 dicembre: sì**, con un'estensione del formato v1; e prima della cifratura |
+| D7 | Dimensione delle parti | 1900 MB di default, configurabile; più grande con Premium. Numerazione `.001`–`.999` (**decisa**) |
+| D8 | Nascondere le dimensioni con un riempimento? | No nella prima versione |
+| D9 | Formato: age o STREAM di RustCrypto? | age |
+
+## Fonti
+
+- age, specifica del formato v1: https://age-encryption.org/v1 (C2SP).
+- rage, implementazione Rust di age: https://github.com/str4d/rage.
+- Rogaway, Hoang, Reyhanitabar, Vizár, "Online Authenticated-Encryption and its Nonce-Reuse Misuse-Resistance" (STREAM), CRYPTO 2015.
+- [PROTOCOL_V1.md](PROTOCOL_V1.md), [COMPATIBILITY.md](COMPATIBILITY.md), #30 sezioni A e B.

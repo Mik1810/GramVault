@@ -329,7 +329,10 @@ fn migration_11_keeps_size_and_date_on_the_node_row() {
         0,
     )
     .unwrap();
-    assert_eq!(migrations::validate_history(&f.conn).unwrap(), 11);
+    assert_eq!(
+        migrations::validate_history(&f.conn).unwrap(),
+        migrations::SCHEMA_VERSION
+    );
     assert_eq!(
         sort_columns(&f.conn, old.node_id),
         (Some(1234), Some("2026-11-01T10:00:00Z".into()))
@@ -445,7 +448,7 @@ fn version_8_allows_purge_operations_and_keeps_existing_ones() {
         "ok"
     );
     // transfers, outbox, job_items and operation_dependencies still point
-    // at the same table.
+    // at the same table, like transfer_parts from schema 13.
     let references: i64 = f
         .conn
         .query_row(
@@ -454,7 +457,7 @@ fn version_8_allows_purge_operations_and_keeps_existing_ones() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(references, 4);
+    assert_eq!(references, 5);
 }
 
 #[test]

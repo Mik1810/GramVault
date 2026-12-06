@@ -1,10 +1,13 @@
-//! A catalog made by GramVault 0.3.0 (schema 11) is kept in the repository,
-//! in tests/fixtures/catalog/schema-11: every later version must open it,
-//! migrate it when its schema is newer and find the same archive (#83).
+//! One catalog per schema is kept in the repository, in
+//! tests/fixtures/catalog/schema-<N>: schema 11 made by GramVault 0.3.0,
+//! schemas 12 (files in parts) and 13 (their upload one part at a time, #87)
+//! by the versions that introduced them. Every later version must open each
+//! one, migrate it when its schema is newer and find the same archive (#83).
 //!
-//! The file is made once, by the ignored test below, and never regenerated
+//! A file is made once, by the ignored test below, and never regenerated
 //! for a later version: changing it would hide exactly the incompatibility it
-//! exists to catch. A new schema gets a new fixture next to this one.
+//! exists to catch. A new schema gets a new fixture next to these and its
+//! number in [FIXTURE_SCHEMAS].
 //!
 //!     GRAMVAULT_WRITE_CATALOG_FIXTURE=1 cargo test -p gramvault-app --test fake_remote compat_flow::write_ -- --ignored
 use super::usecases_flow::{job_of, ops, run_job, settle};
@@ -12,12 +15,13 @@ use super::*;
 use gramvault_app::usecases::JobProgress;
 use gramvault_catalog::FileMetadata;
 
-/// The schema the fixture was made with.
-const FIXTURE_SCHEMA: u32 = 11;
+/// The schemas a fixture was made with, oldest first.
+const FIXTURE_SCHEMAS: &[u32] = &[11, 12, 13];
 
-fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/catalog/schema-11/catalog.sqlite3")
+fn fixture(schema: u32) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../tests/fixtures/catalog/schema-{schema}/catalog.sqlite3"
+    ))
 }
 
 fn id(n: u128) -> NodeId {
@@ -111,8 +115,9 @@ async fn write_the_catalog_fixture() {
 
     let schema = handle.info().await.unwrap().schema_version;
     assert_eq!(
-        schema, FIXTURE_SCHEMA,
-        "a new schema needs a new fixture folder, not this one"
+        FIXTURE_SCHEMAS.last(),
+        Some(&schema),
+        "list the new schema in FIXTURE_SCHEMAS"
     );
     let path = rig.path("catalog.sqlite3");
     let Rig {
@@ -120,9 +125,9 @@ async fn write_the_catalog_fixture() {
     } = rig;
     catalog.close().unwrap();
     drop(fake);
-    let target = fixture();
+    let target = fixture(schema);
+    assert!(!target.exists(), "an existing fixture is never regenerated");
     fs::create_dir_all(target.parent().unwrap()).unwrap();
-    let _ = fs::remove_file(&target);
     // SQLite's online backup: the pages as they are, WAL included, without
     // the catalog's own SQL functions that VACUUM INTO would need.
     let source =
@@ -139,13 +144,7 @@ async fn write_the_catalog_fixture() {
 }
 
 #[tokio::test]
-async fn the_0_3_0_catalog_opens_migrates_and_keeps_the_archive() {
-    let made_with: u32 =
-        Connection::open_with_flags(fixture(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-    assert_eq!(made_with, FIXTURE_SCHEMA);
+async fn every_kept_catalog_opens_migrates_and_keeps_the_archive() {
     // The schema this version writes: a new catalog has it.
     let current = Rig::new()
         .await
@@ -155,14 +154,30 @@ async fn the_0_3_0_catalog_opens_migrates_and_keeps_the_archive() {
         .await
         .unwrap()
         .schema_version;
+    assert_eq!(
+        FIXTURE_SCHEMAS.last(),
+        Some(&current),
+        "a new schema needs its fixture"
+    );
+    for &schema in FIXTURE_SCHEMAS {
+        opens_migrates_and_keeps_the_archive(schema, current).await;
+    }
+}
 
+async fn opens_migrates_and_keeps_the_archive(schema: u32, current: u32) {
+    let made_with: u32 =
+        Connection::open_with_flags(fixture(schema), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+    assert_eq!(made_with, schema);
     let dir = tempfile::tempdir().unwrap();
-    fs::copy(fixture(), dir.path().join("catalog.sqlite3")).unwrap();
+    fs::copy(fixture(schema), dir.path().join("catalog.sqlite3")).unwrap();
     let catalog = Rig::open_catalog(dir.path());
     let handle = catalog.handle();
     assert_eq!(handle.info().await.unwrap().schema_version, current);
     handle.check_integrity().await.unwrap();
-    if current > FIXTURE_SCHEMA {
+    if current > schema {
         let backups = fs::read_dir(dir.path().join("backups")).map_or(0, |entries| entries.count());
         assert!(backups > 0, "the migration keeps a copy of the old catalog");
     }

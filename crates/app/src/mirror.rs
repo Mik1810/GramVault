@@ -394,6 +394,10 @@ pub(crate) struct Hydration {
     file: Option<i32>,
     staging: Option<PathBuf>,
     failure: HydrationError,
+    /// A file in parts (#87): the part being fetched and the file rebuilt
+    /// from the parts already appended.
+    part: usize,
+    assembly: Option<PathBuf>,
 }
 
 impl Hydration {
@@ -405,6 +409,8 @@ impl Hydration {
             file: None,
             staging: None,
             failure: HydrationError::NoCopy,
+            part: 0,
+            assembly: None,
         }
     }
 
@@ -414,13 +420,112 @@ impl Hydration {
     }
 
     fn finish(&mut self, event: HydrationEvent) -> bool {
-        if !matches!(event, HydrationEvent::Ready(_))
-            && let Some(staging) = self.staging.take()
-        {
-            let _ = fs::remove_file(staging);
+        if !matches!(event, HydrationEvent::Ready(_)) {
+            for path in [self.staging.take(), self.assembly.take()]
+                .into_iter()
+                .flatten()
+            {
+                let _ = fs::remove_file(path);
+            }
         }
         self.send(event);
         true
+    }
+
+    /// A file in parts (#87): each part is fetched through TDLib, checked
+    /// against its SHA-256 and appended; the rebuilt file is verified whole
+    /// before it is handed to File Explorer. True when the request is over.
+    async fn advance_parts(
+        &mut self,
+        live: &mut crate::live_session::LiveSession,
+        folder: &Path,
+        content: &gramvault_catalog::content::ContentRef,
+    ) -> bool {
+        use crate::{remote::RemoteError, transfers::MirrorStep};
+        use gramvault_catalog::queries::RemoteAvailability;
+        let assembly = self
+            .assembly
+            .get_or_insert_with(|| folder.join(format!("{}.parts", uuid::Uuid::new_v4())))
+            .clone();
+        // A part known to be missing or refused: nothing is downloaded.
+        for part in &content.parts {
+            match part.availability {
+                RemoteAvailability::Missing => {
+                    return self.finish(HydrationEvent::Failed(HydrationError::NoCopy));
+                }
+                RemoteAvailability::Inaccessible => {
+                    return self.finish(HydrationEvent::Failed(HydrationError::Denied));
+                }
+                _ => {}
+            }
+        }
+        while let Some(part) = content.parts.get(self.part) {
+            let file = match self.file {
+                Some(file) => file,
+                None => match crate::transfers::mirror_file(live, part.locator, part.size).await {
+                    Ok(file) => *self.file.insert(file),
+                    Err(error) => {
+                        return self.finish(HydrationEvent::Failed(match error {
+                            RemoteError::Missing => HydrationError::NoCopy,
+                            RemoteError::Denied => HydrationError::Denied,
+                            _ => HydrationError::Offline,
+                        }));
+                    }
+                },
+            };
+            let staging = self
+                .staging
+                .get_or_insert_with(|| folder.join(format!("{}.part", uuid::Uuid::new_v4())))
+                .clone();
+            let offset = part.offset(&content.parts);
+            match crate::transfers::mirror_step(live, file, part.size, &staging).await {
+                Ok(MirrorStep::Running { downloaded }) => {
+                    if !self.send(HydrationEvent::Progress {
+                        downloaded: offset + downloaded,
+                        total: content.size,
+                    }) {
+                        for path in [self.staging.take(), self.assembly.take()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            let _ = fs::remove_file(path);
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                Ok(MirrorStep::Done) => {
+                    let (from, to, size, hash) =
+                        (staging.clone(), assembly.clone(), part.size, part.sha256);
+                    let append = tokio::task::spawn_blocking(move || {
+                        crate::transfers::append_part(&from, &to, offset, size, hash)
+                    });
+                    let appended = live.wait_for_input(append).await;
+                    let _ = fs::remove_file(&staging);
+                    self.staging = None;
+                    self.file = None;
+                    match appended {
+                        Ok(Ok(Ok(true))) => self.part += 1,
+                        _ => return self.finish(HydrationEvent::Failed(HydrationError::Corrupt)),
+                    }
+                }
+                Err(RemoteError::Denied) => {
+                    return self.finish(HydrationEvent::Failed(HydrationError::Denied));
+                }
+                Err(_) => return self.finish(HydrationEvent::Failed(HydrationError::Offline)),
+            }
+        }
+        let (path, size, hash) = (assembly.clone(), content.size, content.sha256);
+        let verify = tokio::task::spawn_blocking(move || {
+            crate::transfers::verify_download(&path, size, hash)
+        });
+        match live.wait_for_input(verify).await {
+            Ok(Ok(Ok(()))) => {
+                self.assembly = None;
+                self.finish(HydrationEvent::Ready(assembly))
+            }
+            _ => self.finish(HydrationEvent::Failed(HydrationError::Corrupt)),
+        }
     }
 
     /// One step: true when the request is over (answered or abandoned).
@@ -457,6 +562,16 @@ impl Hydration {
         let Some(content) = self.content.clone() else {
             return true;
         };
+        if !content.parts.is_empty() {
+            let folder = data_root
+                .join("accounts")
+                .join(account.to_string())
+                .join("mirror-staging");
+            if fs::create_dir_all(&folder).is_err() {
+                return self.finish(HydrationEvent::Failed(HydrationError::Io));
+            }
+            return self.advance_parts(live, &folder, &content).await;
+        }
         while let Some(copy) = content.copies.get(self.copy) {
             if matches!(
                 copy.availability,

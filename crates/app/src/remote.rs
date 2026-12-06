@@ -84,6 +84,14 @@ pub trait RemoteBackend: Send + Sync {
         chat: ChatId,
         temporary_message_id: i64,
     ) -> impl Future<Output = Result<bool, RemoteError>> + Send;
+    /// For the progress bar only: the part of a file in parts (#87) about to
+    /// be downloaded, or `None` once the file is done. Ignored by default.
+    fn download_frame(
+        &self,
+        _frame: Option<crate::transfer_progress::Frame>,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 impl<T: RemoteBackend> EventTransport for T {

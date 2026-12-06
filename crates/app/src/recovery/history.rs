@@ -104,7 +104,8 @@ impl HistoryScanner {
             Caption::Marker(marker) if marker.vault_id() != ours => (MarkerType::Invalid, None),
             Caption::Marker(marker) => match marker {
                 Marker::Bootstrap { .. } => (MarkerType::Bootstrap, None),
-                Marker::Data { operation_id, .. } => {
+                // A part of a large file is data like a whole copy (#87).
+                Marker::Data { operation_id, .. } | Marker::DataPart { operation_id, .. } => {
                     (MarkerType::Data, Some(OperationId::from(operation_id)))
                 }
                 Marker::Event { operation_id, .. } => {

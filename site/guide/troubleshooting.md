@@ -51,7 +51,11 @@ The setup goes back to the credentials page. Check `api_id` and `api_hash` on [m
 
 ### A file is refused as too large
 
-Files up to 2,000 MiB are accepted, and the PC needs free space at least equal to the file while it is uploaded. Larger files are refused, not split.
+Files up to 2,000 MiB go as one document, and the PC needs free space at least equal to the file while it is uploaded. Larger files go in parts of 1,900 MiB, and the working copy is one part at a time. A file that would need more than 999 parts (about 1.85 TB) is refused.
+
+### An upload stopped because the file changed
+
+A file over 2,000 MiB is read from where it is, part by part, during the whole upload. If a program changed it meanwhile, the upload stops before sending the changed part. Wait until the file is finished, then upload it again; the parts already sent stay in the channel, unused.
 
 ## Reporting a problem
 

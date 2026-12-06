@@ -47,6 +47,23 @@ pub use transfer::MAX_DROPPED;
 /// Staging budget for one vault: enough for the test folders, bounded.
 /// Largest document Telegram accepts from a regular account.
 pub const UPLOAD_LIMIT: u64 = 2000 * (1 << 20);
+/// A larger file goes in parts of this size (#87): far enough below the
+/// limit, and the part sizes Telegram shows stay round.
+pub const PART_BYTES: u64 = 1900 * (1 << 20);
+/// The largest file: 999 parts, `.001` to `.999` (about 1.85 TiB).
+pub const MAX_FILE_BYTES: u64 = PART_BYTES * gramvault_protocol::limits::MAX_BLOB_PARTS as u64;
+
+/// The operation of a staged part, `<id>.pNNN.ready` or `.part` (#87).
+fn part_operation(name: &str) -> Option<gramvault_domain::OperationId> {
+    let stem = name
+        .strip_suffix(".ready")
+        .or_else(|| name.strip_suffix(".part"))?;
+    let (id, index) = stem.rsplit_once(".p")?;
+    if index.len() != 3 || !index.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
+}
 /// Staging holds staged copies until each upload is confirmed: room for two
 /// files at the upload limit. Free disk space is checked separately.
 const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
@@ -512,6 +529,13 @@ impl LiveVault {
             }
             _ => None,
         };
+        // A file in parts (#87): the part being sent, so the window adds
+        // TDLib's counter for that part to the bytes of the parts already
+        // sent (`bytes_done`).
+        let current = op
+            .parts
+            .iter()
+            .find(|part| part.phase != gramvault_catalog::outbox::PartState::Complete);
         json!({
             "id": op.intention.command.operation_id.to_string(),
             "kind": kind,
@@ -520,6 +544,9 @@ impl LiveVault {
             "stage": stage,
             "bytes_done": op.transfer.as_ref().map(|transfer| transfer.bytes_done),
             "bytes_total": op.transfer.as_ref().and_then(|transfer| transfer.size),
+            "parts": (!op.parts.is_empty()).then_some(op.parts.len()),
+            "part": current.map(|part| part.index),
+            "part_bytes": current.map(|part| part.size),
             "attempts": op.attempts,
             "retry_in_ms": op.retry_due_ms.map(|due| (due - now_ms()).max(0)),
             "reason": if op.state == S::Failed { Some(self.failure_reason(op).await) } else { None },
@@ -549,11 +576,18 @@ impl LiveVault {
         let mut upload_stopped = false;
         if matches!(outcome, CancelOutcome::Cancelled { .. }) {
             let op = self.handle().operation(self.vault(), id).await?;
-            if let Some(temporary) = op.transfer.as_ref().and_then(|transfer| {
-                transfer
-                    .temporary_message_id
-                    .filter(|_| transfer.final_message_id.is_none())
-            }) {
+            // For a file in parts (#87), the part TDLib is sending.
+            let temporary = if op.parts.is_empty() {
+                op.transfer.as_ref().and_then(|transfer| {
+                    transfer
+                        .temporary_message_id
+                        .filter(|_| transfer.final_message_id.is_none())
+                })
+            } else {
+                op.part_in_flight()
+                    .and_then(|part| part.temporary_message_id)
+            };
+            if let Some(temporary) = temporary {
                 let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
                 // Best effort: the catalog already says cancelled; a send that
                 // could not be stopped is reconciled from the history.
@@ -681,7 +715,8 @@ impl LiveVault {
         Ok(UploadService::new(
             self.handle(),
             self.vault(),
-            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?,
+            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
+                .with_part_size(PART_BYTES),
         ))
     }
 
@@ -886,6 +921,17 @@ impl LiveVault {
                     let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
                     cleaned += 1;
                 }
+            } else if let Some(id) = part_operation(&name) {
+                // A part of a file in parts (#87): all of them go once the
+                // operation is complete, or closed with no part in flight.
+                if uploads.clean_completed(id).await.is_ok() {
+                    cleaned += 1;
+                } else if self.never_sent_and_closed(id).await {
+                    let staging = &self.paths.staging;
+                    let _ = std::fs::remove_file(staging.join(&name));
+                    let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
+                    cleaned += 1;
+                }
             } else if let Some(id) = name
                 .strip_prefix("event-")
                 .and_then(|rest| rest.strip_suffix(".json"))
@@ -919,6 +965,7 @@ impl LiveVault {
             return false;
         };
         matches!(op.state, OperationState::Failed | OperationState::Cancelled)
+            && op.part_in_flight().is_none()
             && op.transfer.as_ref().is_none_or(|transfer| {
                 transfer.temporary_message_id.is_none()
                     && transfer.final_message_id.is_none()

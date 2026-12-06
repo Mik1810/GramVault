@@ -1,5 +1,5 @@
 use super::{
-    StagedFile, Stager, StagingError,
+    Prepared, StagedFile, Stager, StagingError,
     retry::{RetryDecision, RetryPolicy},
 };
 use crate::{
@@ -12,7 +12,7 @@ use gramvault_catalog::{
     apply::{ApplyOutcome, ConfirmedEvent},
     outbox::{
         DataPlan, FailureCode, Intention, NextStep, OperationChange, OperationSnapshot,
-        OperationState, OperationUpdate, ProgressUpdate,
+        OperationState, OperationUpdate, PartPlan, PartState, ProgressUpdate, TransferState,
     },
 };
 use gramvault_domain::{Hash256, OperationId, VaultId, commands::Action};
@@ -135,7 +135,7 @@ impl UploadService {
             && op
                 .transfer
                 .as_ref()
-                .is_some_and(|t| t.phase == gramvault_catalog::outbox::TransferState::Unknown)
+                .is_some_and(|t| t.phase == TransferState::Unknown)
         {
             return self.reconcile_data(op, transport).await;
         }
@@ -157,24 +157,33 @@ impl UploadService {
                 }
                 let stager = self.stager.clone();
                 crate::debug_marks::mark("prepare_begin", id);
-                let result = tokio::task::spawn_blocking(move || stager.prepare(id, &source))
+                let result = tokio::task::spawn_blocking(move || stager.prepare_any(id, &source))
                     .await
                     .map_err(|_| UploadError::Worker)?;
                 crate::debug_marks::mark("prepare_end", id);
-                let staged = match result {
-                    Ok(staged) => staged,
-                    Err(error) => return self.fail_staging(&op, error).await,
-                };
-                self.change(
-                    &op,
-                    OperationChange::DataPrepared {
+                let change = match result {
+                    Ok(Prepared::Whole(staged)) => OperationChange::DataPrepared {
                         staging_path: staged.path,
                         size: staged.size,
                         sha256: staged.sha256,
                     },
-                )
-                .await?;
+                    Ok(Prepared::Parts(file)) => OperationChange::PartsPrepared {
+                        staging_path: self.stager.parts_path(id),
+                        size: file.size,
+                        sha256: file.sha256,
+                        parts: file
+                            .parts
+                            .into_iter()
+                            .map(|(size, sha256)| PartPlan { size, sha256 })
+                            .collect(),
+                    },
+                    Err(error) => return self.fail_staging(&op, error).await,
+                };
+                self.change(&op, change).await?;
                 Ok(UploadStep::Prepared)
+            }
+            NextStep::DispatchPreparedData if !op.parts.is_empty() => {
+                self.dispatch_part(op, source, now_ms, transport).await
             }
             NextStep::DispatchPreparedData => self.dispatch(op, now_ms, transport).await,
             NextStep::ReconcileData => self.reconcile_data(op, transport).await,
@@ -273,17 +282,190 @@ impl UploadService {
         Ok(step)
     }
 
+    /// Sends the next part of a file in parts (#87): stage it from the
+    /// source, check it against the plan, send it as `<name>.NNN` with its
+    /// `part=` caption. The first part of each round claims the data, as a
+    /// single document does, so deduplication still applies.
+    async fn dispatch_part(
+        &self,
+        mut op: OperationSnapshot,
+        source: std::path::PathBuf,
+        now_ms: i64,
+        transport: &impl UploadTransport,
+    ) -> Result<UploadStep, UploadError> {
+        let id = op.intention.command.operation_id;
+        if op.state == OperationState::Preparing
+            || op
+                .transfer
+                .as_ref()
+                .is_some_and(|t| t.phase == TransferState::Preparing)
+        {
+            op = match self.change(&op, OperationChange::BeginDataSend).await {
+                Err(CatalogError::TransferOccupied) => return Ok(UploadStep::WaitingForPeer),
+                result => result?,
+            };
+            match op.state {
+                OperationState::ReadyToCommit => return Ok(UploadStep::ReadyToCommit),
+                OperationState::Failed => return Ok(UploadStep::Rejected),
+                OperationState::DataSending => {}
+                _ => return Err(CatalogError::InvalidTransition.into()),
+            }
+        }
+        let Some(part) = op.next_part().cloned() else {
+            return self.reconcile_data(op, transport).await;
+        };
+        let offset = part.offset(&op.parts);
+        let stager = self.stager.clone();
+        let staged = tokio::task::spawn_blocking(move || {
+            stager.stage_part(id, &source, part.index, offset, part.size, part.sha256)
+        })
+        .await
+        .map_err(|_| UploadError::Worker)?;
+        let path = match staged {
+            Ok(path) => path,
+            Err(error) => return self.fail_staging(&op, error).await,
+        };
+        let sending = self
+            .change(&op, OperationChange::BeginPartSend { index: part.index })
+            .await?;
+        let chat = self.chat().await?;
+        let name = self
+            .display_name(&op)
+            .await
+            .map(|name| format!("{name}.{:03}", part.index));
+        let outcome = transport
+            .send_data(Document {
+                chat,
+                caption: self.part_caption(&op, part.index)?,
+                source: DocumentSource::StagedFile(path),
+                name,
+            })
+            .await;
+        let index = part.index;
+        let (change, step) = match outcome {
+            SendOutcome::Confirmed(remote) if remote.chat_id == chat => {
+                return self.finish_part(&sending, index, remote).await;
+            }
+            SendOutcome::Pending {
+                temporary_message_id,
+            } if temporary_message_id != 0 => (
+                OperationChange::PartPending {
+                    index,
+                    temporary_message_id,
+                },
+                UploadStep::Reconcile,
+            ),
+            SendOutcome::KnownFailure { retry_at_ms, code } => {
+                match self
+                    .retry
+                    .data_failure(id, code, sending.attempts, now_ms, retry_at_ms)
+                {
+                    RetryDecision::Fail(code) => {
+                        (OperationChange::FailKnown { code }, UploadStep::Rejected)
+                    }
+                    RetryDecision::RetryAt(at) => (
+                        OperationChange::RetryKnownFailure {
+                            not_before_ms: at,
+                            code,
+                        },
+                        UploadStep::Deferred(at),
+                    ),
+                }
+            }
+            _ => (
+                OperationChange::PartAmbiguous { index },
+                UploadStep::Reconcile,
+            ),
+        };
+        self.change(&sending, change).await?;
+        Ok(step)
+    }
+
+    /// Records a part on the channel and drops its staged copy; after the
+    /// last part the data is complete.
+    async fn finish_part(
+        &self,
+        op: &OperationSnapshot,
+        index: u16,
+        remote: RemoteLocator,
+    ) -> Result<UploadStep, UploadError> {
+        let next = self
+            .change(
+                op,
+                OperationChange::PartConfirmed {
+                    index,
+                    chat_id: remote.chat_id.get(),
+                    message_id: remote.message_id.get(),
+                },
+            )
+            .await?;
+        let id = op.intention.command.operation_id;
+        let stager = self.stager.clone();
+        // Best effort: whatever is left goes with the rest at completion.
+        let _ = tokio::task::spawn_blocking(move || stager.remove_part(id, index)).await;
+        Ok(match next.state {
+            OperationState::ReadyToCommit => UploadStep::ReadyToCommit,
+            OperationState::Cancelled => UploadStep::Rejected,
+            _ => UploadStep::Prepared,
+        })
+    }
+
+    fn part_caption(&self, op: &OperationSnapshot, index: u16) -> Result<String, UploadError> {
+        let command = &op.intention.command;
+        let (Action::CreateFile { blob_id, .. } | Action::AddFileVersion { blob_id, .. }) =
+            command.action
+        else {
+            return Err(CatalogError::InvalidIntention.into());
+        };
+        Ok(Marker::DataPart {
+            vault_id: self.vault.into(),
+            operation_id: command.operation_id.into(),
+            blob_id: blob_id.into(),
+            part: WireInt::new(u64::from(index)).ok_or(CatalogError::Corrupt)?,
+        }
+        .to_string())
+    }
+
     async fn reconcile_data(
         &self,
         op: OperationSnapshot,
         transport: &impl UploadTransport,
     ) -> Result<UploadStep, UploadError> {
+        if !op.parts.is_empty() {
+            return self.reconcile_part(op, transport).await;
+        }
         let expected = self.data_document(&op).await?;
         if let Some(receipt) = transport.find_confirmed(expected).await? {
             return self.finish_data(&op, receipt).await;
         }
         if op.state == OperationState::DataSending {
             self.change(&op, OperationChange::DataAmbiguous).await?;
+        }
+        Ok(UploadStep::Reconcile)
+    }
+
+    /// Looks for the part in flight on the channel; a found receipt is a
+    /// verified document, a missing one never authorizes another send.
+    async fn reconcile_part(
+        &self,
+        op: OperationSnapshot,
+        transport: &impl UploadTransport,
+    ) -> Result<UploadStep, UploadError> {
+        let Some(part) = op.part_in_flight().cloned() else {
+            return Ok(UploadStep::Reconcile);
+        };
+        let expected = ExpectedDocument {
+            chat: self.chat().await?,
+            caption: self.part_caption(&op, part.index)?,
+            bytes: part.size,
+            sha256: part.sha256,
+        };
+        if let Some(receipt) = transport.find_confirmed(expected).await? {
+            return self.finish_part(&op, part.index, receipt).await;
+        }
+        if op.state == OperationState::DataSending && part.phase == PartState::Sending {
+            self.change(&op, OperationChange::PartAmbiguous { index: part.index })
+                .await?;
         }
         Ok(UploadStep::Reconcile)
     }
@@ -371,8 +553,13 @@ impl UploadService {
         if op.state != OperationState::Complete {
             return Err(CatalogError::InvalidTransition.into());
         }
-        let staged = staged(&op)?;
         let stager = self.stager.clone();
+        if !op.parts.is_empty() {
+            return Ok(tokio::task::spawn_blocking(move || stager.remove_parts(id))
+                .await
+                .map_err(|_| UploadError::Worker)??);
+        }
+        let staged = staged(&op)?;
         Ok(
             tokio::task::spawn_blocking(move || stager.remove_completed(id, &staged.path))
                 .await

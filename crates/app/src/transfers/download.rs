@@ -4,6 +4,7 @@
 use crate::{
     cache::{BlobCache, CacheError, Conflict, ExportOutcome, Lease},
     remote::{RemoteBackend, RemoteError},
+    transfer_progress::Frame,
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle, content::ContentRef, queries::RemoteAvailability,
@@ -26,6 +27,12 @@ pub trait DownloadTransport {
         expected_bytes: u64,
         staging: PathBuf,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+
+    /// For the progress bar only (#87): the part of a file in parts about to
+    /// be downloaded, `None` once the file is done. Ignored by default.
+    fn download_frame(&self, _frame: Option<Frame>) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 impl<T: RemoteBackend> DownloadTransport for T {
@@ -36,6 +43,10 @@ impl<T: RemoteBackend> DownloadTransport for T {
         staging: PathBuf,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send {
         self.download_document(locator, staging, expected_bytes)
+    }
+
+    fn download_frame(&self, frame: Option<Frame>) -> impl Future<Output = ()> + Send {
+        RemoteBackend::download_frame(self, frame)
     }
 }
 
@@ -107,6 +118,9 @@ impl DownloadService {
         if let Some(lease) = self.cache.lookup(&content).await? {
             return Ok(lease);
         }
+        if !content.parts.is_empty() {
+            return self.fetch_parts(&content, transport).await;
+        }
         let mut failure = DownloadError::NoCopy;
         for copy in &content.copies {
             if matches!(
@@ -156,6 +170,114 @@ impl DownloadService {
         Err(failure)
     }
 
+    /// A file in parts (#87): each part is downloaded, checked against its
+    /// SHA-256 and appended to the file being rebuilt; the whole file is
+    /// verified before it reaches the cache. Appended parts stay between
+    /// calls, so while TDLib downloads a part the next call resumes there.
+    async fn fetch_parts(
+        &self,
+        content: &ContentRef,
+        transport: &impl DownloadTransport,
+    ) -> Result<Lease, DownloadError> {
+        let result = self.fetch_parts_in(content, transport).await;
+        // While TDLib still downloads, the frame stays for the next call.
+        if !matches!(result, Err(DownloadError::InProgress)) {
+            transport.download_frame(None).await;
+        }
+        // The rebuilt start stays only for a download that can go on: one
+        // TDLib is still running, or one waiting for the connection. A
+        // missing or refused part, or bytes that differ, end it: the file,
+        // possibly several GB, is not kept.
+        if matches!(
+            result,
+            Err(DownloadError::NoCopy | DownloadError::Denied | DownloadError::Corrupt)
+        ) {
+            discard(self.cache.assembly_path(content.blob_id)).await;
+        }
+        result
+    }
+
+    async fn fetch_parts_in(
+        &self,
+        content: &ContentRef,
+        transport: &impl DownloadTransport,
+    ) -> Result<Lease, DownloadError> {
+        // A part known to be missing or refused: nothing is downloaded.
+        for part in &content.parts {
+            match part.availability {
+                RemoteAvailability::Missing => return Err(DownloadError::NoCopy),
+                RemoteAvailability::Inaccessible => return Err(DownloadError::Denied),
+                _ => {}
+            }
+        }
+        let assembly = self.cache.assembly_path(content.blob_id);
+        let sizes: Vec<u64> = content.parts.iter().map(|p| p.size).collect();
+        let path = assembly.clone();
+        let done = tokio::task::spawn_blocking(move || assembled(&path, &sizes))
+            .await
+            .map_err(|_| CacheError::Worker)?
+            .map_err(CacheError::from)?;
+        for part in &content.parts[done..] {
+            let partial = self.cache.partial_path(content.blob_id);
+            let offset = part.offset(&content.parts);
+            transport
+                .download_frame(Some(Frame {
+                    before: offset,
+                    part: part.size,
+                    whole: content.size,
+                }))
+                .await;
+            match transport
+                .download(part.locator, part.size, partial.clone())
+                .await
+            {
+                Ok(()) => {
+                    let (from, to, size, hash) =
+                        (partial.clone(), assembly.clone(), part.size, part.sha256);
+                    let appended = tokio::task::spawn_blocking(move || {
+                        append_part(&from, &to, offset, size, hash)
+                    })
+                    .await
+                    .map_err(|_| CacheError::Worker)?;
+                    discard(partial).await;
+                    match appended {
+                        Ok(true) => self.mark(part.locator, RemoteAvailability::Available).await,
+                        Ok(false) | Err(crate::transfers::StagingError::SourceChanged) => {
+                            return Err(DownloadError::Corrupt);
+                        }
+                        Err(_) => return Err(CacheError::Io.into()),
+                    }
+                }
+                Err(RemoteError::InProgress) => {
+                    discard(partial).await;
+                    return Err(DownloadError::InProgress);
+                }
+                Err(error) => {
+                    discard(partial).await;
+                    return Err(match error {
+                        RemoteError::Missing => {
+                            self.mark(part.locator, RemoteAvailability::Missing).await;
+                            DownloadError::NoCopy
+                        }
+                        RemoteError::Denied => {
+                            self.mark(part.locator, RemoteAvailability::Inaccessible)
+                                .await;
+                            DownloadError::Denied
+                        }
+                        RemoteError::Budget
+                        | RemoteError::Unavailable
+                        | RemoteError::InProgress => DownloadError::Offline,
+                    });
+                }
+            }
+        }
+        match self.cache.publish(content, assembly).await {
+            Ok(lease) => Ok(lease),
+            Err(CacheError::Corrupt) => Err(DownloadError::Corrupt),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn mark(&self, locator: RemoteLocator, state: RemoteAvailability) {
         if let Some(at) = Timestamp::from_system_time(SystemTime::now()) {
             // Availability is advisory; a failed update must not hide the result.
@@ -193,4 +315,61 @@ impl DownloadService {
 
 async fn discard(partial: PathBuf) {
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(partial)).await;
+}
+
+/// How many parts are already in the file being rebuilt. The file is cut
+/// back to the end of the last whole part, so an append interrupted by a
+/// crash is done again.
+pub(crate) fn assembled(path: &Path, sizes: &[u64]) -> std::io::Result<usize> {
+    let length = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !crate::transfers::is_link(&meta) => meta.len(),
+        Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let (mut end, mut count) = (0_u64, 0);
+    for &size in sizes {
+        if end + size > length {
+            break;
+        }
+        end += size;
+        count += 1;
+    }
+    if end != length {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(end)?;
+    }
+    Ok(count)
+}
+
+/// Appends one downloaded part at `offset` of the file being rebuilt,
+/// hashing it on the way. False, with the file cut back to `offset`, when
+/// the part's bytes are not the expected ones.
+pub(crate) fn append_part(
+    part: &Path,
+    assembly: &Path,
+    offset: u64,
+    size: u64,
+    sha256: gramvault_domain::Hash256,
+) -> Result<bool, crate::transfers::StagingError> {
+    use std::io::{Seek, SeekFrom};
+    let (mut input, metadata) = crate::transfers::open_regular(part)?;
+    if metadata.len() != size {
+        return Ok(false);
+    }
+    let mut output = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(assembly)?;
+    output.set_len(offset)?;
+    output.seek(SeekFrom::Start(offset))?;
+    if crate::transfers::stream(&mut input, &mut output, size)? != sha256 {
+        output.set_len(offset)?;
+        return Ok(false);
+    }
+    output.sync_all()?;
+    Ok(true)
 }

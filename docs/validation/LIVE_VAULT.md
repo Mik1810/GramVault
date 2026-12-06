@@ -58,3 +58,13 @@ Non contiene contenuti, nomi o credenziali.
 - Due installazioni sullo stesso vault: il protocollo v1 non ha un lock distribuito.
 - Il controllo delle copie a disponibilità sconosciuta: tutte e 4 erano già confermate disponibili.
 - La UI desktop (#24) e la firma dei binari per gli utenti con Smart App Control attivo (#29).
+
+## File oltre 2 GB a parti (5-6 dicembre 2026, #87)
+
+Prova autorizzata dall'utente sullo stesso canale e sullo stesso archivio, con l'app desktop costruita in locale da `dev` (`44fa13b`) e il profilo di prova. Nessuna cancellazione.
+
+- **File**: 2.202.009.600 byte di dati casuali (2.100 MiB), SHA-256 `6922d80cd03cf29554071d6c3ef45bffb3039f149230dd5d1cf342a72d04334c`.
+- **Apertura**: il catalogo è migrato dallo schema 11 al 13 con copia in `backups`; controllo del canale pulito (testa 107, nessun orfano).
+- **Invio**: trascinato nella finestra, in circa un'ora sulla linea dell'utente. Due parti, da 1.992.294.400 e 209.715.200 byte, ciascuna confermata con la sua ricevuta; evento `file_create_parts` applicato, testa a 108. Nessun errore né operazione incerta nel log. Il file è comparso «On the channel», con entrambe le parti disponibili e nessuna copia intera.
+- **Download**: avviato con Scarica il giorno dopo, dopo lo spegnimento del PC; circa 7 minuti. Il file salvato in Download ha la stessa dimensione e lo stesso SHA-256 dell'originale.
+- **Corretto dopo la prova**: durante il download il riquadro di avanzamento seguiva il contatore di TDLib della parte in corso («22,5 MB di 2 GB»), non l'intero file. Ora, mentre scarica una parte, il download comunica al trasporto i byte già ricomposti e la dimensione del file, e la barra somma il contatore della parte a quei byte (`transfer_progress::Frame`). Nell'invio la riga dei Trasferimenti sommava già le parti inviate.

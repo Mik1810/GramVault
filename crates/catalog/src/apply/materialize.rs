@@ -19,7 +19,7 @@ pub(crate) fn check_file_references(
     message: i64,
 ) -> Result<bool, CatalogError> {
     let vault = record.vault_id.as_bytes();
-    let control_is_data: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND message_id=?3)",params![vault,record.chat_id,message],|r|r.get(0))?;
+    let control_is_data: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND message_id=?3) OR EXISTS(SELECT 1 FROM blob_parts WHERE vault_id=?1 AND chat_id=?2 AND message_id=?3)",params![vault,record.chat_id,message],|r|r.get(0))?;
     if control_is_data {
         return Ok(false);
     }
@@ -46,8 +46,31 @@ pub(crate) fn check_file_references(
             if chat != record.chat_id || data == message {
                 return Ok(false);
             }
-            let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2) OR EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND sha256=?3 AND size=?4) OR EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?5 AND message_id=?6) OR EXISTS(SELECT 1 FROM applied_events WHERE vault_id=?1 AND message_id=?6) OR EXISTS(SELECT 1 FROM replay_candidates WHERE vault_id=?1 AND message_id=?6)",params![vault,blob.blob_id.as_uuid().as_bytes(),blob.sha256.as_bytes(),blob.size.get() as i64,chat,data],|r|r.get(0))?;
+            let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2) OR EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND sha256=?3 AND size=?4) OR EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?5 AND message_id=?6) OR EXISTS(SELECT 1 FROM blob_parts WHERE vault_id=?1 AND chat_id=?5 AND message_id=?6) OR EXISTS(SELECT 1 FROM applied_events WHERE vault_id=?1 AND message_id=?6) OR EXISTS(SELECT 1 FROM replay_candidates WHERE vault_id=?1 AND message_id=?6)",params![vault,blob.blob_id.as_uuid().as_bytes(),blob.sha256.as_bytes(),blob.size.get() as i64,chat,data],|r|r.get(0))?;
             Ok(!exists)
+        }
+        // A file in parts (#87): every part in this channel, none being the
+        // event itself nor a document the vault already knows.
+        BlobRef::NewParts(blob) => {
+            let known: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2) OR EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND sha256=?3 AND size=?4)",
+                params![vault, blob.blob_id.as_uuid().as_bytes(), blob.sha256.as_bytes(), blob.size.get() as i64],
+                |r| r.get(0),
+            )?;
+            if known {
+                return Ok(false);
+            }
+            for part in &blob.parts {
+                let (chat, data) = (part.remote.chat_id.get(), part.remote.message_id.get());
+                if chat != record.chat_id || data == message {
+                    return Ok(false);
+                }
+                let taken: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM remote_objects WHERE vault_id=?1 AND chat_id=?2 AND message_id=?3) OR EXISTS(SELECT 1 FROM blob_parts WHERE vault_id=?1 AND chat_id=?2 AND message_id=?3) OR EXISTS(SELECT 1 FROM applied_events WHERE vault_id=?1 AND message_id=?3) OR EXISTS(SELECT 1 FROM replay_candidates WHERE vault_id=?1 AND message_id=?3)",params![vault,chat,data],|r|r.get(0))?;
+                if taken {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
     }
 }
@@ -67,6 +90,16 @@ pub(super) fn write(
             params![vault, id, blob.sha256.as_bytes(), blob.size.get() as i64],
         )?;
         conn.execute("INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,'unknown')",params![vault,id,blob.remote.chat_id.get(),blob.remote.message_id.get()])?;
+    }
+    if let Some((BlobRef::NewParts(blob), _)) = file_ref(event) {
+        let id = blob.blob_id.as_uuid().as_bytes();
+        conn.execute(
+            "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
+            params![vault, id, blob.sha256.as_bytes(), blob.size.get() as i64],
+        )?;
+        for (index, part) in blob.parts.iter().enumerate() {
+            conn.execute("INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown')",params![vault,id,index as i64+1,part.size.get() as i64,part.sha256.as_bytes(),part.remote.chat_id.get(),part.remote.message_id.get()])?;
+        }
     }
     let changed=match &command.action {
         Action::CreateDirectory{node_id,parent_id,name}=>conn.execute("INSERT INTO nodes(vault_id,node_id,parent_id,kind,name,name_key,revision) VALUES(?1,?2,?3,'dir',?4,?5,?6)",params![vault,node_id.as_bytes(),parent_id.as_bytes(),name.as_str(),name.key().as_str(),revision])?,
@@ -138,6 +171,18 @@ fn purge(
         )?;
         conn.execute(
             "DELETE FROM remote_objects WHERE vault_id=?1 AND blob_id=?2",
+            params![vault, blob],
+        )?;
+        // The parts of a file in parts (#87), each checked by its own size
+        // and SHA-256 before deletion.
+        conn.execute(
+            "INSERT OR IGNORE INTO remote_deletions(vault_id,chat_id,message_id,blob_id,sha256,size,state,delete_remote)
+             SELECT vault_id,chat_id,message_id,blob_id,sha256,size,'pending',?3
+             FROM blob_parts WHERE vault_id=?1 AND blob_id=?2",
+            params![vault, blob, delete_remote],
+        )?;
+        conn.execute(
+            "DELETE FROM blob_parts WHERE vault_id=?1 AND blob_id=?2",
             params![vault, blob],
         )?;
         conn.execute(

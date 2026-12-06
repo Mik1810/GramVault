@@ -30,9 +30,26 @@ fn uploads(rig: &Rig) -> UploadService {
     )
 }
 
+/// One document up to 64 KiB, larger files in parts of 40 KiB (#87).
+fn parts_uploads(rig: &Rig) -> UploadService {
+    let root = rig.path("staging-parts");
+    fs::create_dir_all(&root).unwrap();
+    UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(root, 1 << 22, 0, 64 << 10)
+            .unwrap()
+            .with_part_size(40 << 10),
+    )
+}
+
 async fn settle(rig: &Rig) {
+    settle_with(rig, uploads(rig)).await;
+}
+
+async fn settle_with(rig: &Rig, uploads: UploadService) {
     let mut scheduler = Scheduler::new(
-        uploads(rig),
+        uploads,
         rig.catalog.handle(),
         &rig.fake,
         Arc::new(Stopped),
@@ -268,6 +285,123 @@ async fn a_repeated_data_send_becomes_a_spare_copy_of_the_same_blob() {
     let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
     let lease = downloads.fetch_node(node, &rig.fake).await.unwrap();
     assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+}
+
+/// A file in parts through the channel check (#87, P3): its parts are
+/// checked like copies; a part sent twice becomes neither a whole copy nor
+/// an orphan; a part deleted from the channel makes the file missing, and
+/// its download stops at once without leaving a partial file.
+#[tokio::test]
+async fn a_file_in_parts_survives_the_channel_check_and_a_deleted_part_is_reported() {
+    let rig = Rig::new().await;
+    let bytes: Vec<u8> = (0..100 * 1024_u32).map(|i| (i % 251) as u8).collect();
+    let source = rig.path("large.bin");
+    fs::write(&source, &bytes).unwrap();
+    let (node, op) = (NodeId::new_random(), OperationId::new_random());
+    parts_uploads(&rig)
+        .submit(Intention::new(
+            Command {
+                operation_id: op,
+                vault_id: rig.seed.vault_id,
+                action: Action::CreateFile {
+                    node_id: node,
+                    parent_id: rig.seed.root_id,
+                    name: LogicalName::new("large.bin").unwrap(),
+                    version_id: VersionId::new_random(),
+                    blob_id: BlobId::new_random(),
+                },
+            },
+            DataPlan::Upload { source },
+        ))
+        .await
+        .unwrap();
+    settle_with(&rig, parts_uploads(&rig)).await;
+    assert_eq!(rig.operation(op).await.state, State::Complete);
+    let content = |rig: &Rig| {
+        let handle = rig.catalog.handle();
+        let vault = rig.seed.vault_id;
+        async move { handle.node_content(vault, node).await.unwrap() }
+    };
+    let parts = content(&rig).await.parts;
+    assert_eq!(parts.len(), 3);
+
+    let reconcile = Reconciler::new(rig.catalog.handle(), rig.chat(), parts_uploads(&rig));
+    let work = rig.path("reconcile-work");
+    let report = reconcile.reconcile(&rig.fake, &work, 100).await.unwrap();
+    assert_eq!(report.counts.copies_available, 3);
+    assert_eq!(report.counts.copies_unknown, 0);
+    assert_eq!(report.counts.orphan_data, 0);
+    assert_eq!(report.counts.blobs, 1);
+
+    // Part 2 published again, as a resend would.
+    let caption = rig
+        .fake
+        .fetch_message(parts[1].locator)
+        .await
+        .unwrap()
+        .caption;
+    let SendOutcome::Confirmed(_) = rig
+        .control(caption, bytes[40 << 10..80 << 10].to_vec())
+        .await
+    else {
+        panic!("second copy of part 2 not confirmed");
+    };
+    let report = reconcile.reconcile(&rig.fake, &work, 100).await.unwrap();
+    assert_eq!(report.copies_recorded, 0, "a part is not a whole copy");
+    assert_eq!(report.counts.orphan_data, 0, "nor an orphan");
+    let after = content(&rig).await;
+    assert!(after.copies.is_empty());
+    assert_eq!(after.parts, {
+        let mut checked = parts.clone();
+        for part in &mut checked {
+            part.availability = RemoteAvailability::Available;
+        }
+        checked
+    });
+
+    // Part 3 deleted from the channel.
+    rig.fake.delete(parts[2].locator);
+    assert!(
+        reconcile
+            .apply_deletion(parts[2].locator, true, false)
+            .await
+            .unwrap()
+    );
+    let page = rig
+        .catalog
+        .handle()
+        .children(
+            gramvault_catalog::queries::children::ChildrenQuery::new(
+                rig.seed.vault_id,
+                rig.seed.root_id,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let entry = page.items.iter().find(|item| item.node.id == node).unwrap();
+    assert_eq!(entry.availability, Some(RemoteAvailability::Missing));
+    let cache = BlobCache::open(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        CacheConfig {
+            root: rig.path("cache"),
+            budget_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
+    assert!(matches!(
+        downloads.fetch_node(node, &rig.fake).await,
+        Err(DownloadError::NoCopy)
+    ));
+    assert_eq!(
+        fs::read_dir(rig.path("cache").join("partial"))
+            .unwrap()
+            .count(),
+        0,
+        "nothing was downloaded"
+    );
 }
 
 #[tokio::test]
