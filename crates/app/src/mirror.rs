@@ -447,7 +447,8 @@ impl Hydration {
             .assembly
             .get_or_insert_with(|| folder.join(format!("{}.parts", uuid::Uuid::new_v4())))
             .clone();
-        while let Some(part) = content.parts.get(self.part) {
+        // A part known to be missing or refused: nothing is downloaded.
+        for part in &content.parts {
             match part.availability {
                 RemoteAvailability::Missing => {
                     return self.finish(HydrationEvent::Failed(HydrationError::NoCopy));
@@ -457,6 +458,8 @@ impl Hydration {
                 }
                 _ => {}
             }
+        }
+        while let Some(part) = content.parts.get(self.part) {
             let file = match self.file {
                 Some(file) => file,
                 None => match crate::transfers::mirror_file(live, part.locator, part.size).await {

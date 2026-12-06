@@ -439,6 +439,56 @@ async fn a_file_over_the_limit_goes_in_parts_one_at_a_time() {
     assert!(staged_files(&rig).is_empty());
 }
 
+/// An upload interrupted while a part is still being sent (#87, P3): after
+/// a restart that part is looked for on the channel, never sent again, and
+/// once TDLib completes it the upload goes on with the next part.
+#[tokio::test]
+async fn a_part_still_sending_at_a_restart_is_awaited_not_sent_again() {
+    let rig = Rig::new().await;
+    let (source, _) = large_file(&rig);
+    let (intent, _) = draft(&rig, source, "large.bin");
+    let id = intent.command.operation_id;
+    let upload = parts_service(&rig);
+    upload.submit(intent).await.unwrap();
+    upload.advance(id, 0, &rig.fake).await.unwrap();
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    rig.fake.script([Mode::Pending]);
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Reconcile
+    );
+    let temporary = rig.operation(id).await.parts[1]
+        .temporary_message_id
+        .unwrap();
+
+    let rig = rig.reopen();
+    let upload = parts_service(&rig);
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Reconcile
+    );
+    assert_eq!(rig.operation(id).await.state, OperationState::DataUnknown);
+    assert_eq!(rig.fake.requests(), 2, "nothing sent again");
+    // TDLib completes the send after the restart.
+    assert!(rig.fake.finish(temporary).is_some());
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    assert_eq!(
+        upload.advance(id, 0, &rig.fake).await.unwrap(),
+        UploadStep::ReadyToCommit
+    );
+    assert_eq!(rig.fake.requests(), 3);
+    assert_eq!(
+        rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+    );
+}
+
 /// The source must stay as it was read: a part that changed since fails
 /// the upload before it is sent. Parts already sent stay tracked.
 #[tokio::test]

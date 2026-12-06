@@ -4,7 +4,7 @@
 
 Each file is stored in your channel only once, even if you upload it several times. Telegram states no limit on total storage; the limit is per file: 2 GB, or 4 GB with Telegram Premium.
 
-A file up to 2,000 MiB becomes one document. A larger one is split into parts of 1,900 MiB, named after the file: `film.mkv.001`, `film.mkv.002` and so on, up to 999 parts (about 1.85 TB). The parts are plain pieces of the file: joined in order they are the original, even without GramVault (`copy /b film.mkv.001 + film.mkv.002 + film.mkv.003 film.mkv` on Windows, `cat film.mkv.[0-9][0-9][0-9] > film.mkv` on Linux).
+A file up to 2,000 MiB becomes one document. A larger one is split into parts of 1,900 MiB, named after the file: `film.mkv.001`, `film.mkv.002` and so on, up to 999 parts (about 1.85 TB). The parts are plain pieces of the file: joined in order they are the original, even without GramVault (see [Rebuilding a file without GramVault](./recovery#rebuilding-a-file-without-gramvault)).
 
 ::: tip Update every PC
 GramVault 1.1.0 and earlier do not know files in parts: they show an archive holding one read-only, as changes from a newer version. Update GramVault on every PC that uses the archive.

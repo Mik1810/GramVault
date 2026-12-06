@@ -565,6 +565,31 @@ fn checkpoint_parts_out_of_order_or_miscounted_are_refused() {
         Err(ProtocolError::CheckpointMismatch { .. })
     ));
 
+    // Parts out of order (.002 before .001) break the record order (P3).
+    let text = String::from_utf8(history.part.clone()).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.starts_with(r#"{"blob_part""#))
+        .unwrap();
+    lines.swap(first, first + 1);
+    let swapped = format!("{}\n", lines.join("\n")).into_bytes();
+    assert_eq!(swapped.len(), history.part.len());
+    let mut root = history.root.root.clone();
+    root.parts[0].size = int(swapped.len() as u64);
+    root.parts[0].sha256 = sha256(&swapped);
+    let root = root.encode().unwrap();
+    let mut assembler = CheckpointAssembler::new(&root, &CheckpointBudget::default()).unwrap();
+    let mut reader = assembler.begin_part(swapped.as_slice()).unwrap();
+    let mut outcome = Ok(());
+    while let Some(record) = reader.next_record().unwrap() {
+        outcome = assembler.observe(&record);
+        if outcome.is_err() {
+            break;
+        }
+    }
+    assert!(outcome.is_err(), "parts out of order were accepted");
+
     // Index 0 is not a part: parts start at 1, like .001.
     let bad = Record::BlobPart(BlobPartRecord {
         blob_id: id(BLOB, 1),

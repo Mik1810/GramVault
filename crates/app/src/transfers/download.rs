@@ -184,6 +184,16 @@ impl DownloadService {
         if !matches!(result, Err(DownloadError::InProgress)) {
             transport.download_frame(None).await;
         }
+        // The rebuilt start stays only for a download that can go on: one
+        // TDLib is still running, or one waiting for the connection. A
+        // missing or refused part, or bytes that differ, end it: the file,
+        // possibly several GB, is not kept.
+        if matches!(
+            result,
+            Err(DownloadError::NoCopy | DownloadError::Denied | DownloadError::Corrupt)
+        ) {
+            discard(self.cache.assembly_path(content.blob_id)).await;
+        }
         result
     }
 
@@ -192,6 +202,14 @@ impl DownloadService {
         content: &ContentRef,
         transport: &impl DownloadTransport,
     ) -> Result<Lease, DownloadError> {
+        // A part known to be missing or refused: nothing is downloaded.
+        for part in &content.parts {
+            match part.availability {
+                RemoteAvailability::Missing => return Err(DownloadError::NoCopy),
+                RemoteAvailability::Inaccessible => return Err(DownloadError::Denied),
+                _ => {}
+            }
+        }
         let assembly = self.cache.assembly_path(content.blob_id);
         let sizes: Vec<u64> = content.parts.iter().map(|p| p.size).collect();
         let path = assembly.clone();
@@ -200,11 +218,6 @@ impl DownloadService {
             .map_err(|_| CacheError::Worker)?
             .map_err(CacheError::from)?;
         for part in &content.parts[done..] {
-            match part.availability {
-                RemoteAvailability::Missing => return Err(DownloadError::NoCopy),
-                RemoteAvailability::Inaccessible => return Err(DownloadError::Denied),
-                _ => {}
-            }
             let partial = self.cache.partial_path(content.blob_id);
             let offset = part.offset(&content.parts);
             transport

@@ -276,6 +276,19 @@ async fn missing_copies_are_recorded_and_exports_write_verified_bytes() {
 /// A file in parts (#87) on the channel and in the catalog: each part its
 /// own document, the blob listing them in order.
 async fn stored_in_parts(rig: &Rig, name: &str, bytes: &[u8], part: usize) -> NodeId {
+    let order: Vec<usize> = (0..bytes.len().div_ceil(part)).collect();
+    stored_in_parts_sent(rig, name, bytes, part, &order).await
+}
+
+/// Like `stored_in_parts`, with the parts published in `order` (indices of
+/// the chunks), so their messages need not follow the part numbers.
+async fn stored_in_parts_sent(
+    rig: &Rig,
+    name: &str,
+    bytes: &[u8],
+    part: usize,
+    order: &[usize],
+) -> NodeId {
     let node = NodeId::new_random();
     let blob = BlobId::new_random();
     rig.catalog
@@ -294,7 +307,9 @@ async fn stored_in_parts(rig: &Rig, name: &str, bytes: &[u8], part: usize) -> No
         .await
         .unwrap();
     let db = Connection::open(rig.path("catalog.sqlite3")).unwrap();
-    for (index, chunk) in bytes.chunks(part).enumerate() {
+    let chunks: Vec<&[u8]> = bytes.chunks(part).collect();
+    for &index in order {
+        let chunk = chunks[index];
         let SendOutcome::Confirmed(locator) = rig
             .fake
             .send_document(Document {
@@ -470,6 +485,110 @@ async fn a_file_in_parts_reports_its_progress_as_the_whole_file() {
             frame(80, 20),
             None
         ]
+    );
+}
+
+/// The event lists the parts in order, whatever their messages (#87, P3):
+/// parts published last-first are joined by part number.
+#[tokio::test]
+async fn parts_published_out_of_order_are_joined_by_part_number() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts_sent(&rig, "large.bin", &bytes, 40 << 10, &[2, 0, 1]).await;
+    let content = rig
+        .catalog
+        .handle()
+        .node_content(rig.seed.vault_id, node)
+        .await
+        .unwrap();
+    let messages: Vec<i64> = content
+        .parts
+        .iter()
+        .map(|part| part.locator.message_id.get())
+        .collect();
+    assert!(messages[2] < messages[0] && messages[0] < messages[1]);
+    let lease = service(&rig)
+        .fetch_node(node, &Counting::new(&rig.fake))
+        .await
+        .unwrap();
+    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+}
+
+/// A download stopped while a part was being joined (#87, P3): the next
+/// call cuts the file back to the last whole part and goes on from there.
+#[tokio::test]
+async fn a_part_joined_halfway_is_cut_back_and_joined_again() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, 40 << 10).await;
+    let downloads = service(&rig);
+    let transport = Slow {
+        fake: &rig.fake,
+        asked: std::sync::Mutex::default(),
+        calls: AtomicUsize::new(0),
+    };
+    // Part 1 joined, part 2 still downloading.
+    for _ in 0..2 {
+        assert!(matches!(
+            downloads.fetch_node(node, &transport).await,
+            Err(DownloadError::InProgress)
+        ));
+    }
+    let blob = rig
+        .catalog
+        .handle()
+        .node_content(rig.seed.vault_id, node)
+        .await
+        .unwrap()
+        .blob_id;
+    let assembly = downloads.cache().assembly_path(blob);
+    assert_eq!(fs::metadata(&assembly).unwrap().len(), 40 << 10);
+    // Half of part 2 written with wrong bytes, then the process stopped.
+    let mut file = fs::OpenOptions::new().append(true).open(&assembly).unwrap();
+    std::io::Write::write_all(&mut file, &vec![0xaa; 20 << 10]).unwrap();
+    drop(file);
+    let lease = loop {
+        match downloads.fetch_node(node, &transport).await {
+            Err(DownloadError::InProgress) => continue,
+            result => break result.unwrap(),
+        }
+    };
+    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+}
+
+/// A part found missing during the download (deleted since it was last
+/// seen) ends it: the part is marked missing and the rebuilt start, which
+/// cannot be completed, is removed (#87, P3).
+#[tokio::test]
+async fn a_part_found_missing_ends_the_download_and_drops_the_partial_file() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, 40 << 10).await;
+    let parts = rig
+        .catalog
+        .handle()
+        .node_content(rig.seed.vault_id, node)
+        .await
+        .unwrap()
+        .parts;
+    rig.fake.delete(parts[2].locator);
+    let downloads = service(&rig);
+    assert!(matches!(
+        downloads.fetch_node(node, &Counting::new(&rig.fake)).await,
+        Err(DownloadError::NoCopy)
+    ));
+    let content = rig
+        .catalog
+        .handle()
+        .node_content(rig.seed.vault_id, node)
+        .await
+        .unwrap();
+    assert_eq!(content.parts[2].availability, RemoteAvailability::Missing);
+    assert_eq!(
+        fs::read_dir(rig.path("cache").join("partial"))
+            .unwrap()
+            .count(),
+        0
     );
 }
 
