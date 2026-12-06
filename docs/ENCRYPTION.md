@@ -60,7 +60,7 @@ Alternativa considerata: XChaCha20-Poly1305 con lo STREAM di RustCrypto (crate `
 | Password | Scelta dall'utente | Solo nella sua testa |
 | Documento chiave | L'identità cifrata con la password (destinatario age scrypt, con parametri robusti) | Sul canale, accanto al bootstrap |
 | Chiave di recupero | L'identità stessa, in forma testuale (`AGE-SECRET-KEY-PQ-1…`, 77 caratteri), mostrata una volta alla creazione da stampare o salvare | Dove la conserva l'utente |
-| Copia locale | L'identità protetta come la sessione: DPAPI su Windows, keyring su Linux | Sul PC, nella cartella dati |
+| Copia locale | L'identità protetta come la sessione: DPAPI su Windows, keyring su Linux. Legata all'archivio e all'impronta del bootstrap; cancellata all'uscita da Telegram (C2, `crates/app/src/archive_key.rs`) | Sul PC, `config/archive-key.protected` nella cartella dell'archivio |
 
 - **Su un PC nuovo** GramVault trova il documento chiave e chiede la password, oppure la chiave di recupero.
 - **Cambiare password** pubblica un nuovo documento chiave per la stessa identità: nessun file va ricifrato.

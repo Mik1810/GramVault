@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod archive_key;
 mod bootstrap;
 pub mod bootstrap_discovery;
 pub mod cache;

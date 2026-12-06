@@ -1,8 +1,11 @@
-//! User-bound protection of the TDLib database key. No plaintext fallback.
+//! User-bound protection of the TDLib database key and of other small
+//! secrets of the user, such as the archive key of an encrypted archive
+//! (#90). No plaintext fallback.
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
+pub use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -118,40 +121,84 @@ impl SystemSecrets {
     }
 }
 
+/// A small secret of the user (at most 64 KiB) in a file protected like the
+/// database key: the archive key of an encrypted archive (#90). Only
+/// ciphertext reaches disk; without DPAPI or a system keyring nothing is
+/// saved.
+pub struct ProtectedFile;
+
+impl ProtectedFile {
+    /// Replaces the file atomically, creating its folder if needed.
+    pub fn store(path: &Path, plaintext: &[u8]) -> Result<(), SecretError> {
+        store(path, plaintext, &SystemProtector)
+    }
+
+    /// The secret, or `None` when the file does not exist. A file damaged
+    /// or protected by another user or PC is [`SecretError::Protection`].
+    pub fn read(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
+        read(path, &SystemProtector)
+    }
+
+    /// Removes the file; one already gone is fine.
+    pub fn remove(path: &Path) -> Result<(), SecretError> {
+        SystemSecrets::remove_after_logout(path)
+    }
+}
+
 #[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
 fn load_or_create(path: &Path, protector: &impl Protector) -> Result<DatabaseKey, SecretError> {
+    if let Some(plaintext) = read(path, protector)? {
+        let key: [u8; 32] = plaintext
+            .as_slice()
+            .try_into()
+            .map_err(|_| SecretError::Protection)?;
+        return Ok(DatabaseKey(key));
+    }
+    let key = DatabaseKey::generate()?;
+    let protected = protector.protect(key.expose())?;
+    let parent = path.parent().ok_or(SecretError::RelativePath)?;
+    // Atomic no-clobber publication; only ciphertext reaches disk.
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| SecretError::Io)?;
+    temp.write_all(&protected).map_err(|_| SecretError::Io)?;
+    temp.as_file().sync_all().map_err(|_| SecretError::Io)?;
+    temp.persist_noclobber(path).map_err(|_| SecretError::Io)?;
+    Ok(key)
+}
+
+fn read(
+    path: &Path,
+    protector: &impl Protector,
+) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
     if !path.is_absolute() {
         return Err(SecretError::RelativePath);
     }
-    match std::fs::File::open(path) {
-        Ok(file) => {
-            let mut blob = Vec::new();
-            file.take(65537)
-                .read_to_end(&mut blob)
-                .map_err(|_| SecretError::Io)?;
-            if blob.is_empty() || blob.len() > 65536 {
-                return Err(SecretError::Protection);
-            }
-            let plaintext = protector.unprotect(&blob)?;
-            let key: [u8; 32] = plaintext
-                .as_slice()
-                .try_into()
-                .map_err(|_| SecretError::Protection)?;
-            Ok(DatabaseKey(key))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let key = DatabaseKey::generate()?;
-            let protected = protector.protect(key.expose())?;
-            let parent = path.parent().ok_or(SecretError::RelativePath)?;
-            // Atomic no-clobber publication; only ciphertext reaches disk.
-            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| SecretError::Io)?;
-            temp.write_all(&protected).map_err(|_| SecretError::Io)?;
-            temp.as_file().sync_all().map_err(|_| SecretError::Io)?;
-            temp.persist_noclobber(path).map_err(|_| SecretError::Io)?;
-            Ok(key)
-        }
-        Err(_) => Err(SecretError::Io),
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(SecretError::Io),
+    };
+    let mut blob = Vec::new();
+    file.take(65537)
+        .read_to_end(&mut blob)
+        .map_err(|_| SecretError::Io)?;
+    if blob.is_empty() || blob.len() > 65536 {
+        return Err(SecretError::Protection);
     }
+    protector.unprotect(&blob).map(Some)
+}
+
+fn store(path: &Path, plaintext: &[u8], protector: &impl Protector) -> Result<(), SecretError> {
+    if !path.is_absolute() {
+        return Err(SecretError::RelativePath);
+    }
+    let protected = protector.protect(plaintext)?;
+    let parent = path.parent().ok_or(SecretError::RelativePath)?;
+    std::fs::create_dir_all(parent).map_err(|_| SecretError::Io)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| SecretError::Io)?;
+    temp.write_all(&protected).map_err(|_| SecretError::Io)?;
+    temp.as_file().sync_all().map_err(|_| SecretError::Io)?;
+    temp.persist(path).map_err(|_| SecretError::Io)?;
+    Ok(())
 }
 
 /// Linux (#60): the system keyring, reached through the Secret Service API
@@ -408,13 +455,43 @@ mod tests {
                 .collect())
         }
         fn unprotect(&self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-            if bytes.len() != 33 || bytes[0] != 0x42 {
+            if bytes.len() < 2 || bytes[0] != 0x42 {
                 return Err(SecretError::Protection);
             }
             Ok(Zeroizing::new(
                 bytes[1..].iter().map(|b| b ^ 0xa5).collect(),
             ))
         }
+    }
+    #[test]
+    fn protected_file_round_trips_replaces_and_reports_damage() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config").join("archive-key.protected");
+        assert!(read(&path, &TestProtector).unwrap().is_none());
+        store(&path, b"first secret", &TestProtector).unwrap();
+        assert!(
+            !std::fs::read(&path)
+                .unwrap()
+                .windows(6)
+                .any(|w| w == b"secret")
+        );
+        store(&path, b"second secret", &TestProtector).unwrap();
+        assert_eq!(
+            read(&path, &TestProtector).unwrap().unwrap().as_slice(),
+            b"second secret"
+        );
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(matches!(
+            read(&path, &TestProtector),
+            Err(SecretError::Protection)
+        ));
+        assert!(matches!(
+            store(Path::new("relative"), b"x", &TestProtector),
+            Err(SecretError::RelativePath)
+        ));
+        ProtectedFile::remove(&path).unwrap();
+        ProtectedFile::remove(&path).unwrap();
+        assert!(read(&path, &TestProtector).unwrap().is_none());
     }
     #[test]
     fn persisted_key_is_reused_and_corrupt_data_is_not_replaced() {
@@ -456,5 +533,22 @@ mod tests {
         std::fs::write(&path, &ciphertext).unwrap();
         assert!(SystemSecrets::load_or_create(&path).is_err());
         assert!(std::fs::read(&path).unwrap() == ciphertext);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn real_windows_protected_file_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config").join("archive-key.protected");
+        ProtectedFile::store(&path, b"AGE-SECRET-KEY-PQ-1 synthetic").unwrap();
+        assert!(
+            !std::fs::read(&path)
+                .unwrap()
+                .windows(10)
+                .any(|w| w == b"AGE-SECRET")
+        );
+        assert_eq!(
+            ProtectedFile::read(&path).unwrap().unwrap().as_slice(),
+            b"AGE-SECRET-KEY-PQ-1 synthetic"
+        );
     }
 }
