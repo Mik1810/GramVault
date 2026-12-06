@@ -107,7 +107,8 @@ Dal 30 novembre, con l'interruttore «Eliminazione definitiva dal cestino» nell
   - **Download**: Scarica, Apri, export e cartelle in Esplora file scaricano una parte alla volta, la controllano e la accodano; il file intero si verifica prima di entrare in cache ([cache](CACHE.md#verifica-e-pubblicazione)).
   - **Disponibilità**: in navigazione conta la parte messa peggio; il controllo del canale verifica anche le parti e il resoconto le conta; la deduplicazione riusa un file a parti solo con tutte le parti disponibili. Una parte inviata due volte non conta come orfana.
   - **Finestra e guida**: la riga dei Trasferimenti mostra «parte N di M» e l'avanzamento sull'intero file; testi del limite, guida, README e CHANGELOG aggiornati.
-  - Resta la prova reale oltre 2 GB sul canale di prova, da fare con il permesso dell'utente. Poi P3, che chiude #87, e la cifratura lato client, che riusa le parti ([studio](ENCRYPTION.md)).
+  - **Prova reale** (5-6 dicembre, autorizzata): un file da 2.100 MiB inviato dalla finestra in due parti e riscaricato il giorno dopo, identico all'originale per dimensione e SHA-256 ([resoconto](validation/LIVE_VAULT.md#file-oltre-2-gb-a-parti-5-6-dicembre-2026-87)). Da migliorare: il riquadro del download mostra l'avanzamento della parte in corso, non dell'intero file.
+  - Poi P3, che chiude #87, e la cifratura lato client, che riusa le parti ([studio](ENCRYPTION.md)).
 
 La CLI diagnostica è utilizzabile dagli sviluppatori. Il prototipo desktop Tauri legge cataloghi locali SQLite in sola lettura e mostra cartelle paginabili, breadcrumb, ricerca e dettagli. L'archivio dimostrativo è disponibile separatamente. Le operazioni Telegram dalla GUI e la sincronizzazione dal canale restano da implementare. [Avvio di Esplora file](../apps/desktop/README.md).
 
