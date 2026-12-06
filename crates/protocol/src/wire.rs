@@ -1,6 +1,7 @@
 //! Bootstrap and event documents of protocol v1, and of protocol v2 for
 //! encrypted archives (#90): the same schemas, with `encryption` in the
-//! bootstrap and `stored` in new blobs, and every event an age file.
+//! bootstrap, `stored` in new blobs and their parts, and every event an age
+//! file.
 //!
 //! Producers call `encode` (`seal` in v2) exactly once and store the
 //! returned bytes before sending; retries reuse those bytes. Consumers call
@@ -267,10 +268,11 @@ pub enum BlobRef {
     NewParts(NewPartsBlob),
 }
 
-/// The encrypted form of a blob in a v2 archive (#90): size and SHA-256 of
-/// the age file as it is on the channel, one document or the whole stream
-/// whose pieces are the parts. `size` and `sha256` of the blob stay those
-/// of the plaintext.
+/// The encrypted form of a document in a v2 archive (#90): size and
+/// SHA-256 of the age file as it is on the channel, the one document of a
+/// whole blob or each part of a blob in parts, every part being an age file
+/// of its own. The `size` and `sha256` next to it stay those of the
+/// plaintext.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stored {
@@ -291,26 +293,29 @@ pub struct NewBlob {
 }
 
 /// A file too large for one Telegram document (#87): `size` and `sha256`
-/// are those of the whole file; `parts` lists the documents in order, the
-/// first being `.001`. Their bytes, joined in this order, are the file (in
-/// protocol 2, the encrypted file of `stored`).
+/// are those of the whole file; `parts` lists its pieces in order, the
+/// first being `.001`. Their plaintexts, joined in this order, are the
+/// file. In protocol 2 each piece is sealed on its own (`stored` on the
+/// part), so a part is staged, sent and resumed alone.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewPartsBlob {
     pub blob_id: WireId,
     pub size: WireInt,
     pub sha256: Hash256,
-    /// Protocol 2 only; not written in protocol 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stored: Option<Stored>,
     pub parts: Vec<BlobPart>,
 }
 
+/// One piece of a file in parts: `size` and `sha256` of its plaintext and,
+/// in protocol 2, `stored`, the age file of that piece on the channel.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlobPart {
     pub size: WireInt,
     pub sha256: Hash256,
+    /// Protocol 2 only; not written in protocol 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Stored>,
     pub remote: RemoteLocator,
 }
 
@@ -328,41 +333,18 @@ impl BlobRef {
         matches!(self, Self::NewParts(_))
     }
 
-    /// `stored` in protocol 2 only, and larger than the plaintext. Parts: 2
-    /// to 999, none empty or larger than a Telegram document, with distinct
-    /// documents, adding up to the whole size (in protocol 2 the stored
-    /// size).
+    /// `stored`, in protocol 2 only: on a whole blob, or on every part.
+    /// Parts: 2 to 999, none empty or larger than a Telegram document,
+    /// sealed or not, with distinct documents, their plaintexts adding up
+    /// to the whole size.
     fn validate(&self, version: u64) -> Result<(), ProtocolError> {
-        let (size, stored) = match self {
+        let blob = match self {
             Self::Existing { .. } => return Ok(()),
-            Self::New(blob) => (blob.size, blob.stored),
-            Self::NewParts(blob) => (blob.size, blob.stored),
+            Self::New(blob) => {
+                return check_stored(version, blob.size, blob.stored, "payload.blob.stored");
+            }
+            Self::NewParts(blob) => blob,
         };
-        match (version, stored) {
-            (PROTOCOL_VERSION, Some(_)) => {
-                return Err(ProtocolError::InvalidField {
-                    field: "payload.blob.stored",
-                    reason: "only in protocol 2",
-                });
-            }
-            (PROTOCOL_VERSION_ENCRYPTED, None) => {
-                return Err(ProtocolError::InvalidField {
-                    field: "payload.blob.stored",
-                    reason: "required in protocol 2",
-                });
-            }
-            (_, Some(stored)) if stored.size.get() <= size.get() => {
-                return Err(ProtocolError::InvalidField {
-                    field: "payload.blob.stored.size",
-                    reason: "must exceed the plaintext size",
-                });
-            }
-            _ => {}
-        }
-        let Self::NewParts(blob) = self else {
-            return Ok(());
-        };
-        let whole = stored.map_or(blob.size, |stored| stored.size);
         let count = blob.parts.len();
         if !(limits::MIN_BLOB_PARTS..=limits::MAX_BLOB_PARTS).contains(&count) {
             return Err(ProtocolError::InvalidField {
@@ -380,6 +362,21 @@ impl BlobRef {
                     reason: "must be between 1 byte and 4000 MiB",
                 });
             }
+            check_stored(
+                version,
+                part.size,
+                part.stored,
+                "payload.blob.new_parts.parts.stored",
+            )?;
+            if part
+                .stored
+                .is_some_and(|stored| stored.size.get() > limits::MAX_BLOB_PART_BYTES)
+            {
+                return Err(ProtocolError::InvalidField {
+                    field: "payload.blob.new_parts.parts.stored.size",
+                    reason: "must be at most 4000 MiB",
+                });
+            }
             total = total.checked_add(size).ok_or(ProtocolError::InvalidField {
                 field: "payload.blob.new_parts.size",
                 reason: "parts add up to more than the largest size",
@@ -390,7 +387,7 @@ impl BlobRef {
                 });
             }
         }
-        if total != whole.get() {
+        if total != blob.size.get() {
             return Err(ProtocolError::InvalidField {
                 field: "payload.blob.new_parts.size",
                 reason: "must equal the sum of the parts",
@@ -398,6 +395,23 @@ impl BlobRef {
         }
         Ok(())
     }
+}
+
+/// `stored` in protocol 2 only, and larger than the plaintext it seals, as
+/// every age file is.
+fn check_stored(
+    version: u64,
+    size: WireInt,
+    stored: Option<Stored>,
+    field: &'static str,
+) -> Result<(), ProtocolError> {
+    let reason = match (version, stored) {
+        (PROTOCOL_VERSION, Some(_)) => "only in protocol 2",
+        (PROTOCOL_VERSION_ENCRYPTED, None) => "required in protocol 2",
+        (_, Some(stored)) if stored.size.get() <= size.get() => "must exceed the plaintext size",
+        _ => return Ok(()),
+    };
+    Err(ProtocolError::InvalidField { field, reason })
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

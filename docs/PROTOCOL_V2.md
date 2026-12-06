@@ -8,7 +8,7 @@ Implementazione di riferimento: `crates/protocol` (`crypto.rs` per la cifratura,
 
 - **Formato:** [age v1](https://age-encryption.org/v1), file binari (non armored), con il crate `age` =0.13.0 senza feature predefinite.
 - **Identità dell'archivio:** chiave age post-quantum ibrida `mlkem768x25519` (ML-KEM-768 + X25519 con HPKE), generata a caso alla creazione. La sua forma testuale, `AGE-SECRET-KEY-PQ-1…`, è la **chiave di recupero** (D2). Il destinatario si ricava dall'identità e non viaggia nel canale.
-- **Documenti cifrati per l'identità:** documento dati e parti, eventi, parti e root dei checkpoint.
+- **Documenti cifrati per l'identità:** documento dati, parti di un file (ognuna un file age a sé, sezione 4), eventi, parti e root dei checkpoint.
 - **Documento chiave:** l'identità cifrata con la password dell'utente (destinatario age `scrypt`), sezione 5.
 - **Algoritmi effettivi** (quelli di age): contenuto in ChaCha20-Poly1305 a blocchi da 64 KiB con chiave del file derivata con HKDF-SHA-256; intestazione autenticata con HMAC-SHA-256; chiave del file avvolta con HPKE `mlkem768x25519` o con scrypt. L'ibrido resta sicuro finché regge almeno una delle due parti. X25519 da sola (feature `legacy` del crate) non si usa.
 - **Lettura:** prima il limite sulla dimensione del documento cifrato, poi la decifrazione a flusso con un limite sul testo in chiaro, poi il parser rigoroso del v1 sul chiaro. Un documento che non si decifra con l'identità dell'archivio è **non valido**, non "versione sconosciuta". Per il documento chiave il lettore accetta solo il fattore di lavoro scrypt massimo predefinito di age, così un documento ostile non lo blocca.
@@ -20,12 +20,12 @@ Implementazione di riferimento: `crates/protocol` (`crypto.rs` per la cifratura,
 | Bootstrap | JSON in chiaro | `GV2 BOOTSTRAP vault=<uuid>` | `gramvault-bootstrap.json` |
 | Chiave | identità cifrata con la password | `GV2 KEY vault=<uuid> key=<uuid>` | `<key>.age` |
 | Dati | file cifrato per l'identità | `GV2 DATA vault=<uuid> op=<uuid> blob=<uuid>` | `<blob>.age` |
-| Dati, parte | un pezzo del file cifrato | `GV2 DATA vault=<uuid> op=<uuid> blob=<uuid> part=<n>` | `<blob>.age.001`… |
+| Dati, parte | un pezzo del file, cifrato da solo | `GV2 DATA vault=<uuid> op=<uuid> blob=<uuid> part=<n>` | `<blob>.001.age`… |
 | Evento | JSON dell'evento cifrato | `GV2 EVENT vault=<uuid> op=<uuid> seq=<n>` | `<event_id>.age` |
 | Parte di checkpoint | JSONL cifrato | `GV2 CHECKPOINT_PART vault=<uuid> cp=<uuid> part=<n>` | `<cp>.<n>.age` |
 | Root di checkpoint | JSON cifrato | `GV2 CHECKPOINT vault=<uuid> cp=<uuid>` | `<cp>.age` |
 
-La grammatica delle didascalie è quella del v1 (sezione 12.5), con `GV2` e il tipo `KEY` in più; `part=` vale 1–999 per i dati e da 0 per i checkpoint. Come nel v1, didascalia e nome non sono autorità: il documento si scarica e si valida. Un nome opaco (D4) non rivela il nome del file; le parti di un file si ricompongono comunque in ordine (`<blob>.age.001`, `.002`…) e si decifrano con la chiave di recupero e lo strumento `age` (rage 0.13 o successivo).
+La grammatica delle didascalie è quella del v1 (sezione 12.5), con `GV2` e il tipo `KEY` in più; `part=` vale 1–999 per i dati e da 0 per i checkpoint. Come nel v1, didascalia e nome non sono autorità: il documento si scarica e si valida. Un nome opaco (D4) non rivela il nome del file. Senza GramVault un documento dati si decifra con la chiave di recupero e lo strumento `age` (rage 0.13 o successivo); le parti di un file (`<blob>.001.age`, `.002.age`…) si decifrano una per una e i risultati si uniscono in ordine.
 
 ## 3. Bootstrap v2
 
@@ -41,9 +41,14 @@ La grammatica delle didascalie è quella del v1 (sezione 12.5), con `GV2` e il t
 - **Catena:** `event_hash = SHA256(byte cifrati del documento)`; il `prev_event_hash` nel chiaro è l'hash cifrato dell'evento precedente, o `genesis_hash`. Il producer cifra una volta e salva i byte cifrati prima dell'invio; un nuovo tentativo invia gli stessi byte, come nel v1.
 - **Riferimento al blob:** `size` e `sha256` restano quelli del file **in chiaro**: servono alla deduplicazione e alla verifica dopo la decifrazione, e Telegram non li vede perché l'evento è cifrato. Nel v2 i blob nuovi aggiungono `stored`, dimensione e SHA-256 del **file cifrato** come sta sul canale:
   - `{"new":{"blob_id","size","sha256","stored":{"size","sha256"},"remote"}}`;
-  - `{"new_parts":{"blob_id","size","sha256","stored":{"size","sha256"},"parts":[{"size","sha256","remote"}]}}`, dove le parti sono pezzi del file cifrato e le loro dimensioni sommate valgono `stored.size`.
-  - `existing` non cambia. `stored` è obbligatorio nel v2 per `new` e `new_parts`, vietato nel v1.
-- **Soglia delle parti:** il confine fra un documento e le parti si calcola su `stored.size`, perché il file cifrato è un po' più grande del chiaro (16 byte ogni 64 KiB più l'intestazione).
+  - `{"new_parts":{"blob_id","size","sha256","parts":[{"size","sha256","stored":{"size","sha256"},"remote"}]}}`: ogni parte è un pezzo del file **in chiaro** (`size`, `sha256`) cifrato da solo in un file age suo (`stored`). Le dimensioni in chiaro delle parti sommate valgono `size`, come nel v1; `stored` non c'è al livello del blob, perché non esiste un file cifrato intero.
+  - `existing` non cambia. `stored` è obbligatorio nel v2 per `new` e per ogni parte di `new_parts`, vietato nel v1.
+- **Parti cifrate una per una** (correzione del 6 dicembre: la prima stesura cifrava il file intero in un solo flusso e poi lo tagliava). age sceglie a caso la chiave di ogni file, quindi un pezzo di un flusso unico non si può ricifrare uguale dopo un riavvio; e preparare il flusso intero chiederebbe uno spazio temporaneo grande quanto il file. Con una parte per file age:
+  - lo staging tiene una parte alla volta, come per i file a parti del v1;
+  - dopo un riavvio si riprende dalla prima parte non confermata: una parte non ancora sul canale si ricifra e si invia intera, una confermata resta com'è;
+  - ogni parte è autenticata da sola e si verifica (`stored`) prima di decifrarla;
+  - a mano si decifra ogni parte e si uniscono i chiari in ordine.
+- **Soglia delle parti:** un file va in parti quando il suo file cifrato intero supererebbe il limite di un documento, perché il cifrato è un po' più grande del chiaro (16 byte ogni 64 KiB più l'intestazione). Ogni parte cifrata deve stare in un documento: `stored.size` al massimo 4000 MiB.
 - **Limiti:** il chiaro dell'evento ha i limiti del v1 (1 MiB, profondità 8, array di 999 elementi); il documento cifrato al massimo 1 MiB più 64 KiB.
 
 ## 5. Documento chiave
@@ -57,7 +62,9 @@ Chiaro: `{"key_version":1,"vault_id","key_id","created_at","identity"}`, al mass
 ## 6. Checkpoint
 
 - Root e parti sono i file age dei rispettivi chiari, con lo schema del v1 (sezione 12.6), `protocol_version: 2` e `checkpoint_version: 1`. I riferimenti alle parti nel root (`size`, `sha256`) riguardano i **byte cifrati** dei documenti parte: si verificano prima di decifrare.
-- Il record `blob` aggiunge `stored_size` e `stored_sha256` (obbligatori nel v2, vietati nel v1). `remote_object` non cambia; le dimensioni dei `blob_part` sono quelle dei pezzi cifrati.
+- Il record `blob` aggiunge `stored_size` e `stored_sha256`, entrambi o nessuno, vietati nel v1. Nel v2 un blob intero li ha (il suo documento cifrato); un blob a parti no. `remote_object` non cambia.
+- Il record `blob_part` tiene `size` e `sha256` del pezzo in chiaro e aggiunge `stored_size` e `stored_sha256` del suo file age (obbligatori nel v2, vietati nel v1; `stored_size` al massimo 4000 MiB).
+- Il crate valida ogni record da solo. Il ripristino nel catalogo (C2) controlla anche che un blob v2 senza `stored_*` abbia le sue parti.
 
 ## 7. Cosa resta visibile su Telegram
 

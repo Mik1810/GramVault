@@ -142,6 +142,7 @@ fn parts_blob(
             Ok(BlobPart {
                 size: WireInt::new(part.size).ok_or(CatalogError::Corrupt)?,
                 sha256: part.sha256.into(),
+                stored: None,
                 remote: RemoteLocator {
                     chat_id,
                     message_id: part
@@ -159,7 +160,6 @@ fn parts_blob(
             .and_then(WireInt::new)
             .ok_or(CatalogError::Corrupt)?,
         sha256: transfer.sha256.ok_or(CatalogError::Corrupt)?.into(),
-        stored: None,
         parts,
     }))
 }

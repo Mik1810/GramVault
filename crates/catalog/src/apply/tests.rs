@@ -292,6 +292,7 @@ fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
             .map(|(n, bytes)| BlobPart {
                 size: WireInt::new(bytes.len() as u64).unwrap(),
                 sha256: gramvault_protocol::sha256(bytes),
+                stored: None,
                 remote: locator(first + n as i64),
             })
             .collect::<Vec<_>>()
@@ -310,7 +311,6 @@ fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
                 blob_id: blob_id.into(),
                 size: WireInt::new(whole.len() as u64).unwrap(),
                 sha256: gramvault_protocol::sha256(&whole),
-                stored: None,
                 parts: parts_of(first),
             }),
         )

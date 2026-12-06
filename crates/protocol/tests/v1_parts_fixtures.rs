@@ -71,6 +71,7 @@ fn parts_of(sizes: &[u64], first_message: i64, label: &str) -> Vec<BlobPart> {
         .map(|(index, &size)| BlobPart {
             size: int(size),
             sha256: sha256(format!("{label} {}", index + 1).as_bytes()),
+            stored: None,
             remote: remote(first_message + index as i64),
         })
         .collect()
@@ -104,7 +105,6 @@ fn history() -> History {
                 blob_id: blob,
                 size: int(WHOLE),
                 sha256: whole_hash,
-                stored: None,
                 parts: parts(),
             }),
         }),
@@ -157,6 +157,8 @@ fn history() -> History {
                 index: int(index as u64 + 1),
                 size: part.size,
                 sha256: part.sha256,
+                stored_size: None,
+                stored_sha256: None,
                 remote: part.remote,
             })
         }))
@@ -224,7 +226,6 @@ fn history() -> History {
                 blob_id: id(BLOB, 2),
                 size: int(PART + LAST),
                 sha256: sha256(b"synthetic film bytes, second cut"),
-                stored: None,
                 parts: parts_of(&[PART, LAST], 4, "second cut part"),
             }),
         }),
@@ -600,6 +601,8 @@ fn checkpoint_parts_out_of_order_or_miscounted_are_refused() {
         index: WireInt::ZERO,
         size: int(1),
         sha256: Hash256::from_bytes([0; 32]),
+        stored_size: None,
+        stored_sha256: None,
         remote: remote(1),
     });
     let mut assembler =

@@ -160,6 +160,8 @@ pub(crate) fn snapshot_records(
                 index: int(row.get(1)?)?,
                 size: int(row.get(2)?)?,
                 sha256: hash(row.get(3)?)?.into(),
+                stored_size: None,
+                stored_sha256: None,
                 remote: RemoteLocator {
                     chat_id: chat,
                     message_id: MessageId::new(row.get(4)?).ok_or(CatalogError::Corrupt)?,

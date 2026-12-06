@@ -310,7 +310,9 @@ pub struct BlobRecord {
     pub size: WireInt,
     pub sha256: Hash256,
     /// The sealed (age) form in an encrypted archive (#90): size and
-    /// SHA-256 of what is on the channel. Not written in protocol 1.
+    /// SHA-256 of the document on the channel. Not written in protocol 1,
+    /// nor for a blob in parts, whose parts are sealed one by one and
+    /// carry their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_size: Option<WireInt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +338,8 @@ pub struct RemoteObjectRecord {
 }
 
 /// One part of a file in parts (#87): its position (1 for `.001`), size,
-/// SHA-256 and document. Like copies, availability is not snapshotted.
+/// SHA-256 of its plaintext and document. Like copies, availability is not
+/// snapshotted.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlobPartRecord {
@@ -344,6 +347,12 @@ pub struct BlobPartRecord {
     pub index: WireInt,
     pub size: WireInt,
     pub sha256: Hash256,
+    /// The part's own age file in an encrypted archive (#90). Protocol 2
+    /// only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_size: Option<WireInt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_sha256: Option<Hash256>,
     pub remote: RemoteLocator,
 }
 
@@ -501,17 +510,31 @@ fn check_record(record: &Record, root: &CheckpointRoot) -> Result<(), ProtocolEr
                     "must be between 1 byte and 4000 MiB",
                 ));
             }
+            match (root.protocol_version, part.stored_size, part.stored_sha256) {
+                (PROTOCOL_VERSION, None, None) => {}
+                (PROTOCOL_VERSION_ENCRYPTED, Some(size), Some(_))
+                    if size.get() > part.size.get()
+                        && size.get() <= limits::MAX_BLOB_PART_BYTES => {}
+                (PROTOCOL_VERSION_ENCRYPTED, ..) => {
+                    return Err(invalid(
+                        "blob_part.stored_size",
+                        "required in protocol 2, larger than the plaintext and at most 4000 MiB",
+                    ));
+                }
+                _ => return Err(invalid("blob_part.stored_size", "only in protocol 2")),
+            }
         }
         Record::Blob(blob) => {
-            let stored = (blob.stored_size, blob.stored_sha256);
-            match (root.protocol_version, stored) {
-                (PROTOCOL_VERSION, (None, None)) => {}
-                (PROTOCOL_VERSION_ENCRYPTED, (Some(size), Some(_)))
+            // In protocol 2 a whole blob has its sealed document here; a
+            // blob in parts has none, its parts carry theirs.
+            match (root.protocol_version, blob.stored_size, blob.stored_sha256) {
+                (PROTOCOL_VERSION, None, None) | (PROTOCOL_VERSION_ENCRYPTED, None, None) => {}
+                (PROTOCOL_VERSION_ENCRYPTED, Some(size), Some(_))
                     if size.get() > blob.size.get() => {}
-                (PROTOCOL_VERSION_ENCRYPTED, _) => {
+                (PROTOCOL_VERSION_ENCRYPTED, ..) => {
                     return Err(invalid(
                         "blob.stored_size",
-                        "required in protocol 2 and larger than the plaintext",
+                        "both or neither in protocol 2, larger than the plaintext",
                     ));
                 }
                 _ => return Err(invalid("blob.stored_size", "only in protocol 2")),

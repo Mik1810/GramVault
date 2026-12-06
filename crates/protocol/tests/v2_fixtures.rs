@@ -2,8 +2,8 @@
 //!
 //! `tests/fixtures/protocol/v2` holds a small synthetic history: the clear
 //! bootstrap, a key document, a whole file sealed with its `file_create`, a
-//! file sealed and cut into two parts with its `file_create_parts`, and a
-//! sealed checkpoint at seq 2. Identity and passphrase are synthetic, for
+//! file cut into two parts, each sealed on its own, with its
+//! `file_create_parts`, and a sealed checkpoint at seq 2. Identity and passphrase are synthetic, for
 //! tests only. age seals with random file keys, so sealed documents cannot
 //! be produced again byte for byte: they are generated once, the manifest
 //! freezes every file's SHA-256, and the tests check that each document
@@ -64,7 +64,7 @@ const NOTE: &[u8] = b"synthetic secret note, for tests only\n";
 fn film() -> Vec<u8> {
     (0..300 * 1024_u32).map(|i| (i % 253) as u8).collect()
 }
-/// Where the sealed film is cut: its first part is 200 KiB.
+/// Where the film is cut: its first part holds 200 KiB of it.
 const CUT: usize = 200 * 1024;
 
 fn file(name: &str) -> Vec<u8> {
@@ -79,8 +79,8 @@ const FILES: &[(&str, &str)] = &[
     ("note.age", "the note, sealed"),
     ("event-01-file_create.age", "event 1, sealed"),
     ("event-01-file_create.json", "event 1, plaintext"),
-    ("film.age.001", "the sealed film, part 1"),
-    ("film.age.002", "the sealed film, part 2"),
+    ("film.001.age", "part 1 of the film, sealed on its own"),
+    ("film.002.age", "part 2 of the film, sealed on its own"),
     ("event-02-file_create_parts.age", "event 2, sealed"),
     ("event-02-file_create_parts.json", "event 2, plaintext"),
     ("checkpoint-part-0.age", "checkpoint part 0, sealed"),
@@ -139,8 +139,9 @@ fn generate() {
     .unwrap();
 
     let film = film();
-    let sealed_film = key.seal(&film);
-    let (first, second) = sealed_film.split_at(CUT);
+    let (first, second) = film.split_at(CUT);
+    // (plaintext, its age file, message): each part sealed on its own.
+    let pieces = [(first, key.seal(first), 2), (second, key.seal(second), 3)];
     let two = event(
         2,
         one.event_hash,
@@ -153,12 +154,12 @@ fn generate() {
                 blob_id: id(BLOB, 2),
                 size: int(film.len() as u64),
                 sha256: sha256(&film),
-                stored: Some(stored(&sealed_film)),
-                parts: [(first, 2), (second, 3)]
+                parts: pieces
                     .iter()
-                    .map(|(bytes, message)| BlobPart {
-                        size: int(bytes.len() as u64),
-                        sha256: sha256(bytes),
+                    .map(|(plain, sealed, message)| BlobPart {
+                        size: int(plain.len() as u64),
+                        sha256: sha256(plain),
+                        stored: Some(stored(sealed)),
                         remote: remote(*message),
                     })
                     .collect(),
@@ -200,13 +201,14 @@ fn generate() {
         },
     ];
     nodes.sort_by_key(|n| n.node_id);
-    let blob = |n, plain: &[u8], sealed: &[u8]| {
+    // A whole blob names its sealed document; a blob in parts, none.
+    let blob = |n, plain: &[u8], sealed: Option<&[u8]>| {
         Record::Blob(BlobRecord {
             blob_id: id(BLOB, n),
             size: int(plain.len() as u64),
             sha256: sha256(plain),
-            stored_size: Some(int(sealed.len() as u64)),
-            stored_sha256: Some(sha256(sealed)),
+            stored_size: sealed.map(|bytes| int(bytes.len() as u64)),
+            stored_sha256: sealed.map(sha256),
         })
     };
     let version = |n, node, at| {
@@ -230,21 +232,24 @@ fn generate() {
     let records: Vec<Record> = nodes
         .into_iter()
         .map(Record::Node)
-        .chain([blob(1, NOTE, &note), blob(2, &film, &sealed_film)])
+        .chain([blob(1, NOTE, Some(&note)), blob(2, &film, None)])
         .chain([version(1, 2, 2), version(2, 3, 3)])
         .chain([Record::RemoteObject(RemoteObjectRecord {
             blob_id: id(BLOB, 1),
             remote: remote(1),
         })])
         .chain(
-            [(first, 1, 2), (second, 2, 3)]
+            pieces
                 .iter()
-                .map(|(bytes, index, message)| {
+                .zip(1..)
+                .map(|((plain, sealed, message), index)| {
                     Record::BlobPart(BlobPartRecord {
                         blob_id: id(BLOB, 2),
-                        index: int(*index),
-                        size: int(bytes.len() as u64),
-                        sha256: sha256(bytes),
+                        index: int(index),
+                        size: int(plain.len() as u64),
+                        sha256: sha256(plain),
+                        stored_size: Some(int(sealed.len() as u64)),
+                        stored_sha256: Some(sha256(sealed)),
                         remote: remote(*message),
                     })
                 }),
@@ -303,8 +308,8 @@ fn generate() {
         ("note.age", note.clone()),
         ("event-01-file_create.age", one.bytes.clone()),
         ("event-01-file_create.json", open(&one.bytes)),
-        ("film.age.001", first.to_vec()),
-        ("film.age.002", second.to_vec()),
+        ("film.001.age", pieces[0].1.clone()),
+        ("film.002.age", pieces[1].1.clone()),
         ("event-02-file_create_parts.age", two.bytes.clone()),
         ("event-02-file_create_parts.json", open(&two.bytes)),
         ("checkpoint-part-0.age", sealed_part),
@@ -451,7 +456,7 @@ fn sealed_events_open_into_their_plaintexts_and_chain_over_sealed_bytes() {
 }
 
 #[test]
-fn sealed_data_opens_into_the_file_and_its_parts_join_into_the_stored_stream() {
+fn sealed_data_opens_into_the_file_and_each_part_into_its_piece() {
     let h = history();
     let read_all = |sealed: &[u8]| {
         let mut plain = Vec::new();
@@ -484,14 +489,24 @@ fn sealed_data_opens_into_the_file_and_its_parts_join_into_the_stored_stream() {
     else {
         panic!("event 2 is not a file in parts");
     };
-    let parts = [file("film.age.001"), file("film.age.002")];
-    for (part, wire) in parts.iter().zip(&film_blob.parts) {
-        assert_eq!(wire.size.get(), part.len() as u64);
-        assert_eq!(wire.sha256, sha256(part));
+    // Each part is an age file of its own: it opens alone into its piece,
+    // and the pieces joined in order are the file.
+    let mut joined = Vec::new();
+    for (name, wire) in ["film.001.age", "film.002.age"]
+        .iter()
+        .zip(&film_blob.parts)
+    {
+        let sealed = file(name);
+        let stored = wire.stored.unwrap();
+        assert_eq!(stored.size.get(), sealed.len() as u64);
+        assert_eq!(stored.sha256, sha256(&sealed));
+        let piece = read_all(&sealed);
+        assert_eq!(wire.size.get(), piece.len() as u64);
+        assert_eq!(wire.sha256, sha256(&piece));
+        joined.extend(piece);
     }
-    let joined = parts.concat();
-    assert_eq!(film_blob.stored.unwrap().sha256, sha256(&joined));
-    assert_eq!(read_all(&joined), film());
+    assert_eq!(joined, film());
+    assert_eq!(film_blob.size.get(), film().len() as u64);
     assert_eq!(film_blob.sha256, sha256(&film()));
 }
 
@@ -537,6 +552,36 @@ fn the_sealed_checkpoint_assembles_and_rejects_a_part_that_differs() {
     ));
     // A protocol 1 root cannot read sealed parts, nor open as a v2 one.
     assert!(ValidatedCheckpointRoot::parse(&file("checkpoint-root.json")).is_err());
+
+    // In protocol 2 a part of a file names its own age file; a blob may
+    // name its sealed document or not (then it is a file in parts), but
+    // never only half of it.
+    let records = String::from_utf8(file("checkpoint-part-0.jsonl")).unwrap();
+    let line = |kind: &str| {
+        records
+            .lines()
+            .find(|line| line.starts_with(&format!("{{\"{kind}\"")))
+            .unwrap()
+            .to_owned()
+    };
+    let part = line("blob_part");
+    let blob = line("blob");
+    let without = |line: &str, field: &str| {
+        let mut value: Value = serde_json::from_str(line).unwrap();
+        let record = value.as_object_mut().unwrap().values_mut().next().unwrap();
+        record.as_object_mut().unwrap().remove(field);
+        serde_json::from_value::<Record>(value).unwrap()
+    };
+    for (record, field) in [
+        (without(&part, "stored_size"), "blob_part.stored_size"),
+        (without(&blob, "stored_sha256"), "blob.stored_size"),
+    ] {
+        let mut assembler = CheckpointAssembler::new(&root, &CheckpointBudget::default()).unwrap();
+        assert!(matches!(
+            assembler.observe(&record),
+            Err(ProtocolError::InvalidField { field: f, .. }) if f == field
+        ));
+    }
 }
 
 #[test]
@@ -573,6 +618,18 @@ fn whole_blob(event: &mut Event) -> &mut NewBlob {
     blob
 }
 
+/// The parts of the file in parts of `event`, to change them in a test.
+fn parts(event: &mut Event) -> &mut Vec<BlobPart> {
+    let Mutation::FileCreate(FileCreate {
+        blob: BlobRef::NewParts(blob),
+        ..
+    }) = &mut event.mutation
+    else {
+        panic!("not a file in parts");
+    };
+    &mut blob.parts
+}
+
 #[test]
 fn stored_is_required_in_v2_and_refused_in_v1() {
     let h = history();
@@ -595,6 +652,36 @@ fn stored_is_required_in_v2_and_refused_in_v1() {
         sha256: blob.sha256,
     });
     assert!(event.seal(&h.key).is_err());
+    // A file in parts: every part has its own stored in v2, none in v1,
+    // and a sealed part fits in one Telegram document.
+    let mut event = h.two.event.clone();
+    let second = parts(&mut event)[1].stored.take();
+    assert!(matches!(
+        event.seal(&h.key),
+        Err(ProtocolError::InvalidField {
+            field: "payload.blob.new_parts.parts.stored",
+            ..
+        })
+    ));
+    parts(&mut event)[1].stored = second;
+    assert!(matches!(
+        event.encode(),
+        Err(ProtocolError::InvalidField {
+            field: "payload.blob.new_parts.parts.stored",
+            ..
+        })
+    ));
+    parts(&mut event)[1].stored = Some(Stored {
+        size: int(4000 * 1024 * 1024 + 1),
+        sha256: second.unwrap().sha256,
+    });
+    assert!(matches!(
+        event.seal(&h.key),
+        Err(ProtocolError::InvalidField {
+            field: "payload.blob.new_parts.parts.stored.size",
+            ..
+        })
+    ));
     // A v1 bootstrap never carries encryption, a v2 one always does.
     let mut bootstrap = h.bootstrap.bootstrap.clone();
     bootstrap.protocol_version = 1;
