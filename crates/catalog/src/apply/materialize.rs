@@ -174,7 +174,7 @@ fn purge(
         }
         conn.execute(
             "INSERT OR IGNORE INTO remote_deletions(vault_id,chat_id,message_id,blob_id,sha256,size,state,delete_remote)
-             SELECT r.vault_id,r.chat_id,r.message_id,r.blob_id,b.sha256,b.size,'pending',?3
+             SELECT r.vault_id,r.chat_id,r.message_id,r.blob_id,coalesce(b.stored_sha256,b.sha256),coalesce(b.stored_size,b.size),'pending',?3
              FROM remote_objects r JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id
              WHERE r.vault_id=?1 AND r.blob_id=?2",
             params![vault, blob, delete_remote],
@@ -187,7 +187,7 @@ fn purge(
         // and SHA-256 before deletion.
         conn.execute(
             "INSERT OR IGNORE INTO remote_deletions(vault_id,chat_id,message_id,blob_id,sha256,size,state,delete_remote)
-             SELECT vault_id,chat_id,message_id,blob_id,sha256,size,'pending',?3
+             SELECT vault_id,chat_id,message_id,blob_id,coalesce(stored_sha256,sha256),coalesce(stored_size,size),'pending',?3
              FROM blob_parts WHERE vault_id=?1 AND blob_id=?2",
             params![vault, blob, delete_remote],
         )?;

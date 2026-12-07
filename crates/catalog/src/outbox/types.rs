@@ -230,6 +230,8 @@ pub enum OperationChange {
         staging_path: PathBuf,
         size: u64,
         sha256: Hash256,
+        #[serde(default)]
+        stored: Option<(u64, Hash256)>,
     },
     BeginDataSend,
     DataPending {
@@ -252,6 +254,8 @@ pub enum OperationChange {
     /// operation's next part.
     BeginPartSend {
         index: u16,
+        #[serde(default)]
+        stored: Option<(u64, Hash256)>,
     },
     PartPending {
         index: u16,

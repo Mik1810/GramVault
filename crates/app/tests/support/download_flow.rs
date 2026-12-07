@@ -107,7 +107,7 @@ async fn stored(rig: &Rig, name: &str, bytes: &[u8]) -> Stored {
     Stored { node, locator }
 }
 
-fn service(rig: &Rig) -> DownloadService {
+pub(super) fn service(rig: &Rig) -> DownloadService {
     let cache = BlobCache::open(
         rig.catalog.handle(),
         rig.seed.vault_id,

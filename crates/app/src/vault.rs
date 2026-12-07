@@ -26,6 +26,7 @@ use gramvault_platform::{
     paths::{AppPaths, PathError},
 };
 use gramvault_protocol::{
+    crypto::ArchiveKey,
     limits::CheckpointBudget,
     scalars::{ChatId, RemoteLocator},
 };
@@ -167,6 +168,7 @@ pub struct LiveVault {
     catalog: Catalog,
     paths: AppPaths,
     seed: VaultSeed,
+    archive_key: Option<Arc<ArchiveKey>>,
     data_root: PathBuf,
     /// Times the write authority was revoked by an update and re-verified.
     reauthorized: Cell<u64>,
@@ -244,10 +246,21 @@ impl LiveVault {
         // A copy put aside by a verification interrupted at exit goes back.
         crate::transfers::restore_holds(&paths.staging);
         let catalog = open_live(live, &paths).await?;
+        let archive_key = if let Some(expected) = seed.recipient_sha256 {
+            let key = crate::archive_key::load(&paths, seed.vault_id, expected.into())
+                .map_err(|_| CatalogError::Locked)?
+                .ok_or(CatalogError::Locked)?;
+            let key = Arc::new(key);
+            catalog.handle().unlock(seed.vault_id, key.clone()).await?;
+            Some(key)
+        } else {
+            None
+        };
         let vault = Self {
             catalog,
             paths,
             seed,
+            archive_key,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
@@ -279,6 +292,7 @@ impl LiveVault {
             catalog,
             paths,
             seed,
+            archive_key: None,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
@@ -369,7 +383,8 @@ impl LiveVault {
                 && seed.chat_id == self.seed.chat_id
                 && seed.root_id == self.seed.root_id
                 && seed.writer_id == self.seed.writer_id
-                && seed.genesis_hash == self.seed.genesis_hash;
+                && seed.genesis_hash == self.seed.genesis_hash
+                && seed.recipient_sha256 == self.seed.recipient_sha256;
             if !same {
                 return Err(BootstrapError::CatalogMismatch.into());
             }
@@ -380,11 +395,11 @@ impl LiveVault {
                 json!({ "targeted": targeted, "ms": started.elapsed().as_millis() as u64 }),
             );
         }
-        Ok(TdDocuments::for_seed(
-            live,
-            &self.seed,
-            &self.paths.staging,
-        )?)
+        let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+        Ok(match &self.archive_key {
+            Some(key) => documents.with_archive_key(key.clone()),
+            None => documents,
+        })
     }
 
     /// Gets the write authority back after a revocation (a connection change
@@ -712,12 +727,12 @@ impl LiveVault {
     }
 
     fn uploads(&self) -> Result<UploadService, VaultError> {
-        Ok(UploadService::new(
-            self.handle(),
-            self.vault(),
-            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
-                .with_part_size(PART_BYTES),
-        ))
+        let mut stager = Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
+            .with_part_size(PART_BYTES);
+        if let Some(key) = &self.archive_key {
+            stager = stager.with_archive_key(key.clone());
+        }
+        Ok(UploadService::new(self.handle(), self.vault(), stager))
     }
 
     /// Intentions recorded locally and not yet confirmed on the channel.
@@ -925,6 +940,13 @@ impl LiveVault {
                     let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
                     cleaned += 1;
                 }
+            } else if let Some(id) = name.strip_suffix(".sealed").and_then(|id| id.parse().ok()) {
+                if uploads.clean_completed(id).await.is_ok()
+                    || (self.never_sent_and_closed(id).await
+                        && uploads.clean_closed_sealed(id).await.is_ok())
+                {
+                    cleaned += 1;
+                }
             } else if let Some(id) = part_operation(&name) {
                 // A part of a file in parts (#87): all of them go once the
                 // operation is complete, or closed with no part in flight.
@@ -938,7 +960,10 @@ impl LiveVault {
                 }
             } else if let Some(id) = name
                 .strip_prefix("event-")
-                .and_then(|rest| rest.strip_suffix(".json"))
+                .and_then(|rest| {
+                    rest.strip_suffix(".json")
+                        .or_else(|| rest.strip_suffix(".age"))
+                })
                 .and_then(|id| id.parse::<gramvault_domain::OperationId>().ok())
             {
                 // Events of edits without data (rename, move, trash...).
@@ -1188,7 +1213,11 @@ impl LiveVault {
                 budget_bytes: CACHE_BUDGET,
             },
         )?;
-        Ok(DownloadService::new(self.handle(), self.vault(), cache))
+        let downloads = DownloadService::new(self.handle(), self.vault(), cache);
+        Ok(match &self.archive_key {
+            Some(key) => downloads.with_archive_key(key.clone()),
+            None => downloads,
+        })
     }
 
     /// Deletes the open-copies folder of earlier versions: files are now
@@ -1219,7 +1248,10 @@ impl LiveVault {
                 self.vault(),
                 &docs,
                 &work,
-                &CheckpointOptions::default(),
+                &CheckpointOptions {
+                    key: self.archive_key.clone(),
+                    ..CheckpointOptions::default()
+                },
             )
             .await
         };
@@ -1328,8 +1360,6 @@ impl LiveVault {
         let work = work_dir(&self.paths, "restore")?;
         let report = {
             let docs = self.documents(live).await?;
-            // An encrypted archive gets its key here once it can be
-            // unlocked in the window (#90, C2 blocks 4-5).
             restore(
                 target,
                 &self.seed,
@@ -1337,7 +1367,7 @@ impl LiveVault {
                 candidates,
                 &work,
                 &CheckpointBudget::default(),
-                None,
+                self.archive_key.clone(),
             )
             .await
         };

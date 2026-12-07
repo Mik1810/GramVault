@@ -21,6 +21,7 @@ pub struct PartCopy {
     pub index: u16,
     pub size: u64,
     pub sha256: Hash256,
+    pub stored: Option<(u64, Hash256)>,
     pub locator: RemoteLocator,
     pub availability: RemoteAvailability,
 }
@@ -44,6 +45,7 @@ pub struct ContentRef {
     pub blob_id: BlobId,
     pub size: u64,
     pub sha256: Hash256,
+    pub stored: Option<(u64, Hash256)>,
     pub copies: Vec<RemoteCopy>,
     pub parts: Vec<PartCopy>,
 }
@@ -75,6 +77,21 @@ fn blob(bytes: Vec<u8>) -> Result<BlobId, CatalogError> {
     Ok(BlobId::from_bytes(queries::bytes16(bytes)?)?)
 }
 
+fn stored(
+    size: Option<i64>,
+    hash: Option<Vec<u8>>,
+    plain_size: u64,
+) -> Result<Option<(u64, Hash256)>, CatalogError> {
+    match (size, hash) {
+        (None, None) => Ok(None),
+        (Some(size), Some(hash)) if unsigned(size)? > plain_size => Ok(Some((
+            unsigned(size)?,
+            Hash256::from_bytes(hash.try_into().map_err(|_| CatalogError::Corrupt)?),
+        ))),
+        _ => Err(CatalogError::Corrupt),
+    }
+}
+
 /// Current version of an active or trashed file node.
 pub(crate) fn node_content(
     conn: &Connection,
@@ -97,11 +114,11 @@ pub(crate) fn blob_content(
     vault: VaultId,
     blob_id: BlobId,
 ) -> Result<ContentRef, CatalogError> {
-    let (sha256, size): (Vec<u8>, i64) = conn
+    let (sha256, size, stored_size, stored_hash) = conn
         .query_row(
-            "SELECT sha256,size FROM blobs WHERE vault_id=?1 AND blob_id=?2",
+            "SELECT sha256,size,stored_size,stored_sha256 FROM blobs WHERE vault_id=?1 AND blob_id=?2",
             params![vault.as_bytes(), blob_id.as_bytes()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
         .ok_or(CatalogError::NotFound)?;
@@ -120,14 +137,15 @@ pub(crate) fn blob_content(
         });
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT q.part_index,q.size,q.sha256,q.chat_id,q.message_id,q.availability FROM blob_parts q JOIN vaults v ON v.vault_id=q.vault_id AND v.chat_id=q.chat_id WHERE q.vault_id=?1 AND q.blob_id=?2 ORDER BY q.part_index",
+        "SELECT q.part_index,q.size,q.sha256,q.chat_id,q.message_id,q.availability,q.stored_size,q.stored_sha256 FROM blob_parts q JOIN vaults v ON v.vault_id=q.vault_id AND v.chat_id=q.chat_id WHERE q.vault_id=?1 AND q.blob_id=?2 ORDER BY q.part_index",
     )?;
     let mut rows = stmt.query(params![vault.as_bytes(), blob_id.as_bytes()])?;
     let mut parts = Vec::new();
     while let Some(row) = rows.next()? {
+        let size = unsigned(row.get(1)?)?;
         parts.push(PartCopy {
             index: u16::try_from(row.get::<_, i64>(0)?).map_err(|_| CatalogError::Corrupt)?,
-            size: unsigned(row.get(1)?)?,
+            size,
             sha256: Hash256::from_bytes(
                 row.get::<_, Vec<u8>>(2)?
                     .try_into()
@@ -138,9 +156,18 @@ pub(crate) fn blob_content(
                 message_id: MessageId::new(row.get(4)?).ok_or(CatalogError::Corrupt)?,
             },
             availability: availability(&row.get::<_, String>(5)?)?,
+            stored: stored(row.get(6)?, row.get(7)?, size)?,
         });
     }
     let size = unsigned(size)?;
+    let stored = stored(stored_size, stored_hash, size)?;
+    let encrypted = queries::recipient(conn, vault)?.is_some();
+    if (parts.is_empty() && stored.is_some() != encrypted)
+        || (!parts.is_empty()
+            && (stored.is_some() || parts.iter().any(|part| part.stored.is_some() != encrypted)))
+    {
+        return Err(CatalogError::Corrupt);
+    }
     // All parts, numbered from 1, adding up to the file.
     if !parts.is_empty()
         && (parts
@@ -155,6 +182,7 @@ pub(crate) fn blob_content(
         blob_id,
         size,
         sha256: Hash256::from_bytes(sha256.try_into().map_err(|_| CatalogError::Corrupt)?),
+        stored,
         copies,
         parts,
     })
@@ -216,10 +244,10 @@ pub(crate) fn copies_to_check(
     }
     let mut stmt = conn.prepare_cached(
         "SELECT c.blob_id,c.chat_id,c.message_id,c.size,c.availability FROM (
-             SELECT r.vault_id,r.blob_id,r.chat_id,r.message_id,b.size,r.availability FROM remote_objects r
+             SELECT r.vault_id,r.blob_id,r.chat_id,r.message_id,coalesce(b.stored_size,b.size) AS size,r.availability FROM remote_objects r
              JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id
              UNION ALL
-             SELECT q.vault_id,q.blob_id,q.chat_id,q.message_id,q.size,q.availability FROM blob_parts q
+             SELECT q.vault_id,q.blob_id,q.chat_id,q.message_id,coalesce(q.stored_size,q.size),q.availability FROM blob_parts q
          ) c
          JOIN vaults v ON v.vault_id=c.vault_id AND v.chat_id=c.chat_id
          WHERE c.vault_id=?1 AND c.availability=?2 AND c.message_id>?3 ORDER BY c.message_id LIMIT ?4",

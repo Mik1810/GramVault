@@ -354,6 +354,7 @@ async fn file_scenario(cut: Cut) -> Vec<Vec<Vec<Value>>> {
             staging_path: staging.clone(),
             size: FILE.len() as u64,
             sha256: file_hash(),
+            stored: None,
         },
     )
     .await;

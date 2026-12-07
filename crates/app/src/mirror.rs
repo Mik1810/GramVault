@@ -390,6 +390,7 @@ impl Hydrations {
 pub(crate) struct Hydration {
     request: HydrationRequest,
     content: Option<gramvault_catalog::content::ContentRef>,
+    key: Option<std::sync::Arc<gramvault_protocol::crypto::ArchiveKey>>,
     copy: usize,
     file: Option<i32>,
     staging: Option<PathBuf>,
@@ -405,6 +406,7 @@ impl Hydration {
         Self {
             request,
             content: None,
+            key: None,
             copy: 0,
             file: None,
             staging: None,
@@ -460,9 +462,10 @@ impl Hydration {
             }
         }
         while let Some(part) = content.parts.get(self.part) {
+            let bytes = part.stored.map_or(part.size, |stored| stored.0);
             let file = match self.file {
                 Some(file) => file,
-                None => match crate::transfers::mirror_file(live, part.locator, part.size).await {
+                None => match crate::transfers::mirror_file(live, part.locator, bytes).await {
                     Ok(file) => *self.file.insert(file),
                     Err(error) => {
                         return self.finish(HydrationEvent::Failed(match error {
@@ -478,10 +481,10 @@ impl Hydration {
                 .get_or_insert_with(|| folder.join(format!("{}.part", uuid::Uuid::new_v4())))
                 .clone();
             let offset = part.offset(&content.parts);
-            match crate::transfers::mirror_step(live, file, part.size, &staging).await {
+            match crate::transfers::mirror_step(live, file, bytes, &staging).await {
                 Ok(MirrorStep::Running { downloaded }) => {
                     if !self.send(HydrationEvent::Progress {
-                        downloaded: offset + downloaded,
+                        downloaded: offset + downloaded.min(part.size),
                         total: content.size,
                     }) {
                         for path in [self.staging.take(), self.assembly.take()]
@@ -497,8 +500,17 @@ impl Hydration {
                 Ok(MirrorStep::Done) => {
                     let (from, to, size, hash) =
                         (staging.clone(), assembly.clone(), part.size, part.sha256);
+                    let stored = part.stored;
+                    let key = self.key.clone();
                     let append = tokio::task::spawn_blocking(move || {
-                        crate::transfers::append_part(&from, &to, offset, size, hash)
+                        crate::transfers::append_part(
+                            &from,
+                            &to,
+                            offset,
+                            size,
+                            hash,
+                            key.as_deref().zip(stored),
+                        )
                     });
                     let appended = live.wait_for_input(append).await;
                     let _ = fs::remove_file(&staging);
@@ -547,12 +559,23 @@ impl Hydration {
             let found = CatalogReader::open(&paths.catalog.join("catalog.sqlite3"))
                 .map_err(|_| HydrationError::NoArchive)
                 .and_then(|reader| {
-                    reader
+                    let content = reader
                         .node_content(self.request.vault, self.request.node)
                         .map_err(|error| match error {
                             CatalogError::NotFound => HydrationError::NotFound,
                             _ => HydrationError::NoArchive,
-                        })
+                        })?;
+                    let vault = reader
+                        .vault(self.request.vault)
+                        .map_err(|_| HydrationError::NoArchive)?;
+                    if let Some(expected) = vault.recipient_sha256 {
+                        let key =
+                            crate::archive_key::load(&paths, self.request.vault, expected.into())
+                                .map_err(|_| HydrationError::Denied)?
+                                .ok_or(HydrationError::Denied)?;
+                        self.key = Some(std::sync::Arc::new(key));
+                    }
+                    Ok(content)
                 });
             match found {
                 Ok(content) => self.content = Some(content),
@@ -580,10 +603,10 @@ impl Hydration {
                 self.copy += 1;
                 continue;
             }
+            let bytes = content.stored.map_or(content.size, |stored| stored.0);
             let file = match self.file {
                 Some(file) => file,
-                None => match crate::transfers::mirror_file(live, copy.locator, content.size).await
-                {
+                None => match crate::transfers::mirror_file(live, copy.locator, bytes).await {
                     Ok(file) => *self.file.insert(file),
                     Err(RemoteError::Missing) => {
                         self.failure = HydrationError::NoCopy;
@@ -613,10 +636,10 @@ impl Hydration {
                         .clone()
                 }
             };
-            match crate::transfers::mirror_step(live, file, content.size, &staging).await {
+            match crate::transfers::mirror_step(live, file, bytes, &staging).await {
                 Ok(MirrorStep::Running { downloaded }) => {
                     if !self.send(HydrationEvent::Progress {
-                        downloaded,
+                        downloaded: downloaded.min(content.size),
                         total: content.size,
                     }) {
                         let _ = fs::remove_file(&staging);
@@ -626,17 +649,39 @@ impl Hydration {
                 }
                 Ok(MirrorStep::Done) => {
                     let (path, size, hash) = (staging.clone(), content.size, content.sha256);
-                    let verify = tokio::task::spawn_blocking(move || {
-                        crate::transfers::verify_download(&path, size, hash)
-                    });
+                    let output = staging.with_extension("clear.part");
+                    let clear = output.clone();
+                    let stored = content.stored;
+                    let key = self.key.clone();
+                    let verify =
+                        tokio::task::spawn_blocking(move || match key.as_deref().zip(stored) {
+                            Some(sealed) => crate::transfers::append_part(
+                                &path,
+                                &clear,
+                                0,
+                                size,
+                                hash,
+                                Some(sealed),
+                            ),
+                            None => {
+                                crate::transfers::verify_download(&path, size, hash).map(|()| true)
+                            }
+                        });
                     match live.wait_for_input(verify).await {
-                        Ok(Ok(Ok(()))) => {
+                        Ok(Ok(Ok(true))) => {
                             self.staging = None;
-                            return self.finish(HydrationEvent::Ready(staging));
+                            let ready = if stored.is_some() {
+                                let _ = fs::remove_file(&staging);
+                                output
+                            } else {
+                                staging
+                            };
+                            return self.finish(HydrationEvent::Ready(ready));
                         }
                         _ => {
                             // This copy's bytes differ: try the next one.
                             let _ = fs::remove_file(&staging);
+                            let _ = fs::remove_file(&output);
                             self.staging = None;
                             self.file = None;
                             self.failure = HydrationError::Corrupt;

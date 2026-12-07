@@ -349,6 +349,7 @@ fn committed_upload_and_event_transitions_survive_real_process_exit_and_faults()
             staging_path: staging,
             size: 123,
             sha256: Hash256::from_bytes([7; 32]),
+            stored: None,
         },
     );
     assert_eq!(op.next_step(), NextStep::DispatchPreparedData);
@@ -689,6 +690,7 @@ fn stale_transitions_and_non_monotone_progress_cannot_overwrite_newer_work() {
             staging_path: path,
             size: 123,
             sha256: Hash256::from_bytes([7; 32]),
+            stored: None,
         },
     );
     current = f.step(&current, C::BeginDataSend);
@@ -818,6 +820,7 @@ fn uploaded_data_receipt_and_event_confirmation_cannot_switch_channel_or_content
             staging_path: path,
             size: 123,
             sha256: Hash256::from_bytes([7; 32]),
+            stored: None,
         },
     );
     op = f.step(&op, C::BeginDataSend);
@@ -939,6 +942,7 @@ fn known_data_retry_resumes_its_phase_and_cancellation_keeps_orphan_audit() {
             staging_path: staging,
             size: 123,
             sha256: Hash256::from_bytes([7; 32]),
+            stored: None,
         },
     );
     op = f.step(&op, C::BeginDataSend);
@@ -1117,11 +1121,23 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
         super::change(
             f.conn(),
             &Keys::default(),
-            Fixture::update(&op, C::BeginPartSend { index: 2 })
+            Fixture::update(
+                &op,
+                C::BeginPartSend {
+                    index: 2,
+                    stored: None
+                }
+            )
         )
         .is_err()
     );
-    op = f.crash_step(&op, C::BeginPartSend { index: 1 });
+    op = f.crash_step(
+        &op,
+        C::BeginPartSend {
+            index: 1,
+            stored: None,
+        },
+    );
     assert_eq!(op.next_step(), NextStep::ReconcileData);
     assert!(op.next_part().is_none());
     op = f.step(
@@ -1144,7 +1160,13 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     assert_eq!(op.next_step(), NextStep::DispatchPreparedData);
 
     // A known failure of part 2: it goes back to pending, part 1 stays sent.
-    op = f.step(&op, C::BeginPartSend { index: 2 });
+    op = f.step(
+        &op,
+        C::BeginPartSend {
+            index: 2,
+            stored: None,
+        },
+    );
     op = f.step(
         &op,
         C::RetryKnownFailure {
@@ -1160,7 +1182,13 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
     assert_eq!(op.next_part().map(|p| p.index), Some(2));
 
     // An ambiguous part 2, then its receipt (never another part's message).
-    op = f.step(&op, C::BeginPartSend { index: 2 });
+    op = f.step(
+        &op,
+        C::BeginPartSend {
+            index: 2,
+            stored: None,
+        },
+    );
     op = f.crash_step(&op, C::PartAmbiguous { index: 2 });
     assert_eq!(op.state, OperationState::DataUnknown);
     assert_eq!(op.next_step(), NextStep::ReconcileData);
@@ -1188,7 +1216,13 @@ fn a_file_in_parts_sends_each_part_once_and_freezes_them_in_order() {
         },
     );
     assert_eq!(op.state, OperationState::DataSending);
-    op = f.step(&op, C::BeginPartSend { index: 3 });
+    op = f.step(
+        &op,
+        C::BeginPartSend {
+            index: 3,
+            stored: None,
+        },
+    );
     op = f.crash_step(
         &op,
         C::PartConfirmed {
@@ -1238,7 +1272,13 @@ fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
     let mut op = f.step(&op, C::BeginPreparation);
     op = f.step(&op, prepared(&f, &[10, 10, 10]));
     op = f.step(&op, C::BeginDataSend);
-    op = f.step(&op, C::BeginPartSend { index: 1 });
+    op = f.step(
+        &op,
+        C::BeginPartSend {
+            index: 1,
+            stored: None,
+        },
+    );
     op = f.step(
         &op,
         C::PartConfirmed {
@@ -1259,7 +1299,13 @@ fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
     let mut op = f.step(&op, C::BeginPreparation);
     op = f.step(&op, prepared(&f, &[10, 10, 10]));
     op = f.step(&op, C::BeginDataSend);
-    op = f.step(&op, C::BeginPartSend { index: 1 });
+    op = f.step(
+        &op,
+        C::BeginPartSend {
+            index: 1,
+            stored: None,
+        },
+    );
     op = f.step(
         &op,
         C::PartConfirmed {
@@ -1268,14 +1314,26 @@ fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
             message_id: 701,
         },
     );
-    op = f.step(&op, C::BeginPartSend { index: 2 });
+    op = f.step(
+        &op,
+        C::BeginPartSend {
+            index: 2,
+            stored: None,
+        },
+    );
     op = f.step(&op, C::Cancel);
     assert_eq!(op.transfer.as_ref().unwrap().phase, TransferState::Unknown);
     assert!(
         super::change(
             f.conn(),
             &Keys::default(),
-            Fixture::update(&op, C::BeginPartSend { index: 3 })
+            Fixture::update(
+                &op,
+                C::BeginPartSend {
+                    index: 3,
+                    stored: None
+                }
+            )
         )
         .is_err()
     );

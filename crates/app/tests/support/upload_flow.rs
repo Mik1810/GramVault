@@ -4,6 +4,8 @@ use gramvault_catalog::{
     FileMetadata,
     queries::{RemoteAvailability, children::ChildrenQuery},
 };
+use gramvault_protocol::crypto::ArchiveKey;
+use std::sync::Arc;
 
 fn service(rig: &Rig) -> UploadService {
     let root = rig.path("staging-files");
@@ -326,6 +328,161 @@ fn parts_service(rig: &Rig) -> UploadService {
             .unwrap()
             .with_part_size(PART),
     )
+}
+
+#[tokio::test]
+async fn encrypted_whole_and_parted_files_survive_lost_receipts_and_download() {
+    use gramvault_app::transfers::{DownloadError, DownloadTransport};
+    use gramvault_catalog::CatalogError;
+
+    struct Corrupt<'a>(&'a Fake);
+    impl DownloadTransport for Corrupt<'_> {
+        async fn download(
+            &self,
+            locator: RemoteLocator,
+            expected: u64,
+            path: PathBuf,
+        ) -> Result<(), RemoteError> {
+            self.0.download(locator, expected, path.clone()).await?;
+            let mut bytes = fs::read(&path).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(path, bytes).unwrap();
+            Ok(())
+        }
+    }
+
+    for (length, count) in [(0, 1), (64 << 10, 1), (220 << 10, 3)] {
+        let key = Arc::new(ArchiveKey::generate());
+        let rig = Rig::with_recipient(Some(key.recipient_sha256().into())).await;
+        let vault = rig.seed.vault_id;
+        rig.catalog
+            .handle()
+            .unlock(vault, key.clone())
+            .await
+            .unwrap();
+        let source = rig.path("secret-name");
+        let plain: Vec<_> = (0..length).map(|i| (i % 251) as u8).collect();
+        fs::write(&source, &plain).unwrap();
+        let staging = rig.path("staging-parts");
+        fs::create_dir(&staging).unwrap();
+        let uploads = |rig: &Rig| {
+            UploadService::new(
+                rig.catalog.handle(),
+                vault,
+                Stager::new(staging.clone(), 180 << 10, 0, 180 << 10)
+                    .unwrap()
+                    .with_part_size(96 << 10)
+                    .with_archive_key(key.clone()),
+            )
+        };
+        let (intention, node) = draft(&rig, source, "secret-name");
+        let id = intention.command.operation_id;
+        let Action::CreateFile { blob_id, .. } = intention.command.action else {
+            unreachable!()
+        };
+        assert!(matches!(
+            service(&rig).submit(intention.clone()).await,
+            Err(gramvault_app::transfers::UploadError::Catalog(
+                CatalogError::Locked
+            ))
+        ));
+        let upload = uploads(&rig);
+        upload.submit(intention).await.unwrap();
+        assert_eq!(
+            upload.advance(id, 0, &rig.fake).await.unwrap(),
+            UploadStep::Prepared
+        );
+        if count > 1 {
+            assert!(staged_files(&rig).is_empty());
+        }
+        rig.fake.script([Mode::Lost]);
+        assert_eq!(
+            upload.advance(id, 0, &rig.fake).await.unwrap(),
+            UploadStep::Reconcile
+        );
+        assert_eq!(staged_files(&rig).len(), 1);
+        let filename = if count == 1 {
+            format!("{blob_id}.age")
+        } else {
+            format!("{blob_id}.001.age")
+        };
+        assert!(
+            staging
+                .join(format!("{id}.sealed"))
+                .join(filename)
+                .is_file()
+        );
+        let rig = rig.reopen();
+        rig.catalog
+            .handle()
+            .unlock(vault, key.clone())
+            .await
+            .unwrap();
+        let upload = uploads(&rig);
+        let mut step = upload.advance(id, 0, &rig.fake).await.unwrap();
+        assert_eq!(rig.fake.requests(), 1);
+        for _ in 1..count {
+            assert_eq!(step, UploadStep::Prepared);
+            assert!(staged_files(&rig).is_empty());
+            step = upload.advance(id, 0, &rig.fake).await.unwrap();
+        }
+        assert_eq!(step, UploadStep::ReadyToCommit);
+        assert_eq!(rig.fake.requests(), count);
+        assert_eq!(
+            rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
+            CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+        );
+        upload.clean_completed(id).await.unwrap();
+        assert!(staged_files(&rig).is_empty());
+        let content = rig
+            .catalog
+            .handle()
+            .node_content(vault, node)
+            .await
+            .unwrap();
+        let documents: Vec<_> = if count == 1 {
+            vec![(
+                content.copies[0].locator,
+                content.size,
+                content.stored.unwrap(),
+            )]
+        } else {
+            assert_eq!(content.parts.len(), count as usize);
+            content
+                .parts
+                .iter()
+                .map(|part| (part.locator, part.size, part.stored.unwrap()))
+                .collect()
+        };
+        let mut joined = Vec::new();
+        for (locator, size, (stored_size, stored_hash)) in documents {
+            let message = rig.fake.fetch_message(locator).await.unwrap();
+            assert!(message.caption.starts_with("GV2 DATA "));
+            assert_eq!(message.size, stored_size);
+            let path = rig.path("sealed-part");
+            rig.fake
+                .download_document(locator, path.clone(), stored_size)
+                .await
+                .unwrap();
+            let sealed = fs::read(&path).unwrap();
+            fs::remove_file(path).unwrap();
+            assert_eq!(gramvault_protocol::sha256(&sealed), stored_hash.into());
+            joined.extend(key.open(&sealed, size).unwrap());
+        }
+        assert_eq!(joined, plain);
+        let downloads = super::download_flow::service(&rig);
+        assert!(matches!(
+            downloads.fetch_node(node, &rig.fake).await,
+            Err(DownloadError::Catalog(CatalogError::Locked))
+        ));
+        let downloads = downloads.with_archive_key(key);
+        assert!(matches!(
+            downloads.fetch_node(node, &Corrupt(&rig.fake)).await,
+            Err(DownloadError::Corrupt)
+        ));
+        let lease = downloads.fetch_node(node, &rig.fake).await.unwrap();
+        assert_eq!(fs::read(lease.path()).unwrap(), plain);
+    }
 }
 
 /// 100 KiB of varied bytes: parts of 40, 40 and 20 KiB.

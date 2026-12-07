@@ -213,32 +213,65 @@ impl<'a> TdDocuments<'a> {
         };
         let (path, size) = match (marker, document.source) {
             (
-                marker
-                @ (Marker::Data { operation_id, .. } | Marker::DataPart { operation_id, .. }),
+                marker @ (Marker::Data {
+                    operation_id,
+                    blob_id,
+                    ..
+                }
+                | Marker::DataPart {
+                    operation_id,
+                    blob_id,
+                    ..
+                }),
                 DocumentSource::StagedFile(path),
-            ) if !self.encrypted => {
+            ) => {
                 // A whole file, or one part of a file in parts (#87).
-                let staged = match marker {
-                    Marker::DataPart { part, .. } => {
-                        format!("{operation_id}.p{:03}.ready", part.get())
-                    }
-                    _ => format!("{operation_id}.ready"),
+                let part = match marker {
+                    Marker::DataPart { part, .. } => Some(part.get() as u16),
+                    _ => None,
                 };
-                if path != self.staging.join(staged) {
+                let staged = if self.encrypted {
+                    super::staging::sealed_path(
+                        &self.staging,
+                        operation_id.into(),
+                        blob_id.into(),
+                        part,
+                    )
+                } else {
+                    self.staging.join(match part {
+                        Some(part) => format!("{operation_id}.p{part:03}.ready"),
+                        None => format!("{operation_id}.ready"),
+                    })
+                };
+                if path != staged {
                     return rejected(FailureCode::InvalidData);
                 }
                 let size = match fs::symlink_metadata(&path) {
                     Ok(meta) if meta.is_file() && !is_link(&meta) => meta.len(),
                     _ => return rejected(FailureCode::InvalidData),
                 };
-                // Telegram shows the local file name: send the same bytes under
-                // the user's name so the channel stays readable without GramVault.
-                match document.name.as_deref() {
-                    Some(name) => match named_copy(&self.staging, operation_id, &path, name) {
-                        Ok(named) => (named, size),
-                        Err(_) => return rejected(FailureCode::InvalidData),
-                    },
-                    None => (path, size),
+                if self.encrypted {
+                    let Some(key) = &self.key else {
+                        return rejected(FailureCode::InvalidData);
+                    };
+                    let Ok((file, _)) = super::open_regular(&path) else {
+                        return rejected(FailureCode::InvalidData);
+                    };
+                    if key.open_stream(std::io::BufReader::new(file)).is_err()
+                        || size > gramvault_protocol::limits::MAX_BLOB_PART_BYTES
+                    {
+                        return rejected(FailureCode::InvalidData);
+                    }
+                    (path, size)
+                } else {
+                    // Telegram shows the local file name. V1 uses the user's name.
+                    match document.name.as_deref() {
+                        Some(name) => match named_copy(&self.staging, operation_id, &path, name) {
+                            Ok(named) => (named, size),
+                            Err(_) => return rejected(FailureCode::InvalidData),
+                        },
+                        None => (path, size),
+                    }
                 }
             }
             (
