@@ -18,11 +18,14 @@ use gramvault_catalog::{
 };
 use gramvault_domain::{CheckpointId, VaultId};
 use gramvault_protocol::{
-    CHECKPOINT_VERSION, NORMALIZATION_VERSION, PROTOCOL_VERSION, Sha256Stream,
+    CHECKPOINT_VERSION, NORMALIZATION_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION_ENCRYPTED,
+    Sha256Stream,
     caption::Marker,
     checkpoint::{
-        CheckpointAssembler, CheckpointRoot, PartHeader, PartRef, ValidatedCheckpointRoot,
+        CheckpointAssembler, CheckpointRoot, PartHeader, PartReader, PartRef,
+        ValidatedCheckpointRoot,
     },
+    crypto::{ArchiveKey, SEAL_OVERHEAD},
     limits::{CheckpointBudget, MAX_CHECKPOINT_PART_BYTES, MAX_CONTROL_DOCUMENT_BYTES},
     scalars::{ChatId, RemoteLocator, Timestamp, WireId, WireInt},
 };
@@ -30,6 +33,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -38,6 +42,9 @@ pub struct CheckpointOptions {
     /// Part size limit; 16 MiB in production, smaller only in tests.
     pub part_bytes: u64,
     pub budget: CheckpointBudget,
+    /// The key of an encrypted archive (#90): root and parts are sealed
+    /// with it. Without it such an archive makes no checkpoint.
+    pub key: Option<Arc<ArchiveKey>>,
 }
 
 impl Default for CheckpointOptions {
@@ -45,8 +52,40 @@ impl Default for CheckpointOptions {
         Self {
             part_bytes: MAX_CHECKPOINT_PART_BYTES,
             budget: CheckpointBudget::default(),
+            key: None,
         }
     }
+}
+
+/// Seals a written part into `<part>.age` (#90): its size and SHA-256 are
+/// those the root names, the plaintext stays behind.
+fn seal_part(
+    key: &ArchiveKey,
+    (path, _, _): (PathBuf, u64, gramvault_protocol::Hash256),
+) -> Result<(PathBuf, u64, gramvault_protocol::Hash256), RecoveryError> {
+    let sealed = path.with_extension("age");
+    let output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sealed)
+        .map_err(|_| RecoveryError::Io)?;
+    let mut writer = key.seal_stream(output).map_err(|_| RecoveryError::Io)?;
+    std::io::copy(
+        &mut File::open(&path).map_err(|_| RecoveryError::Io)?,
+        &mut writer,
+    )
+    .map_err(|_| RecoveryError::Io)?;
+    writer
+        .finish()
+        .and_then(|file| file.sync_all())
+        .map_err(|_| RecoveryError::Io)?;
+    let _ = fs::remove_file(&path);
+    let bytes = fs::read(&sealed).map_err(|_| RecoveryError::Io)?;
+    Ok((
+        sealed,
+        bytes.len() as u64,
+        gramvault_protocol::sha256(&bytes),
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +209,15 @@ async fn create_in(
     dir: &Path,
     options: &CheckpointOptions,
 ) -> Result<CheckpointReport, RecoveryError> {
+    // An encrypted archive (#90) seals root and parts, under GV2 captions.
+    let record = catalog.vault(vault).await?;
+    let encrypted = record.is_encrypted();
+    let key = match (record.recipient_sha256, options.key.as_deref()) {
+        (None, _) => None,
+        (Some(expected), Some(key)) if key.recipient_sha256() == expected.into() => Some(key),
+        (Some(_), Some(_)) => return Err(CatalogError::WrongKey.into()),
+        (Some(_), None) => return Err(CatalogError::Locked.into()),
+    };
     let records = dir.join("records.jsonl");
     let snapshot = catalog.checkpoint_records(vault, records.clone()).await?;
     let chat = ChatId::new(snapshot.chat_id).ok_or(CatalogError::Corrupt)?;
@@ -210,6 +258,12 @@ async fn create_in(
         has_records = true;
     }
     closed.push(current.close()?);
+    if let Some(key) = key {
+        closed = closed
+            .into_iter()
+            .map(|part| seal_part(key, part))
+            .collect::<Result<_, _>>()?;
+    }
     entry.state = "sending".into();
     catalog.record_checkpoint(vault, entry.clone()).await?;
     let mut parts = Vec::new();
@@ -220,7 +274,7 @@ async fn create_in(
             checkpoint_id: wire_checkpoint,
             part: WireInt::new(index as u64).ok_or(RecoveryError::Io)?,
         }
-        .to_string();
+        .caption(encrypted);
         let outcome = backend
             .send_document(Document {
                 chat,
@@ -246,7 +300,11 @@ async fn create_in(
         });
     }
     let root = CheckpointRoot {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: if encrypted {
+            PROTOCOL_VERSION_ENCRYPTED
+        } else {
+            PROTOCOL_VERSION
+        },
         checkpoint_version: CHECKPOINT_VERSION,
         normalization_version: NORMALIZATION_VERSION,
         vault_id: wire_vault,
@@ -259,14 +317,17 @@ async fn create_in(
         genesis_hash: snapshot.genesis_hash.into(),
         counts: snapshot.counts,
         parts,
+    };
+    let root = match key {
+        Some(key) => root.seal(key),
+        None => root.encode(),
     }
-    .encode()
     .map_err(|_| CatalogError::Corrupt)?;
     let caption = Marker::Checkpoint {
         vault_id: wire_vault,
         checkpoint_id: wire_checkpoint,
     }
-    .to_string();
+    .caption(encrypted);
     let outcome = backend
         .send_document(Document {
             chat,
@@ -335,7 +396,9 @@ pub struct RestoreReport {
 
 /// Restores into `target`, a freshly created catalog with no vault. `seed`
 /// is the identity verified from the bootstrap; `candidates` are checkpoint
-/// roots, newest first (from observations or a saved reference).
+/// roots, newest first (from observations or a saved reference). An
+/// encrypted archive (#90) needs `key`, checked against the seed and given
+/// to the catalog to open its sealed checkpoint and events.
 pub async fn restore(
     target: &CatalogHandle,
     seed: &VaultSeed,
@@ -343,10 +406,21 @@ pub async fn restore(
     candidates: &[RemoteLocator],
     work: &Path,
     budget: &CheckpointBudget,
+    key: Option<Arc<ArchiveKey>>,
 ) -> Result<RestoreReport, RecoveryError> {
     if !work.is_absolute() {
         return Err(RecoveryError::Io);
     }
+    let key = match (seed.recipient_sha256, key) {
+        (None, _) => None,
+        (Some(expected), Some(key))
+            if gramvault_domain::Hash256::from(key.recipient_sha256()) == expected =>
+        {
+            Some(key)
+        }
+        (Some(_), Some(_)) => return Err(CatalogError::WrongKey.into()),
+        (Some(_), None) => return Err(CatalogError::Locked.into()),
+    };
     fs::create_dir_all(work).map_err(|_| RecoveryError::Io)?;
     let chat = ChatId::new(seed.chat_id).ok_or(CatalogError::InvalidOptions)?;
     let mut rejected = Vec::new();
@@ -354,7 +428,16 @@ pub async fn restore(
     for candidate in candidates {
         let dir = work.join(format!("restore-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).map_err(|_| RecoveryError::Io)?;
-        let attempt = try_checkpoint(target, seed, backend, *candidate, &dir, budget).await;
+        let attempt = try_checkpoint(
+            target,
+            seed,
+            backend,
+            *candidate,
+            &dir,
+            budget,
+            key.as_deref(),
+        )
+        .await;
         let _ = fs::remove_dir_all(&dir);
         match attempt {
             Ok(seq) => {
@@ -370,6 +453,10 @@ pub async fn restore(
     }
     if source == RestoreSource::Bootstrap {
         target.create_local_vault(seed.clone()).await?;
+    }
+    // Later events are sealed too: the catalog opens them with the key.
+    if let Some(key) = key {
+        target.unlock(seed.vault_id, key).await?;
     }
     let scanner = HistoryScanner::new(target.clone(), seed.vault_id, chat);
     let mut scan = scanner.scan(backend, u64::MAX).await?;
@@ -445,7 +532,31 @@ async fn fetch(
     }
 }
 
-/// Validates one candidate completely, then restores its records.
+/// Copies the records of one part to `out`, each observed by the assembler,
+/// then closes the part against its root reference.
+fn read_part<R: BufRead>(
+    assembler: &mut CheckpointAssembler,
+    mut reader: PartReader<R>,
+    out: &mut impl Write,
+) -> Result<(), Rejected> {
+    while let Some(record) = reader
+        .next_record()
+        .map_err(|_| Rejected::Reason("invalid_part"))?
+    {
+        assembler
+            .observe(&record)
+            .map_err(|_| Rejected::Reason("invalid_records"))?;
+        out.write_all(&record.encode_line())
+            .map_err(|_| Rejected::Reason("io"))?;
+    }
+    assembler
+        .end_part(reader)
+        .map_err(|_| Rejected::Reason("part_hash_mismatch"))
+}
+
+/// Validates one candidate completely, then restores its records. With
+/// `key` (#90) root and parts are sealed: each part's size and SHA-256 are
+/// checked on the sealed bytes, then it is opened.
 async fn try_checkpoint(
     target: &CatalogHandle,
     seed: &VaultSeed,
@@ -453,15 +564,26 @@ async fn try_checkpoint(
     locator: RemoteLocator,
     dir: &Path,
     budget: &CheckpointBudget,
+    key: Option<&ArchiveKey>,
 ) -> Result<u64, Rejected> {
     if locator.chat_id.get() != seed.chat_id {
         return Err(Rejected::Reason("foreign_chat"));
     }
+    let overhead = if key.is_some() { SEAL_OVERHEAD } else { 0 };
     let root_path = dir.join("root.json");
-    fetch(backend, locator, &root_path, MAX_CONTROL_DOCUMENT_BYTES).await?;
+    fetch(
+        backend,
+        locator,
+        &root_path,
+        MAX_CONTROL_DOCUMENT_BYTES + overhead,
+    )
+    .await?;
     let bytes = fs::read(&root_path).map_err(download(&root_path))?;
-    let root =
-        ValidatedCheckpointRoot::parse(&bytes).map_err(|_| Rejected::Reason("invalid_root"))?;
+    let root = match key {
+        Some(key) => ValidatedCheckpointRoot::open(&bytes, key),
+        None => ValidatedCheckpointRoot::parse(&bytes),
+    }
+    .map_err(|_| Rejected::Reason("invalid_root"))?;
     let r = &root.root;
     let identity = r.vault_id == seed.vault_id.into()
         && r.root_node_id == seed.root_id.into()
@@ -488,24 +610,29 @@ async fn try_checkpoint(
     );
     for part in &r.parts {
         let part_path = dir.join(format!("part-{}.jsonl", part.index.get()));
-        fetch(backend, part.remote, &part_path, MAX_CHECKPOINT_PART_BYTES).await?;
-        let file = File::open(&part_path).map_err(|_| Rejected::Reason("io"))?;
-        let mut reader = assembler
-            .begin_part(BufReader::new(file))
-            .map_err(|_| Rejected::Reason("invalid_part"))?;
-        while let Some(record) = reader
-            .next_record()
-            .map_err(|_| Rejected::Reason("invalid_part"))?
-        {
-            assembler
-                .observe(&record)
-                .map_err(|_| Rejected::Reason("invalid_records"))?;
-            out.write_all(&record.encode_line())
-                .map_err(|_| Rejected::Reason("io"))?;
+        fetch(
+            backend,
+            part.remote,
+            &part_path,
+            MAX_CHECKPOINT_PART_BYTES + overhead,
+        )
+        .await?;
+        match key {
+            Some(key) => {
+                let sealed = fs::read(&part_path).map_err(|_| Rejected::Reason("io"))?;
+                let reader = assembler
+                    .begin_sealed_part(&sealed, key)
+                    .map_err(|_| Rejected::Reason("invalid_part"))?;
+                read_part(&mut assembler, reader, &mut out)?;
+            }
+            None => {
+                let file = File::open(&part_path).map_err(|_| Rejected::Reason("io"))?;
+                let reader = assembler
+                    .begin_part(BufReader::new(file))
+                    .map_err(|_| Rejected::Reason("invalid_part"))?;
+                read_part(&mut assembler, reader, &mut out)?;
+            }
         }
-        assembler
-            .end_part(reader)
-            .map_err(|_| Rejected::Reason("part_hash_mismatch"))?;
         let _ = fs::remove_file(&part_path);
     }
     assembler

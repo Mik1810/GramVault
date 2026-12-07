@@ -90,6 +90,10 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with_recipient(None).await
+    }
+
+    async fn with_recipient(recipient_sha256: Option<Hash256>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Self::open_catalog(dir.path());
         let clock = Clock::default();
@@ -102,7 +106,7 @@ impl Rig {
             writer_id: WriterId::from_uuid(uuid(3)).unwrap(),
             genesis_hash: Hash256::from_bytes([1; 32]),
             policy: VaultPolicy::default(),
-            recipient_sha256: None,
+            recipient_sha256,
         };
         catalog
             .handle()

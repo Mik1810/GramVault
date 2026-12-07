@@ -501,6 +501,7 @@ impl UploadService {
             return Err(CatalogError::InvalidTransition.into());
         }
         let event = op.event.ok_or(CatalogError::Corrupt)?;
+        let encrypted = self.catalog.vault(self.vault).await?.is_encrypted();
         let expected = ExpectedDocument {
             chat: self.chat().await?,
             caption: Marker::Event {
@@ -508,7 +509,7 @@ impl UploadService {
                 operation_id: id.into(),
                 seq: WireInt::new(event.seq).ok_or(CatalogError::Corrupt)?,
             }
-            .to_string(),
+            .caption(encrypted),
             bytes: event.bytes.len() as u64,
             sha256: event.hash,
         };

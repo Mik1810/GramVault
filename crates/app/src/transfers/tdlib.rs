@@ -11,8 +11,9 @@ use crate::{
 use gramvault_catalog::{VaultRecord, VaultSeed, outbox::FailureCode};
 use gramvault_domain::VaultId;
 use gramvault_protocol::{
-    caption::{Caption, Marker},
+    caption::{ArchiveCaption, Caption, Marker},
     checkpoint::ValidatedCheckpointRoot,
+    crypto::{ArchiveKey, SEAL_OVERHEAD},
     limits::MAX_CHECKPOINT_PART_BYTES,
     scalars::{ChatId, MessageId, RemoteLocator},
     wire::ValidatedEvent,
@@ -25,8 +26,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::Mutex, time::Instant};
@@ -40,6 +42,10 @@ pub struct TdDocuments<'a> {
     /// False in the desktop: downloads are started and checked again later
     /// (`RemoteError::InProgress`) instead of waiting inside the call.
     wait: bool,
+    /// An encrypted archive (#90): `GV2` captions only, and control
+    /// documents sent only once opened with `key`, so without it none is.
+    encrypted: bool,
+    key: Option<Arc<ArchiveKey>>,
 }
 
 struct State<'a> {
@@ -59,6 +65,7 @@ impl<'a> TdDocuments<'a> {
             vault.chat_id,
             vault.vault_id,
             staging,
+            vault.is_encrypted(),
         )
     }
 
@@ -68,7 +75,21 @@ impl<'a> TdDocuments<'a> {
         seed: &VaultSeed,
         staging: &Path,
     ) -> Result<Self, SessionError> {
-        Self::for_identity(live, seed.account_id, seed.chat_id, seed.vault_id, staging)
+        Self::for_identity(
+            live,
+            seed.account_id,
+            seed.chat_id,
+            seed.vault_id,
+            staging,
+            seed.recipient_sha256.is_some(),
+        )
+    }
+
+    /// The key of an encrypted archive (#90), to check its sealed events and
+    /// checkpoints before they are sent.
+    pub fn with_archive_key(mut self, key: Arc<ArchiveKey>) -> Self {
+        self.key = Some(key);
+        self
     }
 
     fn for_identity(
@@ -77,6 +98,7 @@ impl<'a> TdDocuments<'a> {
         chat_id: i64,
         vault_id: VaultId,
         staging: &Path,
+        encrypted: bool,
     ) -> Result<Self, SessionError> {
         let destination = live.session().destination()?;
         let selection = destination.selection();
@@ -100,6 +122,8 @@ impl<'a> TdDocuments<'a> {
                 pending_files: BTreeMap::new(),
             }),
             wait: true,
+            encrypted,
+            key: None,
         })
     }
 
@@ -112,18 +136,66 @@ impl<'a> TdDocuments<'a> {
 
     fn marker(&self, chat: ChatId, caption: &str) -> Option<Marker> {
         let selection = self.destination.selection();
-        let Caption::Marker(
+        let ArchiveCaption::Caption(Caption::Marker(
             marker @ (Marker::Data { .. }
             | Marker::DataPart { .. }
             | Marker::Event { .. }
             | Marker::CheckpointPart { .. }
             | Marker::Checkpoint { .. }),
-        ) = Caption::classify(caption)
+        )) = Caption::for_archive(caption, self.encrypted)
         else {
             return None;
         };
         (chat.get() == selection.chat_id && *marker.vault_id().as_uuid() == selection.vault_id)
             .then_some(marker)
+    }
+
+    /// An event to send: in clear, or sealed and opened with the archive key
+    /// (#90). An encrypted archive without its key sends none.
+    fn event(&self, bytes: &[u8]) -> Option<ValidatedEvent> {
+        match (self.encrypted, &self.key) {
+            (false, _) => ValidatedEvent::parse(bytes).ok(),
+            (true, Some(key)) => ValidatedEvent::open(bytes, key).ok(),
+            (true, None) => None,
+        }
+    }
+
+    /// A checkpoint root to send, like [`Self::event`].
+    fn root(&self, bytes: &[u8]) -> Option<ValidatedCheckpointRoot> {
+        match (self.encrypted, &self.key) {
+            (false, _) => ValidatedCheckpointRoot::parse(bytes).ok(),
+            (true, Some(key)) => ValidatedCheckpointRoot::open(bytes, key).ok(),
+            (true, None) => None,
+        }
+    }
+
+    /// A sealed checkpoint part (#90) is a little larger than its plaintext.
+    fn checkpoint_part_limit(&self) -> u64 {
+        if self.encrypted {
+            MAX_CHECKPOINT_PART_BYTES + SEAL_OVERHEAD
+        } else {
+            MAX_CHECKPOINT_PART_BYTES
+        }
+    }
+
+    fn valid_checkpoint_part(&self, path: &Path) -> bool {
+        if !self.encrypted {
+            return true;
+        }
+        let Some(key) = &self.key else {
+            return false;
+        };
+        let Ok(file) = fs::File::open(path) else {
+            return false;
+        };
+        let Ok(reader) = key.open_stream(std::io::BufReader::new(file)) else {
+            return false;
+        };
+        std::io::copy(
+            &mut reader.take(MAX_CHECKPOINT_PART_BYTES + 1),
+            &mut std::io::sink(),
+        )
+        .is_ok_and(|bytes| (1..=MAX_CHECKPOINT_PART_BYTES).contains(&bytes))
     }
 
     fn authority(&self, live: &mut LiveSession) -> Result<(), RemoteError> {
@@ -144,7 +216,7 @@ impl<'a> TdDocuments<'a> {
                 marker
                 @ (Marker::Data { operation_id, .. } | Marker::DataPart { operation_id, .. }),
                 DocumentSource::StagedFile(path),
-            ) => {
+            ) if !self.encrypted => {
                 // A whole file, or one part of a file in parts (#87).
                 let staged = match marker {
                     Marker::DataPart { part, .. } => {
@@ -177,14 +249,18 @@ impl<'a> TdDocuments<'a> {
                 },
                 DocumentSource::Control(bytes),
             ) => {
-                if !ValidatedEvent::parse(&bytes).is_ok_and(|event| {
+                if !self.event(&bytes).is_some_and(|event| {
                     event.event.vault_id == vault_id
                         && event.event.operation_id == operation_id
                         && event.event.seq == seq
                 }) {
                     return rejected(FailureCode::InvalidData);
                 }
-                let path = self.staging.join(format!("event-{operation_id}.json"));
+                let path = self.staging.join(control_name(
+                    "event",
+                    &operation_id.to_string(),
+                    self.encrypted,
+                ));
                 if publish_control(&path, &bytes).is_err() {
                     return rejected(FailureCode::InvalidData);
                 }
@@ -199,7 +275,8 @@ impl<'a> TdDocuments<'a> {
                             && meta.is_file()
                             && !is_link(&meta)
                             && meta.len() > 0
-                            && meta.len() <= MAX_CHECKPOINT_PART_BYTES =>
+                            && meta.len() <= self.checkpoint_part_limit()
+                            && self.valid_checkpoint_part(&real) =>
                     {
                         (real, meta.len())
                     }
@@ -213,14 +290,16 @@ impl<'a> TdDocuments<'a> {
                 },
                 DocumentSource::Control(bytes),
             ) => {
-                if !ValidatedCheckpointRoot::parse(&bytes).is_ok_and(|root| {
+                if !self.root(&bytes).is_some_and(|root| {
                     root.root.vault_id == vault_id && root.root.checkpoint_id == checkpoint_id
                 }) {
                     return rejected(FailureCode::InvalidData);
                 }
-                let path = self
-                    .staging
-                    .join(format!("checkpoint-{checkpoint_id}.json"));
+                let path = self.staging.join(control_name(
+                    "checkpoint",
+                    &checkpoint_id.to_string(),
+                    self.encrypted,
+                ));
                 if publish_control(&path, &bytes).is_err() {
                     return rejected(FailureCode::InvalidData);
                 }
@@ -809,6 +888,13 @@ fn rejected(code: FailureCode) -> SendOutcome {
         retry_at_ms: ms + 1000,
         code,
     }
+}
+
+/// The staged file of a control document, whose name Telegram shows:
+/// `event-<op>.json`, or `event-<op>.age` sealed in an encrypted archive
+/// (#90), only random IDs either way.
+pub(crate) fn control_name(kind: &str, id: &str, encrypted: bool) -> String {
+    format!("{kind}-{id}.{}", if encrypted { "age" } else { "json" })
 }
 
 fn publish_control(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

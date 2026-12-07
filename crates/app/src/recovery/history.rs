@@ -10,7 +10,8 @@ use gramvault_catalog::{
 };
 use gramvault_domain::{OperationId, VaultId, errors::ReadOnlyReason};
 use gramvault_protocol::{
-    caption::{Caption, Marker},
+    caption::{ArchiveCaption, Caption, Marker},
+    crypto::SEAL_OVERHEAD,
     limits::MAX_CONTROL_DOCUMENT_BYTES,
     scalars::{ChatId, MessageId, RemoteLocator, WireId},
 };
@@ -94,9 +95,26 @@ impl HistoryScanner {
         self
     }
 
-    fn classify(&self, message: &RemoteMessage) -> Observation {
+    /// An encrypted archive (#90) reads `GV2` captions, a protocol 1 one
+    /// `GV1` captions.
+    fn classify(&self, message: &RemoteMessage, encrypted: bool) -> Observation {
         let ours: WireId = self.vault.into();
-        let (marker, operation_id) = match Caption::classify(&message.caption) {
+        let caption = match Caption::for_archive(&message.caption, encrypted) {
+            ArchiveCaption::Caption(caption) => caption,
+            ArchiveCaption::Key { vault_id, .. } => {
+                return Observation {
+                    locator: message.locator,
+                    marker: if vault_id == ours {
+                        MarkerType::Key
+                    } else {
+                        MarkerType::Invalid
+                    },
+                    operation_id: None,
+                    validation: Validation::Unvalidated,
+                };
+            }
+        };
+        let (marker, operation_id) = match caption {
             Caption::External => (MarkerType::External, None),
             Caption::InvalidMarker => (MarkerType::Invalid, None),
             Caption::UnknownVersion => (MarkerType::Unknown, None),
@@ -130,6 +148,7 @@ impl HistoryScanner {
         backend: &impl RemoteBackend,
         max_pages: u64,
     ) -> Result<ScanProgress, RecoveryError> {
+        let encrypted = self.catalog.vault(self.vault).await?.is_encrypted();
         let mut state = match self.catalog.scan_state(self.vault).await? {
             Some(state) if !state.complete => state,
             _ => {
@@ -166,7 +185,7 @@ impl HistoryScanner {
                 });
             }
             let cursor = fresh.iter().map(|m| m.locator.message_id).min();
-            let observations: Vec<_> = fresh.iter().map(|m| self.classify(m)).collect();
+            let observations: Vec<_> = fresh.iter().map(|m| self.classify(m, encrypted)).collect();
             observed += observations.len() as u64;
             state = self
                 .catalog
@@ -194,6 +213,12 @@ impl HistoryScanner {
             return Err(RecoveryError::Io);
         }
         fs::create_dir_all(work).map_err(|_| RecoveryError::Io)?;
+        // A sealed event (#90) is a little larger than its plaintext.
+        let limit = if self.catalog.vault(self.vault).await?.is_encrypted() {
+            MAX_CONTROL_DOCUMENT_BYTES + SEAL_OVERHEAD
+        } else {
+            MAX_CONTROL_DOCUMENT_BYTES
+        };
         let mut report = ReplayReport::default();
         let mut after = 0;
         loop {
@@ -218,11 +243,7 @@ impl HistoryScanner {
                     uuid::Uuid::new_v4()
                 ));
                 let fetched = backend
-                    .download_document(
-                        observation.locator,
-                        path.clone(),
-                        MAX_CONTROL_DOCUMENT_BYTES,
-                    )
+                    .download_document(observation.locator, path.clone(), limit)
                     .await;
                 let bytes = match fetched {
                     Ok(()) => fs::read(&path).map_err(|_| RecoveryError::Io),

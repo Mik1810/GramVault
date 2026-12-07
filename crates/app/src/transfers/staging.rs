@@ -370,7 +370,7 @@ impl Stager {
                 remove_regular(&self.root.join(name))?;
             }
         }
-        remove_regular(&self.root.join(format!("event-{operation}.json")))?;
+        remove_events(&self.root, operation)?;
         remove_named(&super::tdlib::named_dir(&self.root, operation))
     }
 
@@ -406,7 +406,7 @@ impl Stager {
             return Err(StagingError::InvalidSource);
         }
         remove_regular(path)?;
-        remove_regular(&self.root.join(format!("event-{operation}.json")))?;
+        remove_events(&self.root, operation)?;
         // The same bytes under the original name, used only for the send.
         remove_named(&super::tdlib::named_dir(&self.root, operation))
     }
@@ -419,6 +419,18 @@ fn remove_named(named: &Path) -> Result<(), StagingError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The staged event of an operation, in clear or sealed (#90).
+fn remove_events(root: &Path, operation: OperationId) -> Result<(), StagingError> {
+    for encrypted in [false, true] {
+        remove_regular(&root.join(super::tdlib::control_name(
+            "event",
+            &operation.to_string(),
+            encrypted,
+        )))?;
+    }
+    Ok(())
 }
 
 fn remove_regular(path: &Path) -> Result<(), StagingError> {

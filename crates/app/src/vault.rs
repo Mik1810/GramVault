@@ -917,7 +917,11 @@ impl LiveVault {
                     // meanwhile): no remote effect is possible, drop the copy.
                     let staging = &self.paths.staging;
                     let _ = std::fs::remove_file(staging.join(&name));
-                    let _ = std::fs::remove_file(staging.join(format!("event-{id}.json")));
+                    for encrypted in [false, true] {
+                        let event =
+                            crate::transfers::control_name("event", &id.to_string(), encrypted);
+                        let _ = std::fs::remove_file(staging.join(event));
+                    }
                     let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
                     cleaned += 1;
                 }
@@ -1324,6 +1328,8 @@ impl LiveVault {
         let work = work_dir(&self.paths, "restore")?;
         let report = {
             let docs = self.documents(live).await?;
+            // An encrypted archive gets its key here once it can be
+            // unlocked in the window (#90, C2 blocks 4-5).
             restore(
                 target,
                 &self.seed,
@@ -1331,6 +1337,7 @@ impl LiveVault {
                 candidates,
                 &work,
                 &CheckpointBudget::default(),
+                None,
             )
             .await
         };

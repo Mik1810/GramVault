@@ -63,6 +63,27 @@ impl Marker {
             | Self::Checkpoint { vault_id, .. } => vault_id,
         }
     }
+
+    /// The caption of this document: `GV1 …`, or `GV2 …` in an encrypted
+    /// archive (#90).
+    pub fn caption(self, encrypted: bool) -> String {
+        if encrypted {
+            MarkerV2::Document(self).to_string()
+        } else {
+            self.to_string()
+        }
+    }
+}
+
+/// A caption as an archive reads it (#90): see [`Caption::for_archive`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArchiveCaption {
+    Caption(Caption),
+    /// A key document of an encrypted archive.
+    Key {
+        vault_id: WireId,
+        key_id: WireId,
+    },
 }
 
 impl fmt::Display for Marker {
@@ -167,6 +188,27 @@ impl fmt::Display for MarkerV2 {
 }
 
 impl Caption {
+    /// A caption read by an archive of protocol 1, or of protocol 2 when
+    /// `encrypted` (#90). In an encrypted archive a `GV2` document reads as
+    /// its marker and a key document as [`ArchiveCaption::Key`]; a `GV1`
+    /// marker, or a `GV2` one that does not parse, is invalid there.
+    pub fn for_archive(text: &str, encrypted: bool) -> ArchiveCaption {
+        if !encrypted {
+            return ArchiveCaption::Caption(Self::classify(text));
+        }
+        ArchiveCaption::Caption(match Self::classify(text) {
+            Self::UnknownVersion if text.starts_with("GV2 ") => match Self::classify_v2(text) {
+                Some(MarkerV2::Document(marker)) => Self::Marker(marker),
+                Some(MarkerV2::Key { vault_id, key_id }) => {
+                    return ArchiveCaption::Key { vault_id, key_id };
+                }
+                None => Self::InvalidMarker,
+            },
+            Self::Marker(_) => Self::InvalidMarker,
+            other => other,
+        })
+    }
+
     /// A marker of protocol v2, for readers that open encrypted archives
     /// (#90). [`Caption::classify`] keeps reporting these captions as an
     /// unknown version, as readers that predate v2 do.
@@ -408,5 +450,49 @@ mod tests {
             Caption::classify(&format!("GV1 KEY vault={V} key={O}")),
             Caption::InvalidMarker
         );
+    }
+
+    #[test]
+    fn each_archive_reads_its_own_protocol_and_writes_its_captions() {
+        let event = Marker::Event {
+            vault_id: id(V),
+            operation_id: id(O),
+            seq: WireInt::new(7).unwrap(),
+        };
+        assert_eq!(event.caption(false), event.to_string());
+        assert!(event.caption(true).starts_with("GV2 EVENT "));
+        let read = Caption::for_archive;
+        // A protocol 1 archive: as before.
+        assert_eq!(
+            read(&event.caption(false), false),
+            ArchiveCaption::Caption(Caption::Marker(event))
+        );
+        assert_eq!(
+            read(&event.caption(true), false),
+            ArchiveCaption::Caption(Caption::UnknownVersion)
+        );
+        // An encrypted archive reads GV2, and only GV2.
+        assert_eq!(
+            read(&event.caption(true), true),
+            ArchiveCaption::Caption(Caption::Marker(event))
+        );
+        assert_eq!(
+            read(&event.caption(false), true),
+            ArchiveCaption::Caption(Caption::InvalidMarker)
+        );
+        assert_eq!(
+            read(&format!("GV2 KEY vault={V} key={O}"), true),
+            ArchiveCaption::Key {
+                vault_id: id(V),
+                key_id: id(O)
+            }
+        );
+        for (text, seen) in [
+            ("GV2 EVENT vault=x".to_owned(), Caption::InvalidMarker),
+            (format!("GV3 BOOTSTRAP vault={V}"), Caption::UnknownVersion),
+            ("holiday photo".to_owned(), Caption::External),
+        ] {
+            assert_eq!(read(&text, true), ArchiveCaption::Caption(seen), "{text}");
+        }
     }
 }
