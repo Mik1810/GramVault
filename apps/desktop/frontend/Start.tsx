@@ -58,10 +58,12 @@ function codeSent(delivery: string | null): string | null {
 
 type ChannelRow = { chat_id: number; title: string };
 type Adopt = { chat_id: number; genesis_hash: string | null };
+type Unlock = Adopt & { rebuild: boolean };
 
-const archiveCommands = ['start', 'adopt_vault', 'create_archive', 'initialize_channel'];
+const archiveCommands = ['start', 'adopt_vault', 'create_archive', 'initialize_channel', 'unlock_archive'];
 const ANSWER_FORM = 'start-answer';
 const ARCHIVE_FORM = 'setup-archive';
+const UNLOCK_FORM = 'setup-archive-unlock';
 
 function Card({ children }: { children: ReactNode }) {
   return <main className="catalog-launcher"><section className="catalog-card start-card">
@@ -97,6 +99,10 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   const [title, setTitle] = useState('GramVault');
   const [confirmCreate, setConfirmCreate] = useState(false);
   const protection = useArchiveEncryption();
+  const [unlockValue, setUnlockValue] = useState('');
+  const [recoveryKey, setRecoveryKey] = useState(false);
+  const [writerStopped, setWriterStopped] = useState(false);
+  const [unlockErrorDismissed, setUnlockErrorDismissed] = useState(false);
   const [choice, setChoice] = useState<'new' | number>('new');
   // Pages of the setup before the session: welcome and credentials.
   const [page, setPage] = useState<'welcome' | 'credentials' | null>(credentialsFirst ? 'credentials' : null);
@@ -140,6 +146,16 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
   const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
   const adopt = asking ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;
+  const unlockStart = live.lastOk.start;
+  const unlock = unlockStart && unlockStart !== setAside && (lastStart === unlockStart ||
+    (lastStart?.command === 'unlock_archive' && !lastStart.ok))
+    ? (unlockStart.result as { needs_unlock?: Unlock }).needs_unlock ?? null : null;
+  useEffect(() => {
+    setUnlockValue('');
+    setRecoveryKey(false);
+    setWriterStopped(false);
+    setUnlockErrorDismissed(false);
+  }, [unlockStart?.id]);
   const emptyChannel = asking ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
   const listing = live.lastOk.list_channels?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
   const channels = listing?.channels ?? null;
@@ -301,7 +317,8 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   }
 
   function showChannels() {
-    setSetAside(lastStart);
+    setSetAside(unlock ? unlockStart : lastStart);
+    setUnlockValue('');
     listed.current = true;
     void live.send({ command: 'list_channels', offset: 0, limit: 200 });
   }
@@ -390,7 +407,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   // An archive picked in the navigation pane: one loading card until it is
   // open, unless its result needs an answer (rebuild, empty channel, error).
   const awaitingPick = picked === null || lastStart === baseline;
-  if ((chat !== undefined || create !== undefined) && (awaitingPick || busy || vault || (lastStart?.ok && !adopt && !emptyChannel))) return <Card>
+  if ((chat !== undefined || create !== undefined) && !unlock && (awaitingPick || busy || vault || (lastStart?.ok && lastStart !== setAside && !adopt && !emptyChannel))) return <Card>
     <h1>{create !== undefined ? t('archive.creating') : t('archive.opening')}</h1>
     <Waiting text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')} />
   </Card>;
@@ -400,11 +417,47 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
 
   // Re-reading the channel list keeps the list on screen instead of a wait card.
   const waiting = busy === 'list_channels' && channels !== null ? null : busy;
-  if (!setup && (waiting || vault)) return show(STEP.archive, busy === 'create_archive' ? t('archive.creating') : busy === 'initialize_channel' ? t('archive.preparing') : t('archive.opening'),
+  if (!setup && !unlock && (waiting || vault)) return show(STEP.archive, busy === 'create_archive' ? t('archive.creating') : busy === 'initialize_channel' ? t('archive.preparing') : t('archive.opening'),
     <Waiting text={busy === 'start' ? t('archive.waitStart')
       : busy === 'create_archive' ? t('archive.waitCreate')
         : busy === 'initialize_channel' ? t('archive.waitInitialize')
           : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />);
+
+  if (unlock) {
+    const canUnlock = !!unlock.genesis_hash && !!unlockValue.trim() && (!unlock.rebuild || writerStopped);
+    return show(STEP.archive, t('archive.unlockTitle'), <form id={UNLOCK_FORM} className="telegram-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!canUnlock || busy) return;
+        setUnlockErrorDismissed(false);
+        void live.send({
+          command: 'unlock_archive', confirm_chat_id: unlock.chat_id, genesis_hash: unlock.genesis_hash,
+          recovery_key: recoveryKey, previous_writer_stopped: writerStopped, value: unlockValue,
+        }).then((queued) => { if (queued) setUnlockValue(''); });
+      }}>
+      <p>{t(unlock.rebuild ? 'archive.unlockRebuild' : 'archive.unlockLocal')}</p>
+      <label>{t(recoveryKey ? 'archiveEncryption.recovery' : 'archiveEncryption.password')}
+        <input type="password" autoComplete={recoveryKey ? 'off' : 'current-password'} maxLength={1024}
+          value={unlockValue} disabled={!!busy} onChange={(event) => {
+            setUnlockValue(event.target.value);
+            setUnlockErrorDismissed(true);
+          }} />
+      </label>
+      <div className="actions"><button type="button" className="action" disabled={!!busy} onClick={() => {
+        setRecoveryKey(!recoveryKey);
+        setUnlockValue('');
+        setUnlockErrorDismissed(true);
+      }}>{t(recoveryKey ? 'archive.usePassword' : 'archive.useRecoveryKey')}</button></div>
+      {unlock.rebuild && <label className="archive-unlock-confirm">
+        <input type="checkbox" checked={writerStopped} disabled={!!busy} onChange={(event) => setWriterStopped(event.target.checked)} />
+        {t('archive.confirmWriterStopped')}
+      </label>}
+      {!unlockErrorDismissed && lastStart?.command === 'unlock_archive' && !lastStart.ok && <ErrorMessage error={lastStart.error} />}
+      {notice && <p role="alert">{notice}</p>}
+    </form>, busy === 'unlock_archive' ? waitButton(t('archive.unlock'), t('archive.unlocking'))
+      : { label: t('archive.unlock'), form: UNLOCK_FORM, disabled: !canUnlock || !!busy },
+    { label: t('archive.otherChannel'), run: showChannels, disabled: !!busy });
+  }
 
   if (adopt) return show(STEP.archive, t('archive.rebuildTitle'), <>
     <p>{t('archive.rebuildText')}</p>

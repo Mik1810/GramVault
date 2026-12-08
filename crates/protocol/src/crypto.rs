@@ -25,6 +25,8 @@ pub const SEAL_OVERHEAD: u64 = 64 * 1024;
 /// `key_version` of the key document's plaintext.
 pub const KEY_VERSION: u64 = 1;
 const MAX_KEY_DOCUMENT_BYTES: u64 = 4 * 1024;
+/// Limit for a password-wrapped key document as stored on the channel.
+pub const MAX_SEALED_KEY_BYTES: u64 = MAX_KEY_DOCUMENT_BYTES + SEAL_OVERHEAD;
 
 fn sealed(reason: &'static str) -> ProtocolError {
     ProtocolError::Sealed { reason }
@@ -207,7 +209,7 @@ impl KeyDocument {
         bootstrap: &Bootstrap,
         key_id: WireId,
     ) -> Result<Self, ProtocolError> {
-        check_size(sealed_bytes, MAX_KEY_DOCUMENT_BYTES + SEAL_OVERHEAD)?;
+        check_size(sealed_bytes, MAX_SEALED_KEY_BYTES)?;
         let decryptor = age::Decryptor::new(sealed_bytes).map_err(|_| sealed("not an age file"))?;
         let identity = age::scrypt::Identity::new(passphrase);
         let mut reader = decryptor

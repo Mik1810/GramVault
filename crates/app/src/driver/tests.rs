@@ -639,3 +639,34 @@ fn encrypted_creation_requires_a_saved_key_and_a_password_without_debug_leaks() 
         Err(CommandError::ArchiveRecoveryKey)
     ));
 }
+#[test]
+fn unlock_command_validates_scope_and_redacts_the_credential() {
+    let make = |chat: i64, hash: String, credential: &str| {
+        parse(
+            &json!({
+                "command": "unlock_archive",
+                "confirm_chat_id": chat,
+                "genesis_hash": hash,
+                "value": credential,
+            })
+            .to_string(),
+        )
+    };
+    let genesis = "af".repeat(32);
+    let unlock = make(-10042, genesis.clone(), "synthetic secret");
+    assert_eq!(unlock.validate(), Ok(()));
+    assert_eq!(format!("{unlock:?}"), "Command(unlock_archive)");
+    assert!(unlock.changes_catalog());
+    assert_eq!(
+        make(42, genesis.clone(), "synthetic secret").validate(),
+        Err(CommandError::Confirmation)
+    );
+    assert_eq!(
+        make(-10042, "not a hash".into(), "synthetic secret").validate(),
+        Err(CommandError::Confirmation)
+    );
+    assert_eq!(
+        make(-10042, genesis, "").validate(),
+        Err(CommandError::ArchiveUnlockValue)
+    );
+}

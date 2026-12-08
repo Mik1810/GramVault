@@ -13,7 +13,7 @@ use gramvault_platform::{
 };
 use gramvault_protocol::{
     caption::{ArchiveCaption, Caption, Marker},
-    crypto::{ArchiveKey, KeyDocument, SecretString},
+    crypto::{ArchiveKey, ExposeSecret, KeyDocument, MAX_SEALED_KEY_BYTES, SecretString},
     limits::MAX_CONTROL_DOCUMENT_BYTES,
     scalars::{ChatId, MessageId, Timestamp, WireId},
     wire::{Bootstrap, ValidatedBootstrap},
@@ -77,6 +77,8 @@ pub enum BootstrapError {
     PublicationPending,
     #[error("the channel has no verified bootstrap for the selected vault")]
     MissingBootstrapDocument,
+    #[error("the channel has no usable password-wrapped archive key")]
+    MissingKeyDocument,
     #[error("no local catalog for this vault: adopt it explicitly from the channel")]
     NoLocalCatalog,
     #[error("a local catalog already exists for this vault: open it instead")]
@@ -100,6 +102,7 @@ pub struct BootstrapReport {
     pub vault_id: Option<Uuid>,
     pub message_id: Option<i64>,
     pub genesis_hash: Option<Hash256>,
+    pub encrypted: bool,
     pub write_authorized: bool,
 }
 
@@ -134,6 +137,19 @@ struct Scan {
     has_journal: bool,
     bootstrap: Option<(MessageId, ValidatedBootstrap)>,
     keys: Vec<(WireId, FileRef)>,
+    checkpoints: Vec<MessageId>,
+}
+
+pub(crate) enum UnlockCredential {
+    Password(SecretString),
+    RecoveryKey(SecretString),
+}
+
+pub(crate) struct UnlockedArchive {
+    pub seed: VaultSeed,
+    pub key: ArchiveKey,
+    pub existing: bool,
+    pub checkpoints: Vec<gramvault_protocol::scalars::RemoteLocator>,
 }
 
 struct HistoryMessage {
@@ -225,6 +241,7 @@ async fn scan(
         has_journal: false,
         bootstrap: None,
         keys: Vec::new(),
+        checkpoints: Vec::new(),
     };
     let mut protocol = None;
     for index in 0..budget {
@@ -264,11 +281,12 @@ async fn scan(
                         return Err(BootstrapError::Conflict);
                     }
                     protocol = Some(true);
-                    let file = item
+                    if let Some(file) = item
                         .file
-                        .filter(|file| (1..=MAX_CONTROL_DOCUMENT_BYTES).contains(&file.bytes))
-                        .ok_or(BootstrapError::InvalidDocument)?;
-                    result.keys.push((key_id, file));
+                        .filter(|file| (1..=MAX_SEALED_KEY_BYTES).contains(&file.bytes))
+                    {
+                        result.keys.push((key_id, file));
+                    }
                     continue;
                 }
             };
@@ -306,7 +324,12 @@ async fn scan(
                     // Keep the oldest confirmed locator for identical copies.
                     result.bootstrap = Some((id, verified));
                 }
-                Caption::Marker(_) => result.has_journal = true,
+                Caption::Marker(marker) => {
+                    if matches!(marker, Marker::Checkpoint { .. }) {
+                        result.checkpoints.push(id);
+                    }
+                    result.has_journal = true;
+                }
             }
         }
         before = Some(oldest.ok_or(BootstrapError::IncompleteHistory)?);
@@ -343,6 +366,10 @@ impl Scan {
                 .bootstrap
                 .as_ref()
                 .map(|(_, value)| value.genesis_hash.into()),
+            encrypted: self
+                .bootstrap
+                .as_ref()
+                .is_some_and(|(_, value)| value.bootstrap.encryption.is_some()),
             write_authorized: false,
         }
     }
@@ -701,6 +728,9 @@ impl LiveSession {
             return Err(BootstrapError::ConfirmationMismatch);
         }
         let seed = seed_of(selection, &bootstrap)?;
+        if seed.recipient_sha256.is_some() {
+            return Err(CatalogError::Locked.into());
+        }
         let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
         let path = paths.catalog.join("catalog.sqlite3");
         let found =
@@ -716,6 +746,105 @@ impl LiveSession {
         self.authorize(authority, message)?;
         self.full_scan_done();
         Ok(seed)
+    }
+
+    pub(crate) async fn unlock_archive(
+        &mut self,
+        data_root: &Path,
+        confirm_chat_id: i64,
+        genesis_hash: &str,
+        credential: UnlockCredential,
+        previous_writer_stopped: bool,
+    ) -> Result<UnlockedArchive, BootstrapError> {
+        let (scan, authority) = self.scan_selected_bootstrap().await?;
+        let selection = authority.selection;
+        let (message, bootstrap) = scan
+            .bootstrap
+            .ok_or(BootstrapError::MissingBootstrapDocument)?;
+        let genesis: Hash256 = genesis_hash
+            .parse()
+            .map_err(|_| BootstrapError::ConfirmationMismatch)?;
+        if confirm_chat_id != selection.chat_id || genesis != bootstrap.genesis_hash.into() {
+            return Err(BootstrapError::ConfirmationMismatch);
+        }
+        let seed = seed_of(selection, &bootstrap)?;
+        if seed.recipient_sha256.is_none() {
+            return Err(BootstrapError::ConfirmationMismatch);
+        }
+        let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
+        let mut history = TdHistory {
+            live: self,
+            authority,
+            chat,
+            upload_copy: None,
+        };
+        let key = match credential {
+            UnlockCredential::RecoveryKey(raw) => {
+                recovery_key(&bootstrap.bootstrap, raw.expose_secret())?
+            }
+            UnlockCredential::Password(password) => {
+                if scan.keys.is_empty() {
+                    return Err(BootstrapError::MissingKeyDocument);
+                }
+                let mut key = None;
+                let mut unavailable = None;
+                for (id, file) in scan.keys {
+                    let bytes = match history.document(file).await {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            unavailable = Some(error);
+                            continue;
+                        }
+                    };
+                    let body = bootstrap.bootstrap.clone();
+                    let input = SecretString::from(password.expose_secret().to_owned());
+                    let check =
+                        tokio::task::spawn_blocking(move || password_key(&body, id, &bytes, input));
+                    if let Ok(verified) = history
+                        .live
+                        .wait_for_input(check)
+                        .await?
+                        .map_err(|_| CatalogError::Worker)?
+                    {
+                        key = Some(verified);
+                        break;
+                    }
+                }
+                match key {
+                    Some(key) => key,
+                    None => {
+                        return Err(unavailable.unwrap_or_else(|| CatalogError::WrongKey.into()));
+                    }
+                }
+            }
+        };
+        let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
+        let found = local_identity(
+            &paths.catalog.join("catalog.sqlite3"),
+            selection,
+            &bootstrap,
+        )?;
+        if found == Some(false) {
+            return Err(BootstrapError::CatalogMismatch);
+        }
+        if found.is_none() && !previous_writer_stopped {
+            return Err(BootstrapError::ConfirmationMismatch);
+        }
+        self.authorize(authority, message)?;
+        self.full_scan_done();
+        Ok(UnlockedArchive {
+            seed,
+            key,
+            existing: found == Some(true),
+            checkpoints: scan
+                .checkpoints
+                .into_iter()
+                .map(|message_id| gramvault_protocol::scalars::RemoteLocator {
+                    chat_id: chat,
+                    message_id,
+                })
+                .collect(),
+        })
     }
 
     fn authorize(
@@ -759,6 +888,25 @@ impl LiveSession {
         }
         Ok(authority)
     }
+}
+
+fn recovery_key(bootstrap: &Bootstrap, raw: &str) -> Result<ArchiveKey, CatalogError> {
+    let key = ArchiveKey::from_recovery_key(raw.trim()).map_err(|_| CatalogError::WrongKey)?;
+    if !key.belongs_to(bootstrap) {
+        return Err(CatalogError::WrongKey);
+    }
+    Ok(key)
+}
+
+fn password_key(
+    bootstrap: &Bootstrap,
+    id: WireId,
+    bytes: &[u8],
+    password: SecretString,
+) -> Result<ArchiveKey, CatalogError> {
+    Ok(KeyDocument::open(bytes, password, bootstrap, id)
+        .map_err(|_| CatalogError::WrongKey)?
+        .key)
 }
 
 async fn bounded_scan(history: &mut impl History, vault: WireId) -> Result<Scan, BootstrapError> {

@@ -6,7 +6,7 @@
 //! and reconciliation. It is used by the local CLI for real-channel tests.
 //! Nothing here deletes remote messages.
 use crate::{
-    bootstrap::BootstrapError,
+    bootstrap::{BootstrapError, UnlockCredential},
     cache::{BlobCache, CacheConfig, CacheError},
     folders::{
         ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
@@ -107,6 +107,10 @@ pub enum VaultError {
     Remote(crate::remote::RemoteError),
     #[error("local vault files are not usable")]
     Io,
+    #[error("the archive key could not be saved in the system's protected storage")]
+    KeyStorage,
+    #[error("the complete archive history could not be verified")]
+    RecoveryIncomplete,
     #[error("uploads are still pending after the drain limit; run the same command again")]
     Pending,
     #[error("no complete checkpoint is recorded for this vault")]
@@ -245,17 +249,18 @@ impl LiveVault {
         paths.create_directories()?;
         // A copy put aside by a verification interrupted at exit goes back.
         crate::transfers::restore_holds(&paths.staging);
-        let catalog = open_live(live, &paths).await?;
         let archive_key = if let Some(expected) = seed.recipient_sha256 {
             let key = crate::archive_key::load(&paths, seed.vault_id, expected.into())
                 .map_err(|_| CatalogError::Locked)?
                 .ok_or(CatalogError::Locked)?;
-            let key = Arc::new(key);
-            catalog.handle().unlock(seed.vault_id, key.clone()).await?;
-            Some(key)
+            Some(Arc::new(key))
         } else {
             None
         };
+        let catalog = open_live(live, &paths).await?;
+        if let Some(key) = &archive_key {
+            catalog.handle().unlock(seed.vault_id, key.clone()).await?;
+        }
         let vault = Self {
             catalog,
             paths,
@@ -302,6 +307,92 @@ impl LiveVault {
             .restore_into(live, &vault.catalog.handle(), &[])
             .await?;
         Ok((vault, report))
+    }
+
+    pub(crate) async fn unlock(
+        live: &mut LiveSession,
+        data_root: &Path,
+        chat: i64,
+        genesis: &str,
+        credential: UnlockCredential,
+        previous_writer_stopped: bool,
+    ) -> Result<Self, VaultError> {
+        let archive = live
+            .unlock_archive(
+                data_root,
+                chat,
+                genesis,
+                credential,
+                previous_writer_stopped,
+            )
+            .await?;
+        let seed = archive.seed;
+        let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
+        paths.create_directories()?;
+        let key = Arc::new(archive.key);
+        {
+            let _writer = WriterLock::acquire(&paths.vault_root)?;
+            let catalog_file = paths.catalog.join("catalog.sqlite3");
+            if archive.existing != catalog_file.try_exists().map_err(|_| VaultError::Io)? {
+                return Err(BootstrapError::CatalogMismatch.into());
+            }
+            if archive.existing {
+                crate::archive_key::save(&paths, seed.vault_id, &key)
+                    .map_err(|_| VaultError::KeyStorage)?;
+            } else {
+                let scratch = work_dir(&paths, "unlock")?;
+                let result = async {
+                    let scratch_catalog = scratch.join("catalog");
+                    let target = open_catalog(
+                        live,
+                        scratch.clone(),
+                        scratch_catalog.clone(),
+                        scratch.join("backups"),
+                    )
+                    .await?;
+                    let restored = async {
+                        let docs = TdDocuments::for_seed(live, &seed, &paths.staging)?;
+                        let report = restore(
+                            &target.handle(),
+                            &seed,
+                            &docs,
+                            &archive.checkpoints,
+                            &scratch.join("history"),
+                            &CheckpointBudget::default(),
+                            Some(key.clone()),
+                        )
+                        .await?;
+                        if !matches!(report.scan, crate::recovery::ScanProgress::Complete { .. })
+                            || report.replay.unavailable > 0
+                        {
+                            return Err(VaultError::Recovery(RecoveryError::Unavailable));
+                        }
+                        if report.unresolved_events > 0
+                            || report.replay.invalid > 0
+                            || report.replay.blocked.is_some()
+                        {
+                            return Err(VaultError::RecoveryIncomplete);
+                        }
+                        Ok::<(), VaultError>(())
+                    }
+                    .await;
+                    let closed = close_catalog(live, target).await;
+                    restored?;
+                    closed?;
+                    crate::archive_key::save(&paths, seed.vault_id, &key)
+                        .map_err(|_| VaultError::KeyStorage)?;
+                    gramvault_catalog::publish::replace_catalog(
+                        &scratch_catalog.join("catalog.sqlite3"),
+                        &catalog_file,
+                    )?;
+                    Ok::<(), VaultError>(())
+                }
+                .await;
+                let _ = std::fs::remove_dir_all(&scratch);
+                result?;
+            }
+        }
+        Self::open(live, data_root).await
     }
 
     pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {

@@ -242,6 +242,8 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .archive-recovery-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .archive-recovery textarea { min-width: 0; padding: 8px; resize: none; overflow-wrap: anywhere; background: #ffffff0f; color: var(--text); border: 1px solid var(--stroke); border-radius: 4px; font: 11px/1.35 ui-monospace, monospace; }
 .dialog label.archive-recovery-saved, .telegram-form label.archive-recovery-saved { display: flex; gap: 8px; align-items: center; color: var(--text); }
+.telegram-form label.archive-unlock-confirm { display: flex; gap: 8px; align-items: flex-start; }
+.telegram-form .archive-unlock-confirm input { width: 16px; height: 16px; margin: 2px 0 0; padding: 0; flex: none; accent-color: var(--accent); }
 .archive-menu button { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; height: 32px; padding: 0 8px; border-radius: 4px; text-align: left; overflow: hidden; }
 .archive-menu button:hover:not(:disabled) { background: var(--hover); }
 .archive-new span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -101,6 +101,69 @@ fn candidate(message_id: i64, file: i32, bootstrap: &ValidatedBootstrap) -> Hist
     }
 }
 
+#[test]
+fn encrypted_archive_accepts_its_password_and_recovery_key() {
+    let archive_key = ArchiveKey::generate();
+    let another_key = ArchiveKey::generate();
+    let vault = WireId::new_random();
+    let key_id = WireId::new_random();
+    let created_at = Timestamp::parse("2026-12-08T10:00:00Z").unwrap();
+    let bootstrap = Bootstrap::new_encrypted(
+        vault,
+        WireId::new_random(),
+        WireId::new_random(),
+        created_at.clone(),
+        &archive_key,
+    );
+    let recovery = archive_key.recovery_key();
+    let password = "synthetic archive password";
+    let document = KeyDocument {
+        vault_id: vault,
+        key_id,
+        created_at,
+        key: archive_key,
+    };
+    let sealed = document.seal(SecretString::from(password.to_owned()));
+
+    assert!(
+        recovery_key(&bootstrap, recovery.expose_secret())
+            .unwrap()
+            .belongs_to(&bootstrap)
+    );
+    assert!(matches!(
+        recovery_key(&bootstrap, another_key.recovery_key().expose_secret()),
+        Err(CatalogError::WrongKey)
+    ));
+    assert!(
+        password_key(
+            &bootstrap,
+            key_id,
+            &sealed,
+            SecretString::from(password.to_owned())
+        )
+        .unwrap()
+        .belongs_to(&bootstrap)
+    );
+    assert!(matches!(
+        password_key(
+            &bootstrap,
+            key_id,
+            &sealed,
+            SecretString::from("incorrect".to_owned())
+        ),
+        Err(CatalogError::WrongKey)
+    ));
+    assert!(matches!(
+        password_key(
+            &bootstrap,
+            WireId::new_random(),
+            &sealed,
+            SecretString::from(password.to_owned())
+        ),
+        Err(CatalogError::WrongKey)
+    ));
+}
+
 #[tokio::test]
 async fn empty_requires_two_consistent_views_and_nonempty_external_history_is_occupied() {
     let vault = VaultId::new_random().into();
