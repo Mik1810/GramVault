@@ -52,11 +52,9 @@ The first time GramVault saves your credentials, the system keyring may ask you 
 
 On first launch GramVault opens a setup with five sections on the left and **Back** and **Next** at the bottom. You can go back at any time before the archive is created.
 
-<img class="shot" src="/images/setup-welcome.png" alt="The Welcome page of the setup">
-
 ### 1. Welcome
 
-Choose the language of the app, English or Italian, at the top of the page. Then three things to know before you start: GramVault uses the Telegram API and is not affiliated with Telegram, files are not end-to-end encrypted, and Telegram deletes accounts that stay inactive.
+Choose English or Italian at the top of the page. The welcome page explains that GramVault uses the Telegram API, that you can turn on encryption when creating a new archive and that Telegram deletes accounts that stay inactive.
 
 ### 2. API credentials
 
@@ -84,7 +82,7 @@ Enter your phone number, then the code Telegram sends to your app and, if you us
 
 <img class="shot" src="/images/setup-archive.png" alt="Choosing the archive">
 
-- **Create a new archive**: GramVault creates a private channel with the name you choose and posts a small message that marks it as an archive. This is the recommended choice: a channel used only by GramVault.
+- **Create a new archive**: GramVault creates a private channel with the name you choose and posts a small message that marks it as an archive. Turn on **Encrypt this archive** to [set a password and save the recovery key](./encryption#create-an-encrypted-archive).
 - **Use a channel you already have**: lists the channels you own. A channel that already holds a GramVault archive is rebuilt on this PC; an empty channel is prepared as a new archive.
 
 ### 5. Ready

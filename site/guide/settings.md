@@ -33,6 +33,10 @@ To open another archive or create a new one, use the menu at the top of the fold
 - **Sign out of Telegram** ends the session on this PC, after a confirmation. Your archive and files stay in the channel; you sign in again on the next launch.
 - **Change API credentials** signs out and reopens the credentials page of the setup. The card also shows the `api_id` in use.
 
+## Archive password
+
+In an open encrypted archive, use **Change password** to set a new password. See [Encrypted archives](./encryption#change-the-password).
+
 ## Language
 
 English or Italian. The change applies at once and is kept between launches. This guide and the website are in English.

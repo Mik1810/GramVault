@@ -335,7 +335,10 @@ async fn encrypted_whole_and_parted_files_survive_lost_receipts_and_download() {
     use gramvault_app::transfers::{DownloadError, DownloadTransport};
     use gramvault_catalog::CatalogError;
 
-    struct Corrupt<'a>(&'a Fake);
+    struct Corrupt<'a> {
+        remote: &'a Fake,
+        truncate: bool,
+    }
     impl DownloadTransport for Corrupt<'_> {
         async fn download(
             &self,
@@ -343,9 +346,15 @@ async fn encrypted_whole_and_parted_files_survive_lost_receipts_and_download() {
             expected: u64,
             path: PathBuf,
         ) -> Result<(), RemoteError> {
-            self.0.download(locator, expected, path.clone()).await?;
+            self.remote
+                .download(locator, expected, path.clone())
+                .await?;
             let mut bytes = fs::read(&path).unwrap();
-            *bytes.last_mut().unwrap() ^= 1;
+            if self.truncate {
+                bytes.pop();
+            } else {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
             fs::write(path, bytes).unwrap();
             Ok(())
         }
@@ -476,10 +485,16 @@ async fn encrypted_whole_and_parted_files_survive_lost_receipts_and_download() {
             Err(DownloadError::Catalog(CatalogError::Locked))
         ));
         let downloads = downloads.with_archive_key(key);
-        assert!(matches!(
-            downloads.fetch_node(node, &Corrupt(&rig.fake)).await,
-            Err(DownloadError::Corrupt)
-        ));
+        for truncate in [false, true] {
+            let damaged = Corrupt {
+                remote: &rig.fake,
+                truncate,
+            };
+            assert!(matches!(
+                downloads.fetch_node(node, &damaged).await,
+                Err(DownloadError::Corrupt)
+            ));
+        }
         let lease = downloads.fetch_node(node, &rig.fake).await.unwrap();
         assert_eq!(fs::read(lease.path()).unwrap(), plain);
     }

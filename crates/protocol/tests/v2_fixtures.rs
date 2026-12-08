@@ -415,6 +415,15 @@ fn the_key_document_opens_only_with_its_passphrase_for_its_archive() {
         KeyDocument::open(&sealed, wrong, &h.bootstrap.bootstrap, id(KEY, 1)),
         Err(ProtocolError::Sealed { .. })
     ));
+    assert!(matches!(
+        KeyDocument::open(
+            &sealed[..sealed.len() - 1],
+            passphrase(),
+            &h.bootstrap.bootstrap,
+            id(KEY, 1)
+        ),
+        Err(ProtocolError::Sealed { .. })
+    ));
     // Named by another caption, it is refused.
     assert!(matches!(
         KeyDocument::open(&sealed, passphrase(), &h.bootstrap.bootstrap, id(KEY, 2)),

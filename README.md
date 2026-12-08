@@ -40,9 +40,9 @@ Many people already use a private Telegram channel as storage for PDFs, photos, 
 
 GramVault puts a real file system on top of that channel:
 
-- files are uploaded as regular Telegram documents, **byte for byte, with no conversion or compression**;
+- files are uploaded as Telegram documents and recovered **byte for byte**, with optional encryption for new archives;
 - folders, names and moves live in a catalog on your PC, so browsing is instant even with tens of thousands of files;
-- every change is also recorded in the channel, so the archive **can be rebuilt from scratch on another PC** from Telegram alone.
+- every change is also recorded in the channel, so the archive **can be rebuilt on another PC**. Encrypted archives require the password or recovery key.
 
 ## Features
 
@@ -56,6 +56,7 @@ GramVault puts a real file system on top of that channel:
 | ♻️ **No duplicates** | The same content uploaded twice takes space on Telegram only once |
 | 🗑️ **Trash** | Delete and restore; permanent deletion from the channel is an option you turn on |
 | 🔁 **New PC** | Connect to the same channel from a new PC and find folders and names as they were |
+| 🔐 **Encrypted archives** | Encrypt files, names and catalog changes on your PC before uploading |
 | 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
 | 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
 | 🌐 **Languages** | English and Italian; it starts in the language of the system and you can change it in Settings |
@@ -84,7 +85,7 @@ From then on, drag files and folders into the window. On later launches GramVaul
 
 ### On Telegram
 
-Each file is stored in your channel only once, even if you upload it several times. Telegram states no limit on total storage; the limit is per file: 2 GB, or 4 GB with Telegram Premium. A file up to 2,000 MiB becomes one document; a larger one is split into parts of 1,900 MiB (`film.mkv.001`, `film.mkv.002`…, up to 999 parts, about 1.85 TB), which joined in order are the original file, even without GramVault. GramVault 1.1.0 and earlier show an archive holding a file in parts read-only: update every PC that uses it.
+Each file is stored in your channel only once, even if you upload it several times. Telegram states no limit on total storage; the limit is per file: 2 GB, or 4 GB with Telegram Premium. GramVault stores files up to 2,000 MiB in one document and splits larger files into parts of 1,900 MiB (up to 999 parts, about 1.85 TB). In encrypted archives, each part is encrypted separately. You can [decrypt the parts and join them in order](https://mik1810.github.io/GramVault/guide/encryption#decrypt-a-file-without-gramvault). GramVault 1.1.0 and earlier show an archive holding a file in parts read-only: update every PC that uses it.
 
 Next to your files the channel holds small GramVault control documents:
 
@@ -111,13 +112,13 @@ Downloaded files go to your Downloads folder, or the one you choose in Settings,
 
 GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it only talks to Telegram, from your PC.
 
-- **What goes to Telegram:** your files, as they are, and the control documents with the structure of the archive (file and folder names, sizes, SHA-256 fingerprints). Everything goes into the private channel you chose, in your account.
+- **What goes to Telegram:** your files and the documents that track the structure of the archive. If you turn on encryption when creating the archive, GramVault encrypts both before sending them to your private channel.
 - **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.
 - **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`; the Flatpak removes its own folder with `flatpak uninstall --delete-data io.github.Mik1810.GramVault`).
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
 
 > [!WARNING]
-> **No end-to-end encryption.** A private channel is not a secret chat: files sit on Telegram's servers like any other cloud content, and Telegram can technically read them. Do not use GramVault for sensitive data.
+> **Encrypted archives.** Choose **Encrypt this archive** at creation and save the recovery key outside the archive. See [Encrypted archives](https://mik1810.github.io/GramVault/guide/encryption).
 >
 > **Inactive accounts.** Telegram deletes accounts that stay inactive, with all their data and therefore the channel too: after 18 months by default. You can change the period in Telegram under Settings, Privacy and Security. This is Telegram's rule, not GramVault's.
 

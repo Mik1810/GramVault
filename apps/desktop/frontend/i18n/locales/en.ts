@@ -40,7 +40,7 @@ export const en = {
       title: 'Welcome to GramVault',
       intro: 'A file explorer for your files, in a private channel of your Telegram account. Before you start, three things to know.',
       telegram: 'GramVault uses the Telegram API. It is an unofficial, free and open source client, and it is not affiliated with Telegram.',
-      encryption: 'Files stay on Telegram’s servers without end-to-end encryption: do not use it for sensitive data, and keep a copy of what matters.',
+      encryption: 'Turn on encryption when you create an archive to protect your files and their names before they reach Telegram. Keep a separate copy of important files.',
       inactive: 'Telegram deletes inactive accounts with all their data, after 18 months by default. You can change the period in Telegram’s privacy settings: it is Telegram’s rule, not GramVault’s.',
     },
     credentials: {
