@@ -1,5 +1,6 @@
 use super::*;
 use gramvault_catalog::{Catalog, CatalogOptions};
+use gramvault_protocol::caption::MarkerV2;
 use gramvault_telegram::documents;
 use std::path::PathBuf;
 
@@ -29,9 +30,24 @@ struct Publication {
     paths: AppPaths,
     scope: Scope,
     draft: ValidatedBootstrap,
+    key_document: Option<PreparedKey>,
     writer: WriterLock,
     _channel: WriterLock,
     channel_path: PathBuf,
+}
+
+pub(crate) fn pending_encrypted_publication(root: &Path, selection: Selection) -> bool {
+    let Ok(paths) = AppPaths::for_vault(root, selection.account_id, selection.vault_id) else {
+        return false;
+    };
+    let attempt = root
+        .join("bootstrap-locks")
+        .join(selection.chat_id.to_string())
+        .join("bootstrap-send-attempt.json");
+    attempt.is_file()
+        && !paths.catalog.join("catalog.sqlite3").exists()
+        && read_draft(&paths.config.join("bootstrap-draft.json"), selection)
+            .is_ok_and(|(_, key)| key.is_some())
 }
 
 impl Publication {
@@ -39,7 +55,7 @@ impl Publication {
         let selection = scope.selection;
         let paths = AppPaths::for_vault(root, selection.account_id, selection.vault_id)?;
         let path = paths.config.join("bootstrap-draft.json");
-        let draft = load_draft(&path, selection)?;
+        let (draft, key_document) = read_draft(&path, selection)?;
         if scope.genesis_hash != Hash256::from(draft.genesis_hash) {
             return Err(BootstrapError::ConfirmationMismatch);
         }
@@ -53,10 +69,20 @@ impl Publication {
         if load_draft(&path, selection)?.bytes != draft.bytes {
             return Err(BootstrapError::Draft);
         }
+        if let Some(encryption) = &draft.bootstrap.encryption {
+            crate::archive_key::load(
+                &paths,
+                draft.bootstrap.vault_id.into(),
+                encryption.recipient_sha256,
+            )
+            .map_err(|_| CatalogError::Locked)?
+            .ok_or(CatalogError::Locked)?;
+        }
         Ok(Self {
             paths,
             scope,
             draft,
+            key_document,
             writer,
             _channel: channel,
             channel_path,
@@ -230,6 +256,7 @@ async fn publish_or_reconcile(
     let scan = bounded_scan(history, vault).await?;
     let head = scan.head;
     if let Some(message) = verified_receipt(scan, draft)? {
+        publish_key(history, publication).await?;
         return Ok(message);
     }
     if attempted || exists(&publication.paths.config.join("bootstrap-receipt.json"))? {
@@ -242,7 +269,8 @@ async fn publish_or_reconcile(
     if history.head().await? != head {
         return Err(BootstrapError::HistoryChanged);
     }
-    let caption = Marker::Bootstrap { vault_id: vault }.to_string();
+    let caption =
+        Marker::Bootstrap { vault_id: vault }.caption(draft.bootstrap.encryption.is_some());
     publication.begin_attempt()?;
     let _ = history.submit(&path, &caption).await;
     history
@@ -259,7 +287,105 @@ async fn publish_or_reconcile(
             | BootstrapError::HistoryChanged => BootstrapError::PublicationPending,
             error => error,
         })?;
-    verified_receipt(scanned, draft)?.ok_or(BootstrapError::PublicationPending)
+    let message = verified_receipt(scanned, draft)?.ok_or(BootstrapError::PublicationPending)?;
+    publish_key(history, publication).await?;
+    Ok(message)
+}
+
+/// Reconciles the immutable key document before the catalog makes the new
+/// archive available. A lost send response never permits another send.
+async fn publish_key(
+    history: &mut impl Publisher,
+    publication: &Publication,
+) -> Result<(), BootstrapError> {
+    let Some(key) = &publication.key_document else {
+        return Ok(());
+    };
+    let vault = publication.draft.bootstrap.vault_id;
+    let stage = publication.paths.config.join(format!("{}.age", key.id));
+    let attempt = publication.paths.config.join("key-send-attempt");
+    let scan = bounded_scan(history, vault).await?;
+    let head = scan.head;
+    if verify_key(history, scan, key, &stage, &publication.draft).await? {
+        return Ok(());
+    }
+    if exists(&attempt)? {
+        return Err(BootstrapError::PublicationPending);
+    }
+    if exists(&stage)? {
+        if read_stable(&stage, MAX_CONTROL_DOCUMENT_BYTES).map_err(|_| BootstrapError::Draft)?
+            != key.sealed
+        {
+            return Err(BootstrapError::Draft);
+        }
+    } else {
+        persist_once(&stage, &key.sealed)?;
+    }
+    if history.head().await? != head {
+        return Err(BootstrapError::HistoryChanged);
+    }
+    persist_once(&attempt, key.id.to_string().as_bytes())?;
+    let caption = MarkerV2::Key {
+        vault_id: vault,
+        key_id: key.id,
+    }
+    .to_string();
+    let _ = history.submit(&stage, &caption).await;
+    history
+        .refresh()
+        .await
+        .map_err(|_| BootstrapError::PublicationPending)?;
+    let scan = match bounded_scan(history, vault).await {
+        Ok(scan) => scan,
+        Err(
+            BootstrapError::IncompleteHistory
+            | BootstrapError::HistoryChanged
+            | BootstrapError::Live(_)
+            | BootstrapError::Session(_)
+            | BootstrapError::Remote(_),
+        ) => return Err(BootstrapError::PublicationPending),
+        Err(error) => return Err(error),
+    };
+    if verify_key(history, scan, key, &stage, &publication.draft).await? {
+        Ok(())
+    } else {
+        Err(BootstrapError::PublicationPending)
+    }
+}
+
+async fn verify_key(
+    history: &mut impl Publisher,
+    scan: Scan,
+    key: &PreparedKey,
+    stage: &Path,
+    draft: &ValidatedBootstrap,
+) -> Result<bool, BootstrapError> {
+    if !scan
+        .bootstrap
+        .as_ref()
+        .is_some_and(|(_, bootstrap)| bootstrap.bytes == draft.bytes)
+        || scan.has_journal
+    {
+        return Err(BootstrapError::Conflict);
+    }
+    if scan.keys.is_empty() {
+        return Ok(false);
+    }
+    // TDLib may still point at the local upload; read the remote copy.
+    match fs::remove_file(stage) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(BootstrapError::Draft),
+    }
+    for (id, file) in scan.keys {
+        if id != key.id
+            || file.bytes != key.sealed.len() as u64
+            || history.document(file).await? != key.sealed
+        {
+            return Err(BootstrapError::Conflict);
+        }
+    }
+    Ok(true)
 }
 
 impl LiveSession {

@@ -79,6 +79,8 @@ codes! {
     ChannelUnusable = "channel_unusable",
     ChannelChanging = "channel_changing",
     PublicationPending = "publication_pending",
+    ArchivePassword = "archive_password",
+    ArchiveRecoveryKey = "archive_recovery_key",
     // Edits
     NameInvalid = "name_invalid",
     NameReserved = "name_reserved",
@@ -299,6 +301,8 @@ impl From<CommandError> for UserError {
             }
             E::ChannelNotEmpty => Code::ChannelNotEmpty,
             E::ChannelHasArchive => Code::ChannelHasArchive,
+            E::ArchivePassword => Code::ArchivePassword,
+            E::ArchiveRecoveryKey => Code::ArchiveRecoveryKey,
             E::PublicationPending => Code::PublicationPending,
         };
         Self::of(code, &error)

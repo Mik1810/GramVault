@@ -600,3 +600,42 @@ fn retry_needs_the_channel_and_cancel_is_local() {
             .is_err()
     );
 }
+#[test]
+fn encrypted_creation_requires_a_saved_key_and_a_password_without_debug_leaks() {
+    let make = |password: &str, recovery_saved: bool| {
+        parse(
+            &json!({
+                "command": "create_archive",
+                "title": "Private archive",
+                "encryption": {
+                    "password": password,
+                    "recovery_key": "test-key-not-for-logs",
+                    "recovery_saved": recovery_saved,
+                },
+            })
+            .to_string(),
+        )
+    };
+    assert_eq!(
+        make("short", true).validate(),
+        Err(CommandError::ArchivePassword)
+    );
+    assert_eq!(
+        make(" password for test", false).validate(),
+        Err(CommandError::ArchiveRecoveryKey)
+    );
+    let valid = make("password for test", true);
+    assert_eq!(valid.validate(), Ok(()));
+    assert_eq!(format!("{valid:?}"), "Command(create_archive)");
+    let Command::CreateArchive {
+        encryption: Some(encryption),
+        ..
+    } = valid
+    else {
+        unreachable!()
+    };
+    assert!(matches!(
+        encryption.into_key_and_password(),
+        Err(CommandError::ArchiveRecoveryKey)
+    ));
+}

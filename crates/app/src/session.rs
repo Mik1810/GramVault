@@ -193,14 +193,16 @@ const OWN_DELETIONS: usize = 1024;
 
 /// A document whose caption is a bootstrap, invalid or unknown-version marker.
 fn bootstrap_like(content: &Value) -> bool {
-    use gramvault_protocol::caption::{Caption, Marker};
+    use gramvault_protocol::caption::{ArchiveCaption, Caption, Marker};
     content["@type"] == "messageDocument"
         && content["caption"]["text"].as_str().is_some_and(|text| {
             matches!(
-                Caption::classify(text),
-                Caption::Marker(Marker::Bootstrap { .. })
-                    | Caption::InvalidMarker
-                    | Caption::UnknownVersion
+                Caption::for_archive(text, text.starts_with("GV2 ")),
+                ArchiveCaption::Caption(
+                    Caption::Marker(Marker::Bootstrap { .. })
+                        | Caption::InvalidMarker
+                        | Caption::UnknownVersion
+                ) | ArchiveCaption::Key { .. }
             )
         })
 }

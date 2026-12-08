@@ -69,7 +69,8 @@ fn message(message_id: i64, caption: Caption) -> HistoryMessage {
     HistoryMessage {
         id: id(message_id),
         is_channel_creation: false,
-        caption,
+        caption: ArchiveCaption::Caption(caption),
+        encrypted: false,
         file: None,
     }
 }
@@ -89,9 +90,10 @@ fn candidate(message_id: i64, file: i32, bootstrap: &ValidatedBootstrap) -> Hist
     HistoryMessage {
         id: id(message_id),
         is_channel_creation: false,
-        caption: Caption::Marker(Marker::Bootstrap {
+        caption: ArchiveCaption::Caption(Caption::Marker(Marker::Bootstrap {
             vault_id: bootstrap.bootstrap.vault_id,
-        }),
+        })),
+        encrypted: bootstrap.bootstrap.encryption.is_some(),
         file: Some(FileRef {
             id: file,
             bytes: bootstrap.bytes.len() as u64,
@@ -219,8 +221,7 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
         Err(BootstrapError::Conflict)
     ));
     assert_eq!(history.downloads, 0);
-    // A document of a later protocol (an encrypted archive's GV2 for a
-    // reader without it, #90): never opened, and reported as newer.
+    // Future protocols are reported as newer.
     let mut history = FakeHistory::new(
         [(None, vec![message(20, Caption::UnknownVersion)])],
         Some(20),
@@ -404,11 +405,12 @@ fn local_draft_survives_restart_and_cannot_be_reused_in_another_channel() {
         &paths,
         selection,
         Timestamp::parse("2026-11-07T12:00:00Z").unwrap(),
+        None,
     )
     .unwrap();
     let later = Timestamp::parse("2026-11-08T12:00:00Z").unwrap();
     assert_eq!(
-        prepare_draft(&paths, selection, later.clone()).unwrap(),
+        prepare_draft(&paths, selection, later.clone(), None).unwrap(),
         first
     );
     let other = Selection {
@@ -416,10 +418,13 @@ fn local_draft_survives_restart_and_cannot_be_reused_in_another_channel() {
         ..selection
     };
     assert!(matches!(
-        prepare_draft(&paths, other, later.clone()),
+        prepare_draft(&paths, other, later.clone(), None),
         Err(BootstrapError::Draft)
     ));
-    assert_eq!(prepare_draft(&paths, selection, later).unwrap(), first);
+    assert_eq!(
+        prepare_draft(&paths, selection, later, None).unwrap(),
+        first
+    );
     assert!(!paths.catalog.join("catalog.sqlite3").exists());
 }
 

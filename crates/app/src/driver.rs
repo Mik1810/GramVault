@@ -10,6 +10,7 @@ use crate::live_session::{LiveError, LiveSession};
 use crate::user_error::UserError;
 use crate::vault::{Batch, LiveVault};
 use gramvault_domain::NodeId;
+use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +39,40 @@ const CHANNEL_LOADS: usize = 50;
 const REFRESH: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveEncryption {
+    #[serde(deserialize_with = "archive_secret")]
+    password: SecretString,
+    #[serde(deserialize_with = "archive_secret")]
+    recovery_key: SecretString,
+    recovery_saved: bool,
+}
+
+fn archive_secret<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SecretString, D::Error> {
+    String::deserialize(input).map(SecretString::from)
+}
+
+impl ArchiveEncryption {
+    fn validate(&self) -> Result<(), CommandError> {
+        let password = self.password.expose_secret();
+        if password.trim().is_empty() || !(12..=1024).contains(&password.chars().count()) {
+            return Err(CommandError::ArchivePassword);
+        }
+        if !self.recovery_saved || self.recovery_key.expose_secret().len() > 4096 {
+            return Err(CommandError::ArchiveRecoveryKey);
+        }
+        Ok(())
+    }
+
+    fn into_key_and_password(self) -> Result<(ArchiveKey, SecretString), CommandError> {
+        self.validate()?;
+        let key = ArchiveKey::from_recovery_key(self.recovery_key.expose_secret())
+            .map_err(|_| CommandError::ArchiveRecoveryKey)?;
+        Ok((key, self.password))
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Answers the current authentication challenge. The kind of answer
@@ -63,6 +98,8 @@ pub enum Command {
         /// language; the English default without it.
         #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        encryption: Option<ArchiveEncryption>,
     },
     /// Makes an empty channel owned by the account a new archive.
     InitializeChannel {
@@ -262,6 +299,10 @@ pub enum CommandError {
     ArchiveTitle,
     #[error("channel description longer than 255 characters")]
     ArchiveDescription,
+    #[error("archive password must contain at least 12 characters")]
+    ArchivePassword,
+    #[error("a valid recovery key must be saved before creating an encrypted archive")]
+    ArchiveRecoveryKey,
     #[error("channel is not empty")]
     ChannelNotEmpty,
     #[error("channel already holds a vault")]
@@ -339,6 +380,10 @@ impl Command {
             } if description.trim().chars().count() > MAX_DESCRIPTION => {
                 Err(CommandError::ArchiveDescription)
             }
+            Self::CreateArchive {
+                encryption: Some(encryption),
+                ..
+            } => encryption.validate(),
             Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
                 Err(CommandError::Channel)
             }
@@ -1306,7 +1351,15 @@ async fn execute(
             Ok(Value::Null)
         }
         Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
-        Command::CreateArchive { title, description } => {
+        Command::CreateArchive {
+            title,
+            description,
+            encryption,
+        } => {
+            let encryption = encryption
+                .map(ArchiveEncryption::into_key_and_password)
+                .transpose()
+                .map_err(UserError::from)?;
             connected(live).await?;
             let description = description
                 .as_deref()
@@ -1317,11 +1370,11 @@ async fn execute(
                 .create_channel(title.trim(), description)
                 .await
                 .map_err(UserError::from)?;
-            initialize(live, data_root, vault, chat).await
+            initialize(live, data_root, vault, chat, encryption).await
         }
         Command::InitializeChannel { chat_id } => {
             connected(live).await?;
-            initialize(live, data_root, vault, chat_id).await
+            initialize(live, data_root, vault, chat_id, None).await
         }
         Command::OpenVault | Command::AdoptVault { .. } => {
             if let Some(open) = vault.take() {
@@ -1604,6 +1657,7 @@ async fn initialize(
     data_root: &Path,
     vault: &mut Option<LiveVault>,
     chat: i64,
+    encryption: Option<(ArchiveKey, SecretString)>,
 ) -> Result<Value, UserError> {
     if let Some(open) = vault.take() {
         open.close(live).await.map_err(UserError::from)?;
@@ -1620,7 +1674,7 @@ async fn initialize(
                 .await
                 .map_err(UserError::from)?;
             let draft = live
-                .prepare_bootstrap(data_root)
+                .prepare_archive_bootstrap(data_root, encryption)
                 .await
                 .map_err(UserError::from)?;
             draft.genesis_hash.to_string()
@@ -1736,6 +1790,11 @@ async fn start(
     live.select_channel(chat, vault_id)
         .await
         .map_err(UserError::from)?;
+    if let Some(selection) = live.saved_selection()
+        && crate::bootstrap::pending_encrypted_publication(data_root, selection)
+    {
+        return initialize(live, data_root, vault, chat, None).await;
+    }
     match LiveVault::open(live, data_root).await {
         Ok(opened) => {
             let status = opened.status(live).await.map_err(UserError::from);

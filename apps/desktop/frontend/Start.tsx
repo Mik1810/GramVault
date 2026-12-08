@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { useArchiveEncryption, type Encryption } from './ArchiveEncryption';
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Source } from './CatalogExplorer';
@@ -82,7 +83,7 @@ function Waiting({ text }: { text: string }) {
  * single cards. `chat` opens an archive picked in the navigation pane;
  * `create` creates one named in the New archive dialog.
  */
-export function Start({ live, ready, offline, pick = false, chat, create, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; create?: string; credentialsFirst?: boolean }) {
+export function Start({ live, ready, offline, pick = false, chat, create, takeEncryption, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean }) {
   const { status, results, notice } = live;
   const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
@@ -95,6 +96,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
   const [baseline, setBaseline] = useState<Finished | undefined>(undefined);
   const [title, setTitle] = useState('GramVault');
   const [confirmCreate, setConfirmCreate] = useState(false);
+  const protection = useArchiveEncryption();
   const [choice, setChoice] = useState<'new' | number>('new');
   // Pages of the setup before the session: welcome and credentials.
   const [page, setPage] = useState<'welcome' | 'credentials' | null>(credentialsFirst ? 'credentials' : null);
@@ -250,7 +252,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
     if (create === undefined || createSent.current || !signedIn || busy) return;
     createSent.current = true;
     pickArchive(0);
-    void live.send({ command: 'create_archive', title: create, description: t('archive.channelDescription') });
+    void live.send({ command: 'create_archive', title: create, description: t('archive.channelDescription'), encryption: takeEncryption?.() });
   });
 
   function submitAnswer(event: FormEvent) {
@@ -282,13 +284,14 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
 
   function createArchive(event: FormEvent) {
     event.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || !protection.ready) return;
     if (!confirmCreate) { setConfirmCreate(true); return; }
     setConfirmCreate(false);
     // A new archive counts as the pick while changing channel.
     pickArchive(0);
     // The channel description is written in the user's language.
-    void live.send({ command: 'create_archive', title: title.trim(), description: t('archive.channelDescription') });
+    void live.send({ command: 'create_archive', title: title.trim(), description: t('archive.channelDescription'), encryption: protection.encryption })
+      .then((queued) => { if (queued) protection.clear(); });
   }
 
   function submitArchive(event: FormEvent) {
@@ -440,10 +443,11 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
         <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
       </label>
       {createHint}
+      {protection.fields}
     </div>}
     <label className="setup-choice">
       <input type="radio" name="archive" checked={choice !== 'new'} disabled={!channels?.length}
-        onChange={() => { if (channels?.length) { setChoice(channels[0].chat_id); setConfirmCreate(false); } }} />
+        onChange={() => { if (channels?.length) { setChoice(channels[0].chat_id); setConfirmCreate(false); protection.clear(); } }} />
       <span><strong>{t('archive.useExisting')}{channelsSlow && <span className="setup-loading" role="status"><Loader2 aria-hidden="true" />{t('archive.loadingInline')}</span>}</strong>
         {t('archive.useExistingHint')}</span>
     </label>
@@ -457,6 +461,6 @@ export function Start({ live, ready, offline, pick = false, chat, create, creden
     {!setup && offlineLink}
   </form>, busy === 'create_archive' ? waitButton(t('setup.next'), t('archive.creatingNow'))
     : busy === 'start' ? waitButton(t('archive.open'), t('archive.openingNow'))
-      : { label: choice !== 'new' ? t('archive.open') : confirmCreate ? t('archive.confirmCreate') : t('setup.next'), form: ARCHIVE_FORM, disabled: choice === 'new' && !title.trim() },
+      : { label: choice !== 'new' ? t('archive.open') : confirmCreate ? t('archive.confirmCreate') : t('setup.next'), form: ARCHIVE_FORM, disabled: choice === 'new' && (!title.trim() || !protection.ready) },
   confirmCreate ? { label: t('archive.cancel'), run: () => setConfirmCreate(false) } : undefined);
 }
