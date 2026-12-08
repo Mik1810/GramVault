@@ -63,7 +63,8 @@ Alternativa considerata: XChaCha20-Poly1305 con lo STREAM di RustCrypto (crate `
 | Copia locale | L'identità protetta come la sessione: DPAPI su Windows, keyring su Linux. Legata all'archivio e all'impronta del bootstrap; cancellata all'uscita da Telegram (C2, `crates/app/src/archive_key.rs`) | Sul PC, `config/archive-key.protected` nella cartella dell'archivio |
 
 - **Su un PC nuovo** GramVault trova il documento chiave e chiede la password, oppure la chiave di recupero.
-- **Cambiare password** pubblica un nuovo documento chiave per la stessa identità: nessun file va ricifrato.
+- **Cambiare password** si fa da Impostazioni, nella sezione Password dell'archivio cifrato aperto. GramVault pubblica un nuovo documento chiave per la stessa identità, verifica la copia su Telegram e rimuove i precedenti. I file e la chiave di recupero restano utilizzabili come prima. Se l'operazione si interrompe, riprova con la stessa nuova password per riprenderla.
+- Chi ha già copiato un vecchio documento chiave e conosce la vecchia password può ancora ricavare l'identità dell'archivio da quella copia. Per sostituire l'identità serve un nuovo archivio cifrato.
 - **Password persa ma chiave di recupero conservata**: si entra con la chiave di recupero e si sceglie una password nuova.
 - **Entrambe perse**: i dati sono persi. La creazione dell'archivio cifrato lo deve dire con chiarezza e chiedere conferma che la chiave di recupero è stata salvata.
 

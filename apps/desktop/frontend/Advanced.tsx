@@ -228,6 +228,68 @@ const tools: { command: string; extra?: Record<string, unknown>; title: Key; tex
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
 ];
 
+function ArchivePasswordCard({ live, vault, busy }: { live: Live; vault: string; busy: string | null }) {
+  const { t } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [password, setPassword] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [after, setAfter] = useState<number | null>(null);
+  const latest = live.results.find((item) => item.command === 'change_archive_password');
+  const outcome = after !== null && latest && latest.id > after ? latest : null;
+  const length = Array.from(password).length;
+  const valid = length >= 12 && length <= 1024 && !!password.trim() && password === repeat;
+  const running = submitting || busy === 'change_archive_password';
+
+  function clearPassword() {
+    setPassword('');
+    setRepeat('');
+  }
+
+  return <section className="settings-card">
+    <h2><KeyRound aria-hidden="true" />{t('settings.archivePassword.title')}</h2>
+    <p className="hint">{t('settings.archivePassword.hint')}</p>
+    {editing && !outcome?.ok
+      ? <form className="archive-encryption-details" onSubmit={(event) => {
+        event.preventDefault();
+        if (!valid || busy || submitting) return;
+        setAfter(latest?.id ?? 0);
+        setSubmitting(true);
+        void live.send({ command: 'change_archive_password', confirm_vault_id: vault, password })
+          .then((accepted) => { if (accepted) clearPassword(); })
+          .finally(() => setSubmitting(false));
+      }}>
+        <label>{t('settings.archivePassword.newPassword')}
+          <input type="password" autoComplete="new-password" value={password} required disabled={running}
+            onChange={(event) => setPassword(event.target.value)} />
+        </label>
+        <label>{t('archiveEncryption.repeat')}
+          <input type="password" autoComplete="new-password" value={repeat} required disabled={running}
+            onChange={(event) => setRepeat(event.target.value)} />
+        </label>
+        <p className="hint">{t(repeat && password !== repeat ? 'archiveEncryption.mismatch' : 'settings.archivePassword.requirements')}</p>
+        <div className="actions">
+          <button type="submit" className="action primary" disabled={!valid || !!busy || submitting}>
+            {t(running ? 'settings.archivePassword.saving' : 'settings.archivePassword.change')}
+          </button>
+          <button type="button" className="action" disabled={running} onClick={() => {
+            setEditing(false);
+            setAfter(null);
+            clearPassword();
+          }}>{t('settings.archivePassword.cancel')}</button>
+        </div>
+      </form>
+      : <div className="actions">
+        <button className="action" disabled={!!busy} onClick={() => { setEditing(true); setAfter(null); }}>
+          {t('settings.archivePassword.change')}
+        </button>
+      </div>}
+    {outcome && !running && (outcome.ok
+      ? <p className="hint" role="status">{t('settings.archivePassword.saved')}</p>
+      : <ErrorMessage error={outcome.error} />)}
+  </section>;
+}
+
 export function Advanced({ live, back, changeCredentials }: { live: Live; back: () => void; changeCredentials: () => void }) {
   // The whole page redraws when the language changes here.
   const { t } = useI18n();
@@ -241,6 +303,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
   const snapshot = live.status?.snapshot ?? null;
   const busy = snapshot?.busy ?? (offline(live) ? 'offline' : null);
   const open = !!snapshot?.vault_open;
+  const encryptedVault = snapshot?.vault_encrypted ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id : null;
   const last = live.results.find((item) => tools.some((tool) => tool.command === item.command));
 
   useEffect(() => {
@@ -319,6 +382,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         </section>
 
         <CheckpointCard live={live} busy={busy} open={open} />
+        {encryptedVault && <ArchivePasswordCard key={encryptedVault} vault={encryptedVault} live={live} busy={busy} />}
 
         <section className="settings-card">
           <h2><UserRound aria-hidden="true" />{t('settings.account.title')}</h2>
@@ -373,7 +437,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
     </div>
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
-    {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
+    {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && busy !== 'change_archive_password' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
       <span>{live.notice ?? t('settings.running', { title: commandLabel(busy!) })}</span>
     </div> : null}
   </div>;

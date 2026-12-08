@@ -54,10 +54,7 @@ fn archive_secret<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SecretSt
 
 impl ArchiveEncryption {
     fn validate(&self) -> Result<(), CommandError> {
-        let password = self.password.expose_secret();
-        if password.trim().is_empty() || !(12..=1024).contains(&password.chars().count()) {
-            return Err(CommandError::ArchivePassword);
-        }
+        validate_archive_password(&self.password)?;
         if !self.recovery_saved || self.recovery_key.expose_secret().len() > 4096 {
             return Err(CommandError::ArchiveRecoveryKey);
         }
@@ -70,6 +67,14 @@ impl ArchiveEncryption {
             .map_err(|_| CommandError::ArchiveRecoveryKey)?;
         Ok((key, self.password))
     }
+}
+
+fn validate_archive_password(password: &SecretString) -> Result<(), CommandError> {
+    let password = password.expose_secret();
+    if password.trim().is_empty() || !(12..=1024).contains(&password.chars().count()) {
+        return Err(CommandError::ArchivePassword);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -129,6 +134,11 @@ pub enum Command {
         recovery_key: bool,
         #[serde(deserialize_with = "archive_secret")]
         value: SecretString,
+    },
+    ChangeArchivePassword {
+        confirm_vault_id: Uuid,
+        #[serde(deserialize_with = "archive_secret")]
+        password: SecretString,
     },
     VaultStatus,
     /// Unfinished operations and the latest closed ones (local, read-only).
@@ -336,6 +346,7 @@ impl Command {
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
             Self::UnlockArchive { .. } => "unlock_archive",
+            Self::ChangeArchivePassword { .. } => "change_archive_password",
             Self::VaultStatus => "vault_status",
             Self::Transfers => "transfers",
             Self::RetryOperation { .. } => "retry_operation",
@@ -420,6 +431,15 @@ impl Command {
                     || value.expose_secret().len() > 4096 =>
             {
                 Err(CommandError::ArchiveUnlockValue)
+            }
+            Self::ChangeArchivePassword {
+                confirm_vault_id,
+                password,
+            } => {
+                if confirm_vault_id.is_nil() {
+                    return Err(CommandError::Confirmation);
+                }
+                validate_archive_password(password)
             }
             Self::ImportFolder { source: path, .. }
             | Self::UploadVersion { source: path, .. }
@@ -570,6 +590,7 @@ pub struct Snapshot {
     pub saved_selection: Option<SelectedChannel>,
     pub write_authorized: bool,
     pub vault_open: bool,
+    pub vault_encrypted: bool,
     /// Label of the command being executed, if any.
     pub busy: Option<&'static str>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
@@ -598,7 +619,7 @@ impl Snapshot {
     fn of(
         live: &LiveSession,
         challenge: Challenge,
-        vault_open: bool,
+        vault: Option<&LiveVault>,
         busy: Option<&'static str>,
         work: Work,
         task: Option<&'static str>,
@@ -619,7 +640,8 @@ impl Snapshot {
             selection: session.selected_channel().map(channel),
             saved_selection: live.saved_selection().map(channel),
             write_authorized: session.destination().is_ok(),
-            vault_open,
+            vault_open: vault.is_some(),
+            vault_encrypted: vault.is_some_and(LiveVault::encrypted),
             busy,
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
@@ -640,6 +662,7 @@ impl Snapshot {
             saved_selection: None,
             write_authorized: false,
             vault_open: false,
+            vault_encrypted: false,
             busy: None,
             connection: "Unknown".into(),
             account_id: None,
@@ -1008,7 +1031,7 @@ async fn drive<I>(
         }
         checks.observe(live.session().connection());
         let task = reads.first().map(|read| read.label);
-        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work, task);
+        let snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -1284,7 +1307,7 @@ async fn drive<I>(
                 }
             }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), work, task);
+                let busy = Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
                 sink.state(&busy);
                 last = Some(busy);
                 // Reads belong to the open vault: a vault change ends them.
@@ -1457,6 +1480,10 @@ async fn execute(
                 .ok_or_else(|| UserError::from(CommandError::NoVault))?;
             match command {
                 Command::VaultStatus => open.status(live).await,
+                Command::ChangeArchivePassword {
+                    confirm_vault_id,
+                    password,
+                } => open.change_password(live, confirm_vault_id, password).await,
                 Command::Transfers => open.transfers().await,
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
                 Command::CancelOperation { operation } => {

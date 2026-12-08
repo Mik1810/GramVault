@@ -195,7 +195,7 @@ fn exists(path: &Path) -> Result<bool, BootstrapError> {
     }
 }
 
-trait Publisher: History {
+pub(super) trait Publisher: History {
     async fn submit(&mut self, path: &Path, caption: &str) -> Result<(), BootstrapError>;
     async fn refresh(&mut self) -> Result<(), BootstrapError>;
 }
@@ -377,7 +377,7 @@ async fn verify_key(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(BootstrapError::Draft),
     }
-    for (id, file) in scan.keys {
+    for (_, id, file) in scan.keys {
         if id != key.id
             || file.bytes != key.sealed.len() as u64
             || history.document(file).await? != key.sealed

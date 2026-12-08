@@ -80,6 +80,10 @@ codes! {
     ChannelChanging = "channel_changing",
     PublicationPending = "publication_pending",
     ArchivePassword = "archive_password",
+    PasswordPublicationPending = "password_publication_pending",
+    PasswordCleanupPending = "password_cleanup_pending",
+    PendingPasswordMismatch = "pending_password_mismatch",
+    ArchiveNotEncrypted = "archive_not_encrypted",
     ArchiveRecoveryKey = "archive_recovery_key",
     ArchiveUnlockFailed = "archive_unlock_failed",
     ArchiveKeyDocumentMissing = "archive_key_document_missing",
@@ -457,6 +461,10 @@ impl From<BootstrapError> for UserError {
             E::NewerVersion => Code::ArchiveNewer,
             E::MissingKeyDocument => Code::ArchiveKeyDocumentMissing,
             E::PublicationPending => Code::PublicationPending,
+            E::PasswordPublicationPending => Code::PasswordPublicationPending,
+            E::PasswordCleanupPending => Code::PasswordCleanupPending,
+            E::PendingPasswordMismatch => Code::PendingPasswordMismatch,
+            E::ArchiveNotEncrypted => Code::ArchiveNotEncrypted,
             E::InvalidDocument
             | E::Conflict
             | E::CatalogMismatch

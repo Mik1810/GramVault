@@ -429,6 +429,30 @@ impl LiveVault {
         self.catalog.handle()
     }
 
+    pub(crate) fn encrypted(&self) -> bool {
+        self.archive_key.is_some()
+    }
+
+    pub(crate) async fn change_password(
+        &self,
+        live: &mut LiveSession,
+        confirm_vault_id: uuid::Uuid,
+        password: gramvault_protocol::crypto::SecretString,
+    ) -> Result<Value, VaultError> {
+        if self.seed.vault_id.as_uuid() != confirm_vault_id {
+            return Err(BootstrapError::ConfirmationMismatch.into());
+        }
+        let key = self
+            .archive_key
+            .clone()
+            .ok_or(BootstrapError::ArchiveNotEncrypted)?;
+        // Restore the channel selection after a reconnect, as for other writes.
+        drop(self.documents(live).await?);
+        live.change_archive_password(&self.seed, &self.paths.config, key, password)
+            .await?;
+        Ok(json!({ "changed": true }))
+    }
+
     /// The session revokes write authority on some channel updates (edited
     /// or permanently deleted messages, connection changes). Before using the
     /// channel, verify the bootstrap and the catalog identity again.

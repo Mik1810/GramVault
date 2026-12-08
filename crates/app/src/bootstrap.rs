@@ -32,6 +32,7 @@ use uuid::Uuid;
 const MAX_PAGES: usize = 200;
 const PAGE_SIZE: usize = 100;
 
+mod password;
 mod publish;
 pub use publish::BootstrapPublicationReport;
 pub(crate) use publish::pending_encrypted_publication;
@@ -79,6 +80,14 @@ pub enum BootstrapError {
     MissingBootstrapDocument,
     #[error("the channel has no usable password-wrapped archive key")]
     MissingKeyDocument,
+    #[error("Telegram has not yet confirmed the replacement key document")]
+    PasswordPublicationPending,
+    #[error("the replacement key document is confirmed, but older key documents remain")]
+    PasswordCleanupPending,
+    #[error("retry using the same new password as the pending change")]
+    PendingPasswordMismatch,
+    #[error("the selected archive is not encrypted")]
+    ArchiveNotEncrypted,
     #[error("no local catalog for this vault: adopt it explicitly from the channel")]
     NoLocalCatalog,
     #[error("a local catalog already exists for this vault: open it instead")]
@@ -136,7 +145,7 @@ struct Scan {
     head: Option<MessageId>,
     has_journal: bool,
     bootstrap: Option<(MessageId, ValidatedBootstrap)>,
-    keys: Vec<(WireId, FileRef)>,
+    keys: Vec<(MessageId, WireId, FileRef)>,
     checkpoints: Vec<MessageId>,
 }
 
@@ -285,7 +294,7 @@ async fn scan(
                         .file
                         .filter(|file| (1..=MAX_SEALED_KEY_BYTES).contains(&file.bytes))
                     {
-                        result.keys.push((key_id, file));
+                        result.keys.push((id, key_id, file));
                     }
                     continue;
                 }
@@ -788,7 +797,7 @@ impl LiveSession {
                 }
                 let mut key = None;
                 let mut unavailable = None;
-                for (id, file) in scan.keys {
+                for (_, id, file) in scan.keys {
                     let bytes = match history.document(file).await {
                         Ok(bytes) => bytes,
                         Err(error) => {
