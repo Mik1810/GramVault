@@ -4,9 +4,17 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
+### Added
+
+- **Encrypted archives**. When creating an archive, turn on **Encrypt this archive** to protect files, names and catalog changes on your PC before uploading them to Telegram. Large files are encrypted one part at a time.
+- **Recovery on another PC**. Open an encrypted archive with its password or recovery key. GramVault protects the key locally with Windows DPAPI or the Linux keyring. You can change the password in Settings without uploading the files again.
+
 ### Changed
 
 - A channel holding an archive of a newer version of GramVault now says so and asks to update GramVault, instead of saying that the archive cannot be verified.
+- Existing archives still open as before. Update GramVault to 1.3.0 or later on every PC that needs to open an encrypted archive.
 
 ## [1.2.0] - 2026-12-06
 
@@ -129,7 +137,10 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Mik1810/GramVault/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/Mik1810/GramVault/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/Mik1810/GramVault/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Mik1810/GramVault/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/Mik1810/GramVault/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Mik1810/GramVault/compare/v0.2.0...v0.2.1
