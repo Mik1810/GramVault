@@ -9,11 +9,15 @@ use crate::{
 use gramvault_catalog::{
     CatalogError, CatalogHandle, content::ContentRef, queries::RemoteAvailability,
 };
-use gramvault_domain::{BlobId, NodeId, VaultId};
-use gramvault_protocol::scalars::{RemoteLocator, Timestamp};
+use gramvault_domain::{BlobId, Hash256, NodeId, VaultId};
+use gramvault_protocol::{
+    crypto::ArchiveKey,
+    scalars::{RemoteLocator, Timestamp},
+};
 use std::{
     future::Future,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -76,6 +80,7 @@ pub struct DownloadService {
     catalog: CatalogHandle,
     vault: VaultId,
     cache: BlobCache,
+    key: Option<Arc<ArchiveKey>>,
 }
 
 impl DownloadService {
@@ -84,7 +89,13 @@ impl DownloadService {
             catalog,
             vault,
             cache,
+            key: None,
         }
+    }
+
+    pub fn with_archive_key(mut self, key: Arc<ArchiveKey>) -> Self {
+        self.key = Some(key);
+        self
     }
 
     pub fn cache(&self) -> &BlobCache {
@@ -114,6 +125,13 @@ impl DownloadService {
         content: ContentRef,
         transport: &impl DownloadTransport,
     ) -> Result<Lease, DownloadError> {
+        if content.stored.is_some() || content.parts.iter().any(|part| part.stored.is_some()) {
+            let key = self.key.as_ref().ok_or(CatalogError::Locked)?;
+            let expected = self.catalog.vault(self.vault).await?.recipient_sha256;
+            if expected != Some(key.recipient_sha256().into()) {
+                return Err(CatalogError::WrongKey.into());
+            }
+        }
         let _flight = self.cache.flight(content.blob_id).await;
         if let Some(lease) = self.cache.lookup(&content).await? {
             return Ok(lease);
@@ -130,11 +148,12 @@ impl DownloadService {
                 continue;
             }
             let partial = self.cache.partial_path(content.blob_id);
+            let bytes = content.stored.map_or(content.size, |stored| stored.0);
             match transport
-                .download(copy.locator, content.size, partial.clone())
+                .download(copy.locator, bytes, partial.clone())
                 .await
             {
-                Ok(()) => match self.cache.publish(&content, partial).await {
+                Ok(()) => match self.publish_whole(&content, partial).await {
                     Ok(lease) => {
                         self.mark(copy.locator, RemoteAvailability::Available).await;
                         return Ok(lease);
@@ -168,6 +187,32 @@ impl DownloadService {
             }
         }
         Err(failure)
+    }
+
+    async fn publish_whole(
+        &self,
+        content: &ContentRef,
+        partial: PathBuf,
+    ) -> Result<Lease, CacheError> {
+        let Some(stored) = content.stored else {
+            return self.cache.publish(content, partial).await;
+        };
+        let key = self.key.clone().ok_or(CacheError::Corrupt)?;
+        let clear = self.cache.partial_path(content.blob_id);
+        let (from, to, size, hash) = (partial.clone(), clear.clone(), content.size, content.sha256);
+        let verified = tokio::task::spawn_blocking(move || {
+            append_part(&from, &to, 0, size, hash, Some((&key, stored)))
+        })
+        .await;
+        discard(partial).await;
+        let error = match verified {
+            Ok(Ok(true)) => return self.cache.publish(content, clear).await,
+            Ok(Ok(false)) => CacheError::Corrupt,
+            Ok(Err(error)) => error.into(),
+            Err(_) => CacheError::Worker,
+        };
+        discard(clear).await;
+        Err(error)
     }
 
     /// A file in parts (#87): each part is downloaded, checked against its
@@ -224,18 +269,22 @@ impl DownloadService {
                 .download_frame(Some(Frame {
                     before: offset,
                     part: part.size,
+                    stored_part: part.stored.map(|stored| stored.0),
                     whole: content.size,
                 }))
                 .await;
+            let bytes = part.stored.map_or(part.size, |stored| stored.0);
             match transport
-                .download(part.locator, part.size, partial.clone())
+                .download(part.locator, bytes, partial.clone())
                 .await
             {
                 Ok(()) => {
                     let (from, to, size, hash) =
                         (partial.clone(), assembly.clone(), part.size, part.sha256);
+                    let stored = part.stored;
+                    let key = self.key.clone();
                     let appended = tokio::task::spawn_blocking(move || {
-                        append_part(&from, &to, offset, size, hash)
+                        append_part(&from, &to, offset, size, hash, key.as_deref().zip(stored))
                     })
                     .await
                     .map_err(|_| CacheError::Worker)?;
@@ -352,12 +401,21 @@ pub(crate) fn append_part(
     assembly: &Path,
     offset: u64,
     size: u64,
-    sha256: gramvault_domain::Hash256,
+    sha256: Hash256,
+    sealed: Option<(&ArchiveKey, (u64, Hash256))>,
 ) -> Result<bool, crate::transfers::StagingError> {
-    use std::io::{Seek, SeekFrom};
+    use crate::transfers::{StagingError, stream};
+    use std::io::{BufReader, Seek, SeekFrom};
     let (mut input, metadata) = crate::transfers::open_regular(part)?;
-    if metadata.len() != size {
+    let expected = sealed.map_or(size, |(_, (bytes, _))| bytes);
+    if metadata.len() != expected {
         return Ok(false);
+    }
+    if let Some((_, (bytes, hash))) = sealed {
+        if stream(&mut input, &mut std::io::sink(), bytes)? != hash {
+            return Ok(false);
+        }
+        input.rewind()?;
     }
     let mut output = std::fs::OpenOptions::new()
         .create(true)
@@ -366,10 +424,21 @@ pub(crate) fn append_part(
         .open(assembly)?;
     output.set_len(offset)?;
     output.seek(SeekFrom::Start(offset))?;
-    if crate::transfers::stream(&mut input, &mut output, size)? != sha256 {
-        output.set_len(offset)?;
-        return Ok(false);
+    let hash = match sealed {
+        Some((key, _)) => key
+            .open_stream(BufReader::new(input))
+            .map_err(|_| StagingError::SourceChanged)
+            .and_then(|mut reader| stream(&mut reader, &mut output, size)),
+        None => stream(&mut input, &mut output, size),
+    };
+    match hash {
+        Ok(hash) if hash == sha256 => {
+            output.sync_all()?;
+            Ok(true)
+        }
+        other => {
+            output.set_len(offset)?;
+            other.map(|_| false)
+        }
     }
-    output.sync_all()?;
-    Ok(true)
 }

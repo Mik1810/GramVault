@@ -1,12 +1,19 @@
-//! Bootstrap and event documents of protocol v1.
+//! Bootstrap and event documents of protocol v1, and of protocol v2 for
+//! encrypted archives (#90): the same schemas, with `encryption` in the
+//! bootstrap, `stored` in new blobs and their parts, and every event an age
+//! file.
 //!
-//! Producers call `encode` exactly once and store the returned bytes before
-//! sending; retries reuse those bytes. Consumers call `parse`, which keeps the
-//! original bytes and hashes them as received, never re-serialized.
+//! Producers call `encode` (`seal` in v2) exactly once and store the
+//! returned bytes before sending; retries reuse those bytes. Consumers call
+//! `parse` (`open` in v2), which keeps the original bytes and hashes them as
+//! received, never re-serialized. `parse` accepts only protocol 1, so a
+//! reader that does not handle encrypted archives never takes one for v1.
 
+use crate::crypto::{ArchiveKey, FORMAT, RECIPIENT_TYPE, SEAL_OVERHEAD};
 use crate::scalars::{RemoteLocator, Timestamp, WireId, WireInt, WireName};
 use crate::{
-    Hash256, NORMALIZATION_VERSION, PROTOCOL_VERSION, ProtocolError, limits, sha256, strict,
+    Hash256, NORMALIZATION_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION_ENCRYPTED, ProtocolError,
+    limits, sha256, strict,
 };
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::Value;
@@ -83,6 +90,18 @@ impl Default for VaultPolicy {
     }
 }
 
+/// How an encrypted archive (protocol 2) is encrypted. Absent in protocol 1.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Encryption {
+    /// `age-v1`.
+    pub format: String,
+    /// `mlkem768x25519`.
+    pub recipient_type: String,
+    /// SHA-256 of the archive recipient's text form (`age1pq1…`).
+    pub recipient_sha256: Hash256,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bootstrap {
@@ -93,6 +112,10 @@ pub struct Bootstrap {
     pub normalization_version: u64,
     pub created_at: Timestamp,
     pub policy: VaultPolicy,
+    /// Protocol 2 only; not written at all in protocol 1, whose bytes stay
+    /// as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<Encryption>,
 }
 
 /// Bootstrap with its exact bytes. `genesis_hash` is the head_hash at seq 0.
@@ -118,14 +141,54 @@ impl Bootstrap {
             normalization_version: NORMALIZATION_VERSION,
             created_at,
             policy: VaultPolicy::default(),
+            encryption: None,
+        }
+    }
+
+    /// The bootstrap of a new encrypted archive (protocol 2), still in
+    /// clear: it publishes only the fingerprint of the archive's recipient.
+    pub fn new_encrypted(
+        vault_id: WireId,
+        root_node_id: WireId,
+        writer_id: WireId,
+        created_at: Timestamp,
+        key: &ArchiveKey,
+    ) -> Self {
+        Self {
+            protocol_version: PROTOCOL_VERSION_ENCRYPTED,
+            encryption: Some(Encryption {
+                format: FORMAT.to_owned(),
+                recipient_type: RECIPIENT_TYPE.to_owned(),
+                recipient_sha256: key.recipient_sha256(),
+            }),
+            ..Self::new(vault_id, root_node_id, writer_id, created_at)
         }
     }
 
     fn validate(&self) -> Result<(), ProtocolError> {
-        if self.protocol_version != PROTOCOL_VERSION {
-            return Err(ProtocolError::UnknownProtocolVersion {
-                found: self.protocol_version,
-            });
+        match (self.protocol_version, &self.encryption) {
+            (PROTOCOL_VERSION, None) => {}
+            (PROTOCOL_VERSION, Some(_)) => {
+                return Err(ProtocolError::InvalidField {
+                    field: "encryption",
+                    reason: "only in protocol 2",
+                });
+            }
+            (PROTOCOL_VERSION_ENCRYPTED, Some(encryption)) => {
+                if encryption.format != FORMAT || encryption.recipient_type != RECIPIENT_TYPE {
+                    return Err(ProtocolError::InvalidField {
+                        field: "encryption",
+                        reason: "must be age-v1 with an mlkem768x25519 recipient",
+                    });
+                }
+            }
+            (PROTOCOL_VERSION_ENCRYPTED, None) => {
+                return Err(ProtocolError::InvalidField {
+                    field: "encryption",
+                    reason: "required in protocol 2",
+                });
+            }
+            (found, _) => return Err(ProtocolError::UnknownProtocolVersion { found }),
         }
         if self.normalization_version != NORMALIZATION_VERSION {
             return Err(ProtocolError::UnknownNormalizationVersion {
@@ -156,16 +219,28 @@ impl Bootstrap {
     /// Produces the immutable bytes to store and then send.
     pub fn encode(&self) -> Result<ValidatedBootstrap, ProtocolError> {
         self.validate()?;
-        ValidatedBootstrap::parse(&encode_json(self))
+        ValidatedBootstrap::parse_any(&encode_json(self))
     }
 }
 
 impl ValidatedBootstrap {
+    /// A protocol 1 bootstrap. An encrypted archive's (protocol 2) is
+    /// reported as an unknown version, as by readers that predate it.
     pub fn parse(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        Self::parse_versions(bytes, &[PROTOCOL_VERSION])
+    }
+
+    /// A bootstrap of protocol 1 or 2 (#90), for readers that open
+    /// encrypted archives too.
+    pub fn parse_any(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        Self::parse_versions(bytes, &[PROTOCOL_VERSION, PROTOCOL_VERSION_ENCRYPTED])
+    }
+
+    fn parse_versions(bytes: &[u8], accepted: &[u64]) -> Result<Self, ProtocolError> {
         check_size(bytes, limits::MAX_CONTROL_DOCUMENT_BYTES)?;
         let value = strict::parse(bytes, &limits::CONTROL_JSON)?;
         if let Some(found) = peek_version(&value, "protocol_version")
-            && found != PROTOCOL_VERSION
+            && !accepted.contains(&found)
         {
             return Err(ProtocolError::UnknownProtocolVersion { found });
         }
@@ -193,18 +268,35 @@ pub enum BlobRef {
     NewParts(NewPartsBlob),
 }
 
+/// The encrypted form of a document in a v2 archive (#90): size and
+/// SHA-256 of the age file as it is on the channel, the one document of a
+/// whole blob or each part of a blob in parts, every part being an age file
+/// of its own. The `size` and `sha256` next to it stay those of the
+/// plaintext.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stored {
+    pub size: WireInt,
+    pub sha256: Hash256,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewBlob {
     pub blob_id: WireId,
     pub size: WireInt,
     pub sha256: Hash256,
+    /// Protocol 2 only; not written in protocol 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Stored>,
     pub remote: RemoteLocator,
 }
 
 /// A file too large for one Telegram document (#87): `size` and `sha256`
-/// are those of the whole file; `parts` lists the documents in order, the
-/// first being `.001`. Their bytes, joined in this order, are the file.
+/// are those of the whole file; `parts` lists its pieces in order, the
+/// first being `.001`. Their plaintexts, joined in this order, are the
+/// file. In protocol 2 each piece is sealed on its own (`stored` on the
+/// part), so a part is staged, sent and resumed alone.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewPartsBlob {
@@ -214,11 +306,16 @@ pub struct NewPartsBlob {
     pub parts: Vec<BlobPart>,
 }
 
+/// One piece of a file in parts: `size` and `sha256` of its plaintext and,
+/// in protocol 2, `stored`, the age file of that piece on the channel.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlobPart {
     pub size: WireInt,
     pub sha256: Hash256,
+    /// Protocol 2 only; not written in protocol 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Stored>,
     pub remote: RemoteLocator,
 }
 
@@ -236,11 +333,17 @@ impl BlobRef {
         matches!(self, Self::NewParts(_))
     }
 
-    /// Parts: 2 to 999, none empty or larger than a Telegram document, with
-    /// distinct documents, adding up to the whole size.
-    fn validate(&self) -> Result<(), ProtocolError> {
-        let Self::NewParts(blob) = self else {
-            return Ok(());
+    /// `stored`, in protocol 2 only: on a whole blob, or on every part.
+    /// Parts: 2 to 999, none empty or larger than a Telegram document,
+    /// sealed or not, with distinct documents, their plaintexts adding up
+    /// to the whole size.
+    fn validate(&self, version: u64) -> Result<(), ProtocolError> {
+        let blob = match self {
+            Self::Existing { .. } => return Ok(()),
+            Self::New(blob) => {
+                return check_stored(version, blob.size, blob.stored, "payload.blob.stored");
+            }
+            Self::NewParts(blob) => blob,
         };
         let count = blob.parts.len();
         if !(limits::MIN_BLOB_PARTS..=limits::MAX_BLOB_PARTS).contains(&count) {
@@ -257,6 +360,21 @@ impl BlobRef {
                 return Err(ProtocolError::InvalidField {
                     field: "payload.blob.new_parts.parts.size",
                     reason: "must be between 1 byte and 4000 MiB",
+                });
+            }
+            check_stored(
+                version,
+                part.size,
+                part.stored,
+                "payload.blob.new_parts.parts.stored",
+            )?;
+            if part
+                .stored
+                .is_some_and(|stored| stored.size.get() > limits::MAX_BLOB_PART_BYTES)
+            {
+                return Err(ProtocolError::InvalidField {
+                    field: "payload.blob.new_parts.parts.stored.size",
+                    reason: "must be at most 4000 MiB",
                 });
             }
             total = total.checked_add(size).ok_or(ProtocolError::InvalidField {
@@ -277,6 +395,23 @@ impl BlobRef {
         }
         Ok(())
     }
+}
+
+/// `stored` in protocol 2 only, and larger than the plaintext it seals, as
+/// every age file is.
+fn check_stored(
+    version: u64,
+    size: WireInt,
+    stored: Option<Stored>,
+    field: &'static str,
+) -> Result<(), ProtocolError> {
+    let reason = match (version, stored) {
+        (PROTOCOL_VERSION, Some(_)) => "only in protocol 2",
+        (PROTOCOL_VERSION_ENCRYPTED, None) => "required in protocol 2",
+        (_, Some(stored)) if stored.size.get() <= size.get() => "must exceed the plaintext size",
+        _ => return Ok(()),
+    };
+    Err(ProtocolError::InvalidField { field, reason })
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -462,7 +597,7 @@ impl Mutation {
         }
     }
 
-    fn validate(&self) -> Result<(), ProtocolError> {
+    fn validate(&self, version: u64) -> Result<(), ProtocolError> {
         let revision = match self {
             Self::DirCreate(_) | Self::FileCreate(_) => None,
             Self::NodeRename(m) => Some(m.expected_revision),
@@ -488,8 +623,8 @@ impl Mutation {
             });
         }
         match self {
-            Self::FileCreate(m) => m.blob.validate(),
-            Self::FileVersionAdd(m) => m.blob.validate(),
+            Self::FileCreate(m) => m.blob.validate(version),
+            Self::FileVersionAdd(m) => m.blob.validate(version),
             _ => Ok(()),
         }
     }
@@ -575,19 +710,17 @@ pub struct ValidatedEvent {
 }
 
 impl Event {
-    fn validate(&self) -> Result<(), ProtocolError> {
+    fn validate(&self, version: u64) -> Result<(), ProtocolError> {
         positive(self.seq, "seq")?;
-        self.mutation.validate()?;
+        self.mutation.validate(version)?;
         let mut ids = vec![self.event_id, self.operation_id];
         ids.extend(self.mutation.new_ids());
         distinct(&ids, "event_id, operation_id and new mutation identifiers")
     }
 
-    /// Produces the immutable bytes to store in the outbox before sending.
-    pub fn encode(&self) -> Result<ValidatedEvent, ProtocolError> {
-        self.validate()?;
-        let bytes = encode_json(&EventOut {
-            protocol_version: PROTOCOL_VERSION,
+    fn plaintext(&self, version: u64) -> Vec<u8> {
+        encode_json(&EventOut {
+            protocol_version: version,
             vault_id: self.vault_id,
             writer_id: self.writer_id,
             seq: self.seq,
@@ -597,39 +730,81 @@ impl Event {
             created_at: &self.created_at,
             kind: self.mutation.kind(),
             payload: PayloadRef(&self.mutation),
-        });
-        ValidatedEvent::parse(&bytes)
+        })
+    }
+
+    /// Produces the immutable bytes to store in the outbox before sending.
+    pub fn encode(&self) -> Result<ValidatedEvent, ProtocolError> {
+        self.validate(PROTOCOL_VERSION)?;
+        ValidatedEvent::parse(&self.plaintext(PROTOCOL_VERSION))
+    }
+
+    /// The event of an encrypted archive (#90): the protocol 2 plaintext,
+    /// sealed for the archive. Its hash, chained by the next event, is the
+    /// hash of the sealed bytes, which are stored before sending and reused
+    /// by every retry.
+    pub fn seal(&self, key: &ArchiveKey) -> Result<ValidatedEvent, ProtocolError> {
+        self.validate(PROTOCOL_VERSION_ENCRYPTED)?;
+        let plaintext = self.plaintext(PROTOCOL_VERSION_ENCRYPTED);
+        let event = parse_event(&plaintext, PROTOCOL_VERSION_ENCRYPTED)?;
+        let bytes = key.seal(&plaintext);
+        Ok(ValidatedEvent {
+            event,
+            event_hash: sha256(&bytes),
+            bytes,
+        })
     }
 }
 
-impl ValidatedEvent {
-    /// Self-contained validation. Chain position (seq/prev hash vs head) and
-    /// catalog preconditions are checked by the reducer.
-    pub fn parse(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        check_size(bytes, limits::MAX_CONTROL_DOCUMENT_BYTES)?;
-        let value = strict::parse(bytes, &limits::CONTROL_JSON)?;
-        if let Some(found) = peek_version(&value, "protocol_version")
-            && found != PROTOCOL_VERSION
-        {
-            return Err(ProtocolError::UnknownProtocolVersion { found });
-        }
-        let wire: EventIn = decode(value)?;
+/// The plaintext of an event of `version`, validated on its own.
+fn parse_event(bytes: &[u8], version: u64) -> Result<Event, ProtocolError> {
+    check_size(bytes, limits::MAX_CONTROL_DOCUMENT_BYTES)?;
+    let value = strict::parse(bytes, &limits::CONTROL_JSON)?;
+    if let Some(found) = peek_version(&value, "protocol_version")
+        && found != version
+    {
+        return Err(ProtocolError::UnknownProtocolVersion { found });
+    }
+    let wire: EventIn = decode(value)?;
+    if version == PROTOCOL_VERSION {
         exact_version(wire.protocol_version, "protocol_version")?;
-        let event = Event {
-            vault_id: wire.vault_id,
-            writer_id: wire.writer_id,
-            seq: wire.seq,
-            event_id: wire.event_id,
-            operation_id: wire.operation_id,
-            prev_event_hash: wire.prev_event_hash,
-            created_at: wire.created_at,
-            mutation: Mutation::decode(&wire.kind, wire.payload)?,
-        };
-        event.validate()?;
+    }
+    let event = Event {
+        vault_id: wire.vault_id,
+        writer_id: wire.writer_id,
+        seq: wire.seq,
+        event_id: wire.event_id,
+        operation_id: wire.operation_id,
+        prev_event_hash: wire.prev_event_hash,
+        created_at: wire.created_at,
+        mutation: Mutation::decode(&wire.kind, wire.payload)?,
+    };
+    event.validate(version)?;
+    Ok(event)
+}
+
+impl ValidatedEvent {
+    /// Self-contained validation of a protocol 1 event. Chain position
+    /// (seq/prev hash vs head) and catalog preconditions are checked by the
+    /// reducer.
+    pub fn parse(bytes: &[u8]) -> Result<Self, ProtocolError> {
         Ok(Self {
-            event,
+            event: parse_event(bytes, PROTOCOL_VERSION)?,
             bytes: bytes.to_vec(),
             event_hash: sha256(bytes),
+        })
+    }
+
+    /// An event of an encrypted archive (#90): opened with the archive key,
+    /// then validated like `parse`. `bytes` and `event_hash` are those of
+    /// the sealed document, as received.
+    pub fn open(sealed: &[u8], key: &ArchiveKey) -> Result<Self, ProtocolError> {
+        check_size(sealed, limits::MAX_CONTROL_DOCUMENT_BYTES + SEAL_OVERHEAD)?;
+        let plaintext = key.open(sealed, limits::MAX_CONTROL_DOCUMENT_BYTES)?;
+        Ok(Self {
+            event: parse_event(&plaintext, PROTOCOL_VERSION_ENCRYPTED)?,
+            bytes: sealed.to_vec(),
+            event_hash: sha256(sealed),
         })
     }
 

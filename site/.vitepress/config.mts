@@ -61,6 +61,7 @@ export default defineConfig({
           text: 'Your data',
           items: [
             { text: 'Storage used', link: '/guide/storage' },
+            { text: 'Encrypted archives', link: '/guide/encryption' },
             { text: 'Backup and export', link: '/guide/backup' },
             { text: 'New PC and recovery', link: '/guide/recovery' },
             { text: 'Privacy', link: '/privacy' },

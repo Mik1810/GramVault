@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArchiveSwitcher } from './Archives';
+import type { NewArchive } from './ArchiveEncryption';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
 import { Advanced } from './Advanced';
@@ -87,6 +88,12 @@ type Screen = { kind: 'start'; pick: boolean; chat?: number; create?: string; cr
 function CatalogLauncher() {
   const live = useLive();
   const [screen, setScreen] = useState<Screen>({ kind: 'start', pick: false });
+  const pendingEncryption = useRef<NewArchive['encryption']>(undefined);
+  const takeEncryption = useCallback(() => {
+    const encryption = pendingEncryption.current;
+    pendingEncryption.current = undefined;
+    return encryption;
+  }, []);
   const ready = useCallback((source: Source) => setScreen({ kind: 'explorer', source }), []);
   // File Explorer folders (#52): back on at launch once signed in, if they were on.
   const signedIn = !!live.status?.snapshot?.account_verified;
@@ -104,6 +111,7 @@ function CatalogLauncher() {
   useEffect(() => {
     if (!loggedOut || loggedOut === seenLogout.current) return;
     seenLogout.current = loggedOut;
+    pendingEncryption.current = undefined;
     setScreen({ kind: 'start', pick: false, credentials: credentialsNext.current });
     credentialsNext.current = false;
   }, [loggedOut]);
@@ -129,9 +137,15 @@ function CatalogLauncher() {
     case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
       settings={() => setScreen({ kind: 'advanced', source: screen.source })}
       archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
-        create={(name) => setScreen({ kind: 'start', pick: true, create: name })} />} />;
+        create={(archive) => {
+          pendingEncryption.current = archive.encryption;
+          setScreen({ kind: 'start', pick: true, create: archive.title });
+        }} />} />;
     case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
-      credentialsFirst={screen.credentials} offline={() => setScreen({ kind: 'offline' })} />;
+      takeEncryption={takeEncryption} credentialsFirst={screen.credentials} offline={() => {
+        pendingEncryption.current = undefined;
+        setScreen({ kind: 'offline' });
+      }} />;
   }
 }
 export function App() {

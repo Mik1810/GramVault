@@ -14,6 +14,7 @@ pub mod outbox;
 pub mod publish;
 pub mod queries;
 mod reader;
+mod seal;
 pub mod transactions;
 
 pub use actor::{Catalog, CatalogHandle, CatalogOptions};

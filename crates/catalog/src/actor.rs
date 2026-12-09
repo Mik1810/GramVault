@@ -23,6 +23,7 @@ use gramvault_domain::{
     *,
 };
 use gramvault_platform::lock::WriterLock;
+use gramvault_protocol::crypto::ArchiveKey;
 use gramvault_protocol::scalars::{MessageId, RemoteLocator, Timestamp};
 use std::{
     path::{Path, PathBuf},
@@ -90,6 +91,7 @@ enum Request {
     Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
     PendingClaims(VaultId, Reply<Vec<crate::outbox::PendingClaim>>),
     RecentClosed(VaultId, u16, Reply<Vec<crate::outbox::OperationSummary>>),
+    Unlock(VaultId, Arc<ArchiveKey>, Reply<()>),
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
@@ -162,6 +164,13 @@ pub struct CatalogHandle {
     stop: Arc<AtomicBool>,
 }
 impl CatalogHandle {
+    /// Gives the catalog the key of an encrypted archive (#90), checked
+    /// against the recipient fingerprint it keeps. Until then its events
+    /// are neither frozen nor applied ([`CatalogError::Locked`]). The key
+    /// stays in memory, never in the catalog.
+    pub async fn unlock(&self, vault: VaultId, key: Arc<ArchiveKey>) -> Result<(), CatalogError> {
+        self.call(|r| Request::Unlock(vault, key, r)).await
+    }
     pub async fn apply_confirmed(
         &self,
         vault: VaultId,
@@ -564,6 +573,7 @@ impl Catalog {
                     return Ok(());
                 }
                 let mut navigation = NavigationState::new();
+                let mut keys = crate::seal::Keys::default();
                 while let Some(request) = receiver.blocking_recv() {
                     if stopping.load(Ordering::Acquire) {
                         break;
@@ -628,7 +638,7 @@ impl Catalog {
                             let _ = r.send(outbox::get(&mut conn, v, id));
                         }
                         Request::OperationChange(u, r) => {
-                            let _ = r.send(outbox::change(&mut conn, u));
+                            let _ = r.send(outbox::change(&mut conn, &keys, u));
                         }
                         Request::Progress(u, r) => {
                             let _ = r.send(outbox::progress(&mut conn, u));
@@ -642,14 +652,20 @@ impl Catalog {
                         Request::RecentClosed(v, l, r) => {
                             let _ = r.send(outbox::recent_closed(&conn, v, l));
                         }
+                        Request::Unlock(v, key, r) => {
+                            let _ = r.send(
+                                queries::vault(&conn, v)
+                                    .and_then(|record| keys.unlock(&record, key)),
+                            );
+                        }
                         Request::Apply(v, doc, r) => {
-                            let _ = r.send(apply::apply(&mut conn, v, doc));
+                            let _ = r.send(apply::apply(&mut conn, &keys, v, doc));
                         }
                         Request::ResumeReplay(v, r) => {
-                            let _ = r.send(apply::resume(&mut conn, v));
+                            let _ = r.send(apply::resume(&mut conn, &keys, v));
                         }
                         Request::Reserve(v, t, r) => {
-                            let _ = r.send(outbox::reserve(&mut conn, v, t));
+                            let _ = r.send(outbox::reserve(&mut conn, &keys, v, t));
                         }
                         Request::NodeContent(v, n, r) => {
                             let _ = r.send(content::node_content(&conn, v, n));

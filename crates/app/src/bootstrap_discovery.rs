@@ -66,16 +66,20 @@ pub(crate) fn page(response: &Value, chat_id: i64, before: i64) -> Result<Discov
         let caption = message["content"]["caption"]["text"]
             .as_str()
             .ok_or(Error::InvalidEnvelope)?;
-        if !caption.starts_with("GV1 BOOTSTRAP") {
+        if !caption.starts_with("GV1 BOOTSTRAP") && !caption.starts_with("GV2 BOOTSTRAP") {
             continue;
         }
-        let vault_id = caption
-            .strip_prefix("GV1 BOOTSTRAP vault=")
-            .and_then(|text| {
-                Uuid::parse_str(text)
-                    .ok()
-                    .filter(|id| !id.is_nil() && id.to_string() == text)
-            });
+        let vault_id = match gramvault_protocol::caption::Caption::for_archive(
+            caption,
+            caption.starts_with("GV2 "),
+        ) {
+            gramvault_protocol::caption::ArchiveCaption::Caption(
+                gramvault_protocol::caption::Caption::Marker(
+                    gramvault_protocol::caption::Marker::Bootstrap { vault_id },
+                ),
+            ) => Some(*vault_id.as_uuid()),
+            _ => None,
+        };
         let current_file_id = message["content"]["document"]["document"]["id"]
             .as_i64()
             .and_then(|id| i32::try_from(id).ok())

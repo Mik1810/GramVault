@@ -1,0 +1,2 @@
+-- Protocol 2 key documents (#90): widen observations.marker_type in
+-- migrations.rs, preserving existing observations and their constraints.

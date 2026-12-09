@@ -67,6 +67,9 @@ pub struct TransferSnapshot {
     pub temporary_message_id: Option<i64>,
     pub final_message_id: Option<i64>,
     pub reused_blob_id: Option<BlobId>,
+    /// Encrypted archive (#90): size and SHA-256 of the sealed file of a
+    /// whole upload, recorded before it is sent.
+    pub stored: Option<(u64, Hash256)>,
 }
 /// One part of a file in parts (#87), as planned when the file was hashed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +87,9 @@ pub struct PartSnapshot {
     pub phase: PartState,
     pub temporary_message_id: Option<i64>,
     pub final_message_id: Option<i64>,
+    /// Encrypted archive (#90): size and SHA-256 of this part's own sealed
+    /// file, recorded before it is sent.
+    pub stored: Option<(u64, Hash256)>,
 }
 impl PartSnapshot {
     /// Bytes of the whole file before this part.
@@ -224,6 +230,8 @@ pub enum OperationChange {
         staging_path: PathBuf,
         size: u64,
         sha256: Hash256,
+        #[serde(default)]
+        stored: Option<(u64, Hash256)>,
     },
     BeginDataSend,
     DataPending {
@@ -246,6 +254,8 @@ pub enum OperationChange {
     /// operation's next part.
     BeginPartSend {
         index: u16,
+        #[serde(default)]
+        stored: Option<(u64, Hash256)>,
     },
     PartPending {
         index: u16,

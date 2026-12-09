@@ -15,7 +15,7 @@ use gramvault_catalog::{
         OperationState, OperationUpdate, PartPlan, PartState, ProgressUpdate, TransferState,
     },
 };
-use gramvault_domain::{Hash256, OperationId, VaultId, commands::Action};
+use gramvault_domain::{BlobId, Hash256, OperationId, VaultId, commands::Action};
 use gramvault_protocol::{
     caption::Marker,
     scalars::{ChatId, RemoteLocator, WireInt},
@@ -98,6 +98,7 @@ impl UploadService {
         let DataPlan::Upload { source } = &draft.data else {
             return Err(CatalogError::InvalidIntention.into());
         };
+        self.check_archive_key().await?;
         match self
             .catalog
             .operation(self.vault, draft.command.operation_id)
@@ -126,6 +127,7 @@ impl UploadService {
         now_ms: i64,
         transport: &impl UploadTransport,
     ) -> Result<UploadStep, UploadError> {
+        self.check_archive_key().await?;
         let mut op = self.catalog.operation(self.vault, id).await?;
         let DataPlan::Upload { source } = &op.intention.data else {
             return Err(CatalogError::InvalidIntention.into());
@@ -155,7 +157,7 @@ impl UploadService {
                 if op.state == OperationState::Queued {
                     op = self.change(&op, OperationChange::BeginPreparation).await?;
                 }
-                let stager = self.stager.clone();
+                let stager = self.stager.clone().for_blob(blob(&op)?);
                 crate::debug_marks::mark("prepare_begin", id);
                 let result = tokio::task::spawn_blocking(move || stager.prepare_any(id, &source))
                     .await
@@ -166,6 +168,7 @@ impl UploadService {
                         staging_path: staged.path,
                         size: staged.size,
                         sha256: staged.sha256,
+                        stored: staged.stored,
                     },
                     Ok(Prepared::Parts(file)) => OperationChange::PartsPrepared {
                         staging_path: self.stager.parts_path(id),
@@ -220,7 +223,7 @@ impl UploadService {
         let id = op.intention.command.operation_id;
         let staged = staged(&op)?;
         let expected = self.data_document(&op).await?;
-        let stager = self.stager.clone();
+        let stager = self.stager.clone().for_blob(blob(&op)?);
         let check = staged.clone();
         if let Err(error) = tokio::task::spawn_blocking(move || stager.verify(id, &check))
             .await
@@ -238,7 +241,11 @@ impl UploadService {
             OperationState::DataSending => {}
             _ => return Err(CatalogError::InvalidTransition.into()),
         }
-        let name = self.display_name(&op).await;
+        let name = if staged.stored.is_some() {
+            None
+        } else {
+            self.display_name(&op).await
+        };
         let outcome = transport
             .send_data(Document {
                 chat: expected.chat,
@@ -315,29 +322,43 @@ impl UploadService {
             return self.reconcile_data(op, transport).await;
         };
         let offset = part.offset(&op.parts);
-        let stager = self.stager.clone();
+        let stager = self.stager.clone().for_blob(blob(&op)?);
         let staged = tokio::task::spawn_blocking(move || {
+            if part.index > 1 && stager.archive_key().is_some() {
+                // A restart between recording the confirmation and cleaning
+                // up must leave room for the next part.
+                stager.remove_part(id, part.index - 1)?;
+            }
             stager.stage_part(id, &source, part.index, offset, part.size, part.sha256)
         })
         .await
         .map_err(|_| UploadError::Worker)?;
-        let path = match staged {
-            Ok(path) => path,
+        let staged = match staged {
+            Ok(staged) => staged,
             Err(error) => return self.fail_staging(&op, error).await,
         };
         let sending = self
-            .change(&op, OperationChange::BeginPartSend { index: part.index })
+            .change(
+                &op,
+                OperationChange::BeginPartSend {
+                    index: part.index,
+                    stored: staged.stored,
+                },
+            )
             .await?;
         let chat = self.chat().await?;
-        let name = self
-            .display_name(&op)
-            .await
-            .map(|name| format!("{name}.{:03}", part.index));
+        let name = if staged.stored.is_some() {
+            None
+        } else {
+            self.display_name(&op)
+                .await
+                .map(|name| format!("{name}.{:03}", part.index))
+        };
         let outcome = transport
             .send_data(Document {
                 chat,
-                caption: self.part_caption(&op, part.index)?,
-                source: DocumentSource::StagedFile(path),
+                caption: self.part_caption(&op, part.index, staged.stored.is_some())?,
+                source: DocumentSource::StagedFile(staged.path),
                 name,
             })
             .await;
@@ -400,7 +421,7 @@ impl UploadService {
             )
             .await?;
         let id = op.intention.command.operation_id;
-        let stager = self.stager.clone();
+        let stager = self.stager.clone().for_blob(blob(op)?);
         // Best effort: whatever is left goes with the rest at completion.
         let _ = tokio::task::spawn_blocking(move || stager.remove_part(id, index)).await;
         Ok(match next.state {
@@ -410,7 +431,12 @@ impl UploadService {
         })
     }
 
-    fn part_caption(&self, op: &OperationSnapshot, index: u16) -> Result<String, UploadError> {
+    fn part_caption(
+        &self,
+        op: &OperationSnapshot,
+        index: u16,
+        encrypted: bool,
+    ) -> Result<String, UploadError> {
         let command = &op.intention.command;
         let (Action::CreateFile { blob_id, .. } | Action::AddFileVersion { blob_id, .. }) =
             command.action
@@ -423,7 +449,7 @@ impl UploadService {
             blob_id: blob_id.into(),
             part: WireInt::new(u64::from(index)).ok_or(CatalogError::Corrupt)?,
         }
-        .to_string())
+        .caption(encrypted))
     }
 
     async fn reconcile_data(
@@ -454,11 +480,12 @@ impl UploadService {
         let Some(part) = op.part_in_flight().cloned() else {
             return Ok(UploadStep::Reconcile);
         };
+        let (bytes, sha256) = part.stored.unwrap_or((part.size, part.sha256));
         let expected = ExpectedDocument {
             chat: self.chat().await?,
-            caption: self.part_caption(&op, part.index)?,
-            bytes: part.size,
-            sha256: part.sha256,
+            caption: self.part_caption(&op, part.index, part.stored.is_some())?,
+            bytes,
+            sha256,
         };
         if let Some(receipt) = transport.find_confirmed(expected).await? {
             return self.finish_part(&op, part.index, receipt).await;
@@ -501,6 +528,7 @@ impl UploadService {
             return Err(CatalogError::InvalidTransition.into());
         }
         let event = op.event.ok_or(CatalogError::Corrupt)?;
+        let encrypted = self.catalog.vault(self.vault).await?.is_encrypted();
         let expected = ExpectedDocument {
             chat: self.chat().await?,
             caption: Marker::Event {
@@ -508,7 +536,7 @@ impl UploadService {
                 operation_id: id.into(),
                 seq: WireInt::new(event.seq).ok_or(CatalogError::Corrupt)?,
             }
-            .to_string(),
+            .caption(encrypted),
             bytes: event.bytes.len() as u64,
             sha256: event.hash,
         };
@@ -553,7 +581,7 @@ impl UploadService {
         if op.state != OperationState::Complete {
             return Err(CatalogError::InvalidTransition.into());
         }
-        let stager = self.stager.clone();
+        let stager = self.stager.clone().for_blob(blob(&op)?);
         if !op.parts.is_empty() {
             return Ok(tokio::task::spawn_blocking(move || stager.remove_parts(id))
                 .await
@@ -567,8 +595,16 @@ impl UploadService {
         )
     }
 
+    pub(crate) async fn clean_closed_sealed(&self, id: OperationId) -> Result<(), UploadError> {
+        let stager = self.stager.clone();
+        Ok(tokio::task::spawn_blocking(move || stager.remove_parts(id))
+            .await
+            .map_err(|_| UploadError::Worker)??)
+    }
+
     async fn data_document(&self, op: &OperationSnapshot) -> Result<ExpectedDocument, UploadError> {
         let staged = staged(op)?;
+        let (bytes, sha256) = staged.stored.unwrap_or((staged.size, staged.sha256));
         let command = &op.intention.command;
         let (Action::CreateFile { blob_id, .. } | Action::AddFileVersion { blob_id, .. }) =
             command.action
@@ -582,10 +618,20 @@ impl UploadService {
                 operation_id: command.operation_id.into(),
                 blob_id: blob_id.into(),
             }
-            .to_string(),
-            bytes: staged.size,
-            sha256: staged.sha256,
+            .caption(staged.stored.is_some()),
+            bytes,
+            sha256,
         })
+    }
+
+    async fn check_archive_key(&self) -> Result<(), CatalogError> {
+        let expected = self.catalog.vault(self.vault).await?.recipient_sha256;
+        match (expected, self.stager.archive_key()) {
+            (None, None) => Ok(()),
+            (Some(expected), Some(key)) if key.recipient_sha256() == expected.into() => Ok(()),
+            (Some(_), None) => Err(CatalogError::Locked),
+            _ => Err(CatalogError::WrongKey),
+        }
     }
 
     async fn chat(&self) -> Result<ChatId, CatalogError> {
@@ -630,5 +676,13 @@ fn staged(op: &OperationSnapshot) -> Result<StagedFile, CatalogError> {
         path: transfer.staging_path.clone().ok_or(CatalogError::Corrupt)?,
         size: transfer.size.ok_or(CatalogError::Corrupt)?,
         sha256: transfer.sha256.ok_or(CatalogError::Corrupt)?,
+        stored: transfer.stored,
     })
+}
+
+fn blob(op: &OperationSnapshot) -> Result<BlobId, CatalogError> {
+    match op.intention.command.action {
+        Action::CreateFile { blob_id, .. } | Action::AddFileVersion { blob_id, .. } => Ok(blob_id),
+        _ => Err(CatalogError::InvalidIntention),
+    }
 }

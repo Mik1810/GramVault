@@ -68,6 +68,7 @@ codes! {
     NoArchive = "no_archive",
     ArchiveChanged = "archive_changed",
     ArchiveUnverified = "archive_unverified",
+    ArchiveNewer = "archive_newer",
     ArchiveInUse = "archive_in_use",
     ArchiveTitleInvalid = "archive_title_invalid",
     NoSavedChannel = "no_saved_channel",
@@ -78,6 +79,16 @@ codes! {
     ChannelUnusable = "channel_unusable",
     ChannelChanging = "channel_changing",
     PublicationPending = "publication_pending",
+    ArchivePassword = "archive_password",
+    PasswordPublicationPending = "password_publication_pending",
+    PasswordCleanupPending = "password_cleanup_pending",
+    PendingPasswordMismatch = "pending_password_mismatch",
+    ArchiveNotEncrypted = "archive_not_encrypted",
+    ArchiveRecoveryKey = "archive_recovery_key",
+    ArchiveUnlockFailed = "archive_unlock_failed",
+    ArchiveKeyDocumentMissing = "archive_key_document_missing",
+    ArchiveKeyStorage = "archive_key_storage",
+    ArchiveRestoreIncomplete = "archive_restore_incomplete",
     // Edits
     NameInvalid = "name_invalid",
     NameReserved = "name_reserved",
@@ -298,6 +309,9 @@ impl From<CommandError> for UserError {
             }
             E::ChannelNotEmpty => Code::ChannelNotEmpty,
             E::ChannelHasArchive => Code::ChannelHasArchive,
+            E::ArchivePassword => Code::ArchivePassword,
+            E::ArchiveRecoveryKey => Code::ArchiveRecoveryKey,
+            E::ArchiveUnlockValue => Code::ArchiveUnlockFailed,
             E::PublicationPending => Code::PublicationPending,
         };
         Self::of(code, &error)
@@ -401,6 +415,7 @@ impl From<CatalogError> for UserError {
                 Code::CatalogIncompatible
             }
             E::Corrupt => Code::CatalogCorrupt,
+            E::WrongKey | E::Locked => Code::ArchiveUnlockFailed,
             E::DiskBudget => Code::DiskFull,
             E::Busy
             | E::Superseded
@@ -443,7 +458,13 @@ impl From<BootstrapError> for UserError {
             E::Paths(_) => Code::LocalFiles,
             E::IncompleteHistory | E::HistoryChanged => Code::ChannelChanging,
             E::ChannelNotEmpty => Code::ChannelNotEmpty,
+            E::NewerVersion => Code::ArchiveNewer,
+            E::MissingKeyDocument => Code::ArchiveKeyDocumentMissing,
             E::PublicationPending => Code::PublicationPending,
+            E::PasswordPublicationPending => Code::PasswordPublicationPending,
+            E::PasswordCleanupPending => Code::PasswordCleanupPending,
+            E::PendingPasswordMismatch => Code::PendingPasswordMismatch,
+            E::ArchiveNotEncrypted => Code::ArchiveNotEncrypted,
             E::InvalidDocument
             | E::Conflict
             | E::CatalogMismatch
@@ -580,6 +601,8 @@ impl From<VaultError> for UserError {
             E::Lock(_) => Code::ArchiveInUse,
             E::Paths(_) | E::Io => Code::LocalFiles,
             E::Pending => Code::UploadsPending,
+            E::KeyStorage => Code::ArchiveKeyStorage,
+            E::RecoveryIncomplete => Code::ArchiveRestoreIncomplete,
             E::NoCheckpoint => Code::NoCheckpoint,
             E::SourceMissing => Code::SourceMissing,
             E::TooMany => {

@@ -7,7 +7,7 @@ GramVault records every change in the channel, so most problems are solved by re
 1. On the old PC, open [Transfers](./transfers) and wait until everything is confirmed in the channel. Then close GramVault and do not use it there anymore.
 2. On the new PC, [install GramVault](./getting-started#install) and go through the setup with the same Telegram account.
 3. At the **Archive** step choose **Use a channel you already have** and pick the archive's channel.
-4. GramVault asks **Rebuild the catalog?**. Click **Rebuild**. It reads the latest checkpoint and the changes after it; it sends and deletes nothing.
+4. For an encrypted archive, confirm the old PC is closed and [unlock it with the password or recovery key](./encryption#open-it-on-another-pc). For an unencrypted archive, click **Rebuild**. GramVault reads the latest usable checkpoint and the remaining changes.
 
 Folders, names and states come back as they were. Files are downloaded only when you open or download them.
 
@@ -33,7 +33,7 @@ Install GramVault on the PC you have and follow [Moving to a new PC](#moving-to-
 
 ### You were signed out of Telegram
 
-After signing out, or if the session is ended from another device, GramVault stops and asks you to sign in again. Your queue and your catalog stay as they were; after signing in with the same account, pending changes resume.
+After signing out, GramVault asks you to sign in again. Your queue and catalog stay on the PC. Signing out from GramVault also removes the local keys for encrypted archives. Open an encrypted archive again with its password or recovery key.
 
 ### A file was deleted from a Telegram app
 
@@ -49,7 +49,7 @@ The same happens in GramVault 1.1.0 and earlier when the channel holds a file ov
 
 ## Rebuilding a file without GramVault
 
-Your files are ordinary Telegram documents, so you can always save them from a Telegram app, even without GramVault. A file up to 2,000 MiB is a single document with its own name.
+Start by saving the documents from a Telegram app. For an [encrypted archive](./encryption#decrypt-a-file-without-gramvault), decrypt each document first. In an unencrypted archive, a file up to 2,000 MiB is a single document with its own name.
 
 A larger file is in parts named `film.mkv.001`, `film.mkv.002` and so on. Save all of them into one folder, then join them in order:
 

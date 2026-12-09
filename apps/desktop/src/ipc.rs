@@ -421,6 +421,16 @@ pub fn live_poll(state: tauri::State<'_, LiveState>) -> LiveView {
     view(&state)
 }
 
+/// Direct reply to the creation dialog. It never enters the driver status or command history.
+#[tauri::command]
+pub fn new_archive_recovery_key() -> String {
+    use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret};
+    ArchiveKey::generate()
+        .recovery_key()
+        .expose_secret()
+        .to_owned()
+}
+
 #[tauri::command]
 pub fn live_submit(
     state: tauri::State<'_, LiveState>,

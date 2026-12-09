@@ -3,6 +3,7 @@ mod materialize;
 use crate::{
     CatalogError,
     queries::{self, SqlTreeView, VaultRecord},
+    seal::{Codec, Keys},
 };
 use gramvault_domain::{commands::Command, errors::ReadOnlyReason, *};
 use gramvault_protocol::{
@@ -44,21 +45,23 @@ pub enum ApplyOutcome {
 
 pub(crate) fn apply(
     conn: &mut Connection,
+    keys: &Keys,
     vault: VaultId,
     document: ConfirmedEvent,
 ) -> Result<ApplyOutcome, CatalogError> {
-    apply_inner(conn, vault, document, false)
+    apply_inner(conn, keys, vault, document, false)
 }
 
 fn apply_inner(
     conn: &mut Connection,
+    keys: &Keys,
     vault: VaultId,
     document: ConfirmedEvent,
     fault: bool,
 ) -> Result<ApplyOutcome, CatalogError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let record = queries::vault(&tx, vault)?;
-    let result = apply_in(&tx, &record, document)?;
+    let result = apply_in(&tx, keys.codec(&record)?, &record, document)?;
     if fault {
         return Err(CatalogError::Worker);
     }
@@ -68,10 +71,12 @@ fn apply_inner(
 
 pub(crate) fn resume(
     conn: &mut Connection,
+    keys: &Keys,
     vault: VaultId,
 ) -> Result<Option<ApplyOutcome>, CatalogError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let record = queries::vault(&tx, vault)?;
+    let codec = keys.codec(&record)?;
     let Ok(next) = i64::try_from(record.head_seq + 1) else {
         return Ok(None);
     };
@@ -88,7 +93,7 @@ pub(crate) fn resume(
                 chat_id: ChatId::new(record.chat_id).ok_or(CatalogError::Corrupt)?,
                 message_id: MessageId::new(message_id).ok_or(CatalogError::Corrupt)?,
             };
-            apply_in(&tx, &record, ConfirmedEvent { remote, bytes })
+            apply_in(&tx, codec, &record, ConfirmedEvent { remote, bytes })
         })
         .transpose()?;
     tx.commit()?;
@@ -129,17 +134,22 @@ fn block(
 
 fn apply_in(
     conn: &Connection,
+    codec: Codec<'_>,
     record: &VaultRecord,
     document: ConfirmedEvent,
 ) -> Result<ApplyOutcome, CatalogError> {
     if document.remote.chat_id.get() != record.chat_id {
         return Err(CatalogError::InvalidEvent);
     }
-    let event = match ValidatedEvent::parse(&document.bytes) {
+    // Protocol 1 in clear, or sealed with the archive key (#90).
+    let event = match codec.parse(&document.bytes) {
         Ok(event) => event,
         Err(error) if error.is_unknown_protocol() => {
-            let (vault, writer) = reducer::unsupported_scope(&document.bytes)
-                .map_err(|_| CatalogError::InvalidEvent)?;
+            let plaintext = codec
+                .plaintext(&document.bytes)
+                .ok_or(CatalogError::InvalidEvent)?;
+            let (vault, writer) =
+                reducer::unsupported_scope(&plaintext).map_err(|_| CatalogError::InvalidEvent)?;
             if vault != record.vault_id.into() {
                 return Err(CatalogError::InvalidEvent);
             }

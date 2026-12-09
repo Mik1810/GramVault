@@ -35,6 +35,7 @@ struct StoredProfile {
 }
 
 struct ProfileStorage {
+    data_root: PathBuf,
     root: PathBuf,
     stored: StoredProfile,
     _writer: WriterLock,
@@ -88,10 +89,20 @@ impl ProfileStorage {
             std::fs::create_dir_all(root.join(name)).map_err(|_| ProfileError::Write)?;
         }
         Ok(Self {
+            data_root: data_root.to_path_buf(),
             root,
             stored,
             _writer: writer,
         })
+    }
+
+    /// The archive keys kept on this PC for the bound account (#90, D3).
+    fn forget_archive_keys(&self) -> Result<(), ProfileError> {
+        match self.stored.account_id {
+            Some(account) => crate::archive_key::forget_account(&self.data_root, account)
+                .map_err(|_| ProfileError::Secret),
+            None => Ok(()),
+        }
     }
 
     fn save(&mut self, stored: StoredProfile) -> Result<(), ProfileError> {
@@ -179,6 +190,10 @@ impl ProfileRuntime {
         if !session.logout_confirmed() {
             return Err(ProfileError::LogoutNotConfirmed);
         }
+        // Encrypted archives ask for their password again after leaving
+        // Telegram (#90, D3). Their keys go first: they come back from the
+        // channel with the password, and a failure here changes nothing else.
+        self.storage.forget_archive_keys()?;
         // Save the reset first. A failure must not silently discard the old key.
         self.storage.save(StoredProfile::default())?;
         SystemSecrets::remove_after_logout(&self.storage.root.join("database-key.protected"))
@@ -228,6 +243,22 @@ mod tests {
         assert!(ProfileStorage::open(root.path(), id).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), malformed);
         assert!(ProfileStorage::open(Path::new("relative"), id).is_err());
+    }
+    #[test]
+    fn logout_forgets_the_archive_keys_of_the_bound_account() {
+        let root = tempfile::tempdir().unwrap();
+        let mut profile = ProfileStorage::open(root.path(), Uuid::new_v4()).unwrap();
+        let paths = gramvault_platform::paths::AppPaths::for_vault(root.path(), 42, Uuid::new_v4())
+            .unwrap();
+        std::fs::create_dir_all(&paths.config).unwrap();
+        let key = crate::archive_key::path(&paths);
+        std::fs::write(&key, b"protected").unwrap();
+        // Before an account is bound there is nothing of its own to forget.
+        profile.forget_archive_keys().unwrap();
+        assert!(key.exists());
+        profile.bind_account(42).unwrap();
+        profile.forget_archive_keys().unwrap();
+        assert!(!key.exists());
     }
     #[test]
     fn missing_key_for_an_existing_database_is_not_silently_regenerated() {

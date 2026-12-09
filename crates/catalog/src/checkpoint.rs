@@ -53,6 +53,40 @@ fn count(value: u64) -> Result<WireInt, CatalogError> {
     WireInt::new(value).ok_or(CatalogError::Corrupt)
 }
 
+type Stored = (Option<WireInt>, Option<gramvault_protocol::Hash256>);
+
+/// The sealed size and SHA-256 in columns `at` and `at + 1`: only in an
+/// encrypted archive, both or neither.
+fn stored(row: &rusqlite::Row<'_>, at: usize, encrypted: bool) -> Result<Stored, CatalogError> {
+    match (
+        row.get::<_, Option<i64>>(at)?,
+        row.get::<_, Option<Vec<u8>>>(at + 1)?,
+    ) {
+        (None, None) => Ok((None, None)),
+        (Some(size), Some(sha256)) if encrypted => {
+            Ok((Some(int(size)?), Some(hash(sha256)?.into())))
+        }
+        _ => Err(CatalogError::Corrupt),
+    }
+}
+
+/// Columns for a record's sealed size and SHA-256, refused outside an
+/// encrypted archive.
+fn stored_columns(
+    size: Option<WireInt>,
+    sha256: Option<gramvault_protocol::Hash256>,
+    encrypted: bool,
+) -> Result<(Option<i64>, Option<[u8; 32]>), CatalogError> {
+    match (size, sha256) {
+        (None, None) => Ok((None, None)),
+        (Some(size), Some(sha256)) if encrypted => Ok((
+            Some(i64::try_from(size.get()).map_err(|_| CatalogError::InvalidEvent)?),
+            Some(*Hash256::from(sha256).as_bytes()),
+        )),
+        _ => Err(CatalogError::InvalidEvent),
+    }
+}
+
 /// Writes every record of the confirmed state, in the mandatory section and
 /// key order, to a new file. One read transaction; no network inside.
 pub(crate) fn snapshot_records(
@@ -102,14 +136,20 @@ pub(crate) fn snapshot_records(
         }
     }
     {
-        let mut stmt =
-            tx.prepare("SELECT blob_id,size,sha256 FROM blobs WHERE vault_id=?1 ORDER BY blob_id")?;
+        // In an encrypted archive (#90) a whole blob names its sealed
+        // document; a blob in parts has none, its parts carry theirs.
+        let mut stmt = tx.prepare(
+            "SELECT blob_id,size,sha256,stored_size,stored_sha256 FROM blobs WHERE vault_id=?1 ORDER BY blob_id",
+        )?;
         let mut rows = stmt.query([vault.as_bytes()])?;
         while let Some(row) = rows.next()? {
+            let (stored_size, stored_sha256) = stored(row, 3, record.is_encrypted())?;
             emit(Record::Blob(BlobRecord {
                 blob_id: wire(row.get(0)?)?,
                 size: int(row.get(1)?)?,
                 sha256: hash(row.get(2)?)?.into(),
+                stored_size,
+                stored_sha256,
             }))?;
             counts[1] += 1;
         }
@@ -149,15 +189,21 @@ pub(crate) fn snapshot_records(
     {
         // Parts of large files (#87), after the whole copies.
         let mut stmt = tx.prepare(
-            "SELECT blob_id,part_index,size,sha256,message_id FROM blob_parts WHERE vault_id=?1 AND chat_id=?2 ORDER BY blob_id,part_index",
+            "SELECT blob_id,part_index,size,sha256,message_id,stored_size,stored_sha256 FROM blob_parts WHERE vault_id=?1 AND chat_id=?2 ORDER BY blob_id,part_index",
         )?;
         let mut rows = stmt.query(params![vault.as_bytes(), record.chat_id])?;
         while let Some(row) = rows.next()? {
+            let (stored_size, stored_sha256) = stored(row, 5, record.is_encrypted())?;
+            if record.is_encrypted() && stored_size.is_none() {
+                return Err(CatalogError::Corrupt);
+            }
             emit(Record::BlobPart(BlobPartRecord {
                 blob_id: wire(row.get(0)?)?,
                 index: int(row.get(1)?)?,
                 size: int(row.get(2)?)?,
                 sha256: hash(row.get(3)?)?.into(),
+                stored_size,
+                stored_sha256,
                 remote: RemoteLocator {
                     chat_id: chat,
                     message_id: MessageId::new(row.get(4)?).ok_or(CatalogError::Corrupt)?,
@@ -263,19 +309,22 @@ fn restore_inner(
     tx.pragma_update(None, "defer_foreign_keys", true)?;
     let vault = seed.vault_id;
     tx.execute(
-        "INSERT INTO vaults(vault_id,account_id,chat_id,root_id,writer_id,protocol_version,normalization_version,max_depth,max_name_utf8_bytes,head_seq,head_hash) VALUES(?1,?2,?3,?4,?5,1,1,?6,?7,?8,?9)",
+        "INSERT INTO vaults(vault_id,account_id,chat_id,root_id,writer_id,protocol_version,normalization_version,max_depth,max_name_utf8_bytes,head_seq,head_hash,recipient_sha256) VALUES(?1,?2,?3,?4,?5,?6,1,?7,?8,?9,?10,?11)",
         params![
             vault.as_bytes(),
             seed.account_id,
             seed.chat_id,
             seed.root_id.as_bytes(),
             seed.writer_id.as_bytes(),
+            seed.protocol_version(),
             seed.policy.max_depth(),
             seed.policy.max_name_utf8_bytes() as i64,
             i64::try_from(seq).map_err(|_| CatalogError::InvalidOptions)?,
-            head_hash.as_bytes()
+            head_hash.as_bytes(),
+            seed.recipient_sha256.as_ref().map(Hash256::as_bytes)
         ],
     )?;
+    let encrypted = seed.recipient_sha256.is_some();
     tx.execute_batch(
         // The parent index serves the recursive walk in insert_nodes.
         "CREATE TEMP TABLE staged_nodes(node_id BLOB PRIMARY KEY,parent_id BLOB,kind TEXT NOT NULL,name TEXT,revision INTEGER NOT NULL,current_version_id BLOB,deleted_at TEXT);
@@ -315,14 +364,18 @@ fn restore_inner(
                 staged += 1;
             }
             Record::Blob(blob) => {
+                let (stored_size, stored_sha256) =
+                    stored_columns(blob.stored_size, blob.stored_sha256, encrypted)?;
                 tx.prepare_cached(
-                    "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO blobs(vault_id,blob_id,sha256,size,stored_size,stored_sha256) VALUES(?1,?2,?3,?4,?5,?6)",
                 )?
                 .execute(params![
                     vault.as_bytes(),
                     BlobId::from_bytes(bytes(blob.blob_id))?.as_bytes(),
                     Hash256::from(blob.sha256).as_bytes(),
-                    i64::try_from(blob.size.get()).map_err(|_| CatalogError::InvalidEvent)?
+                    i64::try_from(blob.size.get()).map_err(|_| CatalogError::InvalidEvent)?,
+                    stored_size,
+                    stored_sha256
                 ])?;
             }
             Record::Version(version) => {
@@ -354,11 +407,15 @@ fn restore_inner(
                 )?;
             }
             Record::BlobPart(part) => {
-                if part.remote.chat_id.get() != seed.chat_id {
+                if part.remote.chat_id.get() != seed.chat_id
+                    || encrypted != part.stored_size.is_some()
+                {
                     return Err(CatalogError::InvalidEvent);
                 }
+                let (stored_size, stored_sha256) =
+                    stored_columns(part.stored_size, part.stored_sha256, encrypted)?;
                 tx.prepare_cached(
-                    "INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown')",
+                    "INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability,stored_size,stored_sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown',?8,?9)",
                 )?.execute(
                     params![
                         vault.as_bytes(),
@@ -367,7 +424,9 @@ fn restore_inner(
                         i64::try_from(part.size.get()).map_err(|_| CatalogError::InvalidEvent)?,
                         Hash256::from(part.sha256).as_bytes(),
                         seed.chat_id,
-                        part.remote.message_id.get()
+                        part.remote.message_id.get(),
+                        stored_size,
+                        stored_sha256
                     ],
                 )?;
             }
@@ -402,7 +461,16 @@ fn restore_inner(
         [vault.as_bytes()],
         |r| r.get(0),
     )?;
-    if violations != 0 || u64::try_from(applied).ok() != Some(seq) {
+    // Encrypted archive (#90): a blob names its sealed document exactly when
+    // it has no parts; its parts name theirs.
+    let unsealed: bool = encrypted
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blobs b WHERE b.vault_id=?1
+               AND (b.stored_size IS NULL) = NOT EXISTS(SELECT 1 FROM blob_parts p WHERE p.vault_id=b.vault_id AND p.blob_id=b.blob_id))",
+            [vault.as_bytes()],
+            |r| r.get(0),
+        )?;
+    if violations != 0 || u64::try_from(applied).ok() != Some(seq) || unsealed {
         return Err(CatalogError::InvalidEvent);
     }
     tx.execute_batch("DROP TABLE temp.staged_nodes; DROP TABLE temp.staged_versions;")?;

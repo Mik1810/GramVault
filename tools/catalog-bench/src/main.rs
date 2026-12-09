@@ -76,6 +76,7 @@ async fn generate(handle: &CatalogHandle, nodes: u64, seed: u64) -> Dataset {
         writer_id: WriterId::from_bytes(rng.id()).unwrap(),
         genesis_hash: Hash256::from_bytes([7; 32]),
         policy: VaultPolicy::default(),
+        recipient_sha256: None,
     };
     handle.create_local_vault(vault.clone()).await.unwrap();
     let created_at = Timestamp::parse("2026-11-27T00:00:00Z").unwrap();
@@ -369,6 +370,7 @@ pub async fn run_replay(events: u64, cadence: u64, dir: &Path) -> Vec<(u64, u64)
         writer_id: WriterId::from_bytes(rng.id()).unwrap(),
         genesis_hash: Hash256::from_bytes([9; 32]),
         policy: VaultPolicy::default(),
+        recipient_sha256: None,
     };
     handle.create_local_vault(vault.clone()).await.unwrap();
     let chat = ChatId::new(vault.chat_id).unwrap();

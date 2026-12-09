@@ -6,7 +6,7 @@
 //! and reconciliation. It is used by the local CLI for real-channel tests.
 //! Nothing here deletes remote messages.
 use crate::{
-    bootstrap::BootstrapError,
+    bootstrap::{BootstrapError, UnlockCredential},
     cache::{BlobCache, CacheConfig, CacheError},
     folders::{
         ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
@@ -26,6 +26,7 @@ use gramvault_platform::{
     paths::{AppPaths, PathError},
 };
 use gramvault_protocol::{
+    crypto::ArchiveKey,
     limits::CheckpointBudget,
     scalars::{ChatId, RemoteLocator},
 };
@@ -106,6 +107,10 @@ pub enum VaultError {
     Remote(crate::remote::RemoteError),
     #[error("local vault files are not usable")]
     Io,
+    #[error("the archive key could not be saved in the system's protected storage")]
+    KeyStorage,
+    #[error("the complete archive history could not be verified")]
+    RecoveryIncomplete,
     #[error("uploads are still pending after the drain limit; run the same command again")]
     Pending,
     #[error("no complete checkpoint is recorded for this vault")]
@@ -167,6 +172,7 @@ pub struct LiveVault {
     catalog: Catalog,
     paths: AppPaths,
     seed: VaultSeed,
+    archive_key: Option<Arc<ArchiveKey>>,
     data_root: PathBuf,
     /// Times the write authority was revoked by an update and re-verified.
     reauthorized: Cell<u64>,
@@ -243,11 +249,23 @@ impl LiveVault {
         paths.create_directories()?;
         // A copy put aside by a verification interrupted at exit goes back.
         crate::transfers::restore_holds(&paths.staging);
+        let archive_key = if let Some(expected) = seed.recipient_sha256 {
+            let key = crate::archive_key::load(&paths, seed.vault_id, expected.into())
+                .map_err(|_| CatalogError::Locked)?
+                .ok_or(CatalogError::Locked)?;
+            Some(Arc::new(key))
+        } else {
+            None
+        };
         let catalog = open_live(live, &paths).await?;
+        if let Some(key) = &archive_key {
+            catalog.handle().unlock(seed.vault_id, key.clone()).await?;
+        }
         let vault = Self {
             catalog,
             paths,
             seed,
+            archive_key,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
@@ -279,6 +297,7 @@ impl LiveVault {
             catalog,
             paths,
             seed,
+            archive_key: None,
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
@@ -288,6 +307,92 @@ impl LiveVault {
             .restore_into(live, &vault.catalog.handle(), &[])
             .await?;
         Ok((vault, report))
+    }
+
+    pub(crate) async fn unlock(
+        live: &mut LiveSession,
+        data_root: &Path,
+        chat: i64,
+        genesis: &str,
+        credential: UnlockCredential,
+        previous_writer_stopped: bool,
+    ) -> Result<Self, VaultError> {
+        let archive = live
+            .unlock_archive(
+                data_root,
+                chat,
+                genesis,
+                credential,
+                previous_writer_stopped,
+            )
+            .await?;
+        let seed = archive.seed;
+        let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
+        paths.create_directories()?;
+        let key = Arc::new(archive.key);
+        {
+            let _writer = WriterLock::acquire(&paths.vault_root)?;
+            let catalog_file = paths.catalog.join("catalog.sqlite3");
+            if archive.existing != catalog_file.try_exists().map_err(|_| VaultError::Io)? {
+                return Err(BootstrapError::CatalogMismatch.into());
+            }
+            if archive.existing {
+                crate::archive_key::save(&paths, seed.vault_id, &key)
+                    .map_err(|_| VaultError::KeyStorage)?;
+            } else {
+                let scratch = work_dir(&paths, "unlock")?;
+                let result = async {
+                    let scratch_catalog = scratch.join("catalog");
+                    let target = open_catalog(
+                        live,
+                        scratch.clone(),
+                        scratch_catalog.clone(),
+                        scratch.join("backups"),
+                    )
+                    .await?;
+                    let restored = async {
+                        let docs = TdDocuments::for_seed(live, &seed, &paths.staging)?;
+                        let report = restore(
+                            &target.handle(),
+                            &seed,
+                            &docs,
+                            &archive.checkpoints,
+                            &scratch.join("history"),
+                            &CheckpointBudget::default(),
+                            Some(key.clone()),
+                        )
+                        .await?;
+                        if !matches!(report.scan, crate::recovery::ScanProgress::Complete { .. })
+                            || report.replay.unavailable > 0
+                        {
+                            return Err(VaultError::Recovery(RecoveryError::Unavailable));
+                        }
+                        if report.unresolved_events > 0
+                            || report.replay.invalid > 0
+                            || report.replay.blocked.is_some()
+                        {
+                            return Err(VaultError::RecoveryIncomplete);
+                        }
+                        Ok::<(), VaultError>(())
+                    }
+                    .await;
+                    let closed = close_catalog(live, target).await;
+                    restored?;
+                    closed?;
+                    crate::archive_key::save(&paths, seed.vault_id, &key)
+                        .map_err(|_| VaultError::KeyStorage)?;
+                    gramvault_catalog::publish::replace_catalog(
+                        &scratch_catalog.join("catalog.sqlite3"),
+                        &catalog_file,
+                    )?;
+                    Ok::<(), VaultError>(())
+                }
+                .await;
+                let _ = std::fs::remove_dir_all(&scratch);
+                result?;
+            }
+        }
+        Self::open(live, data_root).await
     }
 
     pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {
@@ -322,6 +427,30 @@ impl LiveVault {
 
     fn handle(&self) -> CatalogHandle {
         self.catalog.handle()
+    }
+
+    pub(crate) fn encrypted(&self) -> bool {
+        self.archive_key.is_some()
+    }
+
+    pub(crate) async fn change_password(
+        &self,
+        live: &mut LiveSession,
+        confirm_vault_id: uuid::Uuid,
+        password: gramvault_protocol::crypto::SecretString,
+    ) -> Result<Value, VaultError> {
+        if self.seed.vault_id.as_uuid() != confirm_vault_id {
+            return Err(BootstrapError::ConfirmationMismatch.into());
+        }
+        let key = self
+            .archive_key
+            .clone()
+            .ok_or(BootstrapError::ArchiveNotEncrypted)?;
+        // Restore the channel selection after a reconnect, as for other writes.
+        drop(self.documents(live).await?);
+        live.change_archive_password(&self.seed, &self.paths.config, key, password)
+            .await?;
+        Ok(json!({ "changed": true }))
     }
 
     /// The session revokes write authority on some channel updates (edited
@@ -369,7 +498,8 @@ impl LiveVault {
                 && seed.chat_id == self.seed.chat_id
                 && seed.root_id == self.seed.root_id
                 && seed.writer_id == self.seed.writer_id
-                && seed.genesis_hash == self.seed.genesis_hash;
+                && seed.genesis_hash == self.seed.genesis_hash
+                && seed.recipient_sha256 == self.seed.recipient_sha256;
             if !same {
                 return Err(BootstrapError::CatalogMismatch.into());
             }
@@ -380,11 +510,11 @@ impl LiveVault {
                 json!({ "targeted": targeted, "ms": started.elapsed().as_millis() as u64 }),
             );
         }
-        Ok(TdDocuments::for_seed(
-            live,
-            &self.seed,
-            &self.paths.staging,
-        )?)
+        let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+        Ok(match &self.archive_key {
+            Some(key) => documents.with_archive_key(key.clone()),
+            None => documents,
+        })
     }
 
     /// Gets the write authority back after a revocation (a connection change
@@ -712,12 +842,12 @@ impl LiveVault {
     }
 
     fn uploads(&self) -> Result<UploadService, VaultError> {
-        Ok(UploadService::new(
-            self.handle(),
-            self.vault(),
-            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
-                .with_part_size(PART_BYTES),
-        ))
+        let mut stager = Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
+            .with_part_size(PART_BYTES);
+        if let Some(key) = &self.archive_key {
+            stager = stager.with_archive_key(key.clone());
+        }
+        Ok(UploadService::new(self.handle(), self.vault(), stager))
     }
 
     /// Intentions recorded locally and not yet confirmed on the channel.
@@ -917,8 +1047,19 @@ impl LiveVault {
                     // meanwhile): no remote effect is possible, drop the copy.
                     let staging = &self.paths.staging;
                     let _ = std::fs::remove_file(staging.join(&name));
-                    let _ = std::fs::remove_file(staging.join(format!("event-{id}.json")));
+                    for encrypted in [false, true] {
+                        let event =
+                            crate::transfers::control_name("event", &id.to_string(), encrypted);
+                        let _ = std::fs::remove_file(staging.join(event));
+                    }
                     let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
+                    cleaned += 1;
+                }
+            } else if let Some(id) = name.strip_suffix(".sealed").and_then(|id| id.parse().ok()) {
+                if uploads.clean_completed(id).await.is_ok()
+                    || (self.never_sent_and_closed(id).await
+                        && uploads.clean_closed_sealed(id).await.is_ok())
+                {
                     cleaned += 1;
                 }
             } else if let Some(id) = part_operation(&name) {
@@ -934,7 +1075,10 @@ impl LiveVault {
                 }
             } else if let Some(id) = name
                 .strip_prefix("event-")
-                .and_then(|rest| rest.strip_suffix(".json"))
+                .and_then(|rest| {
+                    rest.strip_suffix(".json")
+                        .or_else(|| rest.strip_suffix(".age"))
+                })
                 .and_then(|id| id.parse::<gramvault_domain::OperationId>().ok())
             {
                 // Events of edits without data (rename, move, trash...).
@@ -1184,7 +1328,11 @@ impl LiveVault {
                 budget_bytes: CACHE_BUDGET,
             },
         )?;
-        Ok(DownloadService::new(self.handle(), self.vault(), cache))
+        let downloads = DownloadService::new(self.handle(), self.vault(), cache);
+        Ok(match &self.archive_key {
+            Some(key) => downloads.with_archive_key(key.clone()),
+            None => downloads,
+        })
     }
 
     /// Deletes the open-copies folder of earlier versions: files are now
@@ -1215,7 +1363,10 @@ impl LiveVault {
                 self.vault(),
                 &docs,
                 &work,
-                &CheckpointOptions::default(),
+                &CheckpointOptions {
+                    key: self.archive_key.clone(),
+                    ..CheckpointOptions::default()
+                },
             )
             .await
         };
@@ -1331,6 +1482,7 @@ impl LiveVault {
                 candidates,
                 &work,
                 &CheckpointBudget::default(),
+                self.archive_key.clone(),
             )
             .await
         };

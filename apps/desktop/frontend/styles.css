@@ -226,6 +226,24 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .dialog input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }
 .dialog .hint { margin: 0; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.new-archive-dialog { width: min(474px, 100%); max-height: 100%; overflow: auto; }
+.archive-encryption { min-width: 0; padding-top: 12px; border-top: 1px solid var(--stroke); }
+.setup-choice-detail > .archive-encryption { margin-top: 10px; }
+.archive-encryption-switch { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
+.archive-encryption-switch strong { display: block; color: var(--text); font-weight: 600; }
+.archive-encryption-state { color: var(--muted); font-size: 12px; }
+.archive-encryption input[type="checkbox"] { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); }
+.archive-encryption-details { display: grid; gap: 10px; margin-top: 14px; }
+.archive-encryption .hint { margin: 0; line-height: 1.4; }
+.archive-encryption-switch .hint { margin: 4px 0 0; }
+.archive-encryption .action { justify-self: start; max-width: 100%; }
+.archive-encryption-details input[type="password"] { width: 100%; min-width: 0; }
+.archive-recovery { display: grid; gap: 8px; margin-top: 4px; }
+.archive-recovery-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.archive-recovery textarea { min-width: 0; padding: 8px; resize: none; overflow-wrap: anywhere; background: #ffffff0f; color: var(--text); border: 1px solid var(--stroke); border-radius: 4px; font: 11px/1.35 ui-monospace, monospace; }
+.dialog label.archive-recovery-saved, .telegram-form label.archive-recovery-saved { display: flex; gap: 8px; align-items: center; color: var(--text); }
+.telegram-form label.archive-unlock-confirm { display: flex; gap: 8px; align-items: flex-start; }
+.telegram-form .archive-unlock-confirm input { width: 16px; height: 16px; margin: 2px 0 0; padding: 0; flex: none; accent-color: var(--accent); }
 .archive-menu button { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; height: 32px; padding: 0 8px; border-radius: 4px; text-align: left; overflow: hidden; }
 .archive-menu button:hover:not(:disabled) { background: var(--hover); }
 .archive-new span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

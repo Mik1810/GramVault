@@ -48,6 +48,11 @@ pub enum CatalogError {
     Closed,
     #[error("catalog worker failed")]
     Worker,
+    /// An encrypted archive (#90) whose key the catalog was not given.
+    #[error("the encrypted archive is locked")]
+    Locked,
+    #[error("the key is not the key of this encrypted archive")]
+    WrongKey,
     #[error(transparent)]
     Domain(#[from] DomainError),
 }

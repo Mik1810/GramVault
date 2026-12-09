@@ -112,16 +112,18 @@ impl Committer {
             }
             _ => return Err(CatalogError::InvalidTransition),
         }
-        let chat = self.chat().await?;
+        let record = self.catalog.vault(self.vault).await?;
+        let chat = ChatId::new(record.chat_id).ok_or(CatalogError::Corrupt)?;
         let mut sending = self.update(&op, OperationChange::BeginEventSend).await?;
         let event = sending.event.take().ok_or(CatalogError::Corrupt)?;
         let seq = WireInt::new(event.seq).ok_or(CatalogError::Corrupt)?;
+        // `GV2 EVENT` with the sealed event in an encrypted archive (#90).
         let caption = Marker::Event {
             vault_id: self.vault.into(),
             operation_id: id.into(),
             seq,
         }
-        .to_string();
+        .caption(record.is_encrypted());
         let document = EventDocument {
             chat,
             caption,

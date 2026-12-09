@@ -7,6 +7,7 @@ mod types;
 use crate::{
     CatalogError,
     queries::{self, SqlTreeView},
+    seal::Keys,
 };
 use gramvault_domain::{commands::Action, *};
 use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
@@ -338,24 +339,49 @@ pub(crate) fn recent_closed(
 
 pub(crate) fn change(
     conn: &mut Connection,
+    keys: &Keys,
     update: OperationUpdate,
 ) -> Result<OperationSnapshot, CatalogError> {
-    change_inner(conn, update, false)
+    change_inner(conn, keys, update, false)
 }
 fn change_inner(
     conn: &mut Connection,
+    keys: &Keys,
     update: OperationUpdate,
     fault: bool,
 ) -> Result<OperationSnapshot, CatalogError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let result = change_in(&tx, update)?;
+    let result = change_in(&tx, keys, update)?;
     if fault {
         return Err(CatalogError::Worker);
     }
     tx.commit()?;
     Ok(result)
 }
-fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapshot, CatalogError> {
+fn stored_columns(
+    conn: &Connection,
+    vault: VaultId,
+    size: u64,
+    stored: Option<(u64, Hash256)>,
+) -> Result<(Option<i64>, Option<[u8; 32]>), CatalogError> {
+    let encrypted = queries::recipient(conn, vault)?.is_some();
+    match (encrypted, stored) {
+        (false, None) => Ok((None, None)),
+        (true, Some((stored_size, hash)))
+            if stored_size > size
+                && stored_size <= gramvault_protocol::limits::MAX_BLOB_PART_BYTES =>
+        {
+            Ok((Some(stored_size as i64), Some(*hash.as_bytes())))
+        }
+        _ => Err(CatalogError::InvalidOptions),
+    }
+}
+
+fn change_in(
+    tx: &Connection,
+    keys: &Keys,
+    update: OperationUpdate,
+) -> Result<OperationSnapshot, CatalogError> {
     use OperationChange as C;
     use OperationState as S;
     let op = codec::load(tx, update.vault_id, update.operation_id)?;
@@ -383,6 +409,7 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
             staging_path,
             size,
             sha256,
+            stored,
         } => {
             require(
                 op.state == S::Preparing
@@ -390,8 +417,9 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                     && op.parts.is_empty(),
             )?;
             let path = staging_text(&staging_path)?;
+            let (stored_size, stored_hash) = stored_columns(tx, vault, size, stored)?;
             let size = i64::try_from(size).map_err(|_| CatalogError::InvalidOptions)?;
-            tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,bytes_done=0 WHERE operation_id=?4 AND direction='upload'",params![path,size,sha256.as_bytes(),id.as_bytes()])?;
+            tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,stored_size=?4,stored_sha256=?5,bytes_done=0 WHERE operation_id=?6 AND direction='upload'",params![path,size,sha256.as_bytes(),stored_size,stored_hash,id.as_bytes()])?;
         }
         C::PartsPrepared {
             staging_path,
@@ -421,7 +449,7 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
             }
             let path = staging_text(&staging_path)?;
             let size = i64::try_from(size).map_err(|_| CatalogError::InvalidOptions)?;
-            tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,bytes_done=0 WHERE operation_id=?4 AND direction='upload'",params![path,size,sha256.as_bytes(),id.as_bytes()])?;
+            tx.execute("UPDATE transfers SET staging_path=?1,bytes_total=?2,sha256=?3,stored_size=NULL,stored_sha256=NULL,bytes_done=0 WHERE operation_id=?4 AND direction='upload'",params![path,size,sha256.as_bytes(),id.as_bytes()])?;
             // Nothing was sent while Preparing: a new plan replaces an old one.
             tx.execute(
                 "DELETE FROM transfer_parts WHERE operation_id=?1",
@@ -439,20 +467,24 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                 )?;
             }
         }
-        C::BeginPartSend { index } => {
+        C::BeginPartSend { index, stored } => {
+            let part = op
+                .next_part()
+                .filter(|part| part.index == index)
+                .ok_or(CatalogError::InvalidTransition)?;
             require(
                 op.state == S::DataSending
                     && !op.cancel_requested
                     && op
                         .transfer
                         .as_ref()
-                        .is_some_and(|t| t.phase == TransferState::Sending)
-                    && op.next_part().is_some_and(|p| p.index == index),
+                        .is_some_and(|t| t.phase == TransferState::Sending),
             )?;
+            let (stored_size, stored_hash) = stored_columns(tx, vault, part.size, stored)?;
             set_part(tx, id, index, PartState::Sending)?;
             tx.execute(
-                "UPDATE transfer_parts SET temp_message_id=NULL WHERE operation_id=?1 AND part_index=?2",
-                params![id.as_bytes(), index],
+                "UPDATE transfer_parts SET temp_message_id=NULL,stored_size=?3,stored_sha256=?4 WHERE operation_id=?1 AND part_index=?2",
+                params![id.as_bytes(), index, stored_size, stored_hash],
             )?;
         }
         C::PartPending {
@@ -556,6 +588,14 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
                             .as_ref()
                             .is_some_and(|t| t.phase == TransferState::Preparing)),
             )?;
+            if op.parts.is_empty() {
+                let transfer = op
+                    .transfer
+                    .as_ref()
+                    .ok_or(CatalogError::InvalidTransition)?;
+                let size = transfer.size.ok_or(CatalogError::InvalidTransition)?;
+                stored_columns(tx, vault, size, transfer.stored)?;
+            }
             validate(tx, &op)?;
             match dedup::claim(tx, &op)? {
                 dedup::Claim::Upload => {
@@ -658,9 +698,12 @@ fn change_in(tx: &Connection, update: OperationUpdate) -> Result<OperationSnapsh
             if occupied {
                 return Err(CatalogError::CommitterOccupied);
             }
-            let event =
-                ValidatedEvent::parse(&bytes).map_err(|_| CatalogError::InvalidIntention)?;
             let record = queries::vault(tx, vault)?;
+            // Sealed with the archive key in an encrypted archive (#90).
+            let event = keys
+                .codec(&record)?
+                .parse(&bytes)
+                .map_err(|_| CatalogError::InvalidIntention)?;
             if OperationId::from(event.event.operation_id) != id
                 || VaultId::from(event.event.vault_id) != vault
                 || WriterId::from(event.event.writer_id) != record.writer_id

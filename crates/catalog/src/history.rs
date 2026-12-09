@@ -17,6 +17,9 @@ pub enum MarkerType {
     Event,
     CheckpointPart,
     Checkpoint,
+    /// A key document of an encrypted archive (#90): its identity sealed
+    /// with the password, `GV2 KEY`.
+    Key,
 }
 
 impl MarkerType {
@@ -30,6 +33,7 @@ impl MarkerType {
             Self::Event => "event",
             Self::CheckpointPart => "checkpoint_part",
             Self::Checkpoint => "checkpoint",
+            Self::Key => "key",
         }
     }
     fn parse(text: &str) -> Result<Self, CatalogError> {
@@ -42,6 +46,7 @@ impl MarkerType {
             "event" => Self::Event,
             "checkpoint_part" => Self::CheckpointPart,
             "checkpoint" => Self::Checkpoint,
+            "key" => Self::Key,
             _ => return Err(CatalogError::Corrupt),
         })
     }

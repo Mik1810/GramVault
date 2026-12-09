@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 15;
 pub const APPLICATION_ID: i32 = 0x47564c54;
 pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0001_core.sql"),
@@ -27,6 +27,8 @@ pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0011_sort_by_size_and_date.sql"),
     include_str!("../migrations/0012_blob_parts.sql"),
     include_str!("../migrations/0013_transfer_parts.sql"),
+    include_str!("../migrations/0014_encrypted_archives.sql"),
+    include_str!("../migrations/0015_key_observations.sql"),
 ];
 const LEDGER: &str = "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY CHECK(version>0), checksum BLOB NOT NULL CHECK(length(checksum)=32), applied_at TEXT NOT NULL) STRICT";
 
@@ -77,28 +79,60 @@ pub(crate) fn validate_history(conn: &Connection) -> Result<u32, CatalogError> {
 }
 
 /// Adds `node_purge` to the kinds allowed by the CHECK of `operations`.
-/// Rebuilding the table would rewrite the foreign keys of its four child
-/// tables while foreign keys are enforced, so the constraint text is changed
-/// in place: SQLite documents this for changes that leave the stored rows
-/// valid, as widening a CHECK does. The schema version is bumped so every
-/// connection reloads the schema.
 fn widen_operation_kinds(tx: &rusqlite::Transaction<'_>) -> Result<(), CatalogError> {
-    const OLD: &str = "'node_trash','node_restore')";
-    const NEW: &str = "'node_trash','node_restore','node_purge')";
+    widen_check(
+        tx,
+        "operations",
+        "'node_trash','node_restore')",
+        "'node_trash','node_restore','node_purge')",
+    )
+}
+
+/// Encrypted archives (#90): protocol 2 in `vaults`, and sealed events,
+/// up to 1 MiB plus 64 KiB, in `outbox` and `replay_candidates`.
+fn widen_for_encrypted_archives(tx: &rusqlite::Transaction<'_>) -> Result<(), CatalogError> {
+    widen_check(
+        tx,
+        "vaults",
+        "CHECK(protocol_version=1)",
+        "CHECK(protocol_version IN (1,2))",
+    )?;
+    for table in ["outbox", "replay_candidates"] {
+        widen_check(
+            tx,
+            table,
+            "CHECK(length(event_bytes) BETWEEN 1 AND 1048576)",
+            "CHECK(length(event_bytes) BETWEEN 1 AND 1114112)",
+        )?;
+    }
+    Ok(())
+}
+
+/// Widens one CHECK of `table`. Rebuilding a table would rewrite the
+/// foreign keys of its child tables while foreign keys are enforced, so the
+/// constraint text is changed in place: SQLite documents this for changes
+/// that leave the stored rows valid, as widening a CHECK does. The schema
+/// version is bumped so every connection reloads the schema.
+fn widen_check(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    old: &str,
+    new: &str,
+) -> Result<(), CatalogError> {
     let sql: String = tx.query_row(
-        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='operations'",
-        [],
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
+        [table],
         |r| r.get(0),
     )?;
-    if sql.matches(OLD).count() != 1 {
+    if sql.matches(old).count() != 1 {
         return Err(CatalogError::MigrationHistory);
     }
-    let widened = sql.replacen(OLD, NEW, 1);
+    let widened = sql.replacen(old, new, 1);
     let version: i64 = tx.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
     tx.pragma_update(None, "writable_schema", true)?;
     let changed = tx.execute(
-        "UPDATE sqlite_schema SET sql=?1 WHERE type='table' AND name='operations'",
-        [&widened],
+        "UPDATE sqlite_schema SET sql=?1 WHERE type='table' AND name=?2",
+        params![&widened, table],
     );
     tx.pragma_update(None, "writable_schema", false)?;
     if changed? != 1 {
@@ -214,6 +248,17 @@ pub(crate) fn migrate_to(
         tx.execute_batch(sql)?;
         if version == 8 {
             widen_operation_kinds(&tx)?;
+        }
+        if version == 14 {
+            widen_for_encrypted_archives(&tx)?;
+        }
+        if version == 15 {
+            widen_check(
+                &tx,
+                "observations",
+                "'checkpoint_part','checkpoint')",
+                "'checkpoint_part','checkpoint','key')",
+            )?;
         }
         if fault == Some(version) {
             return Err(CatalogError::MigrationHistory);

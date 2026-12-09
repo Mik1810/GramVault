@@ -8,10 +8,13 @@ use crate::{
 };
 use gramvault_domain::commands::Action;
 use gramvault_protocol::{
+    crypto::ArchiveKey,
     scalars::{Timestamp, WireInt},
-    wire::{BlobRef, DirCreate, Event, Mutation, NewBlob},
+    wire::{
+        BlobPart, BlobRef, DirCreate, Event, FileCreate, Mutation, NewBlob, NewPartsBlob, Stored,
+    },
 };
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Fixture {
     conn: Connection,
@@ -42,6 +45,27 @@ impl Fixture {
             conn,
             path,
             seed,
+            _dir: dir,
+        }
+    }
+    /// An encrypted archive (#90) whose key is `key`.
+    fn encrypted(key: &ArchiveKey) -> Self {
+        let mut f = Self::empty();
+        f.seed.recipient_sha256 = Some(key.recipient_sha256().into());
+        transactions::create_vault(&mut f.conn, &f.seed).unwrap();
+        f
+    }
+    /// A migrated catalog with no vault yet, for a restore; its seed is a
+    /// fresh protocol 1 one.
+    fn empty() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite3");
+        let mut conn = connection::open(&path, Duration::from_secs(1)).unwrap();
+        migrations::migrate(&mut conn, dir.path(), Duration::from_secs(5), 0).unwrap();
+        Self {
+            conn,
+            path,
+            seed: crate::tests::seed(),
             _dir: dir,
         }
     }
@@ -81,7 +105,13 @@ impl Fixture {
     }
     fn apply(&mut self, event: &Event, message: i64) -> ApplyOutcome {
         let receipt = self.receipt(event.encode().unwrap().bytes, message);
-        apply(&mut self.conn, self.seed.vault_id, receipt).unwrap()
+        apply(
+            &mut self.conn,
+            &Keys::default(),
+            self.seed.vault_id,
+            receipt,
+        )
+        .unwrap()
     }
     fn receipt(&self, bytes: Vec<u8>, message: i64) -> ConfirmedEvent {
         ConfirmedEvent {
@@ -117,6 +147,7 @@ fn purge_removes_the_node_and_queues_only_content_no_one_else_uses() {
             blob_id: id.into(),
             size: WireInt::new(bytes.len() as u64).unwrap(),
             sha256: gramvault_protocol::sha256(bytes),
+            stored: None,
             remote: RemoteLocator {
                 chat_id: ChatId::new(f.seed.chat_id).unwrap(),
                 message_id: MessageId::new(message).unwrap(),
@@ -291,6 +322,7 @@ fn a_file_in_parts_is_applied_checkpointed_and_purged_part_by_part() {
             .map(|(n, bytes)| BlobPart {
                 size: WireInt::new(bytes.len() as u64).unwrap(),
                 sha256: gramvault_protocol::sha256(bytes),
+                stored: None,
                 remote: locator(first + n as i64),
             })
             .collect::<Vec<_>>()
@@ -538,6 +570,7 @@ fn every_v1_mutation_replays_with_the_same_semantic_result() {
         blob_id: blob.into(),
         size: WireInt::new(42).unwrap(),
         sha256: gramvault_protocol::sha256(b"fixture"),
+        stored: None,
         remote: RemoteLocator {
             chat_id: ChatId::new(f.seed.chat_id).unwrap(),
             message_id: MessageId::new(10).unwrap(),
@@ -689,11 +722,11 @@ fn gap_candidates_are_durable_and_only_apply_when_the_prefix_arrives() {
     assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventGap));
     assert_eq!(f.record().head_seq, 0);
     let vault = f.seed.vault_id;
-    assert_eq!(resume(&mut f.conn, vault).unwrap(), None);
+    assert_eq!(resume(&mut f.conn, &Keys::default(), vault).unwrap(), None);
     assert_eq!(f.apply(&one, 101), ApplyOutcome::Applied { seq: 1 });
     assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventGap));
     assert_eq!(
-        resume(&mut f.conn, vault).unwrap(),
+        resume(&mut f.conn, &Keys::default(), vault).unwrap(),
         Some(ApplyOutcome::Applied { seq: 2 })
     );
     assert_eq!(f.record().read_only, None);
@@ -735,7 +768,7 @@ fn candidate_budget_keeps_gap_blocked_until_an_unbuffered_high_event_arrives() {
     let vault = f.seed.vault_id;
     for _ in 0..MAX_CANDIDATES {
         assert!(matches!(
-            resume(&mut f.conn, vault).unwrap(),
+            resume(&mut f.conn, &Keys::default(), vault).unwrap(),
             Some(ApplyOutcome::Applied { .. })
         ));
     }
@@ -793,13 +826,13 @@ fn unsupported_protocol_and_wrong_writer_stop_only_the_bound_vault() {
     let mut receipt = f.receipt(serde_json::to_vec(&json).unwrap(), 101);
     receipt.remote.chat_id = ChatId::new(-777).unwrap();
     assert!(matches!(
-        apply(&mut f.conn, vault, receipt),
+        apply(&mut f.conn, &Keys::default(), vault, receipt),
         Err(CatalogError::InvalidEvent)
     ));
     assert_eq!(f.record().read_only, None);
     let receipt = f.receipt(serde_json::to_vec(&json).unwrap(), 101);
     assert_eq!(
-        apply(&mut f.conn, vault, receipt).unwrap(),
+        apply(&mut f.conn, &Keys::default(), vault, receipt).unwrap(),
         ApplyOutcome::Blocked {
             reason: ReadOnlyReason::UnknownProtocol
         }
@@ -841,18 +874,24 @@ fn commit_failure_rolls_back_projection_ledger_head_and_local_completion() {
         expected_revision: revision,
         change,
     };
-    outbox::change(&mut f.conn, update(1, OperationChange::MetadataReady)).unwrap();
-    let frozen = outbox::reserve(&mut f.conn, vault, time())
+    outbox::change(
+        &mut f.conn,
+        &Keys::default(),
+        update(1, OperationChange::MetadataReady),
+    )
+    .unwrap();
+    let frozen = outbox::reserve(&mut f.conn, &Keys::default(), vault, time())
         .unwrap()
         .unwrap();
     let sending = outbox::change(
         &mut f.conn,
+        &Keys::default(),
         update(frozen.revision, OperationChange::BeginEventSend),
     )
     .unwrap();
     let receipt = f.receipt(sending.event.as_ref().unwrap().bytes.clone(), 100);
     assert!(matches!(
-        apply_inner(&mut f.conn, vault, receipt.clone(), true),
+        apply_inner(&mut f.conn, &Keys::default(), vault, receipt.clone(), true),
         Err(CatalogError::Worker)
     ));
     f.reopen();
@@ -861,14 +900,14 @@ fn commit_failure_rolls_back_projection_ledger_head_and_local_completion() {
     assert_eq!(f.count("SELECT count(*) FROM applied_events"), 0);
     assert_eq!(outbox::get(&mut f.conn, vault, id).unwrap(), sending);
     assert_eq!(
-        apply(&mut f.conn, vault, receipt.clone()).unwrap(),
+        apply(&mut f.conn, &Keys::default(), vault, receipt.clone()).unwrap(),
         ApplyOutcome::Applied { seq: 1 }
     );
     let done = outbox::get(&mut f.conn, vault, id).unwrap();
     assert_eq!(done.state, OperationState::Complete);
     assert_eq!(done.event.unwrap().state, OutboxState::Applied);
     assert_eq!(
-        apply(&mut f.conn, vault, receipt).unwrap(),
+        apply(&mut f.conn, &Keys::default(), vault, receipt).unwrap(),
         ApplyOutcome::AlreadyApplied { seq: 1 }
     );
     assert_eq!(f.node(node).unwrap().revision, Revision::ONE);
@@ -965,20 +1004,23 @@ fn recorded_receipt_cannot_reuse_another_events_message_id() {
     };
     outbox::change(
         &mut f.conn,
+        &Keys::default(),
         update(op.revision, OperationChange::MetadataReady),
     )
     .unwrap();
-    let op = outbox::reserve(&mut f.conn, vault, time())
+    let op = outbox::reserve(&mut f.conn, &Keys::default(), vault, time())
         .unwrap()
         .unwrap();
     let op = outbox::change(
         &mut f.conn,
+        &Keys::default(),
         update(op.revision, OperationChange::BeginEventSend),
     )
     .unwrap();
     let event = op.event.unwrap();
     outbox::change(
         &mut f.conn,
+        &Keys::default(),
         update(
             op.revision,
             OperationChange::EventConfirmed {
@@ -991,11 +1033,286 @@ fn recorded_receipt_cannot_reuse_another_events_message_id() {
     .unwrap();
     let receipt = f.receipt(event.bytes, 101);
     assert_eq!(
-        apply(&mut f.conn, vault, receipt).unwrap(),
+        apply(&mut f.conn, &Keys::default(), vault, receipt).unwrap(),
         ApplyOutcome::Blocked {
             reason: ReadOnlyReason::EventFork
         }
     );
     assert_eq!(f.record().head_seq, 1);
     assert!(f.node(node).is_none());
+}
+
+/// A folder created through the outbox: its operation and the update that
+/// moves it, at a given revision.
+fn folder_intention(f: &mut Fixture, name: &str) -> (OperationId, NodeId) {
+    let (id, node) = (OperationId::new_random(), NodeId::new_random());
+    let intent = Intention::new(
+        Command {
+            vault_id: f.seed.vault_id,
+            operation_id: id,
+            action: Action::CreateDirectory {
+                node_id: node,
+                parent_id: f.seed.root_id,
+                name: LogicalName::new(name).unwrap(),
+            },
+        },
+        DataPlan::None,
+    );
+    outbox::enqueue(&mut f.conn, intent, time()).unwrap();
+    (id, node)
+}
+
+fn update(f: &Fixture, id: OperationId, revision: u64, change: OperationChange) -> OperationUpdate {
+    OperationUpdate {
+        vault_id: f.seed.vault_id,
+        operation_id: id,
+        expected_revision: revision,
+        change,
+    }
+}
+
+#[test]
+fn an_encrypted_archive_seals_its_events_and_applies_them_only_with_its_key() {
+    let key = Arc::new(ArchiveKey::generate());
+    let mut f = Fixture::encrypted(&key);
+    let vault = f.seed.vault_id;
+    assert!(f.record().is_encrypted());
+    let mut keys = Keys::default();
+    // Only its own key unlocks it.
+    assert!(matches!(
+        keys.unlock(&f.record(), Arc::new(ArchiveKey::generate())),
+        Err(CatalogError::WrongKey)
+    ));
+    let (id, node) = folder_intention(&mut f, "Secret folder");
+    let ready = update(&f, id, 1, OperationChange::MetadataReady);
+    outbox::change(&mut f.conn, &keys, ready).unwrap();
+    // Locked: nothing is frozen, the operation waits.
+    assert!(matches!(
+        outbox::reserve(&mut f.conn, &keys, vault, time()),
+        Err(CatalogError::Locked)
+    ));
+    assert_eq!(
+        outbox::get(&mut f.conn, vault, id).unwrap().state,
+        OperationState::ReadyToCommit
+    );
+    keys.unlock(&f.record(), key.clone()).unwrap();
+    let frozen = outbox::reserve(&mut f.conn, &keys, vault, time())
+        .unwrap()
+        .unwrap();
+    let bytes = frozen.event.as_ref().unwrap().bytes.clone();
+    assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
+    assert!(!bytes.windows(13).any(|w| w == b"Secret folder"));
+    let plaintext = key.open(&bytes, 1 << 20).unwrap();
+    assert!(plaintext.starts_with(br#"{"protocol_version":2,"#));
+    // The sealed bytes are kept as frozen, and still load.
+    f.reopen();
+    assert_eq!(outbox::get(&mut f.conn, vault, id).unwrap(), frozen);
+    let send = update(&f, id, frozen.revision, OperationChange::BeginEventSend);
+    outbox::change(&mut f.conn, &keys, send).unwrap();
+    let receipt = f.receipt(bytes.clone(), 100);
+    // Without the key the confirmed event is not applied.
+    assert!(matches!(
+        apply(&mut f.conn, &Keys::default(), vault, receipt.clone()),
+        Err(CatalogError::Locked)
+    ));
+    assert_eq!(
+        apply(&mut f.conn, &keys, vault, receipt).unwrap(),
+        ApplyOutcome::Applied { seq: 1 }
+    );
+    assert_eq!(
+        f.node(node).unwrap().name.unwrap().as_str(),
+        "Secret folder"
+    );
+    assert_eq!(
+        outbox::get(&mut f.conn, vault, id).unwrap().state,
+        OperationState::Complete
+    );
+
+    // Another PC replays the channel: the sealed event applies; one in
+    // clear, as a protocol 1 writer would post it, does not.
+    let mut other = Fixture::empty();
+    other.seed = f.seed.clone();
+    transactions::create_vault(&mut other.conn, &other.seed).unwrap();
+    let mut other_keys = Keys::default();
+    other_keys.unlock(&other.record(), key.clone()).unwrap();
+    let clear = other.directory(1, other.record().head_hash.into());
+    let clear = other.receipt(clear.encode().unwrap().bytes, 99);
+    assert!(matches!(
+        apply(&mut other.conn, &other_keys, vault, clear),
+        Err(CatalogError::InvalidEvent)
+    ));
+    let sealed = other.receipt(bytes, 100);
+    assert_eq!(
+        apply(&mut other.conn, &other_keys, vault, sealed).unwrap(),
+        ApplyOutcome::Applied { seq: 1 }
+    );
+    assert!(other.node(node).is_some());
+}
+
+#[test]
+fn a_protocol_1_archive_takes_no_key() {
+    let f = Fixture::new();
+    assert!(!f.record().is_encrypted());
+    assert!(matches!(
+        Keys::default().unlock(&f.record(), Arc::new(ArchiveKey::generate())),
+        Err(CatalogError::InvalidOptions)
+    ));
+}
+
+#[test]
+fn sealed_files_keep_their_stored_size_through_a_checkpoint() {
+    let key = Arc::new(ArchiveKey::generate());
+    let mut f = Fixture::encrypted(&key);
+    let vault = f.seed.vault_id;
+    let mut keys = Keys::default();
+    keys.unlock(&f.record(), key.clone()).unwrap();
+    let locator = |message| RemoteLocator {
+        chat_id: ChatId::new(f.seed.chat_id).unwrap(),
+        message_id: MessageId::new(message).unwrap(),
+    };
+    let stored = |bytes: &[u8]| Stored {
+        size: WireInt::new(bytes.len() as u64 + 200).unwrap(),
+        sha256: gramvault_protocol::sha256(&[bytes, b" sealed"].concat()),
+    };
+    let file = |name: &str, blob| {
+        Mutation::FileCreate(FileCreate {
+            node_id: NodeId::new_random().into(),
+            parent_id: f.seed.root_id.into(),
+            name: LogicalName::new(name).unwrap().into(),
+            version_id: VersionId::new_random().into(),
+            blob,
+        })
+    };
+    let whole = BlobId::new_random();
+    let one = f
+        .envelope(
+            1,
+            f.record().head_hash.into(),
+            file(
+                "note.txt",
+                BlobRef::New(NewBlob {
+                    blob_id: whole.into(),
+                    size: WireInt::new(4).unwrap(),
+                    sha256: gramvault_protocol::sha256(b"note"),
+                    stored: Some(stored(b"note")),
+                    remote: locator(10),
+                }),
+            ),
+        )
+        .seal(&key)
+        .unwrap();
+    let receipt = f.receipt(one.bytes.clone(), 11);
+    assert_eq!(
+        apply(&mut f.conn, &keys, vault, receipt).unwrap(),
+        ApplyOutcome::Applied { seq: 1 }
+    );
+    let parted = BlobId::new_random();
+    let two = f
+        .envelope(
+            2,
+            one.event_hash,
+            file(
+                "film.mkv",
+                BlobRef::NewParts(NewPartsBlob {
+                    blob_id: parted.into(),
+                    size: WireInt::new(10).unwrap(),
+                    sha256: gramvault_protocol::sha256(b"film bytes"),
+                    parts: [(&b"film "[..], 20), (&b"bytes"[..], 21)]
+                        .into_iter()
+                        .map(|(piece, message)| BlobPart {
+                            size: WireInt::new(piece.len() as u64).unwrap(),
+                            sha256: gramvault_protocol::sha256(piece),
+                            stored: Some(stored(piece)),
+                            remote: locator(message),
+                        })
+                        .collect(),
+                }),
+            ),
+        )
+        .seal(&key)
+        .unwrap();
+    let receipt = f.receipt(two.bytes.clone(), 22);
+    assert_eq!(
+        apply(&mut f.conn, &keys, vault, receipt).unwrap(),
+        ApplyOutcome::Applied { seq: 2 }
+    );
+    // A whole blob keeps its sealed document; a blob in parts, each part.
+    let sealed = |sql: &str| f.count(sql);
+    assert_eq!(
+        sealed("SELECT count(*) FROM blobs WHERE stored_size IS NOT NULL"),
+        1
+    );
+    assert_eq!(
+        sealed("SELECT count(*) FROM blob_parts WHERE stored_size=size+200"),
+        2
+    );
+
+    let out = f.path.with_file_name("records.jsonl");
+    let snapshot = crate::checkpoint::snapshot_records(&mut f.conn, vault, &out).unwrap();
+    let records = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(records.matches("\"stored_size\"").count(), 3);
+    // Restored on another PC, the archive is the same.
+    let mut restored = Fixture::empty();
+    restored.seed = f.seed.clone();
+    crate::checkpoint::restore_records(
+        &mut restored.conn,
+        &f.seed,
+        snapshot.seq,
+        snapshot.head_hash,
+        &out,
+    )
+    .unwrap();
+    assert!(restored.record().is_encrypted());
+    assert_eq!(
+        restored.count("SELECT count(*) FROM blobs WHERE stored_size IS NOT NULL"),
+        1
+    );
+    assert_eq!(
+        restored.count("SELECT count(*) FROM blob_parts WHERE stored_size=size+200"),
+        2
+    );
+    // Sealed records never restore into a protocol 1 archive.
+    let mut clear = Fixture::empty();
+    let mut v1 = f.seed.clone();
+    v1.recipient_sha256 = None;
+    assert!(
+        crate::checkpoint::restore_records(
+            &mut clear.conn,
+            &v1,
+            snapshot.seq,
+            snapshot.head_hash,
+            &out
+        )
+        .is_err()
+    );
+    // Nor a blob in an encrypted archive with neither a sealed document
+    // nor parts.
+    let without: String = records
+        .lines()
+        .map(|line| {
+            if line.contains("\"stored_size\"") && line.starts_with("{\"blob\"") {
+                let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+                let blob = value["blob"].as_object_mut().unwrap();
+                blob.remove("stored_size");
+                blob.remove("stored_sha256");
+                value.to_string()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let broken = f.path.with_file_name("broken.jsonl");
+    std::fs::write(&broken, without + "\n").unwrap();
+    let mut refused = Fixture::empty();
+    assert!(matches!(
+        crate::checkpoint::restore_records(
+            &mut refused.conn,
+            &f.seed,
+            snapshot.seq,
+            snapshot.head_hash,
+            &broken
+        ),
+        Err(CatalogError::InvalidEvent)
+    ));
 }

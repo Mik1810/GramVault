@@ -25,6 +25,8 @@ impl Fixture {
     fn remote(&self, store_then_timeout: bool) -> Fake {
         Fake {
             file: self.root.path().join("server.json"),
+            key: None,
+            delay_key: false,
             requests: 0,
             store_then_timeout,
             occupied: false,
@@ -39,6 +41,7 @@ fn draft_at(root: &Path, selection: Selection) -> (AppPaths, Scope) {
         &paths,
         selection,
         Timestamp::parse("2026-11-07T10:00:00Z").unwrap(),
+        None,
     )
     .unwrap();
     (
@@ -54,6 +57,8 @@ fn draft_at(root: &Path, selection: Selection) -> (AppPaths, Scope) {
 /// attempt marker. The send future can fail after that state has changed.
 struct Fake {
     file: PathBuf,
+    key: Option<(WireId, WireId, Vec<u8>)>,
+    delay_key: bool,
     requests: usize,
     store_then_timeout: bool,
     occupied: bool,
@@ -72,7 +77,8 @@ impl History for Fake {
         let creation = HistoryMessage {
             id: MessageId::new(1).unwrap(),
             is_channel_creation: true,
-            caption: Caption::External,
+            caption: ArchiveCaption::Caption(Caption::External),
+            encrypted: false,
             file: None,
         };
         if let Some(before) = before {
@@ -86,28 +92,52 @@ impl History for Fake {
             return Ok(vec![HistoryMessage {
                 id,
                 is_channel_creation: false,
-                caption: Caption::External,
+                caption: ArchiveCaption::Caption(Caption::External),
+                encrypted: false,
                 file: None,
             }]);
         }
         if !self.file.exists() {
             return Ok(self.creation.then_some(creation).into_iter().collect());
         }
-        let draft = ValidatedBootstrap::parse(&fs::read(&self.file).unwrap()).unwrap();
-        Ok(vec![HistoryMessage {
+        let draft = ValidatedBootstrap::parse_any(&fs::read(&self.file).unwrap()).unwrap();
+        let mut page = vec![HistoryMessage {
             id,
             is_channel_creation: false,
-            caption: Caption::Marker(Marker::Bootstrap {
+            caption: ArchiveCaption::Caption(Caption::Marker(Marker::Bootstrap {
                 vault_id: draft.bootstrap.vault_id,
-            }),
+            })),
+            encrypted: draft.bootstrap.encryption.is_some(),
             file: Some(FileRef {
                 id: 1,
                 bytes: draft.bytes.len() as u64,
             }),
-        }])
+        }];
+        if let Some((vault_id, key_id, bytes)) = &self.key {
+            page.insert(
+                0,
+                HistoryMessage {
+                    id: MessageId::new(100).unwrap(),
+                    is_channel_creation: false,
+                    caption: ArchiveCaption::Key {
+                        vault_id: *vault_id,
+                        key_id: *key_id,
+                    },
+                    encrypted: true,
+                    file: Some(FileRef {
+                        id: 2,
+                        bytes: bytes.len() as u64,
+                    }),
+                },
+            );
+        }
+        Ok(page)
     }
 
     async fn head(&mut self) -> Result<Option<MessageId>, BootstrapError> {
+        if self.key.is_some() {
+            return Ok(MessageId::new(100));
+        }
         if self.file.exists() || self.occupied {
             return Ok(MessageId::new(99));
         }
@@ -115,18 +145,32 @@ impl History for Fake {
     }
 
     async fn document(&mut self, file: FileRef) -> Result<Vec<u8>, BootstrapError> {
-        assert_eq!(file.id, 1);
-        Ok(fs::read(&self.file).unwrap())
+        match file.id {
+            1 => Ok(fs::read(&self.file).unwrap()),
+            2 => Ok(self.key.as_ref().unwrap().2.clone()),
+            _ => panic!("unexpected remote file"),
+        }
     }
 }
 
 impl Publisher for Fake {
     async fn submit(&mut self, path: &Path, caption: &str) -> Result<(), BootstrapError> {
-        let draft = ValidatedBootstrap::parse(&fs::read(path).unwrap()).unwrap();
+        if let Some(MarkerV2::Key { vault_id, key_id }) = Caption::classify_v2(caption) {
+            self.requests += 1;
+            assert!(path.parent().unwrap().join("key-send-attempt").is_file());
+            if !self.delay_key {
+                self.key = Some((vault_id, key_id, fs::read(path).unwrap()));
+            }
+            return Err(RemoteError::Unavailable.into());
+        }
+        let draft = ValidatedBootstrap::parse_any(&fs::read(path).unwrap()).unwrap();
         let marker = Marker::Bootstrap {
             vault_id: draft.bootstrap.vault_id,
         };
-        assert_eq!(caption, marker.to_string());
+        assert_eq!(
+            caption,
+            marker.caption(draft.bootstrap.encryption.is_some())
+        );
         assert!(
             self.file
                 .parent()
@@ -144,6 +188,70 @@ impl Publisher for Fake {
     async fn refresh(&mut self) -> Result<(), BootstrapError> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn encrypted_publication_reconciles_the_original_key_without_resending() {
+    let fixture = Fixture::new();
+    let mut publication = fixture.open();
+    let vault = publication.draft.bootstrap.vault_id;
+    let key_id = WireId::new_random();
+    let key = ArchiveKey::generate();
+    let created_at = publication.draft.bootstrap.created_at.clone();
+    publication.draft = Bootstrap::new_encrypted(
+        vault,
+        NodeId::new_random().into(),
+        WriterId::new_random().into(),
+        created_at.clone(),
+        &key,
+    )
+    .encode()
+    .unwrap();
+    publication.scope.genesis_hash = publication.draft.genesis_hash.into();
+    let password = "example-archive-password-123";
+    let sealed = KeyDocument {
+        vault_id: vault,
+        key_id,
+        created_at,
+        key,
+    }
+    .seal(SecretString::from(password.to_owned()));
+    publication.key_document = Some(PreparedKey {
+        id: key_id,
+        sealed: sealed.clone(),
+    });
+    let mut remote = fixture.remote(true);
+    remote.delay_key = true;
+    assert!(matches!(
+        publish_or_reconcile(&mut remote, &publication).await,
+        Err(BootstrapError::PublicationPending)
+    ));
+    assert_eq!(remote.requests, 2);
+    assert!(matches!(
+        publish_or_reconcile(&mut remote, &publication).await,
+        Err(BootstrapError::PublicationPending)
+    ));
+    assert_eq!(remote.requests, 2);
+    remote.key = Some((vault, key_id, sealed.clone()));
+    let receipt = publish_or_reconcile(&mut remote, &publication)
+        .await
+        .unwrap();
+    assert_eq!(receipt.get(), 99);
+    assert_eq!(remote.requests, 2);
+    assert!(
+        KeyDocument::open(
+            &sealed,
+            SecretString::from(password.to_owned()),
+            &publication.draft.bootstrap,
+            key_id,
+        )
+        .is_ok()
+    );
+    remote.key.as_mut().unwrap().2[0] ^= 1;
+    assert!(matches!(
+        publish_or_reconcile(&mut remote, &publication).await,
+        Err(BootstrapError::Conflict)
+    ));
 }
 
 #[tokio::test]

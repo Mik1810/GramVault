@@ -1,11 +1,15 @@
 use super::*;
 use gramvault_app::{
     folders::ImportService,
-    recovery::{CheckpointOptions, RestoreSource, create_checkpoint, restore},
+    recovery::{CheckpointOptions, RecoveryError, RestoreSource, create_checkpoint, restore},
     transfers::{Clock as SchedulerClock, Limits, RetryPolicy, Scheduler, Stager, UploadService},
     usecases::{FileOps, Started},
 };
-use gramvault_protocol::{checkpoint::ValidatedCheckpointRoot, limits::CheckpointBudget};
+use gramvault_catalog::{CatalogError, history::MarkerType};
+use gramvault_protocol::{
+    caption::MarkerV2, checkpoint::ValidatedCheckpointRoot, crypto::ArchiveKey,
+    limits::CheckpointBudget, scalars::WireId,
+};
 use std::sync::Arc;
 
 struct Zero;
@@ -146,6 +150,7 @@ impl Target {
             candidates,
             &self.dir.path().join("work"),
             &CheckpointBudget::default(),
+            None,
         )
         .await
         .unwrap()
@@ -222,6 +227,182 @@ async fn a_checkpoint_and_later_events_restore_the_same_catalog_in_a_new_directo
         restored.snapshot(),
         snapshot_of(&rig.path("catalog.sqlite3"))
     );
+}
+
+#[tokio::test]
+async fn encrypted_checkpoint_and_later_event_restore_through_gv2_history() {
+    let key = Arc::new(ArchiveKey::generate());
+    let wrong_key = Arc::new(ArchiveKey::generate());
+    let rig = Rig::with_recipient(Some(key.recipient_sha256().into())).await;
+    let catalog = rig.catalog.handle();
+    let vault = rig.seed.vault_id;
+    catalog.unlock(vault, key.clone()).await.unwrap();
+
+    let operations = gramvault_app::operations::OperationService::new(catalog.clone());
+    let folder = NodeId::new_random();
+    operations
+        .submit(operations.draft(
+            vault,
+            Action::CreateDirectory {
+                node_id: folder,
+                parent_id: rig.seed.root_id,
+                name: LogicalName::new("Private directory").unwrap(),
+            },
+            DataPlan::None,
+        ))
+        .await
+        .unwrap();
+    settle(&rig).await;
+    assert_eq!(head(&rig).await, 1);
+
+    let work = rig.path("checkpoint-work");
+    let make_options = |archive_key| CheckpointOptions {
+        key: archive_key,
+        ..small_parts()
+    };
+    assert!(matches!(
+        create_checkpoint(&catalog, vault, &rig.fake, &work, &make_options(None)).await,
+        Err(RecoveryError::Catalog(CatalogError::Locked))
+    ));
+    assert!(matches!(
+        create_checkpoint(
+            &catalog,
+            vault,
+            &rig.fake,
+            &work,
+            &make_options(Some(wrong_key.clone())),
+        )
+        .await,
+        Err(RecoveryError::Catalog(CatalogError::WrongKey))
+    ));
+    let checkpoint = create_checkpoint(
+        &catalog,
+        vault,
+        &rig.fake,
+        &work,
+        &make_options(Some(key.clone())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(checkpoint.seq, 1);
+    let root_doc = rig.fake.fetch_message(checkpoint.root).await.unwrap();
+    assert!(root_doc.caption.starts_with("GV2 CHECKPOINT "));
+    let root_path = rig.path("remote-root.age");
+    rig.fake
+        .download_document(checkpoint.root, root_path.clone(), root_doc.size)
+        .await
+        .unwrap();
+    let root_bytes = fs::read(root_path).unwrap();
+    assert!(ValidatedCheckpointRoot::parse(&root_bytes).is_err());
+    let root = ValidatedCheckpointRoot::open(&root_bytes, &key).unwrap();
+    for part in &root.root.parts {
+        let msg = rig.fake.fetch_message(part.remote).await.unwrap();
+        assert!(msg.caption.starts_with("GV2 CHECKPOINT_PART "));
+        let part_path = rig.path("remote-part.age");
+        rig.fake
+            .download_document(part.remote, part_path.clone(), msg.size)
+            .await
+            .unwrap();
+        let sealed = fs::read(&part_path).unwrap();
+        assert_eq!(gramvault_protocol::sha256(&sealed), part.sha256);
+        assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
+        fs::remove_file(part_path).unwrap();
+    }
+
+    let SendOutcome::Confirmed(key_doc) = rig
+        .fake
+        .send_document(Document {
+            chat: rig.chat(),
+            caption: MarkerV2::Key {
+                vault_id: vault.into(),
+                key_id: WireId::from_uuid(uuid(91)).unwrap(),
+            }
+            .to_string(),
+            source: DocumentSource::Control(b"opaque key document".to_vec()),
+            name: None,
+        })
+        .await
+    else {
+        panic!("fake key document should be confirmed");
+    };
+    FileOps::new(catalog.clone(), vault)
+        .rename(folder, LogicalName::new("Renamed directory").unwrap())
+        .await
+        .unwrap();
+    settle(&rig).await;
+    assert_eq!(head(&rig).await, 2);
+    let messages = rig.fake.history_page(rig.chat(), None, 100).await.unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|msg| msg.caption.starts_with("GV2 EVENT "))
+            .count(),
+        2
+    );
+
+    let restored = target();
+    let restore_from = |archive_key| {
+        let handle = restored.catalog.handle();
+        let work = restored.dir.path().join("work");
+        let rig = &rig;
+        async move {
+            restore(
+                &handle,
+                &rig.seed,
+                &rig.fake,
+                &[checkpoint.root],
+                &work,
+                &CheckpointBudget::default(),
+                archive_key,
+            )
+            .await
+        }
+    };
+    assert!(matches!(
+        restore_from(Some(wrong_key)).await,
+        Err(RecoveryError::Catalog(CatalogError::WrongKey))
+    ));
+    let report = restore_from(Some(key.clone())).await.unwrap();
+    assert_eq!(
+        report.source,
+        RestoreSource::Checkpoint {
+            root: checkpoint.root,
+            seq: 1
+        }
+    );
+    assert_eq!(report.head_seq, 2);
+    assert_eq!(report.replay.applied, 1);
+    assert_eq!(report.unresolved_events, 0);
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+    let keys = restored
+        .catalog
+        .handle()
+        .observations(vault, MarkerType::Key, None, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].locator, key_doc);
+
+    rig.fake.delete(root.root.parts[0].remote);
+    let fallback = target();
+    let report = restore(
+        &fallback.catalog.handle(),
+        &rig.seed,
+        &rig.fake,
+        &[checkpoint.root],
+        &fallback.dir.path().join("work"),
+        &CheckpointBudget::default(),
+        Some(key),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.source, RestoreSource::Bootstrap);
+    assert_eq!(report.rejected.len(), 1);
+    assert_eq!(report.replay.applied, 2);
+    assert_eq!(fallback.snapshot(), restored.snapshot());
 }
 
 #[tokio::test]
@@ -550,6 +731,7 @@ async fn measure_restore_in_difficult_cases() {
             candidates,
             &restored.dir.path().join("work"),
             &CheckpointBudget::default(),
+            None,
         )
         .await
         .unwrap();

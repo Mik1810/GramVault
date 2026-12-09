@@ -8,7 +8,7 @@ export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
   state: string; generation: number; code_delivery: string | null; account_verified: boolean;
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
-  vault_open: boolean; busy: string | null;
+  vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   /** A download or open running in the background; other commands stay available. */
   task: string | null;

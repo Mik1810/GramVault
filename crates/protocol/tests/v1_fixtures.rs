@@ -84,6 +84,7 @@ fn history() -> History {
                 blob_id: b1,
                 size: int(22),
                 sha256: b1_hash,
+                stored: None,
                 remote: remote(1),
             }),
         }),
@@ -112,6 +113,7 @@ fn history() -> History {
                 blob_id: b2,
                 size: int(0),
                 sha256: sha256(b""),
+                stored: None,
                 remote: remote(2),
             }),
         }),
@@ -194,11 +196,15 @@ fn history() -> History {
             blob_id: b1,
             size: int(22),
             sha256: b1_hash,
+            stored_size: None,
+            stored_sha256: None,
         },
         BlobRecord {
             blob_id: b2,
             size: int(0),
             sha256: sha256(b""),
+            stored_size: None,
+            stored_sha256: None,
         },
     ];
     let versions = vec![

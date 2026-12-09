@@ -17,6 +17,18 @@ target/
 
 # Local editor settings.
 /.vscode/
+/.claude/launch.json
+
+# Local desktop and checkpoint previews.
+/apps/desktop/explorer-preview.html
+/apps/desktop/setup-preview.html
+/apps/desktop/frontend/ExplorerPreview.tsx
+/apps/desktop/frontend/SetupPreview.tsx
+/checkpoint-anteprima.html
+
+# Working notes and draft screenshots.
+/FILE_DA_DISCUTERE.md
+/images/
 
 # Screenshots of the first-run flow, kept local until reviewed.
 /docs/images/primo-avvio/

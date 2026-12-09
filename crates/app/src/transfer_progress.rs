@@ -38,6 +38,7 @@ pub type ProgressHook = Box<dyn FnMut(Option<TransferProgress>) + Send>;
 pub struct Frame {
     pub before: u64,
     pub part: u64,
+    pub stored_part: Option<u64>,
     pub whole: u64,
 }
 
@@ -146,11 +147,11 @@ impl Transfers {
                 file.total.max(file.done),
             );
             // A part of the file in parts being rebuilt counts as the file.
-            if let Some(frame) = self
-                .frame
-                .filter(|frame| direction == Direction::Download && file.total == frame.part)
-            {
-                done = (frame.before + done).min(frame.whole);
+            if let Some(frame) = self.frame.filter(|frame| {
+                direction == Direction::Download
+                    && file.total == frame.stored_part.unwrap_or(frame.part)
+            }) {
+                done = (frame.before + done.min(frame.part)).min(frame.whole);
                 total = frame.whole;
             }
             progress.done += done;
@@ -257,6 +258,7 @@ mod tests {
         transfers.set_frame(Some(Frame {
             before: 800_000,
             part: 400_000,
+            stored_part: None,
             whole: 1_500_000,
         }));
         assert_eq!(

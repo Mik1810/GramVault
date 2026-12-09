@@ -10,6 +10,7 @@ use crate::live_session::{LiveError, LiveSession};
 use crate::user_error::UserError;
 use crate::vault::{Batch, LiveVault};
 use gramvault_domain::NodeId;
+use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +39,45 @@ const CHANNEL_LOADS: usize = 50;
 const REFRESH: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveEncryption {
+    #[serde(deserialize_with = "archive_secret")]
+    password: SecretString,
+    #[serde(deserialize_with = "archive_secret")]
+    recovery_key: SecretString,
+    recovery_saved: bool,
+}
+
+fn archive_secret<'de, D: serde::Deserializer<'de>>(input: D) -> Result<SecretString, D::Error> {
+    String::deserialize(input).map(SecretString::from)
+}
+
+impl ArchiveEncryption {
+    fn validate(&self) -> Result<(), CommandError> {
+        validate_archive_password(&self.password)?;
+        if !self.recovery_saved || self.recovery_key.expose_secret().len() > 4096 {
+            return Err(CommandError::ArchiveRecoveryKey);
+        }
+        Ok(())
+    }
+
+    fn into_key_and_password(self) -> Result<(ArchiveKey, SecretString), CommandError> {
+        self.validate()?;
+        let key = ArchiveKey::from_recovery_key(self.recovery_key.expose_secret())
+            .map_err(|_| CommandError::ArchiveRecoveryKey)?;
+        Ok((key, self.password))
+    }
+}
+
+fn validate_archive_password(password: &SecretString) -> Result<(), CommandError> {
+    let password = password.expose_secret();
+    if password.trim().is_empty() || !(12..=1024).contains(&password.chars().count()) {
+        return Err(CommandError::ArchivePassword);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Answers the current authentication challenge. The kind of answer
@@ -63,6 +103,8 @@ pub enum Command {
         /// language; the English default without it.
         #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        encryption: Option<ArchiveEncryption>,
     },
     /// Makes an empty channel owned by the account a new archive.
     InitializeChannel {
@@ -82,6 +124,21 @@ pub enum Command {
     AdoptVault {
         confirm_chat_id: i64,
         genesis_hash: String,
+    },
+    UnlockArchive {
+        confirm_chat_id: i64,
+        genesis_hash: String,
+        #[serde(default)]
+        previous_writer_stopped: bool,
+        #[serde(default)]
+        recovery_key: bool,
+        #[serde(deserialize_with = "archive_secret")]
+        value: SecretString,
+    },
+    ChangeArchivePassword {
+        confirm_vault_id: Uuid,
+        #[serde(deserialize_with = "archive_secret")]
+        password: SecretString,
     },
     VaultStatus,
     /// Unfinished operations and the latest closed ones (local, read-only).
@@ -262,6 +319,12 @@ pub enum CommandError {
     ArchiveTitle,
     #[error("channel description longer than 255 characters")]
     ArchiveDescription,
+    #[error("archive password must contain at least 12 characters")]
+    ArchivePassword,
+    #[error("a valid recovery key must be saved before creating an encrypted archive")]
+    ArchiveRecoveryKey,
+    #[error("the archive unlock credential is empty or too long")]
+    ArchiveUnlockValue,
     #[error("channel is not empty")]
     ChannelNotEmpty,
     #[error("channel already holds a vault")]
@@ -282,6 +345,8 @@ impl Command {
             Self::SelectChannel { .. } => "select_channel",
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
+            Self::UnlockArchive { .. } => "unlock_archive",
+            Self::ChangeArchivePassword { .. } => "change_archive_password",
             Self::VaultStatus => "vault_status",
             Self::Transfers => "transfers",
             Self::RetryOperation { .. } => "retry_operation",
@@ -339,6 +404,10 @@ impl Command {
             } if description.trim().chars().count() > MAX_DESCRIPTION => {
                 Err(CommandError::ArchiveDescription)
             }
+            Self::CreateArchive {
+                encryption: Some(encryption),
+                ..
+            } => encryption.validate(),
             Self::SelectChannel { chat_id, vault_id } if *chat_id >= 0 || vault_id.is_nil() => {
                 Err(CommandError::Channel)
             }
@@ -347,6 +416,30 @@ impl Command {
                 genesis_hash,
             } if *confirm_chat_id >= 0 || genesis_hash.trim().is_empty() => {
                 Err(CommandError::Confirmation)
+            }
+            Self::UnlockArchive {
+                confirm_chat_id,
+                genesis_hash,
+                ..
+            } if *confirm_chat_id >= 0
+                || genesis_hash.parse::<gramvault_domain::Hash256>().is_err() =>
+            {
+                Err(CommandError::Confirmation)
+            }
+            Self::UnlockArchive { value, .. }
+                if value.expose_secret().trim().is_empty()
+                    || value.expose_secret().len() > 4096 =>
+            {
+                Err(CommandError::ArchiveUnlockValue)
+            }
+            Self::ChangeArchivePassword {
+                confirm_vault_id,
+                password,
+            } => {
+                if confirm_vault_id.is_nil() {
+                    return Err(CommandError::Confirmation);
+                }
+                validate_archive_password(password)
             }
             Self::ImportFolder { source: path, .. }
             | Self::UploadVersion { source: path, .. }
@@ -434,6 +527,7 @@ impl Command {
                 | Self::InitializeChannel { .. }
                 | Self::OpenVault
                 | Self::AdoptVault { .. }
+                | Self::UnlockArchive { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
                 | Self::ImportPaths { .. }
@@ -496,6 +590,7 @@ pub struct Snapshot {
     pub saved_selection: Option<SelectedChannel>,
     pub write_authorized: bool,
     pub vault_open: bool,
+    pub vault_encrypted: bool,
     /// Label of the command being executed, if any.
     pub busy: Option<&'static str>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
@@ -524,7 +619,7 @@ impl Snapshot {
     fn of(
         live: &LiveSession,
         challenge: Challenge,
-        vault_open: bool,
+        vault: Option<&LiveVault>,
         busy: Option<&'static str>,
         work: Work,
         task: Option<&'static str>,
@@ -545,7 +640,8 @@ impl Snapshot {
             selection: session.selected_channel().map(channel),
             saved_selection: live.saved_selection().map(channel),
             write_authorized: session.destination().is_ok(),
-            vault_open,
+            vault_open: vault.is_some(),
+            vault_encrypted: vault.is_some_and(LiveVault::encrypted),
             busy,
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
@@ -566,6 +662,7 @@ impl Snapshot {
             saved_selection: None,
             write_authorized: false,
             vault_open: false,
+            vault_encrypted: false,
             busy: None,
             connection: "Unknown".into(),
             account_id: None,
@@ -934,7 +1031,7 @@ async fn drive<I>(
         }
         checks.observe(live.session().connection());
         let task = reads.first().map(|read| read.label);
-        let snapshot = Snapshot::of(live, challenge, vault.is_some(), None, work, task);
+        let snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -1210,7 +1307,7 @@ async fn drive<I>(
                 }
             }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.is_some(), Some(label), work, task);
+                let busy = Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
                 sink.state(&busy);
                 last = Some(busy);
                 // Reads belong to the open vault: a vault change ends them.
@@ -1222,6 +1319,7 @@ async fn drive<I>(
                         | Command::SelectChannel { .. }
                         | Command::OpenVault
                         | Command::AdoptVault { .. }
+                        | Command::UnlockArchive { .. }
                 ) {
                     for read in reads.drain(..) {
                         sink.finished(
@@ -1306,7 +1404,15 @@ async fn execute(
             Ok(Value::Null)
         }
         Command::Start { chat_id } => start(live, data_root, vault, chat_id).await,
-        Command::CreateArchive { title, description } => {
+        Command::CreateArchive {
+            title,
+            description,
+            encryption,
+        } => {
+            let encryption = encryption
+                .map(ArchiveEncryption::into_key_and_password)
+                .transpose()
+                .map_err(UserError::from)?;
             connected(live).await?;
             let description = description
                 .as_deref()
@@ -1317,13 +1423,13 @@ async fn execute(
                 .create_channel(title.trim(), description)
                 .await
                 .map_err(UserError::from)?;
-            initialize(live, data_root, vault, chat).await
+            initialize(live, data_root, vault, chat, encryption).await
         }
         Command::InitializeChannel { chat_id } => {
             connected(live).await?;
-            initialize(live, data_root, vault, chat_id).await
+            initialize(live, data_root, vault, chat_id, None).await
         }
-        Command::OpenVault | Command::AdoptVault { .. } => {
+        Command::OpenVault | Command::AdoptVault { .. } | Command::UnlockArchive { .. } => {
             if let Some(open) = vault.take() {
                 open.close(live).await.map_err(UserError::from)?;
             }
@@ -1334,6 +1440,30 @@ async fn execute(
                 } => LiveVault::adopt(live, data_root, confirm_chat_id, genesis_hash.trim())
                     .await
                     .map(|(opened, report)| (opened, json!({"restore": report}))),
+                Command::UnlockArchive {
+                    confirm_chat_id,
+                    genesis_hash,
+                    previous_writer_stopped,
+                    recovery_key,
+                    value,
+                } => {
+                    use crate::bootstrap::UnlockCredential;
+                    let credential = if recovery_key {
+                        UnlockCredential::RecoveryKey(value)
+                    } else {
+                        UnlockCredential::Password(value)
+                    };
+                    LiveVault::unlock(
+                        live,
+                        data_root,
+                        confirm_chat_id,
+                        &genesis_hash,
+                        credential,
+                        previous_writer_stopped,
+                    )
+                    .await
+                    .map(|opened| (opened, json!({ "opened": true })))
+                }
                 _ => LiveVault::open(live, data_root)
                     .await
                     .map(|opened| (opened, json!({}))),
@@ -1350,6 +1480,10 @@ async fn execute(
                 .ok_or_else(|| UserError::from(CommandError::NoVault))?;
             match command {
                 Command::VaultStatus => open.status(live).await,
+                Command::ChangeArchivePassword {
+                    confirm_vault_id,
+                    password,
+                } => open.change_password(live, confirm_vault_id, password).await,
                 Command::Transfers => open.transfers().await,
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
                 Command::CancelOperation { operation } => {
@@ -1604,6 +1738,7 @@ async fn initialize(
     data_root: &Path,
     vault: &mut Option<LiveVault>,
     chat: i64,
+    encryption: Option<(ArchiveKey, SecretString)>,
 ) -> Result<Value, UserError> {
     if let Some(open) = vault.take() {
         open.close(live).await.map_err(UserError::from)?;
@@ -1620,7 +1755,7 @@ async fn initialize(
                 .await
                 .map_err(UserError::from)?;
             let draft = live
-                .prepare_bootstrap(data_root)
+                .prepare_archive_bootstrap(data_root, encryption)
                 .await
                 .map_err(UserError::from)?;
             draft.genesis_hash.to_string()
@@ -1736,6 +1871,11 @@ async fn start(
     live.select_channel(chat, vault_id)
         .await
         .map_err(UserError::from)?;
+    if let Some(selection) = live.saved_selection()
+        && crate::bootstrap::pending_encrypted_publication(data_root, selection)
+    {
+        return initialize(live, data_root, vault, chat, None).await;
+    }
     match LiveVault::open(live, data_root).await {
         Ok(opened) => {
             let status = opened.status(live).await.map_err(UserError::from);
@@ -1744,13 +1884,26 @@ async fn start(
         }
         // No catalog on this PC: adopting rebuilds it from the channel and
         // stays an explicit step, confirmed with the bootstrap's genesis.
-        Err(crate::vault::VaultError::Bootstrap(
-            crate::live_session::BootstrapError::NoLocalCatalog,
-        )) => {
+        Err(
+            error @ (crate::vault::VaultError::Bootstrap(
+                crate::live_session::BootstrapError::NoLocalCatalog,
+            )
+            | crate::vault::VaultError::Catalog(gramvault_catalog::CatalogError::Locked)),
+        ) => {
             let report = live
                 .check_bootstrap(data_root)
                 .await
                 .map_err(UserError::from)?;
+            if report.encrypted {
+                return Ok(json!({
+                    "opened": false,
+                    "needs_unlock": {
+                        "chat_id": chat,
+                        "genesis_hash": report.genesis_hash.map(|hash| hash.to_string()),
+                        "rebuild": matches!(error, crate::vault::VaultError::Bootstrap(_)),
+                    },
+                }));
+            }
             Ok(json!({
                 "opened": false,
                 "needs_adopt": {

@@ -161,6 +161,7 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
             writer_id: WriterId::new_random(),
             genesis_hash: Hash256::from_bytes([1; 32]),
             policy: VaultPolicy::default(),
+            recipient_sha256: None,
         })
         .await
         .unwrap();

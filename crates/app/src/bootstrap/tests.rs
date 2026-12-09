@@ -69,7 +69,8 @@ fn message(message_id: i64, caption: Caption) -> HistoryMessage {
     HistoryMessage {
         id: id(message_id),
         is_channel_creation: false,
-        caption,
+        caption: ArchiveCaption::Caption(caption),
+        encrypted: false,
         file: None,
     }
 }
@@ -89,14 +90,78 @@ fn candidate(message_id: i64, file: i32, bootstrap: &ValidatedBootstrap) -> Hist
     HistoryMessage {
         id: id(message_id),
         is_channel_creation: false,
-        caption: Caption::Marker(Marker::Bootstrap {
+        caption: ArchiveCaption::Caption(Caption::Marker(Marker::Bootstrap {
             vault_id: bootstrap.bootstrap.vault_id,
-        }),
+        })),
+        encrypted: bootstrap.bootstrap.encryption.is_some(),
         file: Some(FileRef {
             id: file,
             bytes: bootstrap.bytes.len() as u64,
         }),
     }
+}
+
+#[test]
+fn encrypted_archive_accepts_its_password_and_recovery_key() {
+    let archive_key = ArchiveKey::generate();
+    let another_key = ArchiveKey::generate();
+    let vault = WireId::new_random();
+    let key_id = WireId::new_random();
+    let created_at = Timestamp::parse("2026-12-08T10:00:00Z").unwrap();
+    let bootstrap = Bootstrap::new_encrypted(
+        vault,
+        WireId::new_random(),
+        WireId::new_random(),
+        created_at.clone(),
+        &archive_key,
+    );
+    let recovery = archive_key.recovery_key();
+    let password = "synthetic archive password";
+    let document = KeyDocument {
+        vault_id: vault,
+        key_id,
+        created_at,
+        key: archive_key,
+    };
+    let sealed = document.seal(SecretString::from(password.to_owned()));
+
+    assert!(
+        recovery_key(&bootstrap, recovery.expose_secret())
+            .unwrap()
+            .belongs_to(&bootstrap)
+    );
+    assert!(matches!(
+        recovery_key(&bootstrap, another_key.recovery_key().expose_secret()),
+        Err(CatalogError::WrongKey)
+    ));
+    assert!(
+        password_key(
+            &bootstrap,
+            key_id,
+            &sealed,
+            SecretString::from(password.to_owned())
+        )
+        .unwrap()
+        .belongs_to(&bootstrap)
+    );
+    assert!(matches!(
+        password_key(
+            &bootstrap,
+            key_id,
+            &sealed,
+            SecretString::from("incorrect".to_owned())
+        ),
+        Err(CatalogError::WrongKey)
+    ));
+    assert!(matches!(
+        password_key(
+            &bootstrap,
+            WireId::new_random(),
+            &sealed,
+            SecretString::from(password.to_owned())
+        ),
+        Err(CatalogError::WrongKey)
+    ));
 }
 
 #[tokio::test]
@@ -219,8 +284,18 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
         Err(BootstrapError::Conflict)
     ));
     assert_eq!(history.downloads, 0);
+    // Future protocols are reported as newer.
     let mut history = FakeHistory::new(
         [(None, vec![message(20, Caption::UnknownVersion)])],
+        Some(20),
+    );
+    assert!(matches!(
+        scan(&mut history, vault, 3).await,
+        Err(BootstrapError::NewerVersion)
+    ));
+    // A malformed v1 marker stays an archive that cannot be verified.
+    let mut history = FakeHistory::new(
+        [(None, vec![message(20, Caption::InvalidMarker)])],
         Some(20),
     );
     assert!(matches!(
@@ -297,6 +372,7 @@ fn authorization_requires_exact_local_genesis_and_identity() {
         head_seq: 0,
         head_hash: verified.genesis_hash.into(),
         read_only: None,
+        recipient_sha256: None,
     };
     assert!(validate_local(&record, selection, &verified).is_ok());
     record.head_seq = 1;
@@ -392,11 +468,12 @@ fn local_draft_survives_restart_and_cannot_be_reused_in_another_channel() {
         &paths,
         selection,
         Timestamp::parse("2026-11-07T12:00:00Z").unwrap(),
+        None,
     )
     .unwrap();
     let later = Timestamp::parse("2026-11-08T12:00:00Z").unwrap();
     assert_eq!(
-        prepare_draft(&paths, selection, later.clone()).unwrap(),
+        prepare_draft(&paths, selection, later.clone(), None).unwrap(),
         first
     );
     let other = Selection {
@@ -404,10 +481,13 @@ fn local_draft_survives_restart_and_cannot_be_reused_in_another_channel() {
         ..selection
     };
     assert!(matches!(
-        prepare_draft(&paths, other, later.clone()),
+        prepare_draft(&paths, other, later.clone(), None),
         Err(BootstrapError::Draft)
     ));
-    assert_eq!(prepare_draft(&paths, selection, later).unwrap(), first);
+    assert_eq!(
+        prepare_draft(&paths, selection, later, None).unwrap(),
+        first
+    );
     assert!(!paths.catalog.join("catalog.sqlite3").exists());
 }
 

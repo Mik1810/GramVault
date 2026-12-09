@@ -90,6 +90,10 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with_recipient(None).await
+    }
+
+    async fn with_recipient(recipient_sha256: Option<Hash256>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Self::open_catalog(dir.path());
         let clock = Clock::default();
@@ -102,6 +106,7 @@ impl Rig {
             writer_id: WriterId::from_uuid(uuid(3)).unwrap(),
             genesis_hash: Hash256::from_bytes([1; 32]),
             policy: VaultPolicy::default(),
+            recipient_sha256,
         };
         catalog
             .handle()
@@ -349,6 +354,7 @@ async fn file_scenario(cut: Cut) -> Vec<Vec<Vec<Value>>> {
             staging_path: staging.clone(),
             size: FILE.len() as u64,
             sha256: file_hash(),
+            stored: None,
         },
     )
     .await;
@@ -424,6 +430,7 @@ async fn file_scenario(cut: Cut) -> Vec<Vec<Vec<Value>>> {
                 blob_id: blob_id.into(),
                 size: WireInt::new(FILE.len() as u64).unwrap(),
                 sha256: file_hash().into(),
+                stored: None,
                 remote: data,
             }),
         }),

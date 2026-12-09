@@ -373,7 +373,7 @@ fn current_version_join_has_one_row_and_metadata_availability_changes_invalidate
     file.sha256 = Hash256::from_bytes([9; 32]);
     let tx = f.conn.transaction().unwrap();
     tx.execute(
-        "INSERT INTO blobs VALUES(?1,?2,?3,?4)",
+        "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,?4)",
         params![
             file.vault_id.as_bytes(),
             file.blob_id.as_bytes(),
@@ -650,7 +650,7 @@ fn paginates_one_hundred_thousand_children_with_bounded_pages() {
         .unwrap();
     let blob = BlobId::new_random();
     tx.execute(
-        "INSERT INTO blobs VALUES(?1,?2,?3,123)",
+        "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,123)",
         params![f.seed.vault_id.as_bytes(), blob.as_bytes(), [7u8; 32]],
     )
     .unwrap();

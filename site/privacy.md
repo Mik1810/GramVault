@@ -6,9 +6,10 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 
 Into the private channel you chose, in your own account:
 
-- **your files**, as they are, as regular Telegram documents;
-- **control documents** with the structure of the archive: file and folder names, sizes, dates and SHA-256 fingerprints;
-- **checkpoints**, full copies of that catalog.
+- **Your files** as Telegram documents.
+- **Control documents** with the archive structure and **checkpoints** with full copies of the catalog.
+
+In an [encrypted archive](./guide/encryption), GramVault encrypts these documents on your PC. The channel also holds a small bootstrap with the archive ID and key fingerprint, and an archive key document encrypted with your password.
 
 To sign in, GramVault sends Telegram your phone number, the code and, if you use it, your two-step verification password, exactly as any Telegram app does. They go only to Telegram.
 
@@ -20,15 +21,16 @@ In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux
 | --- | --- |
 | Telegram session | The session database is encrypted with a key protected for your user account, by Windows or on Linux by the system keyring |
 | Your API credentials (`api_id`, `api_hash`) | Encrypted for your user account, by Windows or on Linux with a key in the system keyring; the `api_hash` is never shown again |
+| Archive key (encrypted archives) | Protected for your user by Windows or the Linux system keyring. Signing out from GramVault removes the local key. |
 | Catalog of the archive | Stored in a local database |
 | Downloaded and verified files | Kept in the cache, up to 1 GB |
 | Technical log | Steps of the archive (counts, timings, states), without file names or contents |
 
 Another user, or the same files copied to another PC, cannot decrypt the session or the credentials. On Linux, without a system keyring GramVault saves nothing rather than saving it unprotected.
 
-## End-to-end encryption
+## Archive encryption
 
-GramVault does not encrypt your files. A private channel is not a secret chat: files sit on Telegram's servers like any other cloud content, and Telegram can technically read them. Do not use GramVault for sensitive data.
+For unencrypted archives, Telegram can read the files and the catalog documents in the private channel. For encrypted archives, Telegram sees the channel, posting times, document sizes and technical captions. On your PC, the local catalog and any downloaded or exported files are readable by your user account.
 
 ## Inactive accounts
 

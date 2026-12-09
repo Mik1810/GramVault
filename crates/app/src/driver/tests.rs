@@ -600,3 +600,73 @@ fn retry_needs_the_channel_and_cancel_is_local() {
             .is_err()
     );
 }
+#[test]
+fn encrypted_creation_requires_a_saved_key_and_a_password_without_debug_leaks() {
+    let make = |password: &str, recovery_saved: bool| {
+        parse(
+            &json!({
+                "command": "create_archive",
+                "title": "Private archive",
+                "encryption": {
+                    "password": password,
+                    "recovery_key": "test-key-not-for-logs",
+                    "recovery_saved": recovery_saved,
+                },
+            })
+            .to_string(),
+        )
+    };
+    assert_eq!(
+        make("short", true).validate(),
+        Err(CommandError::ArchivePassword)
+    );
+    assert_eq!(
+        make(" password for test", false).validate(),
+        Err(CommandError::ArchiveRecoveryKey)
+    );
+    let valid = make("password for test", true);
+    assert_eq!(valid.validate(), Ok(()));
+    assert_eq!(format!("{valid:?}"), "Command(create_archive)");
+    let Command::CreateArchive {
+        encryption: Some(encryption),
+        ..
+    } = valid
+    else {
+        unreachable!()
+    };
+    assert!(matches!(
+        encryption.into_key_and_password(),
+        Err(CommandError::ArchiveRecoveryKey)
+    ));
+}
+#[test]
+fn unlock_command_validates_scope_and_redacts_the_credential() {
+    let make = |chat: i64, hash: String, credential: &str| {
+        parse(
+            &json!({
+                "command": "unlock_archive",
+                "confirm_chat_id": chat,
+                "genesis_hash": hash,
+                "value": credential,
+            })
+            .to_string(),
+        )
+    };
+    let genesis = "af".repeat(32);
+    let unlock = make(-10042, genesis.clone(), "synthetic secret");
+    assert_eq!(unlock.validate(), Ok(()));
+    assert_eq!(format!("{unlock:?}"), "Command(unlock_archive)");
+    assert!(unlock.changes_catalog());
+    assert_eq!(
+        make(42, genesis.clone(), "synthetic secret").validate(),
+        Err(CommandError::Confirmation)
+    );
+    assert_eq!(
+        make(-10042, "not a hash".into(), "synthetic secret").validate(),
+        Err(CommandError::Confirmation)
+    );
+    assert_eq!(
+        make(-10042, genesis, "").validate(),
+        Err(CommandError::ArchiveUnlockValue)
+    );
+}
