@@ -42,3 +42,17 @@ L'archivio di prova resta in sola lettura: non esiste ancora un modo per risolve
 ## Osservazione
 
 Con l'archivio aperto, nessuno dei due PC si è accorto da solo della modifica dell'altro. Per circa un minuto entrambi hanno mostrato solo la propria cartella come «Collegato». Il conflitto è emerso solo quando il canale è stato riletto, con «Controlla il canale», e lo sarebbe stato anche alla riapertura o a una riconnessione. Finché nessuno rilegge il canale, un PC può continuare a mostrare e a modificare una storia che l'altro ha già superato. Le modifiche successive di un PC in ritardo verranno comunque rilevate come conflitto alla lettura successiva, ma più tardi. Voce aperta come STORAGE-02.
+
+## STORAGE-02: le modifiche dell'altro PC arrivano da sole
+
+Stesso giorno, build locale di `dev` con il commit `e7cfa23` sul PC 1. Su un altro archivio usa e getta, «GramVault prova ascolto», creato dal PC 1 e ricostruito dal PC 2, il PC 2 ha creato una cartella e l'ha rinominata due volte. Sul PC 1 nessun comando: solo l'archivio aperto.
+
+| Ora | Sul PC 1 | Esito |
+| --- | --- | --- |
+| 21:49:07 | rilettura `channel_recheck`, 0,4 s | applicata la modifica 1: cartella creata |
+| 21:49:13 | rilettura `channel_recheck`, 0,4 s | applicata la modifica 2: prima rinomina |
+| 21:49:33 | rilettura `channel_recheck`, 0,4 s | applicata la modifica 3: seconda rinomina |
+
+Ogni modifica è comparsa da sola nell'elenco e nell'albero del PC 1, qualche secondo dopo, senza conflitti. I messaggi del PC 2 sono arrivati come previsto: nuovi e già inviati, quindi riconosciuti come attività di un altro dispositivo. Invii su Telegram: un canale nuovo, il documento di avvio e le tre modifiche, tutte dal PC 2 tranne l'avvio.
+
+Osservazione: all'avvio il PC 1 aveva riaperto l'archivio del conflitto e mostrato il suo avviso rosso di sola lettura; l'avviso è rimasto sullo schermo mentre veniva creato il nuovo archivio e sembrava riferito a quello. Voce aperta come UI-04.
