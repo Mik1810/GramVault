@@ -12,5 +12,6 @@ gramvault-catalog.workspace = true
 gramvault-domain.workspace = true
 gramvault-platform.workspace = true
 gramvault-protocol.workspace = true
+rusqlite.workspace = true
 tokio.workspace = true
 tempfile.workspace = true

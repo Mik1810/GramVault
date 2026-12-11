@@ -43,6 +43,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **UI-02**. L’elenco di Esplora file ha un solo arresto di Tab tra le righe. Le frecce, Home, End e la selezione con Maiusc funzionano anche con righe virtualizzate. La freccia verso il basso può continuare sulla pagina successiva. F2 e Canc si applicano quando il focus è nell’elenco.
   - «Densità dell’elenco» salva sul PC la scelta tra Compatta (28 px), Standard (32 px) e Comoda (40 px). La tabella usa la stessa altezza per disegnare le righe e calcolare lo scorrimento. Il cursore condivide il componente dei checkpoint.
   - Verificati in WebView2 focus, nomi e stati accessibili, contrasto nei due temi e testo simulato al 200% in finestra minima. La conferma del cestino mette a fuoco «Annulla» e il dialogo di creazione mantiene la navigazione al proprio interno. [Esiti](VALIDATION.md#accessibilità-del-desktop-ui-02).
+- **FEAT-01**, misure (11 dicembre). Il benchmark del catalogo confronta la ricerca dentro il nome con `instr` sulla chiave piegata e con un indice FTS5 trigram, a 100.000 e 1.000.000 di nodi. La ricerca dell'app non cambia. [Risultati](validation/GV-26.md#ricerca-dentro-il-nome-feat-01-11-dicembre).
 
 ## Verifiche
 

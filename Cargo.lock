@@ -1712,6 +1712,7 @@ dependencies = [
  "gramvault-domain",
  "gramvault-platform",
  "gramvault-protocol",
+ "rusqlite",
  "tempfile",
  "tokio",
 ]
