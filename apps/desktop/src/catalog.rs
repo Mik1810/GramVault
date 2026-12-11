@@ -5,7 +5,7 @@ use gramvault_catalog::{
         children::ChildrenQuery, search::SearchQuery,
     },
 };
-use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId};
+use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId, search_key};
 use gramvault_platform::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -61,6 +61,16 @@ pub struct Entry {
     pub availability: Option<&'static str>,
     /// When the current version was uploaded (files only), RFC 3339 UTC.
     pub uploaded_at: Option<String>,
+    /// In search results, the part of the name that matches the search, as
+    /// UTF-16 offsets `[start, end)` for the window.
+    pub highlight: Option<[usize; 2]>,
+}
+
+/// The UTF-16 range of `name` where the folded search text first occurs.
+fn highlight(name: &str, folded: &str) -> Option<[usize; 2]> {
+    let range = search_key::find(name, folded)?;
+    let start = name[..range.start].encode_utf16().count();
+    Some([start, start + name[range].encode_utf16().count()])
 }
 
 impl Entry {
@@ -82,6 +92,7 @@ impl Entry {
             version_id: None,
             availability: None,
             uploaded_at: None,
+            highlight: None,
         }
     }
 
@@ -101,12 +112,16 @@ impl Entry {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
     pub path: Vec<Entry>,
     pub entries: Vec<Entry>,
     pub next: Option<OperationId>,
     /// Entries in the folder, on its first page when there are more pages.
     pub total: Option<u64>,
+    /// In search results, the first entry of this page whose name contains
+    /// the text after its start; the entries before it start with the text.
+    pub inside_from: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -292,18 +307,25 @@ impl Browser {
             .prefix
             .as_deref()
             .filter(|prefix| !prefix.is_empty());
+        // Searches list the names that start with the text, then the names
+        // that contain it further on.
         let page = match prefix {
             // An empty prefix matches every name: the whole trash, paged.
             _ if request.trash => open.reader.search(
                 SearchQuery {
                     visibility: Visibility::Trashed,
+                    inside: true,
                     ..SearchQuery::new(open.source.vault, prefix.unwrap_or(""))?
                 },
                 cursor,
             )?,
-            Some(prefix) => open
-                .reader
-                .search(SearchQuery::new(open.source.vault, prefix)?, cursor)?,
+            Some(prefix) => open.reader.search(
+                SearchQuery {
+                    inside: true,
+                    ..SearchQuery::new(open.source.vault, prefix)?
+                },
+                cursor,
+            )?,
             None => open.reader.children(
                 ChildrenQuery {
                     sort: match request.sort.as_deref() {
@@ -332,11 +354,24 @@ impl Browser {
             } else {
                 None
             };
+        let folded = prefix.map(search_key::fold);
+        let entries = page
+            .items
+            .into_iter()
+            .map(|item| {
+                let mut entry = Entry::item(item);
+                if let Some(text) = &folded {
+                    entry.highlight = highlight(&entry.name, text);
+                }
+                entry
+            })
+            .collect();
         Ok(View {
             path: path.nodes.into_iter().map(Entry::node).collect(),
-            entries: page.items.into_iter().map(Entry::item).collect(),
+            entries,
             next,
             total,
+            inside_from: page.inside_from,
         })
     }
 }

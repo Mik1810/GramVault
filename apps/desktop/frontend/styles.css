@@ -47,6 +47,7 @@
   --disabled-icon: #ffffff3d;
   --switch-edge: #ffffffa0;
   --switch-knob: #ffffffc8;
+  --search-mark: #ffd35c4d;
 }
 
 :root[data-theme='light'] {
@@ -91,6 +92,7 @@
   --disabled-icon: #687889;
   --switch-edge: #76869a;
   --switch-knob: #526071;
+  --search-mark: #ffe08a;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -411,6 +413,9 @@ tbody tr[data-drop='true'] td { background: var(--selected-strong); box-shadow: 
 tbody tr[data-dragging='true'] { opacity: .5; }
 /* Room for the rows not drawn (virtualized list). */
 tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; background: none; }
+/* Search results: the row before the names that contain the text further on. */
+tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4px; vertical-align: bottom; color: var(--muted); font-size: 0.92308rem; background: none; border-radius: 0; box-shadow: inset 0 -1px var(--stroke-strong); }
+.entry-name mark { color: inherit; background: var(--search-mark); border-radius: 2px; }
 .sort, .entry-name { display: flex; align-items: center; gap: 10px; width: 100%; height: max(32px, 2.4615rem); padding: 0 10px; text-align: left; }
 .entry-name { height: var(--file-row-height, 32px); }
 .sort svg { width: 11px; height: 11px; color: var(--subtle); }

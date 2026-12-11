@@ -104,8 +104,9 @@ pub struct PageCursor {
     pub(super) snapshot: NavigationSnapshot,
     pub(super) key: String,
     pub(super) id: NodeId,
-    /// Folder listings show folders first: true once the folders are over
-    /// and the cursor walks the files.
+    /// Folder listings show folders first, and a search inside names shows
+    /// the names that start with the text first: true once that first range
+    /// is over and the cursor walks the second one.
     pub(super) files: bool,
     /// The last row's sort value for folded search, type, size or date.
     pub(super) value: Value,
@@ -132,6 +133,9 @@ pub struct CatalogPage {
     pub items: Vec<NodeEntry>,
     pub next: Option<PageCursor>,
     pub snapshot: NavigationSnapshot,
+    /// In a search inside names: the first item whose name contains the text
+    /// after its start, when the page has one. Every later item does too.
+    pub inside_from: Option<usize>,
 }
 pub(crate) struct NavigationState {
     epoch: OperationId,
@@ -234,6 +238,17 @@ impl PageSql {
                 self.values.push(upper.into());
             }
         }
+    }
+    /// Names that contain `text` after their first character: the ones that
+    /// start with it are the [Self::prefix] range. `instr` matches literally,
+    /// so `%` and `_` are ordinary characters, and it cannot use the index:
+    /// the ordered walk stops once the page is full.
+    pub fn inside(&mut self, text: &str, order: search::SearchOrder) {
+        let column = order.column();
+        self.sql.push_str(&format!(
+            " AND n.parent_id IS NOT NULL AND instr({column},?)>1"
+        ));
+        self.values.push(text.to_owned().into());
     }
     pub fn finish_search(
         self,
@@ -404,5 +419,6 @@ pub(super) fn execute_sorted(
         items,
         next,
         snapshot,
+        inside_from: None,
     })
 }

@@ -28,7 +28,7 @@ The sidebar loads the folders under each branch as you expand it. If a branch ha
 
 ## Search
 
-Type in the search box at the top right. GramVault finds files and folders whose name starts with what you typed, across the whole archive, while you type and without a connection. In the results, **Go to folder** in the details opens the folder that holds the item.
+Type in the search box at the top right. GramVault searches the whole archive while you type, even without a connection. The list first shows the files and folders whose name starts with what you typed, then, below a **Containing "…"** line, those that contain it further on. The matching part of each name is highlighted. In the results, **Go to folder** in the details opens the folder that holds the item.
 
 Search uses Unicode case folding. For example, `strasse` can find `Straße`, while `café` matches either Unicode spelling of the accented name. A search for `cafe` and one for `café` use different prefixes. Results show each item's original spelling.
 

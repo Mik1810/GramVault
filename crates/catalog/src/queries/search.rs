@@ -48,6 +48,10 @@ pub struct SearchQuery {
     pub limit: PageSize,
     pub visibility: Visibility,
     pub kind: KindFilter,
+    /// Also finds names that contain the text after their start. These come
+    /// after every name that starts with it, each group in name order, and
+    /// [CatalogPage::inside_from] marks where they begin.
+    pub inside: bool,
 }
 impl SearchQuery {
     pub fn new(vault_id: VaultId, prefix: &str) -> Result<Self, CatalogError> {
@@ -57,6 +61,7 @@ impl SearchQuery {
             limit: PageSize::default(),
             visibility: Visibility::Active,
             kind: KindFilter::Any,
+            inside: false,
         })
     }
 }
@@ -93,16 +98,65 @@ pub(crate) fn find(
     };
     let scope = Scope::Search(query.clone(), order);
     check_cursor(cursor.as_ref(), &scope, &snapshot)?;
-    let mut sql = PageSql::new(query.vault_id, query.visibility, query.kind);
-    sql.prefix(query.prefix.for_order(order), order);
-    let result = execute_sorted(
-        &tx,
-        sql.finish_search(query.limit, cursor.as_ref(), order),
-        scope,
-        snapshot,
-        query.limit,
-        SortKey::Name,
-    )?;
+    let text = query.prefix.for_order(order);
+    let page = |inside: bool, limit: PageSize, after: Option<&PageCursor>| {
+        let mut sql = PageSql::new(query.vault_id, query.visibility, query.kind);
+        if inside {
+            sql.inside(text, order);
+        } else {
+            sql.prefix(text, order);
+        }
+        execute_sorted(
+            &tx,
+            sql.finish_search(limit, after, order),
+            scope.clone(),
+            snapshot.clone(),
+            limit,
+            SortKey::Name,
+        )
+    };
+    // Names that start with the text, then names that contain it further on:
+    // two ranges of the same key order. The cursor records which one it walks.
+    let inside = query.inside && !text.is_empty();
+    let result = if let Some(after) = cursor.as_ref().filter(|c| c.files) {
+        let after = (!after.starts_files()).then_some(after);
+        inside_page(page(true, query.limit, after)?)
+    } else {
+        let mut first = page(false, query.limit, cursor.as_ref())?;
+        if inside && first.next.is_none() {
+            let room = usize::from(query.limit.get()) - first.items.len();
+            if room == 0 {
+                if !page(true, PageSize::new(1)?, None)?.items.is_empty() {
+                    let last = first.items.last().ok_or(CatalogError::Corrupt)?.node.id;
+                    first.next = Some(PageCursor::files_start(
+                        scope.clone(),
+                        snapshot.clone(),
+                        last,
+                    ));
+                }
+            } else {
+                let room = PageSize::new(u16::try_from(room).map_err(|_| CatalogError::Corrupt)?)?;
+                let rest = inside_page(page(true, room, None)?);
+                if !rest.items.is_empty() {
+                    first.inside_from = Some(first.items.len());
+                }
+                first.items.extend(rest.items);
+                first.next = rest.next;
+            }
+        }
+        first
+    };
     tx.commit()?;
     Ok(result)
+}
+
+/// Marks a page of names that contain the text after their start.
+fn inside_page(mut page: CatalogPage) -> CatalogPage {
+    if !page.items.is_empty() {
+        page.inside_from = Some(0);
+    }
+    if let Some(next) = page.next.as_mut() {
+        next.files = true;
+    }
+    page
 }

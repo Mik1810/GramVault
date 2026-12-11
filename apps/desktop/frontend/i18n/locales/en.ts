@@ -266,6 +266,7 @@ export const en = {
     newName: 'New name',
     reading: 'Reading the catalog…',
     noResults: 'No results',
+    containing: 'Containing “{text}”',
     trashEmpty: 'The trash is empty',
     folderEmpty: 'This folder is empty',
     dropHint: 'Drag files or folders here to upload them to the channel.',

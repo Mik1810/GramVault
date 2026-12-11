@@ -11,6 +11,7 @@ import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
 import { t } from './i18n';
 import type { FolderPage } from './sidebarPages';
+import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
 import { errorText, toUserError } from './i18n/errors';
 
@@ -18,9 +19,18 @@ export type Source = { account: string; vault: string };
 
 export type { SortKey } from './catalogPaging';
 
+type Highlight = readonly [number, number];
 type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['status'] | null };
-type WireView = { path: Folder[]; entries: (Folder | WireFile)[]; next: string | null; total: number | null };
-type View = { path: Folder[]; entries: Entry[]; next: string | null; total: number | null; query: CatalogQuery };
+type WireView = {
+  path: Folder[]; entries: ((Folder | WireFile) & { highlight?: Highlight | null })[];
+  next: string | null; total: number | null; insideFrom?: number | null;
+};
+type View = {
+  path: Folder[]; entries: Entry[]; next: string | null; total: number | null; query: CatalogQuery;
+  /** Search results: the entry that starts the names containing the text further on. */
+  insideAt: number | null;
+  highlights: ReadonlyMap<string, Highlight>;
+};
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
   const generation = live?.catalogGeneration ?? 0;
@@ -104,12 +114,20 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       void invoke<WireView>('catalog_view', { request: { folder, prefix: prefix || null, cursor, trash, sort, descending, source } }).then((result) => {
         if (!active) return;
         const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
-        const page = { ...result, entries, query: request };
+        const marked = result.entries.flatMap((entry) => entry.highlight ? [[entry.id, entry.highlight] as const] : []);
+        const page = {
+          path: result.path, entries, next: result.next, total: result.total, query: request,
+          insideAt: insideStart(null, result.insideFrom), highlights: new Map(marked),
+        };
         setView((previous) => {
           if (cursor === null) return page;
           if (!previous || !canAppendCatalogPage(request, previous.query, previous.next)) return previous;
-          // Later pages keep the total from the first page.
-          return { ...page, entries: [...previous.entries, ...entries], total: previous.total };
+          // Later pages keep the total and the divider from the first ones.
+          return {
+            ...page, entries: [...previous.entries, ...entries], total: previous.total,
+            insideAt: insideStart({ count: previous.entries.length, at: previous.insideAt }, result.insideFrom),
+            highlights: new Map([...previous.highlights, ...marked]),
+          };
         });
         setError(null);
         setLoading(false);
@@ -231,6 +249,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     editor={editor} shown={shown} selectedId={selectedId} select={select} selectedIds={selection.ids} selectMany={selectMany}
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
+    insideAt={view.insideAt} matches={view.highlights}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />;

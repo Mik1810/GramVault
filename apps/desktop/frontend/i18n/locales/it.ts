@@ -261,6 +261,7 @@ export const it: Messages = {
     newName: 'Nuovo nome',
     reading: 'Lettura del catalogo…',
     noResults: 'Nessun risultato',
+    containing: 'Contengono «{text}»',
     trashEmpty: 'Il cestino è vuoto',
     folderEmpty: 'Questa cartella è vuota',
     dropHint: 'Trascina qui file o cartelle per caricarli sul canale.',

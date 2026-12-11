@@ -159,6 +159,146 @@ fn folded_search_finds_sigma_and_expansions_without_changing_name_equivalence() 
     );
 }
 
+fn ids(page: &CatalogPage) -> Vec<NodeId> {
+    page.items.iter().map(|item| item.node.id).collect()
+}
+
+/// Every page of `query`, with the position where each page's second group starts.
+fn pages(f: &mut Fixture, query: &search::SearchQuery) -> (Vec<NodeId>, Vec<Option<usize>>) {
+    let (mut seen, mut marks, mut cursor) = (Vec::new(), Vec::new(), None);
+    loop {
+        let page = search(f, query.clone(), cursor).unwrap();
+        seen.extend(ids(&page));
+        marks.push(page.inside_from);
+        cursor = page.next;
+        if cursor.is_none() {
+            return (seen, marks);
+        }
+    }
+}
+
+#[test]
+fn inside_search_lists_names_that_start_with_the_text_before_the_rest() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let vault = f.seed.vault_id;
+    let folder = add(&mut f, root, "Documenti");
+    let firma = add(&mut f, root, "Firma");
+    let file = add(&mut f, folder, "File di prova");
+    let bonifico = add(&mut f, root, "Bonifico marzo");
+    let verifica = add(&mut f, folder, "Verifica");
+    // Starts with the text and contains it again: listed once, first.
+    let fifi = add(&mut f, root, "Fifi");
+    let literal = add(&mut f, root, "100%_fi");
+    let strasse = add(&mut f, root, "Große Straße");
+    let other = add(&mut f, root, "Altro");
+
+    let plain = search(&mut f, search::SearchQuery::new(vault, "fi").unwrap(), None).unwrap();
+    assert_eq!(ids(&plain), [fifi, file, firma], "prefix only, as before");
+    assert_eq!(plain.inside_from, None);
+
+    let mut query = search::SearchQuery::new(vault, "FI").unwrap();
+    query.inside = true;
+    let all = search(&mut f, query.clone(), None).unwrap();
+    let expected = [fifi, file, firma, literal, bonifico, verifica];
+    assert_eq!(ids(&all), expected);
+    assert_eq!(all.inside_from, Some(3));
+    assert!(all.next.is_none());
+
+    // The second group starts inside a page, then fills the next one.
+    query.limit = PageSize::new(2).unwrap();
+    assert_eq!(
+        pages(&mut f, &query),
+        (expected.to_vec(), vec![None, Some(1), Some(0)])
+    );
+    // The first group fills a page exactly: the next page starts the second.
+    query.limit = PageSize::new(3).unwrap();
+    assert_eq!(
+        pages(&mut f, &query),
+        (expected.to_vec(), vec![None, Some(0)])
+    );
+
+    // A cursor belongs to its kind of search.
+    query.limit = PageSize::new(2).unwrap();
+    let inside_cursor = search(&mut f, query.clone(), None).unwrap().next;
+    let mut prefix_only = search::SearchQuery::new(vault, "FI").unwrap();
+    prefix_only.limit = PageSize::new(2).unwrap();
+    assert!(matches!(
+        search(&mut f, prefix_only, inside_cursor),
+        Err(CatalogError::InvalidCursor)
+    ));
+
+    for (text, found) in [
+        ("%_F", vec![literal]),
+        ("_", vec![literal]),
+        ("STRASSE", vec![strasse]),
+        ("ße", vec![strasse]),
+        ("zzz", vec![]),
+    ] {
+        let mut query = search::SearchQuery::new(vault, text).unwrap();
+        query.inside = true;
+        assert_eq!(ids(&search(&mut f, query, None).unwrap()), found, "{text}");
+    }
+
+    let renamed = LogicalName::new("Profilo").unwrap();
+    f.conn
+        .execute(
+            "UPDATE nodes SET name=?1,name_key=?2,revision=revision+1 WHERE node_id=?3",
+            params![renamed.as_str(), renamed.key().as_str(), other.as_bytes()],
+        )
+        .unwrap();
+    query.limit = PageSize::default();
+    assert_eq!(
+        ids(&search(&mut f, query, None).unwrap()),
+        [fifi, file, firma, literal, bonifico, other, verifica]
+    );
+}
+
+#[test]
+fn inside_search_uses_the_v1_key_before_the_migration_and_the_ordered_index() {
+    let mut f = fresh_at(16);
+    let root = f.seed.root_id;
+    let firma = add(&mut f, root, "Firma");
+    let bonifico = add(&mut f, root, "Bonifico");
+    let mut query = search::SearchQuery::new(f.seed.vault_id, "FI").unwrap();
+    query.inside = true;
+    let page = search(&mut f, query, None).unwrap();
+    assert_eq!(ids(&page), [firma, bonifico]);
+    assert_eq!(page.inside_from, Some(1));
+
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    add(&mut f, root, "a");
+    add(&mut f, root, "ba");
+    let mut all = search::SearchQuery::new(f.seed.vault_id, "").unwrap();
+    all.limit = PageSize::new(1).unwrap();
+    let cursor = search(&mut f, all, None).unwrap().next.unwrap();
+    for after in [false, true] {
+        let mut q = PageSql::new(f.seed.vault_id, Visibility::Active, KindFilter::Any);
+        q.inside("a", search::SearchOrder::Folded);
+        let q = q.finish_search(
+            PageSize::new(10).unwrap(),
+            after.then_some(&cursor),
+            search::SearchOrder::Folded,
+        );
+        let mut stmt = f
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", q.sql))
+            .unwrap();
+        let plan = stmt
+            .query_map(rusqlite::params_from_iter(q.values.iter()), |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("USING INDEX ix_nodes_search"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        assert!(!plan.contains("SCAN n"), "{plan}");
+    }
+}
+
 #[test]
 fn legacy_reader_can_search_before_migration_and_reloads_the_order_afterwards() {
     let mut f = fresh_at(16);

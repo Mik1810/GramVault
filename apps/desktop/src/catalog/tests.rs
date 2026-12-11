@@ -317,6 +317,19 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     assert_eq!(search.entries.len(), 1);
     assert_eq!(search.entries[0].name, "Ésempio.pdf");
     assert_eq!(search.entries[0].parent_id, Some(docs));
+    assert_eq!(search.entries[0].highlight, Some([0, 2]));
+    assert_eq!(search.inside_from, None);
+    // Names that contain the text further on follow those that start with it.
+    let search = browser.view(request(None, Some("D".into()), None)).unwrap();
+    assert_eq!(
+        search
+            .entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.highlight))
+            .collect::<Vec<_>>(),
+        [("Documenti", Some([0, 1])), ("Ésempio.pdf", Some([9, 10]))]
+    );
+    assert_eq!(search.inside_from, Some(1));
     handle
         .materialize_directory(
             vault,
@@ -407,6 +420,21 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
             .collect::<Vec<_>>(),
         [docs]
     );
+    let trash_search = browser
+        .view(ViewRequest {
+            trash: true,
+            ..request(None, Some("docu".into()), None)
+        })
+        .unwrap();
+    assert_eq!(
+        trash_search
+            .entries
+            .iter()
+            .map(|entry| (entry.id, entry.highlight))
+            .collect::<Vec<_>>(),
+        [(docs, Some([2, 6]))]
+    );
+    assert_eq!(trash_search.inside_from, Some(0));
     let active = browser.view(request(None, None, None)).unwrap();
     assert!(active.entries.iter().all(|entry| entry.id != docs));
     drop(browser);
