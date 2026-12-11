@@ -212,6 +212,35 @@ fn unrelated_group_update_does_not_stop_the_selected_vault() {
     assert!(session.validate_destination(token).is_ok());
 }
 
+/// STORAGE-02: a message posted by another PC of the account arrives already
+/// sent; our own sends arrive while still being sent. Only the first, and
+/// only in the selected channel, asks for the channel to be read again.
+#[test]
+fn a_message_from_another_device_marks_channel_activity() {
+    let mut session = ready();
+    let (_, token) = select(&mut session);
+    let message = |chat: i64, sending: Value| {
+        json!({"@type":"updateNewMessage","message":{"chat_id":chat,"is_outgoing":true,
+            "sending_state":sending,
+            "content":{"@type":"messageDocument","caption":{"text":"report.pdf"}}}})
+    };
+    assert_eq!(
+        session.observe(&message(-100123, Value::Null)).unwrap(),
+        SessionEffect::ChannelActivity
+    );
+    let pending = json!({"@type":"messageSendingStatePending"});
+    assert_eq!(
+        session.observe(&message(-100123, pending)).unwrap(),
+        SessionEffect::None
+    );
+    assert_eq!(
+        session.observe(&message(-100456, Value::Null)).unwrap(),
+        SessionEffect::None
+    );
+    // Activity is not a revocation: writing stays allowed.
+    assert!(session.validate_destination(token).is_ok());
+}
+
 #[test]
 fn bootstrap_changes_invalidate_the_inspection_and_write_token() {
     let mut session = ready();

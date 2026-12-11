@@ -2,7 +2,7 @@
 
 Codice: `crates/app/src/recovery/reconcile.rs`, conteggi del report in `crates/catalog/src/content.rs`.
 
-`Reconciler::reconcile` viene eseguito all'avvio o alla riconnessione. Che un evento arrivi dall'invio locale o dalla history, conta come commit solo quando è confermato e applicato dal reducer.
+`Reconciler::reconcile` viene eseguito all'avvio, alla riconnessione e quando un altro PC scrive sul canale. Che un evento arrivi dall'invio locale o dalla history, conta come commit solo quando è confermato e applicato dal reducer.
 
 ## Passaggi
 
@@ -40,7 +40,11 @@ Il driver (`ChannelCheck` in `crates/app/src/driver.rs`) esegue il controllo del
 
 - **all'apertura di ogni archivio** (`startup_check`), con la connessione pronta, il permesso di scrittura valido e nessun download in corso. L'esito compare sempre in un avviso.
 - **dopo ogni riconnessione** (`reconnect_check`): una caduta in «Rete assente» o «Connessione in corso» dopo il primo controllo lo rende di nuovo dovuto. I controlli sono distanziati di almeno 5 minuti, così un Wi-Fi instabile non li ripete di continuo. L'esito compare solo se c'è qualcosa da sapere: accesso perso, sola lettura, copie mancanti o inaccessibili, invii incerti, eventi non applicabili, o modifiche arrivate dal canale e applicate. Un controllo in ordine resta silenzioso.
+- **dopo un messaggio di un altro PC** (`channel_recheck`, dall'11 dicembre 2026, STORAGE-02). All'apertura il driver apre il canale in TDLib (`openChat`; `closeChat` cambiando archivio): per i canali TDLib consegna i messaggi nuovi solo con la chat aperta. Un messaggio nuovo nel canale che arriva già inviato, senza `sending_state`, viene da un altro dispositivo dello stesso account: i nostri invii arrivano ancora «in invio». Due secondi dopo l'ultimo di una raffica il driver rilegge la storia nuova, senza controllare copie e senza far ripartire la verifica delle copie. Le modifiche dell'altro PC vengono applicate e compaiono da sole; un conflitto mette subito l'archivio in sola lettura.
+- **ogni 5 minuti senza controlli** (`channel_recheck`): la stessa lettura leggera, per un aggiornamento che TDLib non avesse consegnato.
 
-Ogni passaggio controlla fino a 20 copie remote e scrive una riga `channel_check` nel `vault-trace.jsonl` dell'archivio, con il motivo (`startup_check`, `reconnect_check`, `command`, `cli`), la durata e i conteggi, senza nomi né contenuti.
+Le letture `channel_recheck` mostrano un avviso solo per novità: modifiche applicate, accesso perso o uno stato di sola lettura diverso dall'ultimo mostrato. Copie già note come mancanti e un blocco già segnalato non vengono ripetuti. Resta possibile un conflitto tra due modifiche fatte a uno o due secondi di distanza: il protocollo v1 non ha un blocco condiviso tra PC, e il conflitto viene rilevato, non fuso. Prova reale: [STORAGE-01](validation/STORAGE-01.md).
+
+Ogni passaggio controlla fino a 20 copie remote e scrive una riga `channel_check` nel `vault-trace.jsonl` dell'archivio, con il motivo (`startup_check`, `reconnect_check`, `channel_recheck`, `command`, `cli`), la durata e i conteggi, senza nomi né contenuti.
 
 Il resoconto nella finestra (`CheckReport.tsx`) traduce il report in righe leggibili: accesso, scrittura o motivo della sola lettura, ultima modifica confermata, copie per stato, file verificati per contenuto (SHA-256) sul totale, modifiche in coda, invii incerti e risolti, eventi non applicabili e dati orfani. Compare in Impostazioni → Manutenzione → «Controlla il canale» e, quando un controllo automatico trova problemi, nell'avviso sotto «Resoconto». `updateDeleteMessages` permanenti e la sospensione con `StopJobs` sono collegati dal 30 novembre ([adattatore TDLib](TDLIB_ADAPTER.md#rete-e-permesso-di-scrittura)).

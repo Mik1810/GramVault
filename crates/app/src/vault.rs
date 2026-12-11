@@ -430,6 +430,11 @@ impl LiveVault {
         self.seed.vault_id
     }
 
+    /// The channel that holds the archive.
+    pub(crate) fn chat_id(&self) -> i64 {
+        self.seed.chat_id
+    }
+
     fn handle(&self) -> CatalogHandle {
         self.catalog.handle()
     }

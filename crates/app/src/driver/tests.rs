@@ -288,7 +288,7 @@ fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
     // Updating is not a loss; Connecting or no network is.
     checks.observe(Connection::Updating);
     checks.observe(Connection::Ready);
-    assert_eq!(checks.due(first, start + RECHECK_EVERY), None);
+    assert_eq!(checks.due(first, start + RECHECK_EVERY / 2), None);
     checks.observe(Connection::Connecting);
     checks.observe(Connection::Ready);
     // At most one check every RECHECK_EVERY, kept due until it can run.
@@ -296,12 +296,63 @@ fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
     let later = start + RECHECK_EVERY;
     assert_eq!(checks.due(first, later), Some(CheckKind::Reconnect));
     checks.done(first, later);
-    assert_eq!(checks.due(first, later + RECHECK_EVERY), None);
+    assert_eq!(checks.due(first, later + RECHECK_EVERY / 2), None);
     // Another archive is checked at opening, whatever happened before.
     checks.observe(Connection::WaitingForNetwork);
     assert_eq!(checks.due(other, later), Some(CheckKind::Startup));
     checks.done(other, later);
-    assert_eq!(checks.due(other, later + RECHECK_EVERY), None);
+    assert_eq!(checks.due(other, later + RECHECK_EVERY / 2), None);
+}
+
+/// STORAGE-02: a message from another PC is read shortly after the burst
+/// ends, and a channel nothing was heard from is read again every few
+/// minutes; neither restarts the sweep of remote copies.
+#[test]
+fn the_channel_is_read_again_after_activity_and_when_idle() {
+    let start = Instant::now();
+    let vault = gramvault_domain::VaultId::new_random();
+    let mut checks = ChannelCheck::default();
+    // Before the first check, the startup check covers any activity.
+    checks.activity(start);
+    assert_eq!(checks.due(vault, start), Some(CheckKind::Startup));
+    checks.done(vault, start);
+    assert_eq!(checks.due(vault, start + ACTIVITY_SETTLE), None);
+    // A burst: read once, ACTIVITY_SETTLE after its last message.
+    checks.activity(start + Duration::from_secs(1));
+    checks.activity(start + Duration::from_secs(2));
+    assert_eq!(checks.due(vault, start + Duration::from_secs(3)), None);
+    let read = start + Duration::from_secs(2) + ACTIVITY_SETTLE;
+    assert_eq!(checks.due(vault, read), Some(CheckKind::Activity));
+    checks.done(vault, read);
+    assert_eq!(checks.due(vault, read + ACTIVITY_SETTLE), None);
+    // Nothing heard: the safety net after IDLE_RECHECK_EVERY.
+    assert_eq!(checks.due(vault, read + IDLE_RECHECK_EVERY / 2), None);
+    assert_eq!(
+        checks.due(vault, read + IDLE_RECHECK_EVERY),
+        Some(CheckKind::Idle)
+    );
+    assert_eq!(CheckKind::Activity.label(), CHANNEL_RECHECK);
+    assert!(!CheckKind::Activity.sweeps_copies() && !CheckKind::Idle.sweeps_copies());
+    assert!(CheckKind::Startup.sweeps_copies() && CheckKind::Reconnect.sweeps_copies());
+}
+
+#[test]
+fn a_recheck_shows_only_what_is_new() {
+    let quiet = json!({"access":"Ok","read_only":null,"replay_applied":0,"copies_missing":3});
+    assert!(
+        !recheck_worth_showing(&quiet, &Value::Null),
+        "known missing copies stay quiet"
+    );
+    let applied = json!({"access":"Ok","read_only":null,"replay_applied":2});
+    assert!(recheck_worth_showing(&applied, &Value::Null));
+    let fork = json!({"access":"Ok","read_only":"EventFork","replay_applied":0});
+    assert!(
+        recheck_worth_showing(&fork, &Value::Null),
+        "a new block is shown"
+    );
+    assert!(!recheck_worth_showing(&fork, &json!("EventFork")), "once");
+    let denied = json!({"access":"Denied","read_only":null});
+    assert!(recheck_worth_showing(&denied, &Value::Null));
 }
 
 #[test]

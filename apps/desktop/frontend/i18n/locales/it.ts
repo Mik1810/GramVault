@@ -382,6 +382,7 @@ export const it: Messages = {
     background_drain: 'Completamento automatico',
     startup_check: 'Controllo del canale',
     reconnect_check: 'Controllo del canale dopo la riconnessione',
+    channel_recheck: 'Nuova lettura del canale',
     cache_usage: 'Spazio su disco',
     free_space: 'Pulizia della cache',
     close: 'Chiusura',

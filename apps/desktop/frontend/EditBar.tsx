@@ -25,10 +25,10 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
-const channelChecks = new Set(['startup_check', 'reconnect_check']);
+const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
 
 /** Why a dropped item was skipped, in the current language; an unknown code stays as it is. */
 function skipReason(reason: string): string {
@@ -98,6 +98,13 @@ function outcome(item: Finished): string {
       const after = item.command === 'reconnect_check';
       const line = problems ? t(after ? 'toast.checkProblemsAfter' : 'toast.checkProblems', { problems }) : t(after ? 'toast.checkOkAfter' : 'toast.checkOk');
       return [line, check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : ''].filter(Boolean).join(' ');
+    }
+    case 'channel_recheck': {
+      // Shown only when something is new: a block, lost access or changes applied.
+      const check = (item.result ?? {}) as Check;
+      const problems = checkProblems(item.result).join(' · ');
+      const applied = check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : '';
+      return [problems ? t('toast.checkProblems', { problems }) : '', applied].filter(Boolean).join(' ') || t('toast.checkOk');
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;

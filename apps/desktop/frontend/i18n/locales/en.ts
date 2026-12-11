@@ -391,6 +391,7 @@ export const en = {
     background_drain: 'Automatic completion',
     startup_check: 'Channel check',
     reconnect_check: 'Channel check after reconnecting',
+    channel_recheck: 'Channel read again',
     cache_usage: 'Disk space',
     free_space: 'Cache cleanup',
     close: 'Closing',

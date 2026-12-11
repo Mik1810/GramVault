@@ -774,6 +774,9 @@ pub const BACKGROUND_DRAIN: &str = "background_drain";
 pub const STARTUP_CHECK: &str = "startup_check";
 /// Label of the channel check run again after the connection came back.
 pub const RECONNECT_CHECK: &str = "reconnect_check";
+/// Label of the light channel read after another PC wrote to the channel,
+/// or after a while with nothing heard (STORAGE-02).
+pub const CHANNEL_RECHECK: &str = "channel_recheck";
 /// Remote copies verified by the startup and reconnect checks: none, so the
 /// archive opens at once; [`CopySweep`] reads them right after.
 const STARTUP_COPY_CHECKS: u64 = 0;
@@ -819,6 +822,13 @@ impl CopySweep {
 /// must not turn into a check every few seconds.
 const RECHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// Wait after the last message from another PC before reading the channel:
+/// a burst of changes is read once.
+const ACTIVITY_SETTLE: Duration = Duration::from_secs(2);
+/// A channel read when nothing was heard for this long: the safety net for
+/// a message whose update never arrived (STORAGE-02).
+const IDLE_RECHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+
 /// Which channel check is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckKind {
@@ -826,6 +836,10 @@ pub(crate) enum CheckKind {
     Startup,
     /// After the connection was lost and came back.
     Reconnect,
+    /// A message from another PC reached the channel.
+    Activity,
+    /// Nothing heard for [`IDLE_RECHECK_EVERY`].
+    Idle,
 }
 
 impl CheckKind {
@@ -833,19 +847,29 @@ impl CheckKind {
         match self {
             Self::Startup => STARTUP_CHECK,
             Self::Reconnect => RECONNECT_CHECK,
+            Self::Activity | Self::Idle => CHANNEL_RECHECK,
         }
+    }
+
+    /// Startup and reconnect checks also start the sweep of remote copies;
+    /// the light rechecks only read the new history.
+    fn sweeps_copies(self) -> bool {
+        matches!(self, Self::Startup | Self::Reconnect)
     }
 }
 
-/// When the driver checks the channel: once after an archive opens, and
-/// again after the connection was lost and came back (what happened on the
+/// When the driver checks the channel: once after an archive opens; again
+/// after the connection was lost and came back (what happened on the
 /// channel while offline is not known from updates alone), at most every
-/// [`RECHECK_EVERY`].
+/// [`RECHECK_EVERY`]; shortly after another PC wrote to the channel; and
+/// every [`IDLE_RECHECK_EVERY`] without a check (STORAGE-02).
 #[derive(Debug, Default)]
 pub(crate) struct ChannelCheck {
     checked: Option<gramvault_domain::VaultId>,
     lost: bool,
     last: Option<Instant>,
+    /// The latest message from another PC not read yet.
+    activity: Option<Instant>,
 }
 
 impl ChannelCheck {
@@ -856,22 +880,48 @@ impl ChannelCheck {
         }
     }
 
+    /// Remembers a message from another PC; before the first check of an
+    /// archive the startup check reads it anyway.
+    pub(crate) fn activity(&mut self, now: Instant) {
+        if self.checked.is_some() {
+            self.activity = Some(now);
+        }
+    }
+
     pub(crate) fn due(&self, vault: gramvault_domain::VaultId, now: Instant) -> Option<CheckKind> {
         if self.checked != Some(vault) {
             return Some(CheckKind::Startup);
         }
-        (self.lost
-            && self
-                .last
-                .is_none_or(|last| now.saturating_duration_since(last) >= RECHECK_EVERY))
-        .then_some(CheckKind::Reconnect)
+        let since = |at: Instant| now.saturating_duration_since(at);
+        if self.lost && self.last.is_none_or(|last| since(last) >= RECHECK_EVERY) {
+            return Some(CheckKind::Reconnect);
+        }
+        if self.activity.is_some_and(|at| since(at) >= ACTIVITY_SETTLE) {
+            return Some(CheckKind::Activity);
+        }
+        self.last
+            .is_some_and(|last| since(last) >= IDLE_RECHECK_EVERY)
+            .then_some(CheckKind::Idle)
     }
 
     pub(crate) fn done(&mut self, vault: gramvault_domain::VaultId, now: Instant) {
         self.checked = Some(vault);
         self.lost = false;
         self.last = Some(now);
+        self.activity = None;
     }
+}
+
+/// Whether a light recheck found something the user did not know yet: changes
+/// applied, lost access, or a read-only state that differs from the one
+/// `known` from the previous check. Copies already known missing or a block
+/// already shown are not repeated every few minutes.
+pub(crate) fn recheck_worth_showing(report: &Value, known: &Value) -> bool {
+    report["read_only"] != *known
+        || report["access"]
+            .as_str()
+            .is_some_and(|access| access != "Ok")
+        || report["replay_applied"].as_u64().unwrap_or(0) > 0
 }
 
 /// Label of a checkpoint the driver created by itself.
@@ -1049,6 +1099,10 @@ async fn drive<I>(
     let mut checks = ChannelCheck::default();
     let mut sweep = CopySweep::default();
     let mut auto_checkpoint = AutoCheckpoint::default();
+    // The archive's channel as opened in TDLib, so that its new messages
+    // arrive as updates (STORAGE-02), and the read-only state last reported.
+    let mut open_chat = None::<i64>;
+    let mut known_read_only = Value::Null;
     loop {
         let challenge = live.advance().await?;
         if let Some(available) =
@@ -1062,8 +1116,10 @@ async fn drive<I>(
         // a failure, so it never feeds the backoff; revocations are frequent
         // (every connection change) and would otherwise starve the queue.
         while let Some(effect) = live.take_effect() {
-            if effect == crate::session::SessionEffect::StopJobs {
-                step_wait = STOP_PAUSE;
+            match effect {
+                crate::session::SessionEffect::StopJobs => step_wait = STOP_PAUSE,
+                crate::session::SessionEffect::ChannelActivity => checks.activity(Instant::now()),
+                _ => {}
             }
         }
         checks.observe(live.session().connection());
@@ -1123,6 +1179,24 @@ async fn drive<I>(
                 hydrating = still;
             }
             let now = Instant::now();
+            let wanted = vault.as_ref().map(|open| open.chat_id());
+            if wanted != open_chat
+                && live.session().connection() == crate::session::Connection::Ready
+            {
+                if let Some(chat) = open_chat
+                    && let Err(error) = live.set_chat_open(chat, false).await
+                {
+                    tracing::warn!(event = "close_chat_failed", error = %error);
+                }
+                if let Some(chat) = wanted
+                    && let Err(error) = live.set_chat_open(chat, true).await
+                {
+                    tracing::warn!(event = "open_chat_failed", error = %error);
+                }
+                // Not retried on failure: the light rechecks still read the channel.
+                open_chat = wanted;
+                continue;
+            }
             // The connection is back but the write authority is not: get it
             // back now (one bootstrap check), at most every few seconds.
             if let Some(open) = vault.as_ref()
@@ -1161,7 +1235,9 @@ async fn drive<I>(
                     outcome => {
                         checks.done(open.vault(), Instant::now());
                         // The copies are read right after, a few at a time.
-                        sweep = CopySweep::default();
+                        if kind.sweeps_copies() {
+                            sweep = CopySweep::default();
+                        }
                         let changed = outcome
                             .as_ref()
                             .is_ok_and(|report| report["replay_applied"].as_u64() > Some(0));
@@ -1171,11 +1247,17 @@ async fn drive<I>(
                         let show = match (&outcome, kind) {
                             (_, CheckKind::Startup) => true,
                             (Ok(report), CheckKind::Reconnect) => check_found_something(report),
-                            (Err(error), CheckKind::Reconnect) => {
-                                tracing::warn!(event = "reconnect_check_failed", error = %error);
+                            (Ok(report), CheckKind::Activity | CheckKind::Idle) => {
+                                recheck_worth_showing(report, &known_read_only)
+                            }
+                            (Err(error), _) => {
+                                tracing::warn!(event = "channel_recheck_failed", kind = kind.label(), error = %error);
                                 false
                             }
                         };
+                        if let Ok(report) = &outcome {
+                            known_read_only = report["read_only"].clone();
+                        }
                         tracing::info!(
                             event = "channel_checked",
                             kind = kind.label(),

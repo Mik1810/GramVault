@@ -177,6 +177,20 @@ impl LiveSession {
 
     /// Drains updates while a request is pending: waiting for a response must
     /// never block the consumer of the bounded update queue.
+    /// Opens or closes the archive's channel in TDLib. For channels TDLib
+    /// delivers new messages as they arrive only while the chat is open
+    /// (STORAGE-02). Nothing is marked as read and nothing is sent.
+    pub(crate) async fn set_chat_open(
+        &mut self,
+        chat_id: i64,
+        open: bool,
+    ) -> Result<(), LiveError> {
+        let kind = if open { "openChat" } else { "closeChat" };
+        self.perform(Request::new(json!({"@type": kind, "chat_id": chat_id}))?)
+            .await
+            .map(|_| ())
+    }
+
     pub(crate) async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
         self.perform_observing(request, |_| {}).await
     }
