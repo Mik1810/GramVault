@@ -19,8 +19,6 @@ export type Check = {
   copies_unknown?: number;
   copies_missing?: number;
   copies_inaccessible?: number;
-  blobs?: number;
-  blobs_verified?: number;
   pending_operations?: number;
   orphan_data?: number;
   unresolved_events?: number;
@@ -74,7 +72,6 @@ function rows(check: Check): Row[] {
     value: [copies.join(' · '), n(check.copies_checked) ? t('check.rechecked', { count: n(check.copies_checked) }) : ''].filter(Boolean).join(' '),
     bad: n(check.copies_missing) + n(check.copies_inaccessible) > 0,
   });
-  list.push({ label: t('check.verified'), value: t('check.verifiedValue', { done: n(check.blobs_verified), total: n(check.blobs) }) });
   list.push({ label: t('check.queued'), value: count.format(n(check.pending_operations)) });
   list.push({
     label: t('check.uncertain'),
@@ -121,7 +118,6 @@ export function CatalogCheckReport({ result }: { result: unknown }) {
       value: t('fsck.treeValue', { folders: count.format(check.folders), files: count.format(check.files), versions: count.format(check.versions) }),
     },
     { label: t('fsck.history'), value: t('fsck.historyValue', { count: check.events }) },
-    { label: t('fsck.cached'), value: count.format(check.cached) },
     ...check.findings.map((finding) => ({
       label: problemLabel(finding.code), value: findingValue(finding, (value) => count.format(value)), bad: finding.bad,
     })),

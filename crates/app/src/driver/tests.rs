@@ -485,7 +485,6 @@ fn only_writing_commands_invalidate_the_explorer() {
     // The local check and the space report read only, even offline.
     for command in [
         r#"{"command":"check_catalog"}"#,
-        r#"{"command":"check_catalog","deep":true}"#,
         r#"{"command":"storage_space"}"#,
     ] {
         let parsed = parse(command);

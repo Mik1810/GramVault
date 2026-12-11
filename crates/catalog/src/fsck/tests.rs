@@ -1,6 +1,6 @@
 use super::*;
 use crate::{connection, transactions};
-use gramvault_domain::{LogicalName, VersionId};
+use gramvault_domain::{BlobId, Hash256, LogicalName, VersionId};
 use std::time::Duration;
 
 struct Fixture {
@@ -108,7 +108,6 @@ fn a_consistent_catalog_has_no_findings_and_each_fault_is_reported() {
         (clean.folders, clean.files, clean.versions, clean.contents),
         (1, 3, 3, 3)
     );
-    assert!(clean.cached.is_empty());
 
     // The only copy of a file is missing on the channel.
     f.sql(
@@ -165,24 +164,6 @@ fn a_consistent_catalog_has_no_findings_and_each_fault_is_reported() {
         "UPDATE nodes SET parent_id=?1 WHERE node_id=?2",
         params![root.as_bytes(), a.as_bytes()],
     );
-
-    // A cache record with the wrong size, and a correct one listed for the
-    // check on disk.
-    for (blob, size) in [(report_blob, 10), (photo_blob, 7)] {
-        f.sql(
-            "INSERT INTO cache_entries(vault_id,blob_id,path,size,verified_at,last_access,pinned,state)
-             VALUES(?1,?2,?3,?4,'2026-12-11T00:00:00Z','2026-12-11T00:00:00Z',0,'verified')",
-            params![f.vault(), blob.as_bytes(), format!("blobs/{blob}"), size],
-        );
-    }
-    let report = check(&f.conn, f.seed.vault_id).unwrap();
-    assert_eq!(report.findings.len(), 1);
-    assert_eq!(report.findings[0].code, "cache_record");
-    assert_eq!(report.cached.len(), 2);
-    assert!(report.cached.iter().any(|c| c.blob_id == report_blob
-        && c.size == 10
-        && c.sha256 == Hash256::from_bytes([1; 32])));
-    f.sql("DELETE FROM cache_entries", []);
 
     f.sql("UPDATE vaults SET read_only_reason='event_fork'", []);
     let finding = check(&f.conn, f.seed.vault_id).unwrap().findings.remove(0);
@@ -284,12 +265,6 @@ fn space_counts_deduplication_trash_old_versions_and_unused_contents() {
     f.copy(shared, 1, "available");
     f.copy(big, 2, "unknown");
     f.copy(trashed, 3, "missing");
-    f.sql(
-        "INSERT INTO cache_entries(vault_id,blob_id,path,size,verified_at,last_access,pinned,state)
-         VALUES(?1,?2,'blobs/x',100,'2026-12-11T00:00:00Z','2026-12-11T00:00:00Z',1,'verified')",
-        params![f.vault(), big.as_bytes()],
-    );
-
     let space = space(&f.conn, f.seed.vault_id, 2).unwrap();
     let amount = |count, bytes| Amount { count, bytes };
     assert_eq!(space.files, amount(3, 120));
@@ -302,7 +277,6 @@ fn space_counts_deduplication_trash_old_versions_and_unused_contents() {
     assert_eq!(space.old_versions, amount(1, 7));
     assert_eq!(space.unused, amount(1, 3));
     assert_eq!(space.channel_bytes, 110, "the missing copy takes no space");
-    assert_eq!((space.cache, space.cache_pinned), (amount(1, 100), 1));
     assert_eq!(
         space
             .largest

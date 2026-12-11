@@ -61,7 +61,7 @@ Valori binari: 1 MiB = 1.048.576 byte; 1 GiB = 1.073.741.824 byte. Sono policy d
 | max_uploads | 2 | Trasferimenti dati concorrenti; intero 1–8 nella configurazione iniziale |
 | max_downloads | 2 | Come upload; limiti/attese del servizio possono ridurre la concorrenza effettiva |
 | staging_budget_bytes | 10 GiB = 10.737.418.240 | Copie temporanee, hash e materiale necessario ai retry; include riserve dei job ammessi |
-| verified_cache_budget_bytes | 5 GiB = 5.368.709.120 | Contenuti verificati e copie di apertura gestite dall'app; pin/lease non sono evincibili |
+| verified_cache_budget_bytes | 5 GiB = 5.368.709.120 | Contenuti verificati e copie di apertura gestite dall'app; pin/lease non sono evincibili. **Ritirata l'11 dicembre 2026**: GramVault non tiene più copie proprie, la chiave viene letta e ignorata ([download](../CACHE.md)) |
 | tdlib_cache_budget_bytes | 2 GiB = 2.147.483.648 | Cache TDLib separata; pulizia tramite API supportate senza toccare file attivi |
 | min_free_disk_bytes | 1 GiB = 1.073.741.824 | Riserva libera da preservare nell'ammissione del lavoro; non è spazio preallocato o garantito contro altri programmi |
 

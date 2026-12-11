@@ -196,10 +196,6 @@ fn purge(
             params![vault, blob],
         )?;
         conn.execute(
-            "DELETE FROM cache_entries WHERE vault_id=?1 AND blob_id=?2",
-            params![vault, blob],
-        )?;
-        conn.execute(
             "DELETE FROM blobs WHERE vault_id=?1 AND blob_id=?2",
             params![vault, blob],
         )?;

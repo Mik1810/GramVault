@@ -19,7 +19,7 @@ In CI, a ogni push su `dev`: il workflow CI su Linux e Windows, e il workflow TD
 | GV-06…GV-12 | Dominio, catalogo, navigazione, outbox, protocollo, reducer, backend simulato | WSL, CI | Passato |
 | GV-13, GV-14 | Staging, deduplicazione, upload e commit | WSL, CI; prova sul canale non fatta | Passato offline |
 | GV-15 | Scheduler, retry, cancellazione | WSL, CI | Passato offline |
-| GV-16 | Download, cache, export, apertura | WSL, CI Windows | Passato offline |
+| GV-16 | Download, export, apertura | WSL, CI Windows | Passato offline |
 | GV-17 | Rinomina, spostamento, cestino e ripristino | WSL, CI | Passato offline |
 | GV-18 | Import ed export di cartelle, uscita M4 | WSL, CI | Passato offline |
 | GV-19 | Scansione della history e replay | WSL, CI | Passato offline |
@@ -98,15 +98,15 @@ Ogni caso della specifica e i test automatici offline che lo coprono, ripetibili
 | Fork | `apply/tests.rs`: `fork_is_sticky_for_operation_id_locator_and_previous_hash_conflicts`; `checkpoint_flow.rs`: `broken_candidates_fall_back_and_never_mix_into_the_restore` | Offline |
 | Gap | `apply/tests.rs`: `gap_candidates_are_durable_and_only_apply_when_the_prefix_arrives`, `candidate_budget_keeps_gap_blocked_until_an_unbuffered_high_event_arrives`; `checkpoint_flow.rs`: `a_gap_after_the_checkpoint_stops_at_the_coherent_head` | Offline |
 | Versione nuova | `apply/tests.rs`: `unsupported_protocol_and_wrong_writer_stop_only_the_bound_vault`; `catalog/src/tests.rs`: `newer_and_foreign_databases_are_not_adopted_or_migrated`; `protocol/src/caption.rs`: `foreign_and_future_captions` | Offline |
-| File corrotto | `cache/tests.rs`: `corrupted_cache_is_quarantined_and_never_returned`, `interrupted_or_wrong_downloads_never_become_complete`; `download_flow.rs`: `a_corrupted_cache_entry_is_downloaded_again_never_opened` | Offline |
+| File corrotto | `cache/tests.rs`: `wrong_bytes_are_deleted_and_never_take_the_name`; `download_flow.rs`: `interrupted_or_offline_downloads_write_nothing`, `a_corrupt_part_is_refused_and_the_file_is_rebuilt_later` | Offline |
 | Cancellazione dalla cache | `reconcile_flow.rs`: `copies_deletions_altered_bytes_orphans_and_lost_access_are_reported` (cancellazione dalla cache distinta da quella permanente) | Offline |
 | Cancellazione remota | `fake_remote.rs`: `pending_cancel_permission_failure_and_remote_deletion_are_distinct`; `download_flow.rs`: `missing_copies_are_recorded_and_exports_write_verified_bytes` | Offline |
-| Disco pieno | `staging/tests.rs`: `rejects_limits_and_changes_after_the_source_snapshot`; `cache/tests.rs`: `lru_eviction_respects_budget_leases_and_pins`; `catalog/src/tests.rs`: `backup_disk_reserve_and_timeout_fail_without_schema_changes` | Offline |
+| Disco pieno | `staging/tests.rs`: `rejects_limits_and_changes_after_the_source_snapshot`; `catalog/src/tests.rs`: `backup_disk_reserve_and_timeout_fail_without_schema_changes` | Offline |
 | File mutato | `staging/tests.rs`: `rejects_limits_and_changes_after_the_source_snapshot`, `never_reads_through_a_symlink_source_or_ancestor`. Limite: lo snapshot confronta dimensione e data di modifica, e su Linux anche dispositivo, inode e ctime. Una modifica che lascia uguali questi metadati non è rilevabile durante la copia | Offline |
 | Permessi revocati | `session/tests.rs`: `transient_disconnect_revocation_and_auth_invalidation_revoke_tokens`; `fake_remote.rs`: `pending_cancel_permission_failure_and_remote_deletion_are_distinct`; `reconcile_flow.rs`: `copies_deletions_altered_bytes_orphans_and_lost_access_are_reported` | Offline; la revoca per aggiornamento è stata osservata sul canale reale |
 | Restore | `checkpoint_flow.rs`: `a_checkpoint_and_later_events_restore_the_same_catalog_in_a_new_directory`; `checkpoint/tests.rs`: `records_restore_into_an_empty_catalog_and_orphans_are_refused` | Offline; sul canale reale stessa head e stesso albero |
 | Checkpoint incompleto | `protocol/tests/v1_fixtures.rs`: `checkpoint_rejects_damaged_or_incomplete_parts`; `fake_remote.rs`: `interrupted_checkpoint_is_discoverable_only_after_root_publication`; `checkpoint_flow.rs`: `broken_candidates_fall_back_and_never_mix_into_the_restore` | Offline |
-| Offline | `download_flow.rs`: `interrupted_download_is_never_completed_and_offline_opens_only_cache`; `driver/tests.rs`: `offline_only_status_close_and_logout_stay_available` | Offline |
+| Offline | `download_flow.rs`: `interrupted_or_offline_downloads_write_nothing`; `driver/tests.rs`: `offline_only_status_close_and_logout_stay_available` | Offline |
 | Due processi locali | `apps/cli/tests/process_lock.rs`: `a_second_process_cannot_write_and_a_killed_owner_releases_the_lock`; `runtime.rs`: `runtime_locks_before_catalog_open_and_releases_after_shutdown` | Processi reali |
 | Parser ostile | `protocol/src/strict.rs`: `rejects_each_violation_with_a_stable_error`, `rejects_bom_trailing_data_and_invalid_text`, `accepts_budgeted_documents` | Offline |
 | Export ostile | `domain/tests/values.rs`: `export_validation_is_separate_and_never_sanitizes_or_resolves_a_host_path`; `folders/paths.rs`: `unsafe_names_are_mapped_deterministically_without_truncation`; `export_flow.rs`: `resume_never_overwrites_a_file_that_appeared_meanwhile`; solo Windows: `a_junction_is_refused_as_a_folder_export_destination`, `cache/tests.rs`: `a_junction_is_refused_as_an_export_destination`, `import_flow.rs`: `junctions_are_never_followed_by_an_import` | Offline e CI Windows |

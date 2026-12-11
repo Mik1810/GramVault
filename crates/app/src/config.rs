@@ -19,7 +19,10 @@ pub enum LogLevel {
 pub struct AppConfig {
     pub data_directory: Option<PathBuf>,
     pub staging_budget_bytes: u64,
-    pub verified_cache_budget_bytes: u64,
+    /// Read and ignored: GramVault keeps no copies of its own since
+    /// 11 December 2026, so a file written for an earlier version still loads.
+    #[serde(rename = "verified_cache_budget_bytes", skip_serializing)]
+    pub(crate) retired_cache_budget_bytes: Option<u64>,
     pub tdlib_cache_budget_bytes: u64,
     pub min_free_disk_bytes: u64,
     pub max_uploads: u8,
@@ -33,7 +36,7 @@ impl Default for AppConfig {
         Self {
             data_directory: None,
             staging_budget_bytes: 10 * GIB,
-            verified_cache_budget_bytes: 5 * GIB,
+            retired_cache_budget_bytes: None,
             tdlib_cache_budget_bytes: 2 * GIB,
             min_free_disk_bytes: GIB,
             max_uploads: 2,
@@ -69,7 +72,6 @@ impl AppConfig {
         }
         let budgets = [
             self.staging_budget_bytes,
-            self.verified_cache_budget_bytes,
             self.tdlib_cache_budget_bytes,
             self.min_free_disk_bytes,
         ];
@@ -122,5 +124,6 @@ mod tests {
         };
         assert_eq!(config.validate(), Err(ConfigError::Budget));
         assert!(AppConfig::from_json(b"{}").is_ok());
+        assert!(AppConfig::from_json(br#"{"verified_cache_budget_bytes":5368709120}"#).is_ok());
     }
 }

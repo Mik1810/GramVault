@@ -138,9 +138,6 @@ impl LiveVault {
                 },
             )
             .await?;
-        if let Ok(downloads) = self.downloads() {
-            let _ = std::fs::remove_file(downloads.cache().queued_assembly_path(job.id));
-        }
         *runner = DownloadRunner::default();
         Ok(true)
     }

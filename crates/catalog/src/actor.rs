@@ -6,7 +6,7 @@ use crate::{
     CatalogError,
     checkpoint::{self, CheckpointRecord, CheckpointSnapshot},
     connection,
-    content::{self, CacheEntry, ContentRef, CopyToCheck, RecoveryCounts},
+    content::{self, ContentRef, CopyToCheck, RecoveryCounts},
     downloads::{self, DownloadChange, DownloadJob},
     export::{self, SnapshotInfo},
     history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
@@ -110,11 +110,6 @@ enum Request {
         Timestamp,
         Reply<()>,
     ),
-    CachePut(VaultId, CacheEntry, Reply<()>),
-    CacheGet(VaultId, BlobId, Reply<Option<CacheEntry>>),
-    CacheList(VaultId, Reply<Vec<CacheEntry>>),
-    CacheTouch(VaultId, Vec<(BlobId, Timestamp)>, Reply<()>),
-    CacheRemove(VaultId, BlobId, Reply<()>),
     CreateJob(VaultId, NewJob, Reply<Job>),
     GetJob(VaultId, JobId, Reply<Job>),
     ActiveJobs(VaultId, Reply<Vec<Job>>),
@@ -268,29 +263,6 @@ impl CatalogHandle {
     ) -> Result<(), CatalogError> {
         self.call(|r| Request::MarkRemote(vault, locator, state, checked_at, r))
             .await
-    }
-    pub async fn cache_put(&self, vault: VaultId, entry: CacheEntry) -> Result<(), CatalogError> {
-        self.call(|r| Request::CachePut(vault, entry, r)).await
-    }
-    pub async fn cache_get(
-        &self,
-        vault: VaultId,
-        blob: BlobId,
-    ) -> Result<Option<CacheEntry>, CatalogError> {
-        self.call(|r| Request::CacheGet(vault, blob, r)).await
-    }
-    pub async fn cache_list(&self, vault: VaultId) -> Result<Vec<CacheEntry>, CatalogError> {
-        self.call(|r| Request::CacheList(vault, r)).await
-    }
-    pub async fn cache_touch(
-        &self,
-        vault: VaultId,
-        accesses: Vec<(BlobId, Timestamp)>,
-    ) -> Result<(), CatalogError> {
-        self.call(|r| Request::CacheTouch(vault, accesses, r)).await
-    }
-    pub async fn cache_remove(&self, vault: VaultId, blob: BlobId) -> Result<(), CatalogError> {
-        self.call(|r| Request::CacheRemove(vault, blob, r)).await
     }
     pub async fn create_job(&self, vault: VaultId, job: NewJob) -> Result<Job, CatalogError> {
         self.call(|r| Request::CreateJob(vault, job, r)).await
@@ -731,21 +703,6 @@ impl Catalog {
                         }
                         Request::MarkRemote(v, l, s, t, r) => {
                             let _ = r.send(content::mark_remote(&conn, v, l, s, &t));
-                        }
-                        Request::CachePut(v, e, r) => {
-                            let _ = r.send(content::cache_put(&conn, v, &e));
-                        }
-                        Request::CacheGet(v, b, r) => {
-                            let _ = r.send(content::cache_get(&conn, v, b));
-                        }
-                        Request::CacheList(v, r) => {
-                            let _ = r.send(content::cache_list(&conn, v));
-                        }
-                        Request::CacheTouch(v, a, r) => {
-                            let _ = r.send(content::cache_touch(&mut conn, v, &a));
-                        }
-                        Request::CacheRemove(v, b, r) => {
-                            let _ = r.send(content::cache_remove(&conn, v, b));
                         }
                         Request::CreateJob(v, job, r) => {
                             let _ = r.send(jobs::create(&mut conn, v, &job));

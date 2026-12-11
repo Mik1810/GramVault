@@ -7,7 +7,7 @@
 //! Nothing here deletes remote messages.
 use crate::{
     bootstrap::{BootstrapError, UnlockCredential},
-    cache::{BlobCache, CacheConfig, CacheError},
+    cache::{CacheError, DownloadArea},
     folders::{
         ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
     },
@@ -71,7 +71,6 @@ fn part_operation(name: &str) -> Option<gramvault_domain::OperationId> {
 /// Staging holds staged copies until each upload is confirmed: room for two
 /// files at the upload limit. Free disk space is checked separately.
 const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
-pub(crate) const CACHE_BUDGET: u64 = 1 << 30;
 /// A drain gives up after this long without any byte moving: a large file
 /// on a slow line may take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
@@ -278,6 +277,9 @@ impl LiveVault {
         vault.settle_imports().await?;
         // The open-copies folder of earlier versions is no longer used.
         vault.remove_retired_open_copies();
+        // Downloads go straight to their folder: the copies earlier versions
+        // kept, and whatever a crash left, are deleted.
+        vault.clear_download_area();
         Ok(vault)
     }
 
@@ -864,16 +866,11 @@ impl LiveVault {
             .pending_operations)
     }
 
-    /// The local check of the catalog and of the verified cached copies
-    /// (FEAT-02). Reads only; the channel is not contacted.
-    pub async fn check_catalog(&self, deep: bool) -> Result<Value, VaultError> {
+    /// The local check of the catalog (FEAT-02). Reads only; the channel is
+    /// not contacted.
+    pub async fn check_catalog(&self) -> Result<Value, VaultError> {
         let report = self.handle().check(self.vault()).await?;
-        let (root, cached) = (self.paths.cache.clone(), report.cached.clone());
-        let cache =
-            tokio::task::spawn_blocking(move || crate::fsck::cache_findings(&root, &cached, deep))
-                .await
-                .map_err(|_| CatalogError::Worker)?;
-        Ok(crate::fsck::check_json(&report, cache, deep))
+        Ok(crate::fsck::check_json(&report))
     }
 
     /// The space the archive's files take, with the ten largest.
@@ -896,7 +893,6 @@ impl LiveVault {
             "read_only": record.read_only.map(|reason| format!("{reason:?}")),
             "pending_operations": counts.pending_operations,
             "blobs": counts.blobs,
-            "blobs_verified": counts.blobs_verified,
             "copies_available": counts.copies_available,
             "copies_unknown": counts.copies_unknown,
             "copies_missing": counts.copies_missing,
@@ -1260,8 +1256,8 @@ impl LiveVault {
         })))
     }
 
-    /// Removes the local copies of purged content and, when the user chose
-    /// so, deletes its data documents from the channel, a few per step.
+    /// Closes the deletions of purged content and, when the user chose so,
+    /// deletes its data documents from the channel, a few per step.
     /// Content kept on the channel needs no connection. Returns how many
     /// are still waiting; the queue survives restarts.
     async fn delete_purged(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
@@ -1270,14 +1266,12 @@ impl LiveVault {
         if queue.is_empty() {
             return Ok(0);
         }
-        let cache = self.downloads()?;
         let mut deleted = 0;
         let mut removed = 0u64;
         for item in queue.iter().filter(|item| !item.delete_remote) {
             self.handle()
                 .close_deletion(self.vault(), item.message_id, false)
                 .await?;
-            let _ = cache.cache().discard(item.blob_id);
             deleted += 1;
         }
         queue.retain(|item| item.delete_remote);
@@ -1316,7 +1310,6 @@ impl LiveVault {
                     self.handle()
                         .close_deletion(self.vault(), item.message_id, done)
                         .await?;
-                    let _ = cache.cache().discard(item.blob_id);
                     deleted += 1;
                     removed += u64::from(done);
                 }
@@ -1343,15 +1336,8 @@ impl LiveVault {
     }
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {
-        let cache = BlobCache::open(
-            self.handle(),
-            self.vault(),
-            CacheConfig {
-                root: self.paths.cache.clone(),
-                budget_bytes: CACHE_BUDGET,
-            },
-        )?;
-        let downloads = DownloadService::new(self.handle(), self.vault(), cache);
+        let area = DownloadArea::open(&self.paths.cache)?;
+        let downloads = DownloadService::new(self.handle(), self.vault(), area);
         Ok(match &self.archive_key {
             Some(key) => downloads.with_archive_key(key.clone()),
             None => downloads,
@@ -1361,6 +1347,14 @@ impl LiveVault {
     /// Deletes the open-copies folder of earlier versions: files are now
     /// opened from the downloads folder. A copy still held by an application
     /// stays until a later opening of the archive.
+    /// Empties the download work area: run when the archive opens, before
+    /// any download starts.
+    fn clear_download_area(&self) {
+        if let Ok(area) = DownloadArea::open(&self.paths.cache) {
+            let _ = area.clear();
+        }
+    }
+
     fn remove_retired_open_copies(&self) {
         let folder = self.paths.retired_open_copies();
         match std::fs::symlink_metadata(&folder) {
@@ -1619,7 +1613,6 @@ impl LiveVault {
             "copies_missing": report.counts.copies_missing,
             "copies_inaccessible": report.counts.copies_inaccessible,
             "blobs": report.counts.blobs,
-            "blobs_verified": report.counts.blobs_verified,
             "pending_operations": report.counts.pending_operations,
             "orphan_data": report.counts.orphan_data,
             "unresolved_events": report.counts.unresolved_events,

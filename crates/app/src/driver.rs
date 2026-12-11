@@ -253,12 +253,8 @@ pub enum Command {
     /// Head, newest complete checkpoint and changes since; local read.
     CheckpointStatus,
     VerifyRestore,
-    /// Local check of the catalog and the cached copies (FEAT-02); reads
-    /// only and works offline. `deep` also hashes every cached copy.
-    CheckCatalog {
-        #[serde(default)]
-        deep: bool,
-    },
+    /// Local check of the catalog (FEAT-02); reads only and works offline.
+    CheckCatalog,
     /// Space taken by the archive's files; local read.
     StorageSpace,
     Reconcile {
@@ -389,7 +385,7 @@ impl Command {
             Self::AutoCheckpoint { .. } => "auto_checkpoint",
             Self::CheckpointStatus => "checkpoint_status",
             Self::VerifyRestore => "verify_restore",
-            Self::CheckCatalog { .. } => "check_catalog",
+            Self::CheckCatalog => "check_catalog",
             Self::StorageSpace => "storage_space",
             Self::Reconcile { .. } => "reconcile",
             Self::Close => "close",
@@ -536,7 +532,7 @@ impl Command {
                 | Self::CancelDownload { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
-                | Self::CheckCatalog { .. }
+                | Self::CheckCatalog
                 | Self::StorageSpace
                 | Self::CancelOperation { .. }
                 | Self::Close
@@ -1599,7 +1595,7 @@ async fn execute(
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,
-                Command::CheckCatalog { deep } => open.check_catalog(deep).await,
+                Command::CheckCatalog => open.check_catalog().await,
                 Command::StorageSpace => open.storage_space().await,
                 Command::Reconcile { copy_checks } => {
                     open.reconcile(live, copy_checks, "command").await

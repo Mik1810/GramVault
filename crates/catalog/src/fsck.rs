@@ -3,7 +3,7 @@
 //! copies are judged by what the catalog recorded; the channel check
 //! (reconcile) is what reads the channel.
 use crate::{CatalogError, migrations};
-use gramvault_domain::{BlobId, Hash256, NodeId, VaultId};
+use gramvault_domain::{NodeId, VaultId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Examples kept for each kind of problem.
@@ -27,16 +27,6 @@ pub struct Finding {
     pub examples: Vec<String>,
 }
 
-/// A verified cached copy, for the caller to compare with the file on disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CachedBlob {
-    pub blob_id: BlobId,
-    /// Relative to the vault's cache folder.
-    pub path: String,
-    pub size: u64,
-    pub sha256: Hash256,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckReport {
     pub head_seq: u64,
@@ -46,7 +36,6 @@ pub struct CheckReport {
     pub contents: u64,
     pub events: u64,
     pub findings: Vec<Finding>,
-    pub cached: Vec<CachedBlob>,
 }
 
 /// A number of items and the bytes they take.
@@ -79,9 +68,6 @@ pub struct SpaceReport {
     /// Documents recorded on the channel and not missing, copies included,
     /// at their stored size (sealed size in an encrypted archive).
     pub channel_bytes: u64,
-    /// Verified copies in the local cache.
-    pub cache: Amount,
-    pub cache_pinned: u64,
     pub largest: Vec<LargeFile>,
 }
 
@@ -262,7 +248,7 @@ pub(crate) fn check(conn: &Connection, vault_id: VaultId) -> Result<CheckReport,
         unsigned(conn.query_row(sql, [vault], |r| r.get(0))?)
     };
     let mut findings = sqlite_findings(conn)?;
-    let checks: [(&'static str, Severity, String); 10] = [
+    let checks: [(&'static str, Severity, String); 9] = [
         (
             "root",
             Severity::Error,
@@ -317,12 +303,6 @@ pub(crate) fn check(conn: &Connection, vault_id: VaultId) -> Result<CheckReport,
              WHERE v.vault_id=?1 AND v.version_id IS NOT n.current_version_id AND b.size>0 AND NOT {HAS_COPY}"),
         ),
         (
-            "cache_record",
-            Severity::Warning,
-            "SELECT lower(hex(c.blob_id)) AS label FROM cache_entries c JOIN blobs b ON b.vault_id=c.vault_id AND b.blob_id=c.blob_id
-             WHERE c.vault_id=?1 AND c.state='verified' AND c.size<>b.size".into(),
-        ),
-        (
             "read_only",
             Severity::Warning,
             "SELECT read_only_reason AS label FROM vaults WHERE vault_id=?1 AND read_only_reason IS NOT NULL".into(),
@@ -334,30 +314,6 @@ pub(crate) fn check(conn: &Connection, vault_id: VaultId) -> Result<CheckReport,
     let (events, history) =
         history_findings(conn, vault, record.head_seq, record.head_hash.as_bytes())?;
     findings.extend(history);
-    let mut statement = conn.prepare(
-        "SELECT c.blob_id,c.path,b.size,b.sha256 FROM cache_entries c
-         JOIN blobs b ON b.vault_id=c.vault_id AND b.blob_id=c.blob_id
-         WHERE c.vault_id=?1 AND c.state='verified' ORDER BY c.path",
-    )?;
-    let cached = statement
-        .query_map([vault], |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, Vec<u8>>(3)?,
-            ))
-        })?
-        .map(|row| {
-            let (blob, path, size, sha) = row?;
-            Ok(CachedBlob {
-                blob_id: BlobId::from_bytes(crate::queries::bytes16(blob)?)?,
-                path,
-                size: unsigned(size)?,
-                sha256: Hash256::from_bytes(sha.try_into().map_err(|_| CatalogError::Corrupt)?),
-            })
-        })
-        .collect::<Result<_, CatalogError>>()?;
     Ok(CheckReport {
         head_seq: record.head_seq,
         folders: count(
@@ -368,7 +324,6 @@ pub(crate) fn check(conn: &Connection, vault_id: VaultId) -> Result<CheckReport,
         contents: count("SELECT count(*) FROM blobs WHERE vault_id=?1")?,
         events,
         findings,
-        cached,
     })
 }
 
@@ -425,12 +380,6 @@ pub(crate) fn space(
                  JOIN blobs b ON b.vault_id=r.vault_id AND b.blob_id=r.blob_id WHERE r.vault_id=?1 AND r.availability<>'missing')
               + (SELECT coalesce(sum(coalesce(stored_size,size)),0) FROM blob_parts WHERE vault_id=?1 AND availability<>'missing')",
     )?;
-    let cache = amount(
-        "SELECT count(*),coalesce(sum(size),0) FROM cache_entries WHERE vault_id=?1 AND state='verified'",
-    )?;
-    let cache_pinned = bytes(
-        "SELECT count(*) FROM cache_entries WHERE vault_id=?1 AND state='verified' AND pinned=1",
-    )?;
     let mut statement = conn.prepare(&format!(
         "{CURRENT} SELECT n.node_id,n.name,b.size FROM current c
          JOIN nodes n ON n.vault_id=?1 AND n.node_id=c.node
@@ -461,8 +410,6 @@ pub(crate) fn space(
         old_versions,
         unused,
         channel_bytes,
-        cache,
-        cache_pinned,
         largest,
     })
 }

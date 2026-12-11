@@ -47,16 +47,13 @@ enum Command {
         #[arg(long)]
         env_file: Option<PathBuf>,
     },
-    /// Check a vault's catalog and its cached copies, read-only and offline.
-    /// Prints JSON; exits with an error when the check finds one.
+    /// Check a vault's catalog, read-only and offline. Prints JSON; exits with
+    /// an error when the check finds one.
     Fsck {
         #[arg(long)]
         account_id: i64,
         #[arg(long)]
         vault_id: Uuid,
-        /// Also compute the SHA-256 of every cached copy.
-        #[arg(long)]
-        deep: bool,
     },
     /// Show the space a vault's files take, read-only and offline. Prints JSON.
     Stats {
@@ -107,14 +104,8 @@ fn open_reader(
     config: &AppConfig,
     account_id: i64,
     vault_id: Uuid,
-) -> Result<
-    (
-        gramvault_catalog::CatalogReader,
-        gramvault_platform::paths::AppPaths,
-        gramvault_domain::VaultId,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Result<(gramvault_catalog::CatalogReader, gramvault_domain::VaultId), Box<dyn std::error::Error>>
+{
     let root = config
         .data_directory
         .clone()
@@ -123,7 +114,7 @@ fn open_reader(
     let paths = gramvault_platform::paths::AppPaths::for_vault(&root, account_id, vault_id)?;
     let reader = gramvault_catalog::CatalogReader::open(&paths.catalog.join("catalog.sqlite3"))?;
     let vault = gramvault_domain::VaultId::from_bytes(*vault_id.as_bytes())?;
-    Ok((reader, paths, vault))
+    Ok((reader, vault))
 }
 
 async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
@@ -176,12 +167,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         Command::Fsck {
             account_id,
             vault_id,
-            deep,
         } => {
-            let (reader, paths, vault) = open_reader(&config, account_id, vault_id)?;
-            let report = reader.check(vault)?;
-            let cache = gramvault_app::fsck::cache_findings(&paths.cache, &report.cached, deep);
-            let value = gramvault_app::fsck::check_json(&report, cache, deep);
+            let (reader, vault) = open_reader(&config, account_id, vault_id)?;
+            let value = gramvault_app::fsck::check_json(&reader.check(vault)?);
             println!("{}", serde_json::to_string_pretty(&value)?);
             if value["errors"] != 0 {
                 return Err(format!("the check found {} kinds of error", value["errors"]).into());
@@ -192,7 +180,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             vault_id,
             top,
         } => {
-            let (reader, _, vault) = open_reader(&config, account_id, vault_id)?;
+            let (reader, vault) = open_reader(&config, account_id, vault_id)?;
             let value = gramvault_app::fsck::space_json(&reader.space(vault, top)?);
             println!("{}", serde_json::to_string_pretty(&value)?);
         }

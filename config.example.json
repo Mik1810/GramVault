@@ -1,7 +1,6 @@
 {
   "data_directory": null,
   "staging_budget_bytes": 10737418240,
-  "verified_cache_budget_bytes": 5368709120,
   "tdlib_cache_budget_bytes": 2147483648,
   "min_free_disk_bytes": 1073741824,
   "max_uploads": 2,

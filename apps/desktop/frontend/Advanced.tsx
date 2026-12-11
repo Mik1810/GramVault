@@ -373,7 +373,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
     }
   }, [open, busy, send]);
   const usageResult = live.results.find((item) => item.ok && (item.command === 'cache_usage' || item.command === 'free_space'));
-  const usage = usageResult?.result as { gramvault_bytes?: number; gramvault_limit?: number; tdlib_bytes?: number | null } | undefined;
+  const usage = usageResult?.result as { tdlib_bytes?: number | null } | undefined;
 
   function saveFolder(path: string) {
     const value = path.trim();
@@ -416,7 +416,6 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         <section className="settings-card">
           <h2><HardDrive aria-hidden="true" />{t('settings.disk.title')}</h2>
           <dl className="usage">
-            <div><dt>{t('settings.disk.cache')}</dt><dd>{usage ? t('settings.disk.cacheValue', { used: size(usage.gramvault_bytes ?? 0), limit: size(usage.gramvault_limit ?? 0) }) : '—'}</dd></div>
             <div><dt>{t('settings.disk.telegram')}</dt><dd>{usage ? (usage.tdlib_bytes == null ? t('settings.disk.na') : size(usage.tdlib_bytes)) : '—'}</dd></div>
           </dl>
           <div className="settings-row">

@@ -1,6 +1,6 @@
 use super::*;
 use gramvault_app::{
-    cache::{BlobCache, CacheConfig},
+    cache::DownloadArea,
     folders::{MANIFEST, Manifest, Outcome, export_folder, verify_export},
     transfers::DownloadService,
 };
@@ -67,15 +67,7 @@ async fn put_dir(rig: &Rig, parent: NodeId, name: &str) -> NodeId {
 }
 
 fn downloads(rig: &Rig) -> DownloadService {
-    let cache = BlobCache::open(
-        rig.catalog.handle(),
-        rig.seed.vault_id,
-        CacheConfig {
-            root: rig.path("cache"),
-            budget_bytes: 1 << 20,
-        },
-    )
-    .unwrap();
+    let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache)
 }
 

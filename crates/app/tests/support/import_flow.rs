@@ -1,6 +1,6 @@
 use super::*;
 use gramvault_app::{
-    cache::{BlobCache, CacheConfig},
+    cache::DownloadArea,
     folders::{ImportService, export_folder, verify_export},
     transfers::{
         Clock as SchedulerClock, DownloadService, Limits, RetryPolicy, Scheduler, Stager,
@@ -119,15 +119,7 @@ async fn a_mixed_folder_is_imported_downloaded_and_compared_byte_for_byte() {
         assert!(skipped.contains(&"invalid_name".to_string()));
     }
 
-    let cache = BlobCache::open(
-        rig.catalog.handle(),
-        rig.seed.vault_id,
-        CacheConfig {
-            root: rig.path("cache"),
-            budget_bytes: 1 << 22,
-        },
-    )
-    .unwrap();
+    let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
     let out = rig.path("roundtrip");
     fs::create_dir(&out).unwrap();

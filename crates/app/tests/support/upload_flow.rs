@@ -480,8 +480,10 @@ async fn encrypted_whole_and_parted_files_survive_lost_receipts_and_download() {
         }
         assert_eq!(joined, plain);
         let downloads = super::download_flow::service(&rig);
+        let out = rig.path("out");
+        fs::create_dir_all(&out).unwrap();
         assert!(matches!(
-            downloads.fetch_node(node, &rig.fake).await,
+            super::download_flow::export(&downloads, node, &out, &rig.fake).await,
             Err(DownloadError::Catalog(CatalogError::Locked))
         ));
         let downloads = downloads.with_archive_key(key);
@@ -491,12 +493,14 @@ async fn encrypted_whole_and_parted_files_survive_lost_receipts_and_download() {
                 truncate,
             };
             assert!(matches!(
-                downloads.fetch_node(node, &damaged).await,
+                super::download_flow::export(&downloads, node, &out, &damaged).await,
                 Err(DownloadError::Corrupt)
             ));
         }
-        let lease = downloads.fetch_node(node, &rig.fake).await.unwrap();
-        assert_eq!(fs::read(lease.path()).unwrap(), plain);
+        let written = super::download_flow::export(&downloads, node, &out, &rig.fake)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(written).unwrap(), plain);
     }
 }
 

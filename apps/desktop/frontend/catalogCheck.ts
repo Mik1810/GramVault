@@ -11,7 +11,6 @@ export type CatalogCheck = {
   files: number;
   versions: number;
   events: number;
-  cached: number;
   findings: CatalogFinding[];
 };
 
@@ -27,7 +26,6 @@ export function readCatalogCheck(result: unknown): CatalogCheck {
     files: number(raw.files),
     versions: number(raw.versions),
     events: number(raw.events),
-    cached: number(raw.cached),
     findings: findings.map((finding) => ({
       code: String(finding.code ?? ''),
       bad: finding.severity === 'error',

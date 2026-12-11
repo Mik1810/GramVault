@@ -261,21 +261,10 @@ impl LiveVault {
         })
     }
 
-    /// Disk used by GramVault's verified cache and by TDLib's own files.
+    /// Disk used by TDLib's own files. GramVault keeps no copy of its own.
     pub async fn cache_usage(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
-        let usage = self
-            .downloads()?
-            .cache()
-            .usage()
-            .map_err(|_| VaultError::Io)?;
-        let tdlib = {
-            let docs = self.documents(live).await?;
-            docs.tdlib_cache_bytes().await.map_err(VaultError::Remote)?
-        };
-        Ok(json!({
-            "gramvault_bytes": usage.total(),
-            "gramvault_limit": super::CACHE_BUDGET,
-            "tdlib_bytes": tdlib,
-        }))
+        let docs = self.documents(live).await?;
+        let tdlib = docs.tdlib_cache_bytes().await.map_err(VaultError::Remote)?;
+        Ok(json!({ "tdlib_bytes": tdlib }))
     }
 }

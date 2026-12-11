@@ -34,7 +34,7 @@ bash scripts/dev-wsl.sh run -p gramvault-cli -- --data-dir /absolute/path/data s
 
 ## Percorsi e lock
 
-Senza override, platform risolve la directory dati per utente attraverso directories::ProjectDirs, non attraverso il cwd. Ogni namespace è accounts/<account-id>/vaults/<uuid>; sotto di esso vengono predisposte config, catalog, tdlib, staging, cache, logs e backups. La cartella open-copies delle versioni precedenti viene cancellata all'apertura dell'archivio: dal 1 dicembre 2026 «Apri» usa la cartella dei download.
+Senza override, platform risolve la directory dati per utente attraverso directories::ProjectDirs, non attraverso il cwd. Ogni namespace è accounts/<account-id>/vaults/<uuid>; sotto di esso vengono predisposte config, catalog, tdlib, staging, cache, logs e backups. `cache` è solo la cartella di lavoro dei download: dall'11 dicembre 2026 GramVault non tiene copie dei file scaricati ([download](CACHE.md)). La cartella open-copies delle versioni precedenti viene cancellata all'apertura dell'archivio: dal 1 dicembre 2026 «Apri» usa la cartella dei download.
 
 AppRuntime valida configurazione e scope, acquisisce writer.lock mediante File::try_lock e solo dopo crea le directory operative. L'handle resta posseduto dal runtime e non è sostituito da un PID file. Il file del lock rimane presente alla chiusura: il lock OS si libera con l'handle o dopo crash del processo.
 

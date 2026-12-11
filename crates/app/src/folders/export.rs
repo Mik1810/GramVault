@@ -237,25 +237,20 @@ async fn write_blob(
     if *waiting {
         return Outcome::Pending;
     }
-    let lease = match downloads.fetch_blob(blob, transport).await {
-        Ok(lease) => lease,
-        Err(error) => {
-            let outcome = outcome(&error);
-            *waiting = outcome == Outcome::Pending;
-            return outcome;
-        }
-    };
     let Ok(name) = LogicalName::new(name) else {
         return Outcome::WriteFailed;
     };
     match downloads
-        .cache()
-        .export(&lease, parent, &name, Conflict::Skip)
+        .export_blob(blob, parent, &name, Conflict::Skip, transport)
         .await
     {
         Ok(ExportOutcome::Written(_)) => Outcome::Ok,
-        Err(CacheError::Corrupt) => Outcome::HashFailed,
-        _ => Outcome::WriteFailed,
+        Ok(ExportOutcome::Skipped(_)) => Outcome::WriteFailed,
+        Err(error) => {
+            let outcome = outcome(&error);
+            *waiting = outcome == Outcome::Pending;
+            outcome
+        }
     }
 }
 

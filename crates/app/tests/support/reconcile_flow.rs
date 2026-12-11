@@ -1,6 +1,6 @@
 use super::*;
 use gramvault_app::{
-    cache::{BlobCache, CacheConfig},
+    cache::DownloadArea,
     operations::OperationService,
     recovery::{Access, Reconciler, RestoreSource, restore},
     transfers::{
@@ -501,18 +501,14 @@ async fn a_repeated_data_send_becomes_a_spare_copy_of_the_same_blob() {
 
     // The first copy disappears: the download uses the spare one.
     rig.fake.delete(first);
-    let cache = BlobCache::open(
-        rig.catalog.handle(),
-        rig.seed.vault_id,
-        CacheConfig {
-            root: rig.path("cache"),
-            budget_bytes: 1 << 20,
-        },
-    )
-    .unwrap();
+    let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
-    let lease = downloads.fetch_node(node, &rig.fake).await.unwrap();
-    assert_eq!(fs::read(lease.path()).unwrap(), bytes);
+    let out = rig.path("out");
+    fs::create_dir(&out).unwrap();
+    let written = super::download_flow::export(&downloads, node, &out, &rig.fake)
+        .await
+        .unwrap();
+    assert_eq!(fs::read(written).unwrap(), bytes);
 }
 
 /// A file in parts through the channel check (#87, P3): its parts are
@@ -609,18 +605,12 @@ async fn a_file_in_parts_survives_the_channel_check_and_a_deleted_part_is_report
         .unwrap();
     let entry = page.items.iter().find(|item| item.node.id == node).unwrap();
     assert_eq!(entry.availability, Some(RemoteAvailability::Missing));
-    let cache = BlobCache::open(
-        rig.catalog.handle(),
-        rig.seed.vault_id,
-        CacheConfig {
-            root: rig.path("cache"),
-            budget_bytes: 1 << 20,
-        },
-    )
-    .unwrap();
+    let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
+    let out = rig.path("out");
+    fs::create_dir(&out).unwrap();
     assert!(matches!(
-        downloads.fetch_node(node, &rig.fake).await,
+        super::download_flow::export(&downloads, node, &out, &rig.fake).await,
         Err(DownloadError::NoCopy)
     ));
     assert_eq!(
@@ -677,34 +667,19 @@ async fn copies_deletions_altered_bytes_orphans_and_lost_access_are_reported() {
     assert_eq!(report.counts.copies_inaccessible, 1);
     assert_eq!(report.counts.orphan_data, 1);
     assert_eq!(report.counts.blobs, 4);
-    assert_eq!(report.counts.blobs_verified, 0, "nothing read yet");
 
     // Reading discovers the altered bytes; the node stays in the catalog.
-    let cache = BlobCache::open(
-        rig.catalog.handle(),
-        rig.seed.vault_id,
-        CacheConfig {
-            root: rig.path("cache"),
-            budget_bytes: 1 << 20,
-        },
-    )
-    .unwrap();
+    let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     let downloads = DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache);
+    let out = rig.path("out");
+    fs::create_dir(&out).unwrap();
     assert!(matches!(
-        downloads.fetch_node(altered, &rig.fake).await,
+        super::download_flow::export(&downloads, altered, &out, &rig.fake).await,
         Err(DownloadError::Corrupt)
     ));
-    drop(downloads.fetch_node(kept, &rig.fake).await.unwrap());
-    let counts = rig
-        .catalog
-        .handle()
-        .recovery_counts(rig.seed.vault_id)
+    super::download_flow::export(&downloads, kept, &out, &rig.fake)
         .await
         .unwrap();
-    assert_eq!(
-        counts.blobs_verified, 1,
-        "only the fully read, matching blob"
-    );
     assert!(
         rig.catalog
             .handle()

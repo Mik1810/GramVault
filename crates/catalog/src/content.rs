@@ -1,12 +1,12 @@
-//! Content resolution and local blob cache records (#17). This module never
-//! touches files: the app verifies bytes and reports what it published.
+//! Content resolution for downloads (#17). This module never touches files:
+//! the app verifies bytes and reports what it observed.
 use crate::{
     CatalogError,
     queries::{self, RemoteAvailability},
 };
 use gramvault_domain::*;
 use gramvault_protocol::scalars::{ChatId, MessageId, RemoteLocator, Timestamp};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCopy {
@@ -313,8 +313,6 @@ pub struct RecoveryCounts {
     pub copies_missing: u64,
     pub copies_inaccessible: u64,
     pub blobs: u64,
-    /// Blobs whose bytes were read in full and matched SHA-256 (verified cache).
-    pub blobs_verified: u64,
     pub pending_operations: u64,
     /// Data documents observed whose operation is unknown or not applied.
     pub orphan_data: u64,
@@ -344,9 +342,6 @@ pub(crate) fn recovery_counts(
         copies_missing: copies("missing")?,
         copies_inaccessible: copies("inaccessible")?,
         blobs: count("SELECT count(*) FROM blobs WHERE vault_id=?1 AND ?2 IS NOT NULL")?,
-        blobs_verified: count(
-            "SELECT count(*) FROM cache_entries WHERE vault_id=?1 AND state='verified' AND ?2 IS NOT NULL",
-        )?,
         pending_operations: count(
             "SELECT count(*) FROM operations WHERE vault_id=?1 AND state NOT IN ('complete','failed','cancelled') AND ?2 IS NOT NULL",
         )?,
@@ -363,157 +358,6 @@ pub(crate) fn recovery_counts(
                   + (SELECT count(*) FROM replay_candidates WHERE vault_id=?1)",
         )?,
     })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CacheState {
-    Partial,
-    Verified,
-    Missing,
-    Evicting,
-}
-
-impl CacheState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Partial => "partial",
-            Self::Verified => "verified",
-            Self::Missing => "missing",
-            Self::Evicting => "evicting",
-        }
-    }
-
-    fn parse(text: &str) -> Result<Self, CatalogError> {
-        Ok(match text {
-            "partial" => Self::Partial,
-            "verified" => Self::Verified,
-            "missing" => Self::Missing,
-            "evicting" => Self::Evicting,
-            _ => return Err(CatalogError::Corrupt),
-        })
-    }
-}
-
-/// One cached blob. `path` is relative to the vault cache root and derived
-/// from the blob ID, never from a user-visible name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CacheEntry {
-    pub blob_id: BlobId,
-    pub path: String,
-    pub size: u64,
-    pub verified_at: Option<Timestamp>,
-    pub last_access: Timestamp,
-    pub pinned: bool,
-    pub state: CacheState,
-}
-
-fn valid_relative(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 255
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-        && !path.contains(['\\', ':', '\0'])
-}
-
-pub(crate) fn cache_put(
-    conn: &Connection,
-    vault: VaultId,
-    entry: &CacheEntry,
-) -> Result<(), CatalogError> {
-    if !valid_relative(&entry.path) {
-        return Err(CatalogError::InvalidOptions);
-    }
-    conn.execute(
-        "INSERT INTO cache_entries(vault_id,blob_id,path,size,verified_at,last_access,pinned,state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-         ON CONFLICT(vault_id,blob_id) DO UPDATE SET path=excluded.path,size=excluded.size,verified_at=excluded.verified_at,last_access=excluded.last_access,pinned=excluded.pinned,state=excluded.state",
-        params![
-            vault.as_bytes(),
-            entry.blob_id.as_bytes(),
-            entry.path,
-            i64::try_from(entry.size).map_err(|_| CatalogError::InvalidOptions)?,
-            entry.verified_at.as_ref().map(Timestamp::as_str),
-            entry.last_access.as_str(),
-            entry.pinned,
-            entry.state.as_str()
-        ],
-    )?;
-    Ok(())
-}
-
-fn entry(row: &rusqlite::Row<'_>) -> Result<CacheEntry, CatalogError> {
-    let timestamp = |text: String| Timestamp::parse(&text).ok_or(CatalogError::Corrupt);
-    Ok(CacheEntry {
-        blob_id: blob(row.get(0)?)?,
-        path: row.get(1)?,
-        size: unsigned(row.get(2)?)?,
-        verified_at: row
-            .get::<_, Option<String>>(3)?
-            .map(timestamp)
-            .transpose()?,
-        last_access: timestamp(row.get(4)?)?,
-        pinned: row.get(5)?,
-        state: CacheState::parse(&row.get::<_, String>(6)?)?,
-    })
-}
-
-const COLUMNS: &str = "blob_id,path,size,verified_at,last_access,pinned,state";
-
-pub(crate) fn cache_get(
-    conn: &Connection,
-    vault: VaultId,
-    blob_id: BlobId,
-) -> Result<Option<CacheEntry>, CatalogError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM cache_entries WHERE vault_id=?1 AND blob_id=?2"
-    ))?;
-    let mut rows = stmt.query(params![vault.as_bytes(), blob_id.as_bytes()])?;
-    rows.next()?.map(entry).transpose()
-}
-
-/// Least recently used first; ties by blob ID for a stable eviction order.
-pub(crate) fn cache_list(
-    conn: &Connection,
-    vault: VaultId,
-) -> Result<Vec<CacheEntry>, CatalogError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM cache_entries WHERE vault_id=?1 ORDER BY last_access,blob_id"
-    ))?;
-    let mut rows = stmt.query([vault.as_bytes()])?;
-    let mut items = Vec::new();
-    while let Some(row) = rows.next()? {
-        items.push(entry(row)?);
-    }
-    Ok(items)
-}
-
-/// Batched access times; an older value never moves an entry backwards.
-pub(crate) fn cache_touch(
-    conn: &mut Connection,
-    vault: VaultId,
-    accesses: &[(BlobId, Timestamp)],
-) -> Result<(), CatalogError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for (blob_id, at) in accesses {
-        tx.execute(
-            "UPDATE cache_entries SET last_access=?1 WHERE vault_id=?2 AND blob_id=?3 AND last_access<?1",
-            params![at.as_str(), vault.as_bytes(), blob_id.as_bytes()],
-        )?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-pub(crate) fn cache_remove(
-    conn: &Connection,
-    vault: VaultId,
-    blob_id: BlobId,
-) -> Result<(), CatalogError> {
-    conn.execute(
-        "DELETE FROM cache_entries WHERE vault_id=?1 AND blob_id=?2",
-        params![vault.as_bytes(), blob_id.as_bytes()],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

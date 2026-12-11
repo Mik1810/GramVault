@@ -16,7 +16,7 @@ Where downloaded and opened files are saved. Leave it empty to use the system Do
 
 ## Disk space
 
-How much space GramVault's cache of downloaded files uses (up to 1 GB) and how much Telegram's temporary copies take. **Free up space** deletes Telegram's temporary copies: the files stay in the channel. See [Storage used](./storage).
+How much space Telegram's temporary copies take. GramVault keeps no copies of its own: downloads go straight to their folder. **Free up space** deletes Telegram's temporary copies: the files stay in the channel. See [Storage used](./storage).
 
 ## Archive space
 
@@ -62,8 +62,8 @@ Tools you rarely need. Each one shows its result in its own row.
 
 | Tool | What it does |
 | --- | --- |
-| **Archive status** | Files, verified copies and pending changes. Sends nothing. |
+| **Archive status** | Files and pending changes. Sends nothing. |
 | **Complete uploads** | Sends pending changes now. It normally happens by itself. |
 | **Check the restore** | Rebuilds the catalog from the channel as a test and compares it with the one on your PC. Sends nothing. |
-| **Check the catalog** | Checks the catalog on your PC: folders, file contents and their copies, the history of changes and the cached copies. Problems that may lose data are shown in red. Sends nothing and works offline. |
+| **Check the catalog** | Checks the catalog on your PC: folders, file contents and their copies, and the history of changes. Problems that may lose data are shown in red. Sends nothing and works offline. |
 | **Check the channel** | Looks for uncertain sends, missing copies and permission problems, and reports them in plain words. GramVault also runs it after every reconnection. |
