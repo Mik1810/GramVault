@@ -39,6 +39,10 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - **BUG-09**. La barra laterale carica le sottocartelle dei rami aperti con una lettura e cursori separati dall'elenco centrale. «Mostra altre cartelle» continua il ramo richiesto. A ogni nuova generazione del catalogo, i rami aperti rileggono le pagine già mostrate.
 - **ALGO-01**. Esportazione e copia locale memorizzano il prossimo suffisso da provare per ogni sequenza di nomi in collisione, separatamente per cartella. I nomi assegnati seguono lo stesso ordine e rispettano le collisioni con i nomi già occupati.
 - **PERF-01**. «Scarica» ricostruisce i file multipart assenti dalla cache in un temporaneo nella cartella di destinazione. Dopo la verifica completa lo pubblica senza una seconda copia completa. SQLite conserva le parti confermate. Gli scaricamenti già iniziati in cache si completano dal temporaneo esistente.
+- **UI-01**. In Impostazioni, «Aspetto» offre Chiaro, Scuro e Sistema. La scelta è locale e si applica prima di mostrare la finestra all'avvio. Il tema predefinito è Scuro.
+- **UI-02**. L’elenco di Esplora file ha un solo arresto di Tab tra le righe. Le frecce, Home, End e la selezione con Maiusc funzionano anche con righe virtualizzate. La freccia verso il basso può continuare sulla pagina successiva. F2 e Canc si applicano quando il focus è nell’elenco.
+  - «Densità dell’elenco» salva sul PC la scelta tra Compatta (28 px), Standard (32 px) e Comoda (40 px). La tabella usa la stessa altezza per disegnare le righe e calcolare lo scorrimento. Il cursore condivide il componente dei checkpoint.
+  - Verificati in WebView2 focus, nomi e stati accessibili, contrasto nei due temi e testo simulato al 200% in finestra minima. La conferma del cestino mette a fuoco «Annulla» e il dialogo di creazione mantiene la navigazione al proprio interno. [Esiti](VALIDATION.md#accessibilità-del-desktop-ui-02).
 
 ## Verifiche
 

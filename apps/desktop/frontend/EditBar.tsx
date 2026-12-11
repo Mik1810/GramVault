@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
@@ -29,10 +29,6 @@ const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', '
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check']);
-
-function typing(target: EventTarget | null) {
-  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
-}
 
 /** Why a dropped item was skipped, in the current language; an unknown code stays as it is. */
 function skipReason(reason: string): string {
@@ -342,11 +338,14 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
     void startDownloads(live, files.map(downloadItem));
   }
 
-  // F2 renames and Canc trashes the selection, outside text fields.
+  // F2 and Delete act on the file selection only while the list has focus.
   useEffect(() => {
     function key(event: KeyboardEvent) {
       if (event.key === 'Escape') { setKind(null); return; }
-      if (busy || !targets.length || typing(event.target)) return;
+      if (busy || !targets.length || event.repeat || event.defaultPrevented || event.isComposing
+        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || !(event.target instanceof HTMLElement)
+        || !event.target.matches('button.entry-name, [data-file-list]')) return;
       if (event.key === 'F2') { event.preventDefault(); startRename(); }
       else if (event.key === 'Delete') { event.preventDefault(); trash(); }
     }
@@ -392,6 +391,9 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
   const [confirm, setConfirm] = useState<{ nodes: string[] | null; name: string | null; folder: boolean } | null>(null);
+  const purge = useRef<HTMLButtonElement>(null);
+  const emptyTrash = useRef<HTMLButtonElement>(null);
+  const focusOnClose = useRef<'selected' | 'all' | null>(null);
   const ask = (chosen: Entry[] | null) => setConfirm(chosen
     ? {
       nodes: chosen.map((entry) => entry.id),
@@ -402,21 +404,36 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   // Permanent deletion exists only to free space on Telegram: without the
   // setting the trash keeps everything restorable and offers only Ripristina.
   const purging = purgeRemote();
+  function dismiss() {
+    focusOnClose.current = confirm?.nodes ? 'selected' : 'all';
+    setConfirm(null);
+  }
+  useLayoutEffect(() => {
+    if ((confirm && purging) || !focusOnClose.current) return;
+    const opener = focusOnClose.current === 'selected' ? purge.current : emptyTrash.current;
+    focusOnClose.current = null;
+    const commands = (opener ?? purge.current ?? emptyTrash.current)?.closest('.commands-box');
+    const target = opener?.matches(':not(:disabled):not([data-overflow])') ? opener
+      : commands?.querySelector<HTMLButtonElement>('.more-button') ?? commands?.querySelector<HTMLButtonElement>('button:not(:disabled):not([data-overflow])');
+    target?.focus();
+  }, [confirm, purging]);
   // One line in the command row: the name shortens, the warning stays.
   const detail = t('trash.detail');
-  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label={t('trash.confirmLabel')} title={detail}>
-    <p>{confirm.name !== null ? <>
+  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label={t('trash.confirmLabel')}
+    aria-describedby="trash-confirm-description" title={detail}
+    onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } }}>
+    <p id="trash-confirm-description">{confirm.name !== null ? <>
       <strong>{t('trash.deleteForever')}&nbsp;</strong>
       <span className="confirm-name">{confirm.nodes && confirm.nodes.length > 1 ? confirm.name : t('common.quoted', { name: confirm.name })}{confirm.folder ? (confirm.nodes && confirm.nodes.length > 1 ? t('trash.withFolders') : t('trash.withContent')) : ''}</span>
       <span className="confirm-note">?&nbsp;</span>
     </> : <strong>{t('trash.emptyForever')}&nbsp;</strong>}
       <span className="confirm-note">{t('trash.note')}</span></p>
     <div className="actions">
-      <button className="action danger" autoFocus onClick={() => {
+      <button className="action danger" onClick={() => {
         void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes, delete_remote: true } : { command: 'purge', delete_remote: true });
-        setConfirm(null);
+        dismiss();
       }}>{t('trash.purge')}</button>
-      <button className="action" onClick={() => setConfirm(null)}>{t('common.cancel')}</button>
+      <button className="action" autoFocus onClick={dismiss}>{t('common.cancel')}</button>
     </div>
   </div>;
   return <>
@@ -426,11 +443,11 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
         <RotateCcw aria-hidden="true" />{t('trash.restore')}
       </button>
       {purging && <>
-        <button className="command danger" disabled={!!busy || !targets.length} onClick={() => ask(targets)}
+        <button ref={purge} className="command danger" disabled={!!busy || !targets.length} onClick={() => ask(targets)}
           title={t('trash.purgeTip')}>
           <XCircle aria-hidden="true" />{t('trash.purge')}
         </button>
-        <button className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
+        <button ref={emptyTrash} className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
           title={t('trash.emptyTip')}>
           <Trash2 aria-hidden="true" />{t('trash.empty')}
         </button>

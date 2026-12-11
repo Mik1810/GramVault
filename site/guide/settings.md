@@ -2,6 +2,14 @@
 
 Open **Settings** at the bottom of the folder tree. The connection state is shown at the top right.
 
+## Appearance
+
+Choose **Light**, **Dark** or **System**. The change takes effect immediately and is saved on this computer. **System** follows changes to the desktop appearance while GramVault is open. The default is **Dark**.
+
+## List density
+
+Choose **Compact** (28 px), **Standard** (32 px) or **Comfortable** (40 px) with the row height slider. Standard is the default. The choice applies to the file list and is saved on this computer.
+
 ## Downloads
 
 Where downloaded and opened files are saved. Leave it empty to use the system Downloads folder, or type a full path or click **Browse…**, then **Save**. **Use the default** goes back to Downloads.

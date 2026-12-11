@@ -599,6 +599,8 @@ export const en = {
   },
   /** The Settings page. */
   settings: {
+    appearance: { title: 'Appearance', light: 'Light', dark: 'Dark', system: 'System' },
+    density: { title: 'List density', height: 'Row height', compact: 'Compact', standard: 'Standard', comfortable: 'Comfortable', value: '{label} ({height} px)' },
     archivePassword: {
       title: 'Archive password',
       hint: 'Use the new password the next time you unlock this archive. Your recovery key still works.',

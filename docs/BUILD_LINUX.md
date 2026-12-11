@@ -42,7 +42,7 @@ sudo apt-get install -y build-essential cmake gperf zlib1g-dev libssl-dev \
 3. [finalize-appimage.sh](../scripts/finalize-appimage.sh) la copia come `gramvault-<versione>-x86_64.AppImage`, eseguibile.
 4. [verify-appimage.mjs](../scripts/verify-appimage.mjs) la estrae con `--appimage-extract` e controlla i file dell'app, la libreria fissata, la glibc di ogni binario (al massimo 2.35), che ogni binario incluso sia nominato negli avvisi e, con `--secret-env`, l'assenza dell'api_hash di sviluppo.
 
-Il plugin GTK forza il tema chiaro di Adwaita quando il desktop non chiede quello scuro; dentro un'AppImage l'app lo riporta al tema scuro, come nel `.deb`, salvo un `APPIMAGE_GTK_THEME` scelto dall'utente ([main.rs](../apps/desktop/src/main.rs)). Provata in WSL su Fedora 45 il 4 dicembre: archivio reale aperto con GNOME Keyring e portale dei file.
+Il plugin GTK imposta un ripiego Adwaita chiaro quando il desktop non chiede quello scuro. GramVault rimuove quel ripiego per consentire il cambio di tema e rispetta `APPIMAGE_GTK_THEME` se impostato dall'utente ([main.rs](../apps/desktop/src/main.rs)). L'AppImage è stata provata in WSL su Fedora 45 il 4 dicembre con un archivio reale, GNOME Keyring e il portale dei file.
 
 ## Il Flatpak
 

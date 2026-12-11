@@ -1,5 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
+import { currentAppearance, saveAppearance, type Appearance } from './appearance';
+import { DiscreteSlider } from './DiscreteSlider';
+import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
 import { CheckReport, checkProblems } from './CheckReport';
@@ -22,6 +25,51 @@ function LanguageCard() {
       <p className="hint">{t('language.hint')}</p>
     </div>
     <LanguagePicker />
+  </section>;
+}
+
+const APPEARANCES = [
+  { value: 'light', Icon: Sun },
+  { value: 'dark', Icon: Moon },
+  { value: 'system', Icon: Monitor },
+] as const;
+
+function AppearanceCard() {
+  const { t } = useI18n();
+  const [selected, setSelected] = useState(currentAppearance);
+  function choose(value: Appearance) {
+    if (selected === value) return;
+    setSelected(value);
+    saveAppearance(value);
+  }
+
+  return <section className="settings-card appearance-card">
+    <h2 id="appearance-title"><Palette aria-hidden="true" />{t('settings.appearance.title')}</h2>
+    <div className="appearance-choices" role="group" aria-labelledby="appearance-title">
+      {APPEARANCES.map(({ value, Icon }) =>
+        <button key={value} className="action" type="button" aria-pressed={selected === value} onClick={() => choose(value)}>
+          <Icon aria-hidden="true" />{t(`settings.appearance.${value}`)}
+        </button>
+      )}
+    </div>
+  </section>;
+}
+
+function ListDensityCard() {
+  const { t } = useI18n();
+  const [density, setDensity] = useState(listDensity);
+  const options = LIST_DENSITIES.map(({ id, height }) => {
+    const label = t(`settings.density.${id}`);
+    return { label, valueText: t('settings.density.value', { label, height }) };
+  });
+  return <section className="settings-card density-card">
+    <h2><FolderOpen aria-hidden="true" />{t('settings.density.title')}</h2>
+    <DiscreteSlider id="list-density" label={t('settings.density.height')}
+      options={options} selected={LIST_DENSITIES.indexOf(density)} onSelect={(index) => {
+        const next = LIST_DENSITIES[index];
+        setDensity(next);
+        setListDensity(next);
+      }} />
   </section>;
 }
 
@@ -139,7 +187,6 @@ type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: st
 function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
   const { t } = useI18n();
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
-  const [drag, setDrag] = useState<number | null>(null);
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
   const making = busy === 'create_checkpoint';
@@ -158,14 +205,9 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   }
 
   const step = CHECKPOINT_STEPS.indexOf(setting.every as (typeof CHECKPOINT_STEPS)[number]);
-  const position = drag ?? step;
-  const last = CHECKPOINT_STEPS.length - 1;
-  function select(index: number) {
-    const every = CHECKPOINT_STEPS[Math.round(index)];
-    setDrag(null);
-    if (every !== setting.every) change({ ...setting, every });
-  }
-  const frequency = t('settings.checkpoint.changes', { count: CHECKPOINT_STEPS[Math.round(position)] });
+  const options = CHECKPOINT_STEPS.map((value) => ({
+    label: count.format(value), valueText: t('settings.checkpoint.changes', { count: value }),
+  }));
   const age = status && (status.since === 0 ? t('settings.checkpoint.upToDate') : t('settings.checkpoint.ago', { count: status.since }));
   return <section className="settings-card checkpoint-card">
     <div className="settings-switch-head">
@@ -175,28 +217,10 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
         onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
     </div>
     <p className="hint">{t('settings.checkpoint.hint')}</p>
-    {setting.on && <div className="checkpoint-frequency">
-      <label htmlFor="checkpoint-every">{t('settings.checkpoint.frequency')}</label>
-      <span className="checkpoint-value">{frequency}</span>
-      <div className="checkpoint-slider">
-        <div className="checkpoint-track" aria-hidden="true"><i style={{ width: `${position / last * 100}%` }} /></div>
-        <input id="checkpoint-every" type="range" min={0} max={last} step={drag === null ? 1 : 'any'} value={position}
-          aria-valuetext={frequency}
-          onPointerDown={event => {
-            if (!event.isPrimary || event.button !== 0) return;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            setDrag(step);
-          }}
-          onChange={event => drag === null ? select(event.target.valueAsNumber) : setDrag(event.target.valueAsNumber)}
-          onPointerUp={event => { if (event.isPrimary && drag !== null) select(event.currentTarget.valueAsNumber); }}
-          onLostPointerCapture={() => setDrag(null)}
-          onPointerCancel={() => setDrag(null)} />
-        <div className="checkpoint-ticks" aria-hidden="true">{CHECKPOINT_STEPS.map((value, i) =>
-          <span key={value} className={i === Math.round(position) ? 'selected' : undefined}
-            style={{ left: `${i / last * 100}%` }}>{count.format(value)}</span>)}</div>
-      </div>
+    {setting.on && <DiscreteSlider id="checkpoint-every" label={t('settings.checkpoint.frequency')}
+      options={options} selected={step} onSelect={(index) => change({ ...setting, every: CHECKPOINT_STEPS[index] })}>
       <p className="hint">{t('settings.checkpoint.restoreHint')}</p>
-    </div>}
+    </DiscreteSlider>}
     <div className="settings-row">
       <span className={failed && !making ? 'error' : 'hint'}>
         {failed && !making ? t('settings.checkpoint.failed', { error: errorText(failed.error) })
@@ -344,6 +368,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
 
     <div className="settings-grid">
       <div className="settings-column">
+        <AppearanceCard />
+        <ListDensityCard />
         <section className="settings-card">
           <h2><Download aria-hidden="true" />{t('settings.download.title')}</h2>
           <p className="hint">{systemDir ? t('settings.download.hintWith', { path: systemDir }) : t('settings.download.hint')}</p>

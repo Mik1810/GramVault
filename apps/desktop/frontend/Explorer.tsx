@@ -3,13 +3,14 @@ import {
   File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
 import { dateFormat, language, numberFormat, t } from './i18n';
 import type { ReadFolderPage } from './sidebarPages';
 import { useSidebarBranch } from './useSidebarBranch';
+import { listDensity } from './listDensity';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -85,15 +86,14 @@ function FileStatus({ status }: { status: FileEntry['status'] }) {
  * The narrowest width of each column after Nome that fits its longest
  * possible value and its header with the sort arrow, measured in the
  * window's font: nothing wraps or is cut, and Nome gets the rest.
- * Returned as CSS variables for the table; computed once per language,
- * since the headers and values change with it.
+ * Returned as CSS variables for the table, cached per language and text size.
  */
-let measuredColumns: { language: string; live: CSSProperties; demo: CSSProperties } | null = null;
-function columnWidths(live: boolean): CSSProperties {
-  if (measuredColumns?.language !== language()) {
+let measuredColumns: { language: string; textSize: number; live: CSSProperties; demo: CSSProperties } | null = null;
+function columnWidths(live: boolean, textSize: number): CSSProperties {
+  if (measuredColumns?.language !== language() || measuredColumns.textSize !== textSize) {
     const context = document.createElement('canvas').getContext('2d');
     if (!context) return {};
-    context.font = `13px ${getComputedStyle(document.documentElement).fontFamily}`;
+    context.font = `${textSize}px ${getComputedStyle(document.documentElement).fontFamily}`;
     const text = (...values: string[]) => Math.max(...values.map((value) => context.measureText(value).width));
     // EDGE absorbs the sub-pixel differences between the canvas measure and
     // each row's text at display scales above 100% (seen at 125%).
@@ -113,6 +113,7 @@ function columnWidths(live: boolean): CSSProperties {
     ]) as CSSProperties;
     measuredColumns = {
       language: language(),
+      textSize,
       live: vars([type(true), bytes(true), date, copy]),
       demo: vars([fit(column('modified'), false, '28/12/28 23:58 PM'), type(false), bytes(false), copy]),
     };
@@ -321,7 +322,7 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
  * In-place rename as in Windows Explorer: the name is selected without its
  * extension; Enter or leaving the field confirms, Esc cancels.
  */
-function RenameField({ name, folder, done }: { name: string; folder: boolean; done: (name: string | null) => void }) {
+function RenameField({ name, folder, done }: { name: string; folder: boolean; done: (name: string | null, restoreFocus: boolean) => void }) {
   const [value, setValue] = useState(name);
   const field = useRef<HTMLInputElement>(null);
   const ended = useRef(false);
@@ -332,24 +333,22 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     const dot = name.lastIndexOf('.');
     input.setSelectionRange(0, !folder && dot > 0 ? dot : name.length);
   }, [name, folder]);
-  function finish(next: string | null) {
+  function finish(next: string | null, restoreFocus: boolean) {
     if (ended.current) return;
     ended.current = true;
     const text = next?.trim() ?? '';
-    done(text && text !== name ? text : null);
+    done(text && text !== name ? text : null, restoreFocus);
   }
   return <input ref={field} className="rename-field" aria-label={t('explorer.newName')} value={value} maxLength={1024} spellCheck={false}
     onChange={(event) => setValue(event.target.value)}
     onKeyDown={(event) => {
       event.stopPropagation();
-      if (event.key === 'Enter') { event.preventDefault(); finish(value); }
-      else if (event.key === 'Escape') { event.preventDefault(); finish(null); }
+      if (event.key === 'Enter') { event.preventDefault(); finish(value, true); }
+      else if (event.key === 'Escape') { event.preventDefault(); finish(null, true); }
     }}
-    onBlur={() => finish(value)} />;
+    onBlur={() => finish(value, false)} />;
 }
 
-/** Height of a table row in CSS pixels (`td { height }` in styles.css). */
-const ROW = 32;
 /** Rows drawn above and below the visible ones, for smooth scrolling. */
 const OVERSCAN = 12;
 
@@ -358,33 +357,67 @@ const OVERSCAN = 12;
  * thousands of entries scrolls without creating a row for each. Near the
  * end of the loaded rows the next page is requested.
  */
-function useWindow(count: number, more: (() => void) | undefined) {
+function useWindow(count: number, densityHeight: number, more: (() => void) | undefined, active: boolean) {
   const frame = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState({ top: 0, height: 800 });
+  const [view, setView] = useState({ top: 0, height: 800, textSize: 13 });
+  const rowHeight = Math.max(densityHeight, Math.ceil(view.textSize * 1.4));
   useEffect(() => {
+    if (!active) return;
     const element = frame.current;
     if (!element) return;
-    const update = () => setView({ top: element.scrollTop, height: element.clientHeight });
+    let textSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const update = () => {
+      const { scrollTop: top, clientHeight: height } = element;
+      const nextRowHeight = Math.max(densityHeight, Math.ceil(textSize * 1.4));
+      const active = document.activeElement;
+      // Move focus to the list before a scroll unmounts its focused row.
+      if (active instanceof HTMLElement && element.contains(active) && active.dataset.rowIndex !== undefined) {
+        const index = Number(active.dataset.rowIndex);
+        if (index < Math.floor(top / nextRowHeight) - OVERSCAN || index >= Math.ceil((top + height) / nextRowHeight) + OVERSCAN) {
+          element.focus({ preventScroll: true });
+        }
+      }
+      setView((previous) => previous.top === top && previous.height === height && previous.textSize === textSize
+        ? previous : { top, height, textSize });
+    };
     update();
     element.addEventListener('scroll', update, { passive: true });
-    const resize = new ResizeObserver(update);
+    const resize = new ResizeObserver(() => {
+      textSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      update();
+    });
     resize.observe(element);
+    const header = element.querySelector('thead');
+    if (header) resize.observe(header);
     return () => { element.removeEventListener('scroll', update); resize.disconnect(); };
-  }, []);
-  const start = Math.max(0, Math.floor(view.top / ROW) - OVERSCAN);
-  const end = Math.min(count, Math.ceil((view.top + view.height) / ROW) + OVERSCAN);
+  }, [active, densityHeight]);
+  const firstVisible = Math.floor(view.top / rowHeight);
+  const start = Math.max(0, firstVisible - OVERSCAN);
+  const end = Math.min(count, Math.ceil((view.top + view.height) / rowHeight) + OVERSCAN);
   useEffect(() => {
-    if (more && end >= count - OVERSCAN) more();
-  }, [more, end, count]);
-  return { frame, start, end };
+    if (active && more && end >= count - OVERSCAN) more();
+  }, [active, more, end, count]);
+  return { frame, start, end, firstVisible, rowHeight, textSize: view.textSize };
 }
 
+type PendingListFocus =
+  | { kind: 'row'; key: string; id: string }
+  | { kind: 'page'; key: string; index: number; extend: boolean; focusOnly: boolean }
+  | { kind: 'folder'; key: string };
+
 export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
-  const rows = useWindow(shown.length, more);
+  const rows = useWindow(shown.length, listDensity().height, more, !transfers?.active);
+  const { rowHeight } = rows;
   // A different list starts from its top.
   // A new order starts from the top too, as in File Explorer: staying at the
   // bottom would load page after page of the new order.
   const listKey = `${path.at(-1)!.id}:${trashView ? 'trash' : ''}:${query}:${sortKey ?? ''}:${descending}`;
+  const [roving, setRoving] = useState<{ key: string; id: string }>();
+  const pendingFocus = useRef<PendingListFocus | null>(null);
+  const rangeStart = useRef<{ key: string; id: string } | null>(null);
+  const activeIndex = roving?.key === listKey ? shown.findIndex(({ id }) => id === roving.id) : -1;
+  const tabIndex = activeIndex >= rows.start && activeIndex < rows.end
+    ? activeIndex : Math.max(rows.start, Math.min(rows.firstVisible, rows.end - 1));
   useEffect(() => { if (rows.frame.current) rows.frame.current.scrollTop = 0; }, [listKey, rows.frame]);
   const current = path.at(-1)!;
   const root = path[0];
@@ -406,6 +439,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
    * selects the range from the focused entry, as in Windows Explorer.
    */
   function choose(entry: Entry, event: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }) {
+    rangeStart.current = null;
     if (!selectMany || !selectedIds) { select(entry.id); return; }
     if (event.shiftKey) {
       const ids = shown.map((item) => item.id);
@@ -427,20 +461,108 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
     selectMany([entry.id], entry.id);
   }
 
-  // Ctrl+A selects every entry shown on this page.
-  useEffect(() => {
-    if (!selectMany || transfers?.active) return;
-    function all(event: KeyboardEvent) {
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-        event.preventDefault();
-        selectMany!(shown.map((entry) => entry.id), selectedId ?? shown[0]?.id ?? null);
+  function focusRow(index: number) {
+    const frame = rows.frame.current;
+    const entry = shown[index];
+    if (!frame || !entry) return;
+    const button = frame.querySelector<HTMLButtonElement>(`[data-row-index="${index}"]`);
+    if (button) {
+      pendingFocus.current = null;
+      button.focus({ preventScroll: true });
+    } else {
+      pendingFocus.current = { kind: 'row', key: listKey, id: entry.id };
+      frame.focus({ preventScroll: true });
+    }
+    // The column header stays visible above the focused row.
+    const headerHeight = frame.querySelector('thead')?.offsetHeight ?? 0;
+    const minimum = (index + 1) * rowHeight + headerHeight - frame.clientHeight;
+    const maximum = index * rowHeight;
+    frame.scrollTop = Math.min(maximum, Math.max(minimum, frame.scrollTop));
+  }
+
+  function selectByKey(from: number, to: number, extend: boolean, focusOnly = false) {
+    if (!extend) rangeStart.current = null;
+    if (!focusOnly) {
+      if (extend && selectMany) {
+        const anchor = rangeStart.current;
+        const prior = anchor?.key === listKey ? shown.findIndex(({ id }) => id === anchor.id) : -1;
+        const first = prior < 0 ? from : prior;
+        rangeStart.current = { key: listKey, id: shown[first].id };
+        selectMany(shown.slice(Math.min(first, to), Math.max(first, to) + 1).map(({ id }) => id), shown[to].id);
+      } else {
+        select(shown[to].id);
       }
     }
-    window.addEventListener('keydown', all);
-    return () => window.removeEventListener('keydown', all);
-  }, [selectMany, shown, selectedId, transfers?.active]);
+    focusRow(to);
+  }
+
+  useLayoutEffect(() => {
+    const request = pendingFocus.current;
+    const frame = rows.frame.current;
+    if (!request) return;
+    if (!frame?.contains(document.activeElement) || error) {
+      pendingFocus.current = null;
+      return;
+    }
+    if (request.kind === 'folder') {
+      if (loading || request.key === listKey) return;
+      pendingFocus.current = null;
+      focusRow(0);
+    } else if (request.key !== listKey || loading) {
+      pendingFocus.current = null;
+    } else if (request.kind === 'row') {
+      const index = shown.findIndex(({ id }) => id === request.id);
+      if (index < 0) pendingFocus.current = null;
+      else if (index >= rows.start && index < rows.end && request.id !== renaming) focusRow(index);
+    } else if (request.index < shown.length) {
+      selectByKey(request.index - 1, request.index, request.extend, request.focusOnly);
+    } else if (!loadingMore && !more) {
+      pendingFocus.current = null;
+    }
+  });
+
+  function listKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || event.altKey || event.nativeEvent.isComposing || !shown.length) return;
+    const row = target.dataset.rowIndex;
+    if (target !== event.currentTarget && row === undefined) return;
+    const index = row === undefined ? tabIndex : Number(row);
+    const entry = shown[index];
+    if (!entry) return;
+    const shortcut = event.ctrlKey || event.metaKey;
+    if (shortcut && event.key.toLowerCase() === 'a' && selectMany) {
+      event.preventDefault();
+      pendingFocus.current = null;
+      rangeStart.current = null;
+      selectMany(shown.map(({ id }) => id), entry.id);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (entry.kind === 'folder' && !trashView) {
+        pendingFocus.current = { kind: 'folder', key: listKey };
+        event.currentTarget.focus({ preventScroll: true });
+      }
+      open(entry);
+      return;
+    }
+    let next: number;
+    switch (event.key) {
+      case 'ArrowUp': next = index - 1; break;
+      case 'ArrowDown': next = index + 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = shown.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    pendingFocus.current = null;
+    if (next === shown.length && (more || loadingMore)) {
+      pendingFocus.current = { kind: 'page', key: listKey, index: next, extend: event.shiftKey, focusOnly: shortcut && !event.shiftKey };
+      more?.();
+    } else {
+      selectByKey(index, Math.min(shown.length - 1, Math.max(0, next)), event.shiftKey, shortcut && !event.shiftKey);
+    }
+  }
 
   // Back and forward follow the folders visited in this window.
   const history = useRef<{ back: string[]; forward: string[]; last: string | null; jump: boolean }>({ back: [], forward: [], last: null, jump: false });
@@ -558,8 +680,13 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
       </aside>
 
       <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
-        {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" ref={rows.frame} aria-busy={loading || loadingMore || undefined}>
-          <table style={columnWidths(!!live)}>
+        {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
+          role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
+          tabIndex={rows.start < rows.end ? -1 : 0} onKeyDown={listKeys}
+          onBlur={(event) => {
+            if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) pendingFocus.current = null;
+          }}>
+          <table style={{ ...columnWidths(!!live, rows.textSize), '--file-row-height': `${rowHeight}px` } as CSSProperties}>
             <thead><tr>
               {live ? <>
                 <SortHeader label={t('explorer.columns.name')} column="name" current={sortKey} descending={descending} sortBy={sortBy} />
@@ -576,9 +703,15 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
               </>}
             </tr></thead>
             <tbody>
-              {rows.start > 0 && <tr className="spacer" aria-hidden="true" style={{ height: rows.start * ROW }}><td colSpan={5} /></tr>}
-              {shown.slice(rows.start, rows.end).map((entry) => entry.id === renaming && rename ? <tr key={entry.id} data-selected>
-                <td><div className="entry-name editing"><EntryIcon entry={entry} /><RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name) => rename(entry.id, name)} /></div></td>
+              {rows.start > 0 && <tr className="spacer" aria-hidden="true" style={{ height: rows.start * rowHeight }}><td colSpan={5} /></tr>}
+              {shown.slice(rows.start, rows.end).map((entry, offset) => entry.id === renaming && rename ? <tr key={entry.id} data-selected>
+                <td><div className="entry-name editing"><EntryIcon entry={entry} /><RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name, restoreFocus) => {
+                  if (restoreFocus) {
+                    pendingFocus.current = { kind: 'row', key: listKey, id: entry.id };
+                    rows.frame.current?.focus({ preventScroll: true });
+                  }
+                  rename(entry.id, name);
+                }} /></div></td>
                 {!live && <td />}
                 <td className="muted">{kindLabel(entry)}</td>
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
@@ -587,11 +720,12 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
               </tr> : <tr key={entry.id} data-selected={isSelected(entry.id)} data-drop={entry.kind === 'folder' && highlight === entry.id}
                 data-dragging={drag?.ids.includes(entry.id)}>
                 <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
+                  data-row-index={rows.start + offset} tabIndex={rows.start + offset === tabIndex ? 0 : -1}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
                   title={infoTip(entry)}
+                  onFocus={() => setRoving({ key: listKey, id: entry.id })}
                   onPointerDown={(event) => start(event, entry)}
-                  onClick={(event) => { if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}
-                  onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); open(entry); } }}>
+                  onClick={(event) => { pendingFocus.current = null; if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}>
                   <EntryIcon entry={entry} /><span>{entry.name}</span>
                 </button></td>
                 {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}
@@ -600,7 +734,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
                 {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr>)}
-              {rows.end < shown.length && <tr className="spacer" aria-hidden="true" style={{ height: (shown.length - rows.end) * ROW }}><td colSpan={5} /></tr>}
+              {rows.end < shown.length && <tr className="spacer" aria-hidden="true" style={{ height: (shown.length - rows.end) * rowHeight }}><td colSpan={5} /></tr>}
             </tbody>
           </table>
           {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}

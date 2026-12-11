@@ -66,6 +66,14 @@ Corretti durante la prova: «Impostazioni» spariva dalla barra laterale in una 
 
 Non provati: dimensione del testo di Accessibilità (rimandata dal maintainer) e ordine del fuoco dopo un cambio di layout con lettore di schermo.
 
+### Accessibilità del desktop (UI-02)
+
+Il 10 dicembre, verifica in WebView2 su Windows con un profilo temporaneo, i componenti dell’app e un catalogo simulato. Con la tastiera sono stati verificati il menu degli archivi, la finestra modale di creazione, l’elenco, la conferma del cestino e gli slider. L’albero di accessibilità espone il nome e il valore leggibile della densità e lo stato di selezione delle righe. Durante la modale, il contenuto sottostante è escluso dall’albero. La prova copre ciò che WebView2 espone alle tecnologie assistive.
+
+Il contrasto minimo tra i campioni misurati nei temi chiaro e scuro è risultato **6,42:1** per il testo e **3,59:1** per bordi, traccia del cursore e indicatore del focus. Come riferimenti sono stati usati i rapporti di [contrasto del testo](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) e [contrasto dei controlli](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) WCAG 2.2.
+
+Con il solo testo simulato al **200%** in una finestra di **720 × 460 px**, sono rimasti raggiungibili Impostazioni, il dialogo di creazione e la conferma del cestino. La selezione da tastiera ha continuato a funzionare attraversando una pagina dell’elenco virtualizzato. La scala è stata applicata nella pagina di prova, con le impostazioni globali di Windows intatte.
+
 ## Non eseguito
 
 - **PC pulito con utente standard**: escluso dal maintainer il 2 dicembre. L'MSI è stato installato e usato su una cartella dati vuota del PC di sviluppo.

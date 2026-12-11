@@ -581,6 +581,8 @@ export const it: Messages = {
     orphansValue: '{count}: restano sul canale, non entrano nell’archivio',
   },
   settings: {
+    appearance: { title: 'Aspetto', light: 'Chiaro', dark: 'Scuro', system: 'Sistema' },
+    density: { title: 'Densità dell’elenco', height: 'Altezza delle righe', compact: 'Compatta', standard: 'Standard', comfortable: 'Comoda', value: '{label} ({height} px)' },
     archivePassword: {
       title: 'Password dell’archivio',
       hint: 'Usa la nuova password al prossimo sblocco. La chiave di recupero resta valida.',
