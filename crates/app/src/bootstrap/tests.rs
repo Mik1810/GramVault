@@ -353,6 +353,54 @@ async fn data_and_events_cannot_make_a_vault_writable_before_replay() {
     assert!(!report.write_authorized);
 }
 
+/// PERF-02: «Ricostruisci» and the unlock both start the restore from the
+/// checkpoint roots found by the scan, newest first, in the vault's chat.
+#[tokio::test]
+async fn the_scan_offers_its_checkpoints_newest_first() {
+    let vault = VaultId::new_random().into();
+    let bootstrap = body(vault);
+    let root = |message_id| {
+        message(
+            message_id,
+            Caption::Marker(Marker::Checkpoint {
+                vault_id: vault,
+                checkpoint_id: VaultId::new_random().into(),
+            }),
+        )
+    };
+    let part = message(
+        25,
+        Caption::Marker(Marker::CheckpointPart {
+            vault_id: vault,
+            checkpoint_id: VaultId::new_random().into(),
+            part: gramvault_protocol::scalars::WireInt::new(0).unwrap(),
+        }),
+    );
+    let mut history = FakeHistory::new(
+        [
+            (
+                None,
+                vec![root(30), part, root(22), candidate(19, 1, &bootstrap)],
+            ),
+            (Some(19), vec![]),
+        ],
+        Some(30),
+    );
+    history.add(1, &bootstrap);
+    let chat = ChatId::new(-100_123).unwrap();
+    let found = checkpoint_candidates(
+        &scan(&mut history, vault, 4).await.unwrap().checkpoints,
+        chat,
+    );
+    assert_eq!(
+        found
+            .iter()
+            .map(|locator| (locator.chat_id, locator.message_id.get()))
+            .collect::<Vec<_>>(),
+        vec![(chat, 30), (chat, 22)]
+    );
+}
+
 #[test]
 fn authorization_requires_exact_local_genesis_and_identity() {
     let vault = VaultId::new_random();

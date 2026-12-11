@@ -292,7 +292,7 @@ impl LiveVault {
         confirm_chat_id: i64,
         genesis_hash: &str,
     ) -> Result<(Self, Value), VaultError> {
-        let seed = live
+        let (seed, checkpoints) = live
             .adopt_vault(data_root, confirm_chat_id, genesis_hash)
             .await?;
         let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
@@ -309,7 +309,7 @@ impl LiveVault {
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         let report = vault
-            .restore_into(live, &vault.catalog.handle(), &[])
+            .restore_into(live, &vault.catalog.handle(), &checkpoints)
             .await?;
         Ok((vault, report))
     }
