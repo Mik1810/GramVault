@@ -389,7 +389,11 @@ fn a_check_after_a_reconnection_is_shown_only_when_it_found_something() {
 #[test]
 fn background_work_counts_operations_and_interrupted_jobs() {
     assert_eq!(Work::default().total(), None);
-    let work = |operations, jobs| Work { operations, jobs };
+    let work = |operations, jobs| Work {
+        operations,
+        jobs,
+        ..Work::default()
+    };
     assert_eq!(work(Some(0), Some(0)).total(), Some(0));
     assert_eq!(work(Some(2), Some(1)).total(), Some(3));
     // A failed count does not hide the other kind of work.

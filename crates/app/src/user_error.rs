@@ -574,6 +574,7 @@ impl From<DownloadError> for UserError {
             DownloadError::NoCopy => Code::RemoteMissing,
             DownloadError::Denied => Code::NoPermission,
             DownloadError::Offline => Code::Offline,
+            DownloadError::DestinationUnavailable => Code::DestinationUnusable,
             DownloadError::Corrupt => Code::FileCorrupt,
             DownloadError::Open => Code::NoAppToOpen,
             DownloadError::InProgress => Code::Unexpected,

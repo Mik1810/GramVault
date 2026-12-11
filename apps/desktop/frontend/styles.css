@@ -393,6 +393,7 @@ tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; backgro
 @keyframes toast-fade { to { opacity: 0; } }
 .toasts { position: fixed; right: 16px; bottom: 36px; z-index: 6; display: grid; justify-items: end; gap: 8px; }
 .toasts:empty { display: none; }
+.results-gap { top: 16px; bottom: auto; }
 .toasts .toast { position: static; }
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }

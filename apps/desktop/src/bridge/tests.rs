@@ -1,4 +1,17 @@
 use super::*;
+
+#[test]
+fn restarting_the_command_bus_does_not_reuse_command_ids() {
+    let (first, _first_queue) = CommandBus::new(1);
+    let (second, _second_queue) = CommandBus::new(1);
+    let Submit::Accepted(first_id) = first.submit(()) else {
+        panic!("first submission")
+    };
+    let Submit::Accepted(second_id) = second.submit(()) else {
+        panic!("second submission")
+    };
+    assert!(first_id < second_id);
+}
 use std::time::Instant;
 
 #[tokio::test]

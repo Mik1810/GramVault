@@ -5,6 +5,7 @@ pub mod apply;
 pub mod checkpoint;
 mod connection;
 pub mod content;
+pub mod downloads;
 mod error;
 pub mod export;
 pub mod history;

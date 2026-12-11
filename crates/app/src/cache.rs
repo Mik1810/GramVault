@@ -167,7 +167,7 @@ fn regular_dir(path: &Path) -> Result<PathBuf, CacheError> {
     Ok(path.canonicalize()?)
 }
 
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
     #[cfg(not(unix))]
@@ -290,6 +290,13 @@ impl BlobCache {
             .root
             .join("partial")
             .join(format!("{blob}.parts"))
+    }
+
+    pub fn queued_assembly_path(&self, job: gramvault_domain::JobId) -> PathBuf {
+        self.inner
+            .root
+            .join("partial")
+            .join(format!("{job}.download"))
     }
 
     fn lease(&self, content: &ContentRef) -> Lease {
@@ -475,11 +482,18 @@ impl BlobCache {
                 .await?;
             report.removed_entries += 1;
         }
+        let resumable = catalog
+            .downloads(self.inner.vault, true, 1)
+            .await?
+            .into_iter()
+            .find(|job| job.state == "running")
+            .map(|job| self.queued_assembly_path(job.id));
         let root = self.inner.root.clone();
         let removed = tokio::task::spawn_blocking(move || -> io::Result<usize> {
             let mut removed = 0;
             for entry in fs::read_dir(root.join("partial"))? {
-                if remove_file(&entry?.path())? {
+                let path = entry?.path();
+                if resumable.as_ref() != Some(&path) && remove_file(&path)? {
                     removed += 1;
                 }
             }
@@ -524,13 +538,6 @@ impl BlobCache {
         })
         .await
         .map_err(|_| CacheError::Worker)?
-    }
-}
-
-fn numbered(name: &str, n: u32) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
-        _ => format!("{name} ({n})"),
     }
 }
 
@@ -582,7 +589,7 @@ fn export_blocking(
                         if error.error.kind() == io::ErrorKind::AlreadyExists && n < 10_000 =>
                     {
                         temp = error.file;
-                        candidate = numbered(name, n);
+                        candidate = crate::folders::paths::numbered(name, n);
                         n += 1;
                     }
                     Err(_) => return Err(CacheError::Io),

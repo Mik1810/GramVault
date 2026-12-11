@@ -25,7 +25,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check']);
@@ -63,6 +63,8 @@ function outcome(item: Finished): string {
   if (!item.ok) return t('toast.failed', { title, error: errorText(item.error) });
   const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
+    case 'queue_downloads': return t('toast.downloadsQueued');
+    case 'cancel_download': return t('toast.downloadCancelled');
     case 'retry_operation': return t('toast.requeued');
     case 'cancel_operation': {
       const outcome = (item.result as { outcome?: string } | null)?.outcome;
@@ -261,8 +263,13 @@ function MainToast({ live }: { live: Live }) {
 
 /** Notices stacked at the bottom right: failures above, progress below. */
 function Status({ live }: { live: Live }) {
+  const downloadNotice = live.downloadNotice;
   return <div className="toasts">
     <Failures live={live} />
+    {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
+      <span>{downloadNotice.message}</span>
+      <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={live.dismissDownloadNotice}><X aria-hidden="true" /></button>
+    </div>}
     <MainToast live={live} />
   </div>;
 }
@@ -332,7 +339,7 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
   /** Several files download one after the other, each verified. */
   function download() {
     if (!files.length) return;
-    startDownloads(live, files.map(downloadItem));
+    void startDownloads(live, files.map(downloadItem));
   }
 
   // F2 renames and Canc trashes the selection, outside text fields.

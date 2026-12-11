@@ -1,6 +1,75 @@
 use super::*;
 use std::collections::HashMap;
 
+fn download_batch() -> Command {
+    Command::QueueDownloads {
+        vault_id: gramvault_domain::VaultId::new_random(),
+        nodes: vec![gramvault_domain::NodeId::new_random()],
+        destination: None,
+    }
+}
+
+#[tokio::test]
+async fn download_batch_with_no_session_reports_closed() {
+    let core = LiveCore::new(None, None);
+    let error = core
+        .queue_download_batch(download_batch())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Code::SessionClosed);
+}
+
+#[tokio::test]
+async fn download_batch_replies_wait_for_the_driver_and_survive_inbox_polls() {
+    let (bus, mut commands) = CommandBus::new(1);
+    let inbox = Inbox::default();
+    let replies = Arc::new(CommandReplies::default());
+    let mut sink = ThreadSink {
+        emit: Arc::new(inbox.clone()),
+        status: Arc::new(Mutex::new(LiveStatus::default())),
+        mirror: gramvault_app::mirror::Hydrations::default(),
+        replies: replies.clone(),
+    };
+    let mut first = replies.submit(&bus, download_batch()).unwrap();
+    assert_eq!(
+        replies.submit(&bus, download_batch()).unwrap_err().code,
+        Code::BusyRetry
+    );
+    let (first_id, _) = commands.next().await.unwrap();
+    assert!(matches!(
+        first.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    let second = replies.submit(&bus, download_batch()).unwrap();
+    let (second_id, _) = commands.next().await.unwrap();
+
+    sink.finished(
+        second_id,
+        "queue_downloads",
+        Err(UserError::new(Code::SessionClosed)),
+    );
+    sink.finished(
+        first_id,
+        "queue_downloads",
+        Ok(serde_json::json!({ "queued": 3 })),
+    );
+    assert!(inbox.poll(None).finished.is_empty());
+    assert_eq!(
+        first.await.unwrap().unwrap(),
+        serde_json::json!({ "queued": 3 })
+    );
+    assert_eq!(second.await.unwrap().unwrap_err().code, Code::SessionClosed);
+
+    let outstanding = replies.submit(&bus, download_batch()).unwrap();
+    drop(commands);
+    drop(sink);
+    assert!(outstanding.await.is_err());
+    assert_eq!(
+        replies.submit(&bus, download_batch()).unwrap_err().code,
+        Code::SessionClosed
+    );
+}
+
 struct Layout {
     _dir: tempfile::TempDir,
     exe: PathBuf,
@@ -183,7 +252,7 @@ fn saved_credentials_are_used_by_the_next_start() {
 }
 
 #[test]
-fn the_inbox_hands_each_result_over_once_and_stays_bounded() {
+fn the_inbox_reports_a_gap_when_unacknowledged_results_overflow() {
     let inbox = Inbox::default();
     for id in 1..=(INBOX as u64 + 5) {
         inbox.finished(&Finished {
@@ -200,17 +269,60 @@ fn the_inbox_hands_each_result_over_once_and_stays_bounded() {
         inbox.dropped(vec![format!("C:\\in\\{index}.txt")], 1.0, 2.0);
     }
     inbox.dropped(Vec::new(), 0.0, 0.0);
-    let view = inbox.take();
+    let view = inbox.poll(None);
     assert_eq!(view.finished.len(), INBOX);
-    assert_eq!(view.finished[0].id, CommandId(6));
+    assert_eq!(view.finished[0].finished.id, CommandId(6));
+    assert!(view.finished_gap);
+    assert_eq!(view.finished_through, INBOX as u64 + 5);
     assert_eq!(view.catalog_generation, 1);
     // Only the latest drops are kept, an empty drop only ends the hover.
     assert_eq!(view.drops.len(), 8);
     assert_eq!(view.drops[0].paths, ["C:\\in\\2.txt"]);
     assert_eq!(view.hover, None);
-    let again = inbox.take();
+    let resent = inbox.poll(None);
+    assert_eq!(resent.finished, view.finished);
+    assert!(resent.finished_gap);
+    let again = inbox.poll(Some(resent.finished_through));
     assert!(again.finished.is_empty() && again.drops.is_empty());
+    assert!(!again.finished_gap);
     assert_eq!(again.catalog_generation, 1);
+}
+
+#[test]
+fn a_lost_poll_can_read_the_same_finished_commands_until_acknowledged() {
+    let inbox = Inbox::default();
+    let finish = |id| {
+        inbox.finished(&Finished {
+            id: CommandId(id),
+            command: "vault_status",
+            ok: true,
+            result: Value::Null,
+            error: None,
+        })
+    };
+    finish(50);
+    finish(12);
+    let lost = inbox.poll(Some(0));
+    assert_eq!(lost.finished_through, 2);
+    assert!(!lost.finished_gap);
+    assert_eq!(
+        lost.finished
+            .iter()
+            .map(|item| (item.sequence, item.finished.id))
+            .collect::<Vec<_>>(),
+        [(1, CommandId(50)), (2, CommandId(12))]
+    );
+    finish(0); // Multiple background results can share the same command ID.
+    let retry = inbox.poll(Some(0));
+    assert_eq!(retry.finished[..2], lost.finished);
+    assert_eq!(retry.finished[2].finished.id, CommandId(0));
+    assert_eq!(retry.finished_through, 3);
+    let ack = inbox.poll(Some(2));
+    assert_eq!(ack.finished, retry.finished[2..]);
+    assert!(!ack.finished_gap);
+    assert_eq!(inbox.poll(None).finished, ack.finished);
+    assert!(inbox.poll(Some(3)).finished.is_empty());
+    assert!(inbox.poll(None).finished.is_empty());
 }
 
 #[derive(Default, Clone)]

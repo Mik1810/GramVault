@@ -210,13 +210,6 @@ pub struct LiveView {
     inbox: InboxView,
 }
 
-fn view(state: &LiveState) -> LiveView {
-    LiveView {
-        status: state.core.status(),
-        inbox: state.inbox.take(),
-    }
-}
-
 impl LiveState {
     /// Shell drag-and-drop events from the window (#25).
     pub fn drag(&self, event: &tauri::DragDropEvent) {
@@ -334,9 +327,8 @@ pub fn default_download_dir() -> Option<String> {
 /// Reads the saved credentials, which on Linux may wait for the user to unlock
 /// the system keyring: async, so the UI thread keeps drawing meanwhile.
 #[tauri::command]
-pub async fn live_start(state: tauri::State<'_, LiveState>) -> Result<LiveView, UserError> {
-    state.core.start(state.inbox.clone());
-    Ok(view(&state))
+pub async fn live_start(state: tauri::State<'_, LiveState>) -> Result<LiveStatus, UserError> {
+    Ok(state.core.start(state.inbox.clone()))
 }
 
 /// Async for the same reason as `live_start`: it may wait for the keyring.
@@ -417,8 +409,11 @@ pub async fn save_api_credentials(
 }
 
 #[tauri::command]
-pub fn live_poll(state: tauri::State<'_, LiveState>) -> LiveView {
-    view(&state)
+pub fn live_poll(state: tauri::State<'_, LiveState>, after: Option<u64>) -> LiveView {
+    LiveView {
+        status: state.core.status(),
+        inbox: state.inbox.poll(after),
+    }
 }
 
 /// Direct reply to the creation dialog. It never enters the driver status or command history.
@@ -445,4 +440,12 @@ pub fn live_submit(
         busy: outcome == Submit::Busy,
         closed: outcome == Submit::Closed,
     })
+}
+
+#[tauri::command]
+pub async fn live_queue_download_batch(
+    state: tauri::State<'_, LiveState>,
+    command: Command,
+) -> Result<serde_json::Value, UserError> {
+    state.core.queue_download_batch(command).await
 }

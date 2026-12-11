@@ -6,9 +6,11 @@ Select one or more files and click **Download**. GramVault downloads them one af
 
 Every download is checked against the file's SHA-256 fingerprint before it is saved: a damaged file is never shown as good. If a file with the same name is already in the destination folder, it is kept and the new copy gets a number.
 
+If adding the number would make the local name too long, GramVault shortens the new copy's name and keeps its extension whenever it fits. The archive keeps the original name.
+
 ## Open
 
-Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program the system associates with its type. If an intact copy saved by GramVault is already there, it opens that one without downloading again.
+Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program the system associates with its type. If a previously saved copy has the same size and timestamps, GramVault opens it immediately. If those details have changed, it verifies the file before reusing it. Use **Download** when you want GramVault to verify the contents of an existing copy as well.
 
 ::: warning Copies do not sync back
 The file that opens is a copy on your PC. Editing it does not change the archive. To keep your changes, upload the edited file again. On Windows, files opened from the [archive folders in File Explorer](./file-explorer) are different: your changes are uploaded as a new version.
@@ -17,6 +19,10 @@ The file that opens is a copy on your PC. Editing it does not change the archive
 ## While a download runs
 
 Downloads run in the background: you can keep browsing, and you can queue more. [Transfers](./transfers) shows the download in progress and the ones waiting; you can remove a waiting download from the queue.
+
+The queue stays on this PC. If you quit GramVault or switch archives, downloads resume when you reopen the same archive with a connection. For a file stored in parts, GramVault keeps the parts it has finished and verified, then resumes at the next one.
+
+Large files stored in parts are normally assembled in a temporary file in your download folder. GramVault gives it the final name after checking the whole file. Keep the temporary file if you want to resume. If the destination drive is disconnected, reconnect it at the same path to continue.
 
 ## Export the whole archive
 

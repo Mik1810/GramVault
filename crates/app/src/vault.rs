@@ -40,8 +40,11 @@ use std::{
 };
 
 mod copies;
+pub(crate) use copies::CopyCheck;
 mod edit;
 pub use edit::Batch;
+mod queued_download;
+pub(crate) use queued_download::DownloadRunner;
 mod transfer;
 pub use transfer::MAX_DROPPED;
 
@@ -809,7 +812,9 @@ impl LiveVault {
                 recent.push(self.transfer_entry(&op).await);
             }
         }
-        Ok(json!({ "active": active, "recent": recent }))
+        Ok(
+            json!({ "vault_id": self.vault(), "active": active, "recent": recent, "downloads": self.list_downloads().await? }),
+        )
     }
 
     /// States of the operations still pending (first page), for the trace.

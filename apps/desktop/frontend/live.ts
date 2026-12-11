@@ -1,7 +1,9 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { submitDownloadBatches } from './downloadBatches';
+import { readFinishedPoll } from './finishedPoll';
 import { t } from './i18n';
-import { errorText, toUserError, type UserError } from './i18n/errors';
+import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
 
 export type Channel = { chat_id: number; vault_id: string };
@@ -10,6 +12,7 @@ export type Snapshot = {
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
+  pending_downloads?: number | null;
   /** A download or open running in the background; other commands stay available. */
   task: string | null;
 };
@@ -24,7 +27,11 @@ export type Finished = { id: number; command: string; ok: boolean; result: unkno
 export type Command = { command: string; [field: string]: unknown };
 /** Files dropped from the system shell; x and y are physical pixels. */
 export type Dropped = { paths: string[]; x: number; y: number };
-type LiveView = { status: Status; finished: Finished[]; catalogGeneration: number; drops: Dropped[]; hover: [number, number] | null };
+type LiveView = {
+  status: Status; finished: (Finished & { sequence: number })[];
+  finishedThrough: number; finishedGap: boolean;
+  catalogGeneration: number; drops: Dropped[]; hover: [number, number] | null;
+};
 type Reply = { accepted: number | null; busy: boolean; closed: boolean };
 
 /** The short name of a command in the current language; an unknown one keeps its code. */
@@ -39,12 +46,16 @@ export type Live = {
   lastOk: Readonly<Record<string, Finished>>;
   /** Grows every time the open catalog changed; views reload on change. */
   catalogGeneration: number;
+  resultsGap?: number;
   notice: string | null;
   start: () => void;
   /** live_start has not answered yet (on Linux it may wait for the keyring). */
   startPending: boolean;
-  /** Resolves true when the command was queued. */
-  send: (command: Command) => Promise<boolean>;
+  /** Resolves true when queued and optionally reports the backend command ID. */
+  send: (command: Command, onAccepted?: (id: number) => void) => Promise<boolean>;
+  queueDownloads?: (vault: string, nodes: string[], destination: string | null) => Promise<void>;
+  downloadNotice?: { message: string; failed: boolean };
+  dismissDownloadNotice?: () => void;
   /** Where files from the system hover, in CSS pixels; null when none. */
   hover: { x: number; y: number } | null;
   /** Registers the receiver of dropped files (one at a time). */
@@ -61,58 +72,104 @@ export function useLive(): Live {
   const [results, setResults] = useState<Finished[]>([]);
   const [lastOk, setLastOk] = useState<Readonly<Record<string, Finished>>>({});
   const [catalogGeneration, setGeneration] = useState(0);
+  const [resultsGap, setResultsGap] = useState<number>();
   const [notice, setNotice] = useState<string | null>(null);
+  const [downloadNotice, setDownloadNotice] = useState<Live['downloadNotice']>();
+  const dismissDownloadNotice = useCallback(() => setDownloadNotice(undefined), []);
   // live_start can wait for the system keyring on Linux.
   const [startPending, setStartPending] = useState(false);
-  const seen = useRef(false);
+  const finishedThrough = useRef<number | null>(null);
+  const backendGeneration = useRef(0);
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const dropHandler = useRef<((drop: Dropped) => void) | null>(null);
 
   const absorb = useCallback((view: LiveView) => {
     setStatus(view.status);
-    if (view.finished.length > 0) {
+    const { finished, through, gap } = readFinishedPoll(finishedThrough.current, view);
+    if (finished.length > 0) {
       // Periodic reads (the Transfers page) must not push other results out.
-      const shown = view.finished.filter((item) => !['transfers', 'auto_checkpoint', 'checkpoint_status'].includes(item.command));
-      if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 12));
-      const ok = view.finished.filter((item) => item.ok);
+      const shown = finished.filter((item) => !['transfers', 'auto_checkpoint', 'checkpoint_status'].includes(item.command));
+      if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 64));
+      const ok = finished.filter((item) => item.ok);
       if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
     }
-    setGeneration(view.catalogGeneration);
+    if (gap) setResultsGap(through);
+    if (gap || backendGeneration.current !== view.catalogGeneration) {
+      backendGeneration.current = view.catalogGeneration;
+      setGeneration((generation) => generation + 1);
+    }
+    finishedThrough.current = through;
     // The shell reports physical pixels; the page works in CSS pixels.
     const scale = window.devicePixelRatio || 1;
     setHover(view.hover ? { x: view.hover[0] / scale, y: view.hover[1] / scale } : null);
     for (const drop of view.drops) dropHandler.current?.({ paths: drop.paths, x: drop.x / scale, y: drop.y / scale });
-    seen.current = true;
   }, []);
 
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
-    const poll = () => void invoke<LiveView>('live_poll').then((view) => { if (active) absorb(view); }, () => undefined);
-    poll();
-    const timer = window.setInterval(poll, 250);
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const view = await invoke<LiveView>('live_poll', { after: finishedThrough.current });
+        if (active) absorb(view);
+      } catch {
+        // The next poll sends the same acknowledgment if the reply was lost.
+      } finally {
+        if (active) timer = window.setTimeout(poll, 250);
+      }
+    };
+    void poll();
     return () => { active = false; window.clearInterval(timer); };
   }, [absorb]);
 
   const start = useCallback(() => {
     setNotice(null);
     setStartPending(true);
-    void invoke<LiveView>('live_start').then(absorb, (reason: unknown) => setNotice(message(reason)))
+    void invoke('live_start').catch((reason: unknown) => setNotice(message(reason)))
       .finally(() => setStartPending(false));
-  }, [absorb]);
+  }, []);
 
-  const send = useCallback(async (command: Command) => {
+  const send = useCallback(async (command: Command, onAccepted?: (id: number) => void) => {
     setNotice(null);
+    let reply: Reply;
     try {
-      const reply = await invoke<Reply>('live_submit', { command });
-      if (reply.busy) setNotice(t('toast.busy'));
-      else if (reply.closed) setNotice(t('toast.sessionInactive'));
-      return reply.accepted !== null;
+      reply = await invoke<Reply>('live_submit', { command });
     } catch (reason) {
       setNotice(message(reason));
       return false;
     }
+    if (reply.busy) setNotice(t('toast.busy'));
+    else if (reply.closed) setNotice(t('toast.sessionInactive'));
+    if (reply.accepted === null) return false;
+    onAccepted?.(reply.accepted);
+    return true;
   }, []);
+
+  const queueDownloads = useCallback(async (vault: string, nodes: string[], destination: string | null) => {
+    dismissDownloadNotice();
+    const result = await submitDownloadBatches(nodes, async (batch) => {
+      try {
+        return await invoke<{ queued: number }>('live_queue_download_batch', {
+          command: { command: 'queue_downloads', vault_id: vault, destination, nodes: batch },
+        });
+      } catch (reason) {
+        const error = toUserError(reason);
+        return { error, unconfirmed: !isUserError(reason) || error.code === 'session_stopped' };
+      }
+    });
+    const count = t('toast.downloadsQueuedCount', { count: result.queued });
+    const detail = result.error && t(result.unconfirmed ? 'toast.downloadQueueUnknown' : 'toast.downloadQueueStopped', {
+      error: errorText(result.error),
+    });
+    setDownloadNotice({ message: detail ? `${count} ${detail}` : count, failed: !!result.error });
+  }, [dismissDownloadNotice]);
+
+  useEffect(() => {
+    if (!downloadNotice || downloadNotice.failed) return;
+    const timer = window.setTimeout(dismissDownloadNotice, 5000);
+    return () => window.clearTimeout(timer);
+  }, [downloadNotice, dismissDownloadNotice]);
 
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
@@ -123,7 +180,10 @@ export function useLive(): Live {
     if (vaultOpen) void send(autoCheckpointCommand());
   }, [vaultOpen, send]);
 
-  return { status, results, lastOk, catalogGeneration, notice, start, startPending, send, hover, onDrop };
+  return {
+    status, results, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads,
+    downloadNotice, dismissDownloadNotice, hover, onDrop,
+  };
 }
 
 const DOWNLOAD_DIR = 'gramvault.downloadDir';
@@ -182,12 +242,6 @@ export function setAutoCheckpoint(setting: AutoCheckpointSetting) {
 /** The command telling the driver the setting (0 turns checkpoints off). */
 export function autoCheckpointCommand(setting: AutoCheckpointSetting = autoCheckpoint()): Command {
   return { command: 'auto_checkpoint', every: setting.on ? setting.every : 0 };
-}
-
-/** The download command, with the folder chosen in Settings if any. */
-export function downloadCommand(node: string): Command {
-  const destination = downloadDir();
-  return destination ? { command: 'download_file', node, destination } : { command: 'download_file', node };
 }
 
 /**

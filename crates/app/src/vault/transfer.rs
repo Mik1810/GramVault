@@ -6,7 +6,7 @@
 //! the driver's background steps upload and confirm. A download writes a
 //! verified copy into the destination folder and never replaces a file
 //! already there.
-use super::{LiveVault, MAX_FILE_BYTES, VaultError};
+use super::{CopyCheck, LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
@@ -188,12 +188,13 @@ impl LiveVault {
     /// GramVault wrote earlier and still intact is reused; otherwise the bytes
     /// come from the verified cache, or are downloaded and verified first.
     /// An existing file with the same name is kept: the copy gets a number.
-    pub async fn deliver_file(
+    pub(crate) async fn deliver_file(
         &self,
         live: &mut LiveSession,
         node: NodeId,
         destination: &Path,
         open: bool,
+        copy_check: &mut CopyCheck,
     ) -> Result<Value, VaultError> {
         if !destination.is_absolute() || !destination.is_dir() {
             return Err(CatalogError::InvalidOptions.into());
@@ -206,13 +207,9 @@ impl LiveVault {
             .and_then(|node| node.name)
             .ok_or(CatalogError::NotFound)?;
         let copies = super::copies::LocalCopies::new(&self.paths.config);
-        let found = copies.find(
-            node,
-            content.blob_id,
-            content.sha256,
-            name.as_str(),
-            destination,
-        );
+        let found = copy_check
+            .poll(&copies, node, &content, &name, destination, open)
+            .await?;
         let reused = found.is_some();
         let path = match found {
             Some(path) => path,
@@ -227,7 +224,7 @@ impl LiveVault {
                 let path = match outcome {
                     ExportOutcome::Written(path) | ExportOutcome::Skipped(path) => path,
                 };
-                copies.remember(node, content.blob_id, &path);
+                copies.remember(node, content.blob_id, &name, &path);
                 path
             }
         };

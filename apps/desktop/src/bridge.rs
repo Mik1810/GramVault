@@ -26,6 +26,10 @@ use tokio::sync::{broadcast, mpsc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct CommandId(pub u64);
 
+// The frontend can still receive a result from a previous driver after the
+// session restarts. IDs stay unique for the lifetime of the desktop process.
+static NEXT_COMMAND_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Lightweight signals for the UI; it may ask for a full refresh whenever it
 /// suspects it missed one (e.g. a lagged receiver).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -54,7 +58,6 @@ pub enum Submit {
 
 pub struct CommandBus<C> {
     sender: mpsc::Sender<(CommandId, C)>,
-    next: Arc<AtomicU64>,
     events: broadcast::Sender<CoreEvent>,
 }
 
@@ -62,7 +65,6 @@ impl<C> Clone for CommandBus<C> {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
-            next: self.next.clone(),
             events: self.events.clone(),
         }
     }
@@ -81,7 +83,6 @@ impl<C: Send + 'static> CommandBus<C> {
         (
             Self {
                 sender,
-                next: Arc::new(AtomicU64::new(1)),
                 events: events.clone(),
             },
             CommandQueue { receiver, events },
@@ -90,7 +91,7 @@ impl<C: Send + 'static> CommandBus<C> {
 
     /// Never awaits: safe to call from a UI handler.
     pub fn submit(&self, command: C) -> Submit {
-        let id = CommandId(self.next.fetch_add(1, Ordering::Relaxed));
+        let id = CommandId(NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed));
         match self.sender.try_send((id, command)) {
             Ok(()) => Submit::Accepted(id),
             Err(mpsc::error::TrySendError::Full(_)) => Submit::Busy,

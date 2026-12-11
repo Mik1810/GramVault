@@ -7,8 +7,8 @@ mod tdlib;
 mod upload;
 
 pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
-pub(crate) use download::append_part;
 pub use download::{DownloadError, DownloadService, DownloadTransport};
+pub(crate) use download::{append_part, discard_queued_assembly, queued_directory};
 pub use retry::{FailureClass, RetryDecision, RetryPolicy, classify};
 pub use scheduler::{
     Clock, JobKey, Lane, Limits, ParkReason, Placement, ReadyQueue, Scheduler, SchedulerHandle,

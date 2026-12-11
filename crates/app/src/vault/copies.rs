@@ -1,21 +1,19 @@
 //! Copies of vault files written into the user's folders (Scarica, Apri).
 //!
-//! GramVault remembers where it wrote each file and what that file looked
-//! like on disk, so opening or downloading the same version again reuses an
-//! intact copy instead of writing another one. The record is only a hint: a
-//! copy is reused when its path still holds the same file, unchanged since it
-//! was written (size, modification and creation time), or, if only the times
-//! changed, when its bytes still hash to the expected SHA-256. Otherwise a new
-//! copy is written next to it; the user's file is never replaced or removed.
-use gramvault_domain::{BlobId, Hash256, NodeId};
+//! Download verifies remembered copies against the catalog. Open uses a fast
+//! metadata check for an apparently unchanged copy, and verifies its SHA-256
+//! when metadata changes. If reuse fails, a new copy sits beside the user's.
+use crate::transfers::{DownloadError, verify_download};
+use gramvault_catalog::content::ContentRef;
+use gramvault_domain::{BlobId, Hash256, LogicalName, NodeId};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+use tokio::task::JoinHandle;
 
 /// Copies remembered per vault; the oldest records are dropped first.
 const MAX_RECORDS: usize = 2000;
@@ -51,6 +49,10 @@ impl Stamp {
 struct Record {
     path: PathBuf,
     stamp: Stamp,
+    /// The catalog spelling that produced this copy, even if its disk name
+    /// was shortened. Older registries can still use the name at the path.
+    #[serde(default)]
+    logical_name: Option<String>,
     /// Order of writing, to drop the oldest records first.
     serial: u64,
 }
@@ -66,6 +68,66 @@ struct Registry {
 /// The remembered copies of one vault, in `config/local-copies.json`.
 pub struct LocalCopies {
     file: PathBuf,
+}
+
+/// One check per download job and version, even if the transfer is polled
+/// repeatedly while Telegram fetches a replacement.
+#[derive(Default)]
+pub(crate) struct CopyCheck {
+    version: Option<(BlobId, LogicalName)>,
+    worker: Option<JoinHandle<Option<(PathBuf, Stamp)>>>,
+}
+
+impl CopyCheck {
+    pub(crate) async fn poll(
+        &mut self,
+        copies: &LocalCopies,
+        node: NodeId,
+        content: &ContentRef,
+        name: &LogicalName,
+        folder: &Path,
+        quick_open: bool,
+    ) -> Result<Option<PathBuf>, DownloadError> {
+        let blob = content.blob_id;
+        if self
+            .version
+            .as_ref()
+            .is_none_or(|(previous, previous_name)| *previous != blob || previous_name != name)
+        {
+            self.version = Some((blob, name.clone()));
+            let expected = (content.size, content.sha256);
+            self.worker = None;
+            if let Some(record) = copies.candidate(node, blob, name.as_str(), folder) {
+                if quick_open
+                    && record.stamp.size == content.size
+                    && Stamp::of(&record.path).as_ref() == Some(&record.stamp)
+                {
+                    return Ok(Some(record.path));
+                }
+                self.worker = Some(tokio::task::spawn_blocking(move || {
+                    verify_candidate(record.path, expected)
+                }));
+            }
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            return Err(DownloadError::InProgress);
+        }
+        let Some(worker) = self.worker.take() else {
+            return Ok(None);
+        };
+        let Some((path, stamp)) = worker.await.ok().flatten() else {
+            return Ok(None);
+        };
+        if Stamp::of(&path).as_ref() != Some(&stamp) {
+            return Ok(None);
+        }
+        copies.refresh_stamp(node, blob, &path, stamp);
+        Ok(Some(path))
+    }
 }
 
 fn key(node: NodeId, blob: BlobId) -> String {
@@ -97,44 +159,34 @@ impl LocalCopies {
         }
     }
 
-    /// An intact copy of this version named `name` in `folder`, if one is
-    /// remembered. Hashes the file only when its times changed but not its size.
-    pub fn find(
-        &self,
-        node: NodeId,
-        blob: BlobId,
-        sha256: Hash256,
-        name: &str,
-        folder: &Path,
-    ) -> Option<PathBuf> {
-        let mut registry = self.load();
-        let record = registry.copies.get(&key(node, blob))?.clone();
-        let same_place = record.path.parent() == Some(folder)
-            && record
+    /// A remembered path in the requested folder and under the current name.
+    fn candidate(&self, node: NodeId, blob: BlobId, name: &str, folder: &Path) -> Option<Record> {
+        let record = self.load().copies.remove(&key(node, blob))?;
+        let same_name = match record.logical_name.as_deref() {
+            Some(original) => original == name,
+            None => record
                 .path
                 .file_name()
                 .and_then(|file| file.to_str())
-                .is_some_and(|file| file == name || numbered_from(file, name));
-        if !same_place {
-            return None;
-        }
-        let now = Stamp::of(&record.path)?;
-        if now == record.stamp {
-            return Some(record.path);
-        }
-        // Opened and saved without changes, or copied back: same bytes.
-        if now.size == record.stamp.size && hash_file(&record.path, now.size) == Some(sha256) {
-            if let Some(entry) = registry.copies.get_mut(&key(node, blob)) {
-                entry.stamp = now;
-            }
+                .is_some_and(|file| file == name || numbered_from(file, name)),
+        };
+        let same_place = record.path.parent() == Some(folder) && same_name;
+        same_place.then_some(record)
+    }
+
+    fn refresh_stamp(&self, node: NodeId, blob: BlobId, path: &Path, stamp: Stamp) {
+        let mut registry = self.load();
+        if let Some(record) = registry.copies.get_mut(&key(node, blob))
+            && record.path == path
+            && record.stamp != stamp
+        {
+            record.stamp = stamp;
             self.save(&registry);
-            return Some(record.path);
         }
-        None
     }
 
     /// Remembers the copy just written at `path`.
-    pub fn remember(&self, node: NodeId, blob: BlobId, path: &Path) {
+    pub fn remember(&self, node: NodeId, blob: BlobId, name: &LogicalName, path: &Path) {
         let Some(stamp) = Stamp::of(path) else {
             return;
         };
@@ -146,6 +198,7 @@ impl LocalCopies {
             Record {
                 path: path.to_path_buf(),
                 stamp,
+                logical_name: Some(name.as_str().to_owned()),
                 serial,
             },
         );
@@ -180,24 +233,15 @@ fn numbered_from(file: &str, name: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn hash_file(path: &Path, expected: u64) -> Option<Hash256> {
-    use sha2::{Digest, Sha256};
-    let mut file = fs::File::open(path).ok()?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 20];
-    let mut total = 0_u64;
-    loop {
-        let count = file.read(&mut buffer).ok()?;
-        if count == 0 {
-            break;
-        }
-        total += count as u64;
-        if total > expected {
-            return None;
-        }
-        digest.update(&buffer[..count]);
-    }
-    (total == expected).then(|| Hash256::from_bytes(digest.finalize().into()))
+fn verify_candidate(path: PathBuf, (size, hash): (u64, Hash256)) -> Option<(PathBuf, Stamp)> {
+    let stamp = Stamp::of(&path)?;
+    let folder = path.parent()?;
+    // Resolve the destination directory as export does. Leave the final
+    // component to the verifier so a file replaced by a symlink is refused.
+    let resolved = folder.canonicalize().ok()?;
+    verify_download(&resolved.join(path.file_name()?), size, hash).ok()?;
+    (folder.canonicalize().ok()? == resolved && Stamp::of(&path).as_ref() == Some(&stamp))
+        .then_some((path, stamp))
 }
 
 #[cfg(test)]
@@ -207,6 +251,21 @@ mod tests {
     fn sha(bytes: &[u8]) -> Hash256 {
         use sha2::{Digest, Sha256};
         Hash256::from_bytes(Sha256::digest(bytes).into())
+    }
+
+    fn find(
+        copies: &LocalCopies,
+        node: NodeId,
+        blob: BlobId,
+        bytes: &[u8],
+        name: &str,
+        folder: &Path,
+    ) -> Option<PathBuf> {
+        verify_candidate(
+            copies.candidate(node, blob, name, folder)?.path,
+            (bytes.len() as u64, sha(bytes)),
+        )
+        .map(|(path, _)| path)
     }
 
     #[test]
@@ -220,40 +279,71 @@ mod tests {
         let content = b"contenuto originale";
         let path = folder.join("tesi.pdf");
         fs::write(&path, content).unwrap();
-        copies.remember(node, blob, &path);
+        copies.remember(node, blob, &LogicalName::new("tesi.pdf").unwrap(), &path);
+        // Existing records without the logical name keep their old lookup.
+        let mut registry = copies.load();
+        registry
+            .copies
+            .get_mut(&key(node, blob))
+            .unwrap()
+            .logical_name = None;
+        copies.save(&registry);
 
-        // Untouched: reused without reading the bytes.
+        // Untouched: verified and reused.
         assert_eq!(
-            copies.find(node, blob, sha(content), "tesi.pdf", &folder),
+            find(&copies, node, blob, content, "tesi.pdf", &folder),
             Some(path.clone())
         );
         // Another folder or another name: not this copy.
         assert_eq!(
-            copies.find(node, blob, sha(content), "tesi.pdf", dir.path()),
+            find(&copies, node, blob, content, "tesi.pdf", dir.path()),
             None
         );
         assert_eq!(
-            copies.find(node, blob, sha(content), "altro.pdf", &folder),
+            find(&copies, node, blob, content, "altro.pdf", &folder),
             None
         );
         // Saved again with the same bytes (new time): still reused.
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&path, content).unwrap();
         assert_eq!(
-            copies.find(node, blob, sha(content), "tesi.pdf", &folder),
+            find(&copies, node, blob, content, "tesi.pdf", &folder),
             Some(path.clone())
         );
         // Edited by the user: a new copy is needed, the edit stays.
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&path, b"contenuto cambiato!").unwrap();
         assert_eq!(
-            copies.find(node, blob, sha(content), "tesi.pdf", &folder),
+            find(&copies, node, blob, content, "tesi.pdf", &folder),
             None
         );
         // Deleted: not found.
         fs::remove_file(&path).unwrap();
         assert_eq!(
-            copies.find(node, blob, sha(content), "tesi.pdf", &folder),
+            find(&copies, node, blob, content, "tesi.pdf", &folder),
+            None
+        );
+    }
+
+    #[test]
+    fn a_shortened_copy_is_reusable_only_under_its_original_catalog_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = LocalCopies::new(dir.path());
+        let (node, blob) = (NodeId::new_random(), BlobId::new_random());
+        let name = LogicalName::new(format!("{}a.pdf", "x".repeat(250))).unwrap();
+        let renamed = format!("{}b.pdf", "x".repeat(250));
+        let shortened = crate::folders::paths::numbered(name.as_str(), 1);
+        assert_eq!(crate::folders::paths::numbered(&renamed, 1), shortened);
+        let path = dir.path().join(shortened);
+        let content = b"saved file";
+        fs::write(&path, content).unwrap();
+        copies.remember(node, blob, &name, &path);
+        assert_eq!(
+            find(&copies, node, blob, content, name.as_str(), dir.path()),
+            Some(path)
+        );
+        assert_eq!(
+            find(&copies, node, blob, content, &renamed, dir.path()),
             None
         );
     }
@@ -265,5 +355,72 @@ mod tests {
         assert!(!numbered_from("tesi (2).doc", "tesi.pdf"));
         assert!(!numbered_from("tesi2.pdf", "tesi.pdf"));
         assert!(!numbered_from("tesi ().pdf", "tesi.pdf"));
+    }
+
+    #[tokio::test]
+    async fn download_rejects_an_edit_with_restored_timestamps_but_open_uses_the_fast_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        let copies = LocalCopies::new(dir.path());
+        let (node, blob) = (NodeId::new_random(), BlobId::new_random());
+        let original = b"original";
+        let edited = b"modified";
+        fs::write(&path, original).unwrap();
+        let stamp = Stamp::of(&path).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let name = LogicalName::new("notes.txt").unwrap();
+        copies.remember(node, blob, &name, &path);
+
+        fs::write(&path, edited).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(Stamp::of(&path), Some(stamp));
+        let content = ContentRef {
+            blob_id: blob,
+            size: original.len() as u64,
+            sha256: sha(original),
+            stored: None,
+            copies: vec![],
+            parts: vec![],
+        };
+        let check = async |quick_open| {
+            let mut check = CopyCheck::default();
+            loop {
+                match check
+                    .poll(&copies, node, &content, &name, dir.path(), quick_open)
+                    .await
+                {
+                    Err(DownloadError::InProgress) => tokio::task::yield_now().await,
+                    result => break result.unwrap(),
+                }
+            }
+        };
+        assert_eq!(
+            CopyCheck::default()
+                .poll(&copies, node, &content, &name, dir.path(), true)
+                .await
+                .unwrap(),
+            Some(path.clone())
+        );
+        let limit = std::time::Duration::from_secs(5);
+        assert_eq!(
+            tokio::time::timeout(limit, check(false)).await.unwrap(),
+            None
+        );
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified + std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(limit, check(true)).await.unwrap(),
+            None
+        );
+        assert_eq!(fs::read(&path).unwrap(), edited);
     }
 }

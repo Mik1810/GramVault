@@ -4,7 +4,7 @@ import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
 import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
-import { downloadCount, startDownloads, useDownloadQueue, useDownloads } from './downloads';
+import { startDownloads } from './downloads';
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
 import { sorter, t } from './i18n';
@@ -51,8 +51,6 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const generation = live?.catalogGeneration;
   const loaded = useRef(generation);
   const [dropNotice, setDropNotice] = useState<string | null>(null);
-  useDownloadQueue(live);
-  useDownloads();
   // Read by the drop handler, which outlives a single render.
   const target = useRef<{ folder: string | null; editable: boolean }>({ folder: null, editable: false });
   const send = live?.send;
@@ -215,14 +213,14 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     moveTo={canEdit && live && !request.prefix.trim() ? (nodes, parent) => void live.send({ command: 'move', nodes, parent }) : undefined}
     download={canEdit && live ? (id) => {
       const entry = shown.find((item) => item.id === id);
-      if (entry) startDownloads(live, [downloadItem(entry)]);
+      if (entry) void startDownloads(live, [downloadItem(entry)]);
     } : undefined}
     dropTarget={dropTarget}
     archives={archives}
     transfers={live && canEdit ? {
       open: () => { select(null); setShowTransfers(true); },
       active: showTransfers,
-      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + downloadCount(),
+      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + (live.status?.snapshot?.pending_downloads ?? 0),
       view: <Transfers live={live} />,
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}

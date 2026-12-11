@@ -3,8 +3,10 @@ use gramvault_app::{
     cache::{BlobCache, CacheConfig, Conflict, ExportOutcome},
     transfers::{DownloadError, DownloadService, DownloadTransport},
 };
-use gramvault_catalog::{FileMetadata, queries::RemoteAvailability};
+use gramvault_catalog::{FileMetadata, downloads::DownloadChange, queries::RemoteAvailability};
+use gramvault_protocol::crypto::ArchiveKey;
 use std::{
+    io::Write,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -289,6 +291,17 @@ async fn stored_in_parts_sent(
     part: usize,
     order: &[usize],
 ) -> NodeId {
+    store_parts(rig, name, bytes, part, order, None).await
+}
+
+async fn store_parts(
+    rig: &Rig,
+    name: &str,
+    bytes: &[u8],
+    part: usize,
+    order: &[usize],
+    key: Option<&ArchiveKey>,
+) -> NodeId {
     let node = NodeId::new_random();
     let blob = BlobId::new_random();
     rig.catalog
@@ -310,12 +323,15 @@ async fn stored_in_parts_sent(
     let chunks: Vec<&[u8]> = bytes.chunks(part).collect();
     for &index in order {
         let chunk = chunks[index];
+        let payload = key.map_or_else(|| chunk.to_vec(), |key| key.seal(chunk));
+        let stored_size = key.map(|_| payload.len() as i64);
+        let stored_hash = key.map(|_| Sha256::digest(&payload).to_vec());
         let SendOutcome::Confirmed(locator) = rig
             .fake
             .send_document(Document {
                 chat: rig.chat(),
                 caption: format!("fixture {name} part {}", index + 1),
-                source: DocumentSource::Control(chunk.to_vec()),
+                source: DocumentSource::Control(payload),
                 name: None,
             })
             .await
@@ -323,7 +339,7 @@ async fn stored_in_parts_sent(
             panic!("fixture part not confirmed");
         };
         db.execute(
-            "INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown')",
+            "INSERT INTO blob_parts(vault_id,blob_id,part_index,size,sha256,chat_id,message_id,availability,stored_size,stored_sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,'unknown',?8,?9)",
             rusqlite::params![
                 rig.seed.vault_id.as_bytes(),
                 blob.as_bytes(),
@@ -331,7 +347,9 @@ async fn stored_in_parts_sent(
                 chunk.len() as i64,
                 &Sha256::digest(chunk)[..],
                 rig.seed.chat_id,
-                locator.message_id.get()
+                locator.message_id.get(),
+                stored_size,
+                stored_hash,
             ],
         )
         .unwrap();
@@ -421,6 +439,220 @@ async fn a_file_in_parts_resumes_at_the_part_still_downloading() {
     assert_eq!(fs::read(lease.path()).unwrap(), bytes);
     // One InProgress and one delivery per part.
     assert_eq!(transport.calls.load(Ordering::SeqCst), 6);
+}
+
+const QUEUED_PART_SIZE: usize = 40 << 10;
+
+#[tokio::test]
+async fn queued_download_keeps_parts_from_a_legacy_cache_assembly() {
+    let rig = Rig::new().await;
+    let bytes = large();
+    let node = stored_in_parts(&rig, "large.bin", &bytes, QUEUED_PART_SIZE).await;
+    let destination = user_folder(&rig);
+    let catalog = rig.catalog.handle();
+    let vault = rig.seed.vault_id;
+    catalog
+        .change_download(
+            vault,
+            DownloadChange::Enqueue {
+                nodes: vec![node],
+                destination: destination.clone(),
+                at: time(),
+            },
+        )
+        .await
+        .unwrap();
+    let job = catalog.downloads(vault, true, 1).await.unwrap()[0].id;
+    for change in [
+        DownloadChange::Start(job),
+        DownloadChange::Target(job, LogicalName::new("large.bin").unwrap()),
+        DownloadChange::PartsDone(job, 1),
+    ] {
+        catalog.change_download(vault, change).await.unwrap();
+    }
+    let downloads = service(&rig);
+    let assembly = downloads.cache().queued_assembly_path(job);
+    fs::write(&assembly, &bytes[..QUEUED_PART_SIZE]).unwrap();
+    let resumed = catalog.downloads(vault, true, 1).await.unwrap().remove(0);
+    let transport = Counting::new(&rig.fake);
+    let output = destination.join("large.bin");
+    assert_eq!(
+        downloads.export_queued(&resumed, &transport).await.unwrap(),
+        ExportOutcome::Written(output.clone())
+    );
+    assert_eq!(fs::read(output).unwrap(), bytes);
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 2);
+    assert!(!assembly.exists());
+}
+
+#[tokio::test]
+async fn queued_download_resumes_after_an_interrupted_part_write() {
+    resume_queued_download(QUEUED_PART_SIZE / 2, false).await;
+}
+
+#[tokio::test]
+async fn queued_download_resumes_after_a_part_write_without_a_catalog_commit() {
+    resume_queued_download(QUEUED_PART_SIZE, true).await;
+}
+
+async fn resume_queued_download(uncommitted_bytes: usize, encrypted: bool) {
+    let key = encrypted.then(|| std::sync::Arc::new(ArchiveKey::generate()));
+    let rig = Rig::with_recipient(key.as_ref().map(|key| key.recipient_sha256().into())).await;
+    let bytes = large();
+    let node = store_parts(
+        &rig,
+        "large.bin",
+        &bytes,
+        QUEUED_PART_SIZE,
+        &[0, 1, 2],
+        key.as_deref(),
+    )
+    .await;
+    let next = stored(&rig, "next.txt", FILE).await;
+    let destination = user_folder(&rig);
+    let vault = rig.seed.vault_id;
+    let catalog = rig.catalog.handle();
+    let queue = DownloadChange::Enqueue {
+        nodes: vec![node, next.node],
+        destination: destination.clone(),
+        at: time(),
+    };
+    assert_eq!(catalog.change_download(vault, queue).await.unwrap(), 2);
+    assert_eq!(
+        catalog
+            .change_download(
+                vault,
+                DownloadChange::Enqueue {
+                    nodes: vec![node],
+                    destination: destination.clone(),
+                    at: time(),
+                }
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    let jobs = catalog.downloads(vault, true, 10).await.unwrap();
+    assert_eq!(
+        jobs.iter().map(|job| job.node).collect::<Vec<_>>(),
+        [node, next.node]
+    );
+    catalog
+        .change_download(vault, DownloadChange::Start(jobs[0].id))
+        .await
+        .unwrap();
+    catalog
+        .change_download(
+            vault,
+            DownloadChange::Target(jobs[0].id, LogicalName::new("large.bin").unwrap()),
+        )
+        .await
+        .unwrap();
+    let job = catalog.downloads(vault, true, 1).await.unwrap().remove(0);
+    let downloads = if let Some(key) = &key {
+        service(&rig).with_archive_key(key.clone())
+    } else {
+        service(&rig)
+    };
+    let slow = Slow {
+        fake: &rig.fake,
+        asked: std::sync::Mutex::default(),
+        calls: AtomicUsize::new(0),
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            downloads.export_queued(&job, &slow).await,
+            Err(DownloadError::InProgress)
+        ));
+    }
+    let assembly = destination.join(format!(".gramvault-{}.part", job.id));
+    let target = destination.join("large.bin");
+    assert_eq!(fs::read(&assembly).unwrap(), bytes[..QUEUED_PART_SIZE]);
+    assert!(!target.exists());
+    assert!(!downloads.cache().queued_assembly_path(job.id).exists());
+    assert_eq!(downloads.cache().usage().unwrap().total(), 0);
+    // Leave unverified bytes on disk with only the first part recorded.
+    let mut interrupted = fs::OpenOptions::new().append(true).open(&assembly).unwrap();
+    interrupted
+        .write_all(&vec![0xff; uncommitted_bytes])
+        .unwrap();
+    interrupted.sync_all().unwrap();
+    drop(interrupted);
+    drop(downloads);
+    drop(catalog);
+    let rig = rig.reopen();
+    let downloads = if let Some(key) = &key {
+        service(&rig).with_archive_key(key.clone())
+    } else {
+        service(&rig)
+    };
+    downloads.cache().reconcile().await.unwrap();
+    let catalog = rig.catalog.handle();
+    let jobs_after = catalog.downloads(vault, true, 10).await.unwrap();
+    let resumed = &jobs_after[0];
+    assert_eq!(resumed.id, job.id);
+    assert_eq!(resumed.state, "running");
+    assert_eq!(resumed.target, job.target);
+    assert_eq!(resumed.destination, destination);
+    assert_eq!(resumed.parts_done, 1);
+    assert_eq!(jobs_after[1].id, jobs[1].id);
+    let transport = Counting::new(&rig.fake);
+    let disconnected = destination.with_extension("disconnected");
+    fs::rename(&destination, &disconnected).unwrap();
+    assert!(matches!(
+        downloads.export_queued(resumed, &transport).await,
+        Err(DownloadError::DestinationUnavailable)
+    ));
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        catalog.downloads(vault, true, 1).await.unwrap()[0].parts_done,
+        1
+    );
+    fs::rename(&disconnected, &destination).unwrap();
+
+    fs::write(&target, b"another file").unwrap();
+    let result = downloads.export_queued(resumed, &transport).await.unwrap();
+    assert_eq!(result, ExportOutcome::Skipped(target.clone()));
+    assert_eq!(fs::read(&target).unwrap(), b"another file");
+    assert_eq!(fs::metadata(&assembly).unwrap().len(), bytes.len() as u64);
+    assert_eq!(downloads.cache().usage().unwrap().total(), 0);
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 2);
+
+    // Close with the complete assembly still unpublished, then finish without the network.
+    drop(downloads);
+    drop(catalog);
+    let rig = rig.reopen();
+    let downloads = if let Some(key) = key {
+        service(&rig).with_archive_key(key)
+    } else {
+        service(&rig)
+    };
+    let catalog = rig.catalog.handle();
+    assert_eq!(
+        catalog.downloads(vault, true, 1).await.unwrap()[0].parts_done,
+        3
+    );
+    catalog
+        .change_download(
+            vault,
+            DownloadChange::Target(job.id, LogicalName::new("large (1).bin").unwrap()),
+        )
+        .await
+        .unwrap();
+    let resumed = catalog.downloads(vault, true, 1).await.unwrap().remove(0);
+    let output = destination.join("large (1).bin");
+    let result = downloads.export_queued(&resumed, &Offline).await.unwrap();
+    assert_eq!(result, ExportOutcome::Written(output.clone()));
+    let written = fs::read(output).unwrap();
+    assert_eq!(Sha256::digest(&written), Sha256::digest(&bytes));
+    assert_eq!(written, bytes);
+    assert!(!assembly.exists());
+    assert_eq!(downloads.cache().usage().unwrap().total(), 0);
+    catalog
+        .change_download(vault, DownloadChange::Cancel(jobs[1].id, time()))
+        .await
+        .unwrap();
+    assert_eq!(catalog.download_count(vault).await.unwrap(), 1);
 }
 
 /// Records the progress frames; with `slow`, answers `InProgress` once per

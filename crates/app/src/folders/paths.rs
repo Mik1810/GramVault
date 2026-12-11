@@ -1,5 +1,7 @@
 //! Deterministic mapping from logical names to Windows-safe path components
-//! (#19). Names are never truncated; every changed name is reported.
+//! (#19). Local components are shortened only when their full spelling
+//! would exceed the portable name limit.
+use gramvault_domain::names::MAX_NAME_UTF8_BYTES;
 use std::collections::{HashMap, HashSet};
 
 const FORBIDDEN: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
@@ -48,11 +50,39 @@ pub fn windows_safe(name: &str) -> String {
     safe
 }
 
-fn numbered(name: &str, n: u32) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
-        _ => format!("{name} ({n})"),
+fn split_extension(name: &str) -> (&str, &str) {
+    name.rfind('.')
+        .filter(|&index| index > 0)
+        .map_or((name, ""), |index| name.split_at(index))
+}
+
+fn fit_component(stem: &str, suffix: &str, extension: &str) -> String {
+    let remaining = MAX_NAME_UTF8_BYTES - suffix.len();
+    if stem.len() + extension.len() <= remaining {
+        return format!("{stem}{suffix}{extension}");
     }
+
+    // Keep at least the first scalar of the stem. An extension that takes
+    // nearly the whole component may then need shortening as well.
+    let minimum_stem = stem.chars().next().map_or(0, char::len_utf8);
+    let extension = extension[..extension.floor_char_boundary(remaining - minimum_stem)]
+        .trim_end_matches(['.', ' ']);
+    let stem = &stem[..stem.floor_char_boundary(remaining - extension.len())];
+    let stem = if suffix.is_empty() && extension.is_empty() {
+        stem.trim_end_matches(['.', ' '])
+    } else {
+        stem
+    };
+    format!("{stem}{suffix}{extension}")
+}
+
+pub(crate) fn numbered(name: &str, n: u32) -> String {
+    let (stem, extension) = split_extension(name);
+    fit_component(stem, &format!(" ({n})"), extension)
+}
+
+pub(crate) fn numbered_folder(name: &str, n: u32) -> String {
+    fit_component(name, &format!(" ({n})"), "")
 }
 
 /// Windows compares names case-insensitively. Unicode lowercase is used as
@@ -66,12 +96,14 @@ fn key(name: &str) -> String {
 #[derive(Default)]
 pub struct NameMapper<P> {
     taken: HashMap<P, HashSet<String>>,
+    next_suffix: HashMap<P, HashMap<String, u32>>,
 }
 
 impl<P: std::hash::Hash + Eq + Clone> NameMapper<P> {
     pub fn new() -> Self {
         Self {
             taken: HashMap::new(),
+            next_suffix: HashMap::new(),
         }
     }
 
@@ -85,16 +117,66 @@ impl<P: std::hash::Hash + Eq + Clone> NameMapper<P> {
 
     /// Returns the effective component for `original` in `parent`.
     pub fn assign(&mut self, parent: &P, original: &str) -> String {
-        let base = windows_safe(original);
+        let safe = windows_safe(original);
+        let (stem, extension) = split_extension(&safe);
+        self.assign_parts(parent, stem, "", extension)
+    }
+
+    /// Marks a historical version and reports any additional path mapping.
+    pub(crate) fn assign_version(
+        &mut self,
+        parent: &P,
+        original: &str,
+        version: usize,
+    ) -> (String, bool) {
+        let suffix = format!(" (versione {version})");
+        let (stem, extension) = split_extension(original);
+        let preferred = format!("{stem}{suffix}{extension}");
+        // Sanitize the version's full name, as before. In particular,
+        // CON (versione 1).txt does not need the device-name prefix.
+        let safe = windows_safe(&preferred);
+        let extension_len = if extension.is_empty() {
+            0
+        } else {
+            windows_safe(extension).len()
+        };
+        let extension_start = safe.len() - extension_len;
+        let stem = &safe[..extension_start - suffix.len()];
+        let mapped = self.assign_parts(parent, stem, &suffix, &safe[extension_start..]);
+        let changed = mapped != preferred;
+        (mapped, changed)
+    }
+
+    fn assign_parts(&mut self, parent: &P, stem: &str, suffix: &str, extension: &str) -> String {
         let taken = self.taken.entry(parent.clone()).or_default();
-        let mut candidate = base.clone();
-        let mut n = 1;
-        while taken.contains(&key(&candidate)) {
-            candidate = numbered(&base, n);
-            n += 1;
+        let mut candidate = fit_component(stem, suffix, extension);
+        if !taken.contains(&key(&candidate)) {
+            taken.insert(key(&candidate));
+            return candidate;
         }
-        taken.insert(key(&candidate));
-        candidate
+
+        // Different unshortened components can produce the same initial name
+        // but different numbered names. NUL separates the sanitized components.
+        let mut sequence = String::with_capacity(stem.len() + suffix.len() + extension.len() + 2);
+        sequence.push_str(stem);
+        sequence.push('\0');
+        sequence.push_str(suffix);
+        sequence.push('\0');
+        sequence.push_str(extension);
+        let next = self
+            .next_suffix
+            .entry(parent.clone())
+            .or_default()
+            .entry(sequence)
+            .or_insert(1);
+        loop {
+            candidate = fit_component(stem, &format!("{suffix} ({next})"), extension);
+            *next += 1;
+            if !taken.contains(&key(&candidate)) {
+                taken.insert(key(&candidate));
+                return candidate;
+            }
+        }
     }
 }
 
@@ -103,7 +185,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsafe_names_are_mapped_deterministically_without_truncation() {
+    fn numbering_remembers_the_next_suffix_in_each_directory() {
+        let mut mapper = NameMapper::new();
+        assert_eq!(mapper.assign(&0, "foto.jpg"), "foto.jpg");
+        assert_eq!(mapper.assign(&1, "foto.jpg"), "foto.jpg");
+        assert!(mapper.next_suffix.is_empty());
+
+        mapper.reserve(&0, "FOTO (2).JPG");
+        assert_eq!(mapper.assign(&0, "foto.jpg"), "foto (1).jpg");
+        for n in 3..=1_000 {
+            assert_eq!(mapper.assign(&0, "foto.jpg"), format!("foto ({n}).jpg"));
+        }
+        assert_eq!(mapper.next_suffix[&0].len(), 1);
+        assert_eq!(mapper.next_suffix[&0]["foto\0\0.jpg"], 1_001);
+        assert_eq!(mapper.assign(&1, "foto.jpg"), "foto (1).jpg");
+        assert_eq!(mapper.next_suffix[&1]["foto\0\0.jpg"], 2);
+    }
+
+    #[test]
+    fn shortened_names_with_different_numbered_forms_use_separate_sequences() {
+        let mut mapper = NameMapper::new();
+        let common_stem = "x".repeat(251);
+        let with_extension = format!("{common_stem}.txt");
+        let without_extension = format!("{with_extension} additional text");
+
+        mapper.reserve(&0, &with_extension);
+        assert_eq!(
+            mapper.assign(&0, &with_extension),
+            format!("{} (1).txt", "x".repeat(247))
+        );
+        assert_eq!(
+            mapper.assign_parts(&0, &without_extension, "", ""),
+            format!("{common_stem} (1)")
+        );
+    }
+
+    #[test]
+    fn windows_sanitization_keeps_names_that_already_fit() {
         assert_eq!(windows_safe("report.pdf"), "report.pdf");
         assert_eq!(windows_safe("a:b?c"), "a_b_c");
         assert_eq!(windows_safe("notes. "), "notes__");
@@ -113,6 +231,35 @@ mod tests {
         assert_eq!(windows_safe("..."), "___");
         let long = "x".repeat(255);
         assert_eq!(windows_safe(&long), long);
+    }
+
+    #[test]
+    fn numbered_names_fit_without_splitting_unicode_or_losing_the_suffix() {
+        let original = format!("{}xyz.pdf", "é".repeat(124));
+        assert_eq!(original.len(), 255);
+        let candidate = numbered(&original, 1);
+        assert_eq!(candidate, format!("{} (1).pdf", "é".repeat(123)));
+        assert!(candidate.len() <= 255);
+        let long_extension = format!("x.{}", "é".repeat(126));
+        let candidate = numbered(&long_extension, 1);
+        assert!(candidate.starts_with("x (1)."));
+        assert!(candidate.len() <= 255);
+    }
+
+    #[test]
+    fn versions_keep_both_suffixes_when_the_mapped_name_collides() {
+        let mut mapper = NameMapper::new();
+        let name = format!("{}.txt", "x".repeat(251));
+        let preferred = format!("{} (versione 1).txt", "x".repeat(238));
+        mapper.reserve(&0, &preferred);
+        let (mapped, changed) = mapper.assign_version(&0, &name, 1);
+        assert!(changed);
+        assert_eq!(mapped.len(), 255);
+        assert!(mapped.ends_with(" (versione 1) (1).txt"));
+        assert_eq!(
+            mapper.assign_version(&0, "CON.txt", 1),
+            ("CON (versione 1).txt".into(), false)
+        );
     }
 
     #[test]

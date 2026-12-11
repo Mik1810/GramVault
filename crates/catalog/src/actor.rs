@@ -7,6 +7,7 @@ use crate::{
     checkpoint::{self, CheckpointRecord, CheckpointSnapshot},
     connection,
     content::{self, CacheEntry, ContentRef, CopyToCheck, RecoveryCounts},
+    downloads::{self, DownloadChange, DownloadJob},
     export::{self, SnapshotInfo},
     history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
     jobs::{self, DiscoveredItem, Job, JobItem, JobItemUpdate, JobState, NewJob},
@@ -96,6 +97,9 @@ enum Request {
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
     NodeContent(VaultId, NodeId, Reply<ContentRef>),
+    DownloadChange(VaultId, DownloadChange, Reply<usize>),
+    Downloads(VaultId, bool, u16, Reply<Vec<DownloadJob>>),
+    DownloadCount(VaultId, Reply<u64>),
     BlobContent(VaultId, BlobId, Reply<ContentRef>),
     MarkRemote(
         VaultId,
@@ -288,6 +292,29 @@ impl CatalogHandle {
     }
     pub async fn create_job(&self, vault: VaultId, job: NewJob) -> Result<Job, CatalogError> {
         self.call(|r| Request::CreateJob(vault, job, r)).await
+    }
+
+    pub async fn change_download(
+        &self,
+        vault: VaultId,
+        change: DownloadChange,
+    ) -> Result<usize, CatalogError> {
+        self.call(|r| Request::DownloadChange(vault, change, r))
+            .await
+    }
+
+    pub async fn downloads(
+        &self,
+        vault: VaultId,
+        active: bool,
+        limit: u16,
+    ) -> Result<Vec<DownloadJob>, CatalogError> {
+        self.call(|r| Request::Downloads(vault, active, limit, r))
+            .await
+    }
+
+    pub async fn download_count(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::DownloadCount(vault, r)).await
     }
     pub async fn job(&self, vault: VaultId, job: JobId) -> Result<Job, CatalogError> {
         self.call(|r| Request::GetJob(vault, job, r)).await
@@ -669,6 +696,15 @@ impl Catalog {
                         }
                         Request::NodeContent(v, n, r) => {
                             let _ = r.send(content::node_content(&conn, v, n));
+                        }
+                        Request::DownloadChange(v, change, r) => {
+                            let _ = r.send(downloads::change(&mut conn, v, change));
+                        }
+                        Request::Downloads(v, active, limit, r) => {
+                            let _ = r.send(downloads::list(&conn, v, active, limit));
+                        }
+                        Request::DownloadCount(v, r) => {
+                            let _ = r.send(downloads::count(&conn, v));
                         }
                         Request::BlobContent(v, b, r) => {
                             let _ = r.send(content::blob_content(&conn, v, b));

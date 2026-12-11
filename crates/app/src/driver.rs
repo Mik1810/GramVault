@@ -8,8 +8,8 @@
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
 use crate::user_error::UserError;
-use crate::vault::{Batch, LiveVault};
-use gramvault_domain::NodeId;
+use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault};
+use gramvault_domain::{JobId, NodeId, VaultId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
@@ -176,6 +176,15 @@ pub enum Command {
         node: NodeId,
         #[serde(default)]
         destination: Option<PathBuf>,
+    },
+    QueueDownloads {
+        vault_id: VaultId,
+        nodes: Vec<NodeId>,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+    },
+    CancelDownload {
+        job: JobId,
     },
     /// Disk used by GramVault's cache and by TDLib's own files.
     CacheUsage,
@@ -358,6 +367,8 @@ impl Command {
             Self::CacheUsage => "cache_usage",
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
+            Self::QueueDownloads { .. } => "queue_downloads",
+            Self::CancelDownload { .. } => "cancel_download",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
             Self::Move { .. } => "move",
@@ -476,7 +487,17 @@ impl Command {
             Self::ImportPaths { paths, .. } if paths.iter().any(|path| !path.is_absolute()) => {
                 Err(CommandError::RelativePath)
             }
-            Self::DownloadFile {
+            Self::QueueDownloads { nodes, .. }
+                if nodes.is_empty()
+                    || nodes.len() > gramvault_catalog::downloads::MAX_DOWNLOAD_BATCH =>
+            {
+                Err(CommandError::NotAsked)
+            }
+            Self::QueueDownloads {
+                destination: Some(path),
+                ..
+            }
+            | Self::DownloadFile {
                 destination: Some(path),
                 ..
             }
@@ -501,6 +522,8 @@ impl Command {
             Self::Answer { .. }
                 | Self::VaultStatus
                 | Self::Transfers
+                | Self::QueueDownloads { .. }
+                | Self::CancelDownload { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
                 | Self::CancelOperation { .. }
@@ -602,6 +625,7 @@ pub struct Snapshot {
     /// Local intentions not yet confirmed on the channel (open vault only).
     /// They are not part of the confirmed catalog until their event lands.
     pub pending_operations: Option<u64>,
+    pub pending_downloads: Option<u64>,
     /// Trash or restore jobs interrupted before the end (open vault only).
     pub interrupted_jobs: Option<u64>,
     /// Label of a download or open running in the background, if any: other
@@ -646,6 +670,7 @@ impl Snapshot {
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
             pending_operations: work.operations,
+            pending_downloads: work.downloads,
             interrupted_jobs: work.jobs,
             task,
         }
@@ -667,6 +692,7 @@ impl Snapshot {
             connection: "Unknown".into(),
             account_id: None,
             pending_operations: None,
+            pending_downloads: None,
             interrupted_jobs: None,
             task: None,
         }
@@ -694,6 +720,7 @@ pub trait DriverSink<I> {
 pub(crate) struct Work {
     operations: Option<u64>,
     jobs: Option<u64>,
+    downloads: Option<u64>,
 }
 
 impl Work {
@@ -703,6 +730,7 @@ impl Work {
         };
         Self {
             operations: open.pending_operations().await.ok(),
+            downloads: open.pending_downloads().await.ok(),
             jobs: open
                 .resumable_jobs()
                 .await
@@ -1004,6 +1032,7 @@ async fn drive<I>(
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
+    let mut download_runner = DownloadRunner::default();
     let mirror = sink.mirror();
     let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
@@ -1030,7 +1059,12 @@ async fn drive<I>(
             }
         }
         checks.observe(live.session().connection());
-        let task = reads.first().map(|read| read.label);
+        let queue_ready = work.downloads.unwrap_or(0) > 0
+            && live.session().connection() == crate::session::Connection::Ready;
+        let task = reads
+            .first()
+            .map(|read| read.label)
+            .or(queue_ready.then_some("download_file"));
         let snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
@@ -1047,7 +1081,7 @@ async fn drive<I>(
         // With work queued the next step comes as soon as it is worth it.
         // File Explorer requests (#52) are picked up within REFRESH, then
         // followed as often as downloads.
-        let tick = if !reads.is_empty() || !hydrating.is_empty() {
+        let tick = if !reads.is_empty() || !hydrating.is_empty() || queue_ready {
             READ_POLL
         } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
@@ -1057,6 +1091,19 @@ async fn drive<I>(
         let next = tokio::time::timeout(tick, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
+            if queue_ready
+                && reads.is_empty()
+                && live.session().destination().is_ok()
+                && let Some(open) = vault.as_ref()
+            {
+                match open.step_download(live, &mut download_runner).await {
+                    Ok(true) => work.downloads = open.pending_downloads().await.ok(),
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(event = "download_queue_step_failed", error = %error)
+                    }
+                }
+            }
             if let Some(mirror) = &mirror {
                 hydrating.extend(mirror.take().into_iter().map(crate::mirror::Hydration::new));
                 let mut still = Vec::with_capacity(hydrating.len());
@@ -1287,6 +1334,7 @@ async fn drive<I>(
                         node,
                         destination,
                         open,
+                        copy_check: CopyCheck::default(),
                     },
                 };
                 if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
@@ -1321,6 +1369,7 @@ async fn drive<I>(
                         | Command::AdoptVault { .. }
                         | Command::UnlockArchive { .. }
                 ) {
+                    download_runner = DownloadRunner::default();
                     for read in reads.drain(..) {
                         sink.finished(
                             read.id,
@@ -1485,6 +1534,20 @@ async fn execute(
                     password,
                 } => open.change_password(live, confirm_vault_id, password).await,
                 Command::Transfers => open.transfers().await,
+                Command::QueueDownloads {
+                    vault_id,
+                    nodes,
+                    destination,
+                } => {
+                    if open.vault() != vault_id {
+                        return Err(UserError::from(CommandError::VaultChanged));
+                    }
+                    let destination = destination
+                        .or_else(downloads_dir)
+                        .ok_or_else(|| UserError::from(CommandError::NoDownloads))?;
+                    open.enqueue_downloads(nodes, destination).await
+                }
+                Command::CancelDownload { job } => open.cancel_download(job).await,
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
                 Command::CancelOperation { operation } => {
                     open.cancel_operation(live, operation).await
@@ -1592,6 +1655,7 @@ enum Job {
         node: NodeId,
         destination: PathBuf,
         open: bool,
+        copy_check: CopyCheck,
     },
     /// `root` is the export folder once the first pass created it.
     Export {
@@ -1616,7 +1680,11 @@ async fn advance_read<I>(
                     node,
                     destination,
                     open: opening,
-                } => open.deliver_file(live, *node, destination, *opening).await,
+                    copy_check,
+                } => {
+                    open.deliver_file(live, *node, destination, *opening, copy_check)
+                        .await
+                }
                 Job::Export { destination, root } => {
                     match open.export_step(live, destination, root.as_deref()).await {
                         Ok(crate::vault::ExportStep::Running(folder)) => {

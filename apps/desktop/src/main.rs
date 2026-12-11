@@ -120,6 +120,7 @@ fn main() -> tauri::Result<()> {
             ipc::app_version,
             ipc::open_about,
             ipc::live_submit,
+            ipc::live_queue_download_batch,
             ipc::new_archive_recovery_key,
             ipc::default_download_dir,
             ipc::pick_upload,

@@ -254,6 +254,31 @@ async fn export_policies_never_lose_an_existing_destination() {
     }
 }
 
+#[tokio::test]
+async fn export_shortens_a_numbered_name_without_overwriting_either_copy() {
+    let bed = Bed::new(1 << 20).await;
+    let (_, lease) = bed.published("x", b"downloaded").await;
+    let out = bed.dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let name = LogicalName::new(format!("{}.pdf", "a".repeat(251))).unwrap();
+    let original = out.join(name.as_str());
+    let occupied = out.join(format!("{} (1).pdf", "a".repeat(247)));
+    let expected = out.join(format!("{} (2).pdf", "a".repeat(247)));
+    fs::write(&original, b"existing").unwrap();
+    fs::write(&occupied, b"previous copy").unwrap();
+    assert_eq!(
+        bed.cache
+            .export(&lease, &out, &name, Conflict::Rename)
+            .await
+            .unwrap(),
+        ExportOutcome::Written(expected.clone())
+    );
+    assert_eq!(fs::read(original).unwrap(), b"existing");
+    assert_eq!(fs::read(occupied).unwrap(), b"previous copy");
+    assert_eq!(fs::read(expected).unwrap(), b"downloaded");
+    assert_eq!(leftovers(&out), 0);
+}
+
 /// Files left behind by an export (temporary `.gramvault-*.part` files).
 fn leftovers(dir: &Path) -> usize {
     fs::read_dir(dir)
