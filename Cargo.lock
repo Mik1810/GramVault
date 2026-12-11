@@ -1723,7 +1723,10 @@ version = "1.3.0"
 dependencies = [
  "clap",
  "gramvault-app",
+ "gramvault-catalog",
+ "gramvault-domain",
  "gramvault-platform",
+ "gramvault-protocol",
  "gramvault-telegram",
  "rpassword",
  "serde",

@@ -75,6 +75,8 @@ type Reply<T> = oneshot::Sender<Result<T, CatalogError>>;
 enum Request {
     Info(Reply<CatalogInfo>),
     Integrity(Reply<()>),
+    Check(VaultId, Reply<crate::fsck::CheckReport>),
+    Space(VaultId, u16, Reply<crate::fsck::SpaceReport>),
     Checkpoint(Reply<CheckpointInfo>),
     Vault(VaultId, Reply<VaultRecord>),
     Node(VaultId, NodeId, Reply<Option<Node>>),
@@ -503,6 +505,18 @@ impl CatalogHandle {
     pub async fn check_integrity(&self) -> Result<(), CatalogError> {
         self.call(Request::Integrity).await
     }
+    /// The local check of a vault's catalog (FEAT-02); read-only.
+    pub async fn check(&self, vault: VaultId) -> Result<crate::fsck::CheckReport, CatalogError> {
+        self.call(|r| Request::Check(vault, r)).await
+    }
+    /// The space a vault's files take, with the `top` largest files.
+    pub async fn space(
+        &self,
+        vault: VaultId,
+        top: u16,
+    ) -> Result<crate::fsck::SpaceReport, CatalogError> {
+        self.call(|r| Request::Space(vault, top, r)).await
+    }
     pub async fn checkpoint(&self) -> Result<CheckpointInfo, CatalogError> {
         self.call(Request::Checkpoint).await
     }
@@ -611,6 +625,12 @@ impl Catalog {
                         }
                         Request::Integrity(r) => {
                             let _ = r.send(queries::integrity(&conn));
+                        }
+                        Request::Check(v, r) => {
+                            let _ = r.send(crate::fsck::check(&conn, v));
+                        }
+                        Request::Space(v, top, r) => {
+                            let _ = r.send(crate::fsck::space(&conn, v, top));
                         }
                         Request::Checkpoint(r) => {
                             let _ = r.send(queries::checkpoint(&conn, false));

@@ -8,6 +8,7 @@ pub mod content;
 pub mod downloads;
 mod error;
 pub mod export;
+pub mod fsck;
 pub mod history;
 pub mod jobs;
 pub mod migrations;

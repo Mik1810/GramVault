@@ -2,6 +2,7 @@
  * The channel check (reconciliation) in the user's words: what was verified,
  * what is missing or uncertain, and why the archive may be read-only.
  */
+import { findingValue, readCatalogCheck } from './catalogCheck';
 import { numberFormat, t } from './i18n';
 import { en } from './i18n/locales/en';
 
@@ -88,11 +89,41 @@ function rows(check: Check): Row[] {
   return list;
 }
 
-/** The check as labelled rows; problems in red. */
-export function CheckReport({ result }: { result: unknown }) {
+function Rows({ list }: { list: Row[] }) {
   return <dl className="check-report">
-    {rows((result ?? {}) as Check).map((row) => <div key={row.label} data-bad={row.bad || undefined}>
+    {list.map((row) => <div key={row.label} data-bad={row.bad || undefined}>
       <dt>{row.label}</dt><dd>{row.value}</dd>
     </div>)}
   </dl>;
+}
+
+/** The check as labelled rows; problems in red. */
+export function CheckReport({ result }: { result: unknown }) {
+  return <Rows list={rows((result ?? {}) as Check)} />;
+}
+
+/** A problem of the catalog check in the current language; an unknown one keeps its code. */
+function problemLabel(code: string): string {
+  return code in en.fsck.problems ? t(`fsck.problems.${code as keyof typeof en.fsck.problems}`) : code;
+}
+
+/** What the catalog check found, one phrase each. */
+export function catalogProblems(result: unknown): string[] {
+  return readCatalogCheck(result).findings.map((finding) => problemLabel(finding.code));
+}
+
+/** The catalog check: totals, then each kind of problem; errors in red. */
+export function CatalogCheckReport({ result }: { result: unknown }) {
+  const check = readCatalogCheck(result);
+  return <Rows list={[
+    {
+      label: t('fsck.tree'),
+      value: t('fsck.treeValue', { folders: count.format(check.folders), files: count.format(check.files), versions: count.format(check.versions) }),
+    },
+    { label: t('fsck.history'), value: t('fsck.historyValue', { count: check.events }) },
+    { label: t('fsck.cached'), value: count.format(check.cached) },
+    ...check.findings.map((finding) => ({
+      label: problemLabel(finding.code), value: findingValue(finding, (value) => count.format(value)), bad: finding.bad,
+    })),
+  ]} />;
 }

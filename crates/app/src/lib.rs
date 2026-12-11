@@ -8,6 +8,7 @@ pub mod config;
 pub mod debug_marks;
 pub mod driver;
 pub mod folders;
+pub mod fsck;
 pub mod live_session;
 pub mod logging;
 pub mod mirror;

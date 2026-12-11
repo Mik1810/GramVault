@@ -1,11 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
-import { CheckReport, checkProblems } from './CheckReport';
+import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
+import { readCatalogCheck } from './catalogCheck';
 import { loadApiInfo, type ApiInfo } from './Setup';
 import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { absolutePath, examplePath } from './platform';
@@ -244,11 +245,38 @@ function size(value: number) {
   return `${bytes.format(value / 1e3)} KB`;
 }
 
+type Amount = { count: number; bytes: number };
+type Space = { files?: Amount; trash?: Amount };
+
+/** What the archive's files take, read from the catalog once per visit. */
+function SpaceCard({ live }: { live: Live }) {
+  const { t } = useI18n();
+  const asked = useRef(false);
+  const send = live.send;
+  useEffect(() => {
+    if (asked.current) return;
+    asked.current = true;
+    void send({ command: 'storage_space' });
+  }, [send]);
+  const space = live.lastOk.storage_space?.result as Space | undefined;
+  const of = (value?: Amount) => ({ count: value?.count ?? 0, size: size(value?.bytes ?? 0) });
+  return <section className="settings-card space-card">
+    <h2><ChartPie aria-hidden="true" />{t('settings.space.title')}</h2>
+    {!space ? <p className="hint" role="status">{t('settings.space.reading')}</p> :
+      <dl className="usage">
+        <div><dt>{t('settings.space.files')}</dt><dd>{t('settings.space.filesValue', of(space.files))}</dd></div>
+        <div><dt>{t('settings.space.trash')}</dt><dd>{t('settings.space.trashValue', of(space.trash))}</dd></div>
+      </dl>
+    }
+  </section>;
+}
+
 /** Maintenance tools, each with one line on what it does. */
 const tools: { command: string; extra?: Record<string, unknown>; title: Key; text: Key }[] = [
   { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
   { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
   { command: 'verify_restore', title: 'settings.maintenance.verifyRestore', text: 'settings.maintenance.verifyRestoreText' },
+  { command: 'check_catalog', title: 'settings.maintenance.checkCatalog', text: 'settings.maintenance.checkCatalogText' },
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
 ];
 
@@ -397,6 +425,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           </div>
         </section>
 
+        {open && <SpaceCard live={live} />}
+
         <section className="settings-card">
           <div className="settings-switch-head">
             <h2 id="purge-remote-title"><Trash2 aria-hidden="true" />{t('settings.purge.title')}</h2>
@@ -443,18 +473,27 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           // The outcome stays in the tool's own row: a floating notice would
           // cover the rows below it when the window is low.
           const outcome = !running && last?.command === tool.command ? last : null;
+          // The two checks explain what they found; the other tools only finish.
+          const checks = tool.command === 'reconcile' || tool.command === 'check_catalog';
+          const problems = !outcome?.ok ? []
+            : tool.command === 'reconcile' ? checkProblems(outcome.result)
+              : tool.command === 'check_catalog' ? catalogProblems(outcome.result) : [];
+          // A catalog check fails on errors only; its warnings are things to know.
+          const failed = !!outcome && (!outcome.ok || (tool.command === 'reconcile' && problems.length > 0)
+            || (tool.command === 'check_catalog' && !readCatalogCheck(outcome.result).ok));
           return <li key={tool.command}>
             <div className="tool-row">
               <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
               <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? t('settings.maintenance.running') : t('settings.maintenance.run')}</button>
             </div>
-            {outcome && <div className={`tool-result${outcome.ok && !(tool.command === 'reconcile' && checkProblems(outcome.result).length) ? '' : ' failed'}`} role="status">
+            {outcome && <div className={`tool-result${failed ? ' failed' : ''}`} role="status">
               <span>{!outcome.ok ? errorText(outcome.error)
-                : tool.command !== 'reconcile' ? t('settings.maintenance.done')
-                  : checkProblems(outcome.result).length ? t('settings.maintenance.toKnow', { problems: checkProblems(outcome.result).join(' · ') }) : t('settings.maintenance.allGood')}</span>
+                : !checks ? t('settings.maintenance.done')
+                  : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
               {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
                 ? <CheckReport result={outcome.result} />
-                : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
+                : tool.command === 'check_catalog' ? <CatalogCheckReport result={outcome.result} />
+                  : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
               {!outcome.ok && <ErrorDetails error={outcome.error} />}
             </div>}
           </li>;

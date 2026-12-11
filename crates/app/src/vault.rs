@@ -864,6 +864,24 @@ impl LiveVault {
             .pending_operations)
     }
 
+    /// The local check of the catalog and of the verified cached copies
+    /// (FEAT-02). Reads only; the channel is not contacted.
+    pub async fn check_catalog(&self, deep: bool) -> Result<Value, VaultError> {
+        let report = self.handle().check(self.vault()).await?;
+        let (root, cached) = (self.paths.cache.clone(), report.cached.clone());
+        let cache =
+            tokio::task::spawn_blocking(move || crate::fsck::cache_findings(&root, &cached, deep))
+                .await
+                .map_err(|_| CatalogError::Worker)?;
+        Ok(crate::fsck::check_json(&report, cache, deep))
+    }
+
+    /// The space the archive's files take, with the ten largest.
+    pub async fn storage_space(&self) -> Result<Value, VaultError> {
+        let space = self.handle().space(self.vault(), 10).await?;
+        Ok(crate::fsck::space_json(&space))
+    }
+
     pub async fn status(&self, live: &LiveSession) -> Result<Value, VaultError> {
         let record = self.handle().vault(self.vault()).await?;
         let counts = self.handle().recovery_counts(self.vault()).await?;
