@@ -2,16 +2,19 @@ use super::*;
 use gramvault_app::{
     cache::{BlobCache, CacheConfig},
     operations::OperationService,
-    recovery::{Access, Reconciler},
+    recovery::{Access, Reconciler, RestoreSource, restore},
     transfers::{
         Clock as SchedulerClock, DownloadError, DownloadService, Limits, RetryPolicy, Scheduler,
-        Stager, UploadService, UploadStep,
+        Stager, UploadError, UploadService, UploadStep,
     },
 };
 use gramvault_catalog::{
-    FileMetadata, outbox::OperationState as State, queries::RemoteAvailability,
+    CatalogError, FileMetadata, outbox::OperationState as State, queries::RemoteAvailability,
 };
+use gramvault_domain::DomainError;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Barrier;
 
 struct Stopped;
 impl SchedulerClock for Stopped {
@@ -62,6 +65,231 @@ async fn settle_with(rig: &Rig, uploads: UploadService) {
 
 fn reconciler(rig: &Rig) -> Reconciler {
     Reconciler::new(rig.catalog.handle(), rig.chat(), uploads(rig))
+}
+
+struct ConcurrentWriters<'a> {
+    remote: &'a Fake,
+    ready_to_send: Barrier,
+}
+
+impl EventTransport for ConcurrentWriters<'_> {
+    async fn send_event(&self, document: EventDocument) -> SendOutcome {
+        // Both catalogs have frozen a successor before either send is visible.
+        self.ready_to_send.wait().await;
+        self.remote.send_event(document).await
+    }
+}
+
+async fn queue_directory(rig: &Rig, name: &str) -> OperationId {
+    let id = OperationId::new_random();
+    rig.enqueue(
+        id,
+        Action::CreateDirectory {
+            node_id: NodeId::new_random(),
+            parent_id: rig.seed.root_id,
+            name: LogicalName::new(name).unwrap(),
+        },
+        DataPlan::None,
+    )
+    .await;
+    rig.change(id, OperationChange::MetadataReady).await;
+    id
+}
+
+#[tokio::test]
+async fn concurrent_devices_block_further_events_and_report_the_fork_on_restore() {
+    let first = Rig::new().await;
+    let second = Rig::new().await;
+    let vault = first.seed.vault_id;
+    queue_directory(&first, "Shared base").await;
+    assert_eq!(
+        first
+            .committer()
+            .advance(time(), 0, &first.fake)
+            .await
+            .unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+    );
+    let shared = reconciler(&second)
+        .reconcile(&first.fake, &second.path("recovery"), 0)
+        .await
+        .unwrap();
+    assert_eq!(shared.head_seq, 1);
+    assert_eq!(
+        first.catalog.handle().vault(vault).await.unwrap().head_hash,
+        shared.head_hash
+    );
+
+    queue_directory(&first, "Created on first device").await;
+    queue_directory(&second, "Created on second device").await;
+    let transport = ConcurrentWriters {
+        remote: &first.fake,
+        ready_to_send: Barrier::new(2),
+    };
+    let first_commit = first.committer();
+    let second_commit = second.committer();
+    let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            first_commit.advance(time(), 0, &transport),
+            second_commit.advance(time(), 0, &transport),
+        )
+    })
+    .await
+    .unwrap();
+    for result in [a, b] {
+        assert_eq!(
+            result.unwrap(),
+            CommitStep::Received(ApplyOutcome::Applied { seq: 2 })
+        );
+    }
+    let a = first.catalog.handle().vault(vault).await.unwrap();
+    let b = second.catalog.handle().vault(vault).await.unwrap();
+    assert_ne!(a.head_hash, b.head_hash);
+    let queued = queue_directory(&first, "Must stay local").await;
+    for (device, old_head) in [(&first, a.head_hash), (&second, b.head_hash)] {
+        let report = reconciler(device)
+            .reconcile(&first.fake, &device.path("recovery"), 0)
+            .await
+            .unwrap();
+        assert_eq!(report.replay.blocked, Some(ReadOnlyReason::EventFork));
+        assert_eq!(report.read_only, Some(ReadOnlyReason::EventFork));
+        assert_eq!((report.head_seq, report.head_hash), (2, old_head));
+    }
+
+    let first = first.reopen();
+    let second = second.reopen();
+    for (device, old_head) in [(&first, a.head_hash), (&second, b.head_hash)] {
+        let record = device.catalog.handle().vault(vault).await.unwrap();
+        assert_eq!(record.read_only, Some(ReadOnlyReason::EventFork));
+        assert_eq!(record.head_hash, old_head);
+        assert!(matches!(
+            device.committer().advance(time(), 0, &first.fake).await,
+            Err(CatalogError::Domain(DomainError::ReadOnly {
+                reason: ReadOnlyReason::EventFork
+            }))
+        ));
+    }
+    assert_eq!(first.operation(queued).await.state, State::ReadyToCommit);
+    assert_eq!(
+        first
+            .fake
+            .history_page(first.chat(), None, 10)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let rebuilt_dir = tempfile::tempdir().unwrap();
+    let rebuilt = Rig::open_catalog(rebuilt_dir.path());
+    let report = restore(
+        &rebuilt.handle(),
+        &first.seed,
+        &first.fake,
+        &[],
+        &rebuilt_dir.path().join("history"),
+        &CheckpointBudget::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.source, RestoreSource::Bootstrap);
+    assert_eq!(report.replay.blocked, Some(ReadOnlyReason::EventFork));
+    assert!(!report.writable);
+    assert_eq!(
+        rebuilt.handle().vault(vault).await.unwrap().read_only,
+        Some(ReadOnlyReason::EventFork)
+    );
+}
+
+#[tokio::test]
+async fn a_fork_blocks_the_next_part_of_an_existing_upload() {
+    let rig = Rig::new().await;
+    let vault = rig.seed.vault_id;
+    let source = rig.path("multipart-source.bin");
+    fs::write(&source, vec![7; 100 << 10]).unwrap();
+    let upload = parts_uploads(&rig);
+    let operation = OperationId::new_random();
+    upload
+        .submit(Intention::new(
+            Command {
+                operation_id: operation,
+                vault_id: vault,
+                action: Action::CreateFile {
+                    node_id: NodeId::new_random(),
+                    parent_id: rig.seed.root_id,
+                    name: LogicalName::new("upload.bin").unwrap(),
+                    version_id: VersionId::new_random(),
+                    blob_id: BlobId::new_random(),
+                },
+            },
+            DataPlan::Upload { source },
+        ))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            upload.advance(operation, 0, &rig.fake).await.unwrap(),
+            UploadStep::Prepared
+        );
+    }
+    let before = rig.operation(operation).await;
+    assert_eq!(before.next_part().unwrap().index, 2);
+    assert!(before.parts[0].final_message_id.is_some());
+
+    queue_directory(&rig, "Local change").await;
+    assert_eq!(
+        rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+    );
+    let conflicting = directory_event(&rig, 1, rig.seed.genesis_hash, "Other device");
+    publish_event(&rig, &conflicting).await;
+    let report = reconciler(&rig)
+        .reconcile(&rig.fake, &rig.path("recovery"), 0)
+        .await
+        .unwrap();
+    assert_eq!(report.read_only, Some(ReadOnlyReason::EventFork));
+
+    let sends_before = rig.fake.requests();
+    assert!(matches!(
+        rig.catalog
+            .handle()
+            .update_operation(OperationUpdate {
+                vault_id: vault,
+                operation_id: operation,
+                expected_revision: before.revision,
+                change: OperationChange::BeginPartSend {
+                    index: 2,
+                    stored: None
+                },
+            })
+            .await,
+        Err(CatalogError::Domain(DomainError::ReadOnly {
+            reason: ReadOnlyReason::EventFork
+        }))
+    ));
+    assert!(matches!(
+        upload.advance(operation, 0, &rig.fake).await,
+        Err(UploadError::Catalog(CatalogError::Domain(
+            DomainError::ReadOnly {
+                reason: ReadOnlyReason::EventFork,
+            }
+        )))
+    ));
+    settle_with(&rig, upload).await;
+    assert_eq!(
+        rig.fake.requests(),
+        sends_before,
+        "read-only must stop the next remote part send"
+    );
+    let after = rig.operation(operation).await;
+    assert_eq!(after.state, State::DataSending);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.next_part().unwrap().index, 2);
+    assert_eq!(
+        after.parts[0].final_message_id,
+        before.parts[0].final_message_id
+    );
 }
 
 /// A committed file whose copy has unknown availability; `stored` bytes are

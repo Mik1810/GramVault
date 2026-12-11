@@ -468,6 +468,9 @@ fn change_in(
             }
         }
         C::BeginPartSend { index, stored } => {
+            if let Some(reason) = queries::vault(tx, vault)?.read_only {
+                return Err(DomainError::ReadOnly { reason }.into());
+            }
             let part = op
                 .next_part()
                 .filter(|part| part.index == index)
