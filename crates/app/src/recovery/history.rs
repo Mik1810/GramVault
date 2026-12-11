@@ -219,7 +219,12 @@ impl HistoryScanner {
         } else {
             MAX_CONTROL_DOCUMENT_BYTES
         };
-        let mut report = ReplayReport::default();
+        // Events a restored checkpoint already covers (same message, same
+        // operation) are not downloaded again: the checkpoint verified them.
+        let mut report = ReplayReport {
+            already_applied: self.catalog.settle_registered_events(self.vault).await?,
+            ..ReplayReport::default()
+        };
         let mut after = 0;
         loop {
             let batch = self

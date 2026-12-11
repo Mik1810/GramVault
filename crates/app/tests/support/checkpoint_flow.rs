@@ -817,6 +817,65 @@ async fn measure_restore_in_difficult_cases() {
     assert_eq!(report.head_seq, head(&rig).await);
 }
 
+/// PERF-02: after a checkpoint only the later events are downloaded; those
+/// it covers are settled from its registry (same message, same operation).
+/// A message the checkpoint does not know is still read: another event with
+/// an old seq is a fork.
+#[tokio::test]
+async fn a_restore_downloads_only_the_events_after_the_checkpoint() {
+    use std::sync::atomic::Ordering::Relaxed;
+    const LATER: u64 = 3;
+    let (rig, checkpoint) = after_checkpoint(LATER as usize).await;
+    assert_eq!(checkpoint.parts, 1);
+    assert!(checkpoint.seq > 1, "events before the checkpoint");
+    let backend = Slow::new(&rig.fake, 0, 0, 0);
+    let restored = target();
+    let report = restore(
+        &restored.catalog.handle(),
+        &rig.seed,
+        &backend,
+        &[checkpoint.root],
+        &restored.dir.path().join("work"),
+        &CheckpointBudget::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report.source,
+        RestoreSource::Checkpoint {
+            root: checkpoint.root,
+            seq: checkpoint.seq
+        }
+    );
+    assert_eq!(report.replay.already_applied, checkpoint.seq);
+    assert_eq!(report.replay.applied, LATER);
+    // The root, its only part and the later events: nothing before them.
+    assert_eq!(backend.downloads.load(Relaxed), 2 + LATER);
+    assert_eq!(report.unresolved_events, 0);
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+
+    let forged = directory_event(&rig, 1, rig.seed.genesis_hash, "Other device");
+    publish_event(&rig, &forged).await;
+    let again = target();
+    let report = again.restore_from(&rig, &[checkpoint.root]).await;
+    assert_eq!(report.replay.blocked, Some(ReadOnlyReason::EventFork));
+    assert_eq!(
+        again
+            .catalog
+            .handle()
+            .vault(rig.seed.vault_id)
+            .await
+            .unwrap()
+            .read_only,
+        Some(ReadOnlyReason::EventFork)
+    );
+}
+
 #[tokio::test]
 async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     let rig = Rig::new().await;

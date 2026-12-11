@@ -270,6 +270,28 @@ pub(crate) fn list(
     Ok(items)
 }
 
+/// Marks as valid, without reading them, the event messages the registry
+/// already holds: the same message of the vault's chat with the same
+/// operation in its caption. A restored checkpoint records the message of
+/// every event it covers, verified with the whole chain, so these documents
+/// cannot change the catalog. Any other event message is still fetched and
+/// checked by the reducer. Returns how many were marked.
+pub(crate) fn settle_registered_events(
+    conn: &Connection,
+    vault: VaultId,
+) -> Result<u64, CatalogError> {
+    let changed = conn.execute(
+        "UPDATE observations SET validation_state='valid'
+         WHERE vault_id=?1 AND marker_type='event' AND validation_state='unvalidated'
+           AND chat_id=(SELECT chat_id FROM vaults WHERE vault_id=?1)
+           AND EXISTS(SELECT 1 FROM applied_events a WHERE a.vault_id=?1
+             AND a.message_id=observations.message_id
+             AND a.operation_id=observations.marker_operation_id)",
+        params![vault.as_bytes()],
+    )?;
+    Ok(changed as u64)
+}
+
 pub(crate) fn set_validation(
     conn: &Connection,
     vault: VaultId,

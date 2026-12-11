@@ -139,6 +139,7 @@ enum Request {
         Reply<Vec<Observation>>,
     ),
     SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
+    SettleRegisteredEvents(VaultId, Reply<u64>),
     CopiesToCheck(
         VaultId,
         RemoteAvailability,
@@ -399,6 +400,12 @@ impl CatalogHandle {
         validation: Validation,
     ) -> Result<(), CatalogError> {
         self.call(|r| Request::SetValidation(vault, locator, validation, r))
+            .await
+    }
+    /// Event messages already in the registry (a restored checkpoint)
+    /// become valid without being read; returns how many.
+    pub async fn settle_registered_events(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::SettleRegisteredEvents(vault, r))
             .await
     }
     pub async fn copies_to_check(
@@ -773,6 +780,9 @@ impl Catalog {
                         }
                         Request::SetValidation(v, l, val, r) => {
                             let _ = r.send(history::set_validation(&conn, v, l, val));
+                        }
+                        Request::SettleRegisteredEvents(v, r) => {
+                            let _ = r.send(history::settle_registered_events(&conn, v));
                         }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));
