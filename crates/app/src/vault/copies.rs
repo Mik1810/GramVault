@@ -1,8 +1,10 @@
 //! Copies of vault files written into the user's folders (Scarica, Apri).
 //!
-//! Download verifies remembered copies against the catalog. Open uses a fast
-//! metadata check for an apparently unchanged copy, and verifies its SHA-256
-//! when metadata changes. If reuse fails, a new copy sits beside the user's.
+//! Download verifies remembered copies against the catalog. Open does too for
+//! files up to 1 GB; above, it uses a fast metadata check for an apparently
+//! unchanged copy, and verifies its SHA-256 when metadata changes (the caller
+//! chooses, see `QUICK_OPEN_ABOVE`). If reuse fails, a new copy sits beside
+//! the user's.
 use crate::transfers::{DownloadError, verify_download};
 use gramvault_catalog::content::ContentRef;
 use gramvault_domain::{BlobId, Hash256, LogicalName, NodeId};
