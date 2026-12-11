@@ -263,19 +263,20 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     // Mark the folder as trashed the way the catalog tests do: it leaves the
     // folder listing and appears in the trash view, wherever it was.
     let raw = rusqlite::Connection::open(paths.catalog.join("catalog.sqlite3")).unwrap();
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     // Same definition as the catalog connection: the schema triggers use it.
-    raw.create_scalar_function(
-        "gv_name_key",
-        1,
-        rusqlite::functions::FunctionFlags::SQLITE_UTF8
-            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            let text: String = ctx.get(0)?;
-            LogicalName::new(text)
-                .map(|name| name.key().as_str().to_owned())
-                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
-        },
-    )
+    raw.create_scalar_function("gv_name_key", 1, flags, |ctx| {
+        let text: String = ctx.get(0)?;
+        LogicalName::new(text)
+            .map(|name| name.key().as_str().to_owned())
+            .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
+    })
+    .unwrap();
+    raw.create_scalar_function("gv_search_key", 1, flags, |ctx| {
+        let name: Option<String> = ctx.get(0)?;
+        Ok(name.as_deref().map(gramvault_domain::search_key::fold))
+    })
     .unwrap();
     // The index for sorting by type uses it too.
     raw.create_scalar_function(

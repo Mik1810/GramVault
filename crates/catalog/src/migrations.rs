@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 pub const APPLICATION_ID: i32 = 0x47564c54;
 pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0001_core.sql"),
@@ -30,6 +30,7 @@ pub(crate) const SQL: &[&str] = &[
     include_str!("../migrations/0014_encrypted_archives.sql"),
     include_str!("../migrations/0015_key_observations.sql"),
     include_str!("../migrations/0016_downloads.sql"),
+    include_str!("../migrations/0017_unicode_search.sql"),
 ];
 const LEDGER: &str = "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY CHECK(version>0), checksum BLOB NOT NULL CHECK(length(checksum)=32), applied_at TEXT NOT NULL) STRICT";
 

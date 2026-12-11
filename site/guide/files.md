@@ -26,6 +26,8 @@ Long folders load as you scroll: only the rows you see are drawn, so a folder wi
 
 Type in the search box at the top right. GramVault finds files and folders whose name starts with what you typed, across the whole archive, while you type and without a connection. In the results, **Go to folder** in the details opens the folder that holds the item.
 
+Search uses Unicode case folding. For example, `strasse` can find `Straße`, while `café` matches either Unicode spelling of the accented name. A search for `cafe` and one for `café` use different prefixes. Results show each item's original spelling.
+
 ## Creating folders
 
 Click **New folder**, type the name and press **Enter**. Two items in the same folder cannot have the same name.

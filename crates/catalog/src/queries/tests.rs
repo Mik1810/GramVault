@@ -16,14 +16,19 @@ struct Fixture {
     dir: tempfile::TempDir,
 }
 fn fresh() -> Fixture {
+    fresh_at(migrations::SCHEMA_VERSION)
+}
+fn fresh_at(schema: u32) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let mut conn =
         connection::open(&dir.path().join("test.sqlite3"), Duration::from_millis(100)).unwrap();
-    migrations::migrate(
+    migrations::migrate_to(
         &mut conn,
         &dir.path().join("backups"),
         Duration::from_secs(10),
         0,
+        schema,
+        None,
     )
     .unwrap();
     let seed = crate::tests::seed();
@@ -63,7 +68,7 @@ fn search(
 }
 
 #[test]
-fn prefix_bounds_cover_scalar_boundaries_and_frozen_unicode_keys() {
+fn prefix_bounds_cover_scalar_boundaries_and_unicode_search_keys() {
     for (p, upper) in [
         ("", None),
         ("a", Some("b")),
@@ -76,10 +81,118 @@ fn prefix_bounds_cover_scalar_boundaries_and_frozen_unicode_keys() {
         assert_eq!(search::prefix_successor(p).as_deref(), upper);
     }
     assert_eq!(search::SearchPrefix::new("E\u{301}").unwrap().as_str(), "é");
-    assert_eq!(search::SearchPrefix::new("ΟΣ").unwrap().as_str(), "ος");
+    assert_eq!(search::SearchPrefix::new("ΟΣ").unwrap().as_str(), "οσ");
+    // The accent sorts before the Greek ypogegrammeni in NFD. Its
+    // position must be fixed before folding the ypogegrammeni into iota.
+    assert_eq!(
+        search::SearchPrefix::new("Α\u{0345}\u{0301}")
+            .unwrap()
+            .as_str(),
+        "άι"
+    );
     assert!(search::SearchPrefix::new(&"a".repeat(1025)).is_err());
     assert!(PageSize::new(0).is_err());
     assert!(PageSize::new(1001).is_err());
+}
+
+#[test]
+fn folded_search_finds_sigma_and_expansions_without_changing_name_equivalence() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let vault = f.seed.vault_id;
+    let greek = add(&mut f, root, "ΟΣΑ");
+    let expanded = add(&mut f, root, "Straße");
+    let spelled = add(&mut f, root, "Strasse");
+    let accented = add(&mut f, root, "Café");
+    let plain = add(&mut f, root, "Cafe");
+    for (prefix, id) in [
+        ("ΟΣ", greek),
+        ("οσ", greek),
+        ("ος", greek),
+        ("cafe\u{301}", accented),
+        ("cafe", plain),
+    ] {
+        let query = search::SearchQuery::new(vault, prefix).unwrap();
+        let page = search(&mut f, query, None).unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.node.id)
+                .collect::<Vec<_>>(),
+            [id],
+            "{prefix}"
+        );
+    }
+
+    let mut query = search::SearchQuery::new(vault, "STRASSE").unwrap();
+    query.limit = PageSize::new(1).unwrap();
+    let first = search(&mut f, query.clone(), None).unwrap();
+    assert_eq!(first.items[0].node.id, spelled);
+    let second = search(&mut f, query, first.next).unwrap();
+    assert_eq!(second.items[0].node.id, expanded);
+    assert!(second.next.is_none());
+    assert_ne!(
+        LogicalName::new("Straße").unwrap().key(),
+        LogicalName::new("Strasse").unwrap().key()
+    );
+
+    let renamed = LogicalName::new("Σχέδιο").unwrap();
+    f.conn
+        .execute(
+            "UPDATE nodes SET name=?1,name_key=?2,revision=revision+1 WHERE node_id=?3",
+            params![renamed.as_str(), renamed.key().as_str(), greek.as_bytes()],
+        )
+        .unwrap();
+    assert!(
+        search(&mut f, search::SearchQuery::new(vault, "ΟΣ").unwrap(), None)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        search(&mut f, search::SearchQuery::new(vault, "σχ").unwrap(), None)
+            .unwrap()
+            .items[0]
+            .node
+            .id,
+        greek
+    );
+}
+
+#[test]
+fn legacy_reader_can_search_before_migration_and_reloads_the_order_afterwards() {
+    let mut f = fresh_at(16);
+    let root = f.seed.root_id;
+    let vault = f.seed.vault_id;
+    let node = add(&mut f, root, "ΟΣΑ");
+    add(&mut f, root, "document");
+    let path = f.dir.path().join("test.sqlite3");
+    let mut reader = crate::CatalogReader::open(&path).unwrap();
+    let mut all = search::SearchQuery::new(vault, "").unwrap();
+    all.limit = PageSize::new(1).unwrap();
+    let cursor = reader.search(all.clone(), None).unwrap().next;
+    assert!(cursor.is_some());
+    let greek = search::SearchQuery::new(vault, "ΟΣ").unwrap();
+    assert!(reader.search(greek.clone(), None).unwrap().items.is_empty());
+    assert_eq!(migrations::validate_history(&f.conn).unwrap(), 16);
+
+    migrations::migrate(
+        &mut f.conn,
+        &f.dir.path().join("backups"),
+        Duration::from_secs(10),
+        0,
+    )
+    .unwrap();
+    assert!(matches!(
+        reader.search(all, cursor),
+        Err(CatalogError::InvalidCursor | CatalogError::StaleCursor)
+    ));
+    let result = reader.search(greek, None).unwrap();
+    assert_eq!(result.items[0].node.id, node);
+    assert_eq!(
+        result.items[0].node.name.as_ref().unwrap().key().as_str(),
+        "οσα"
+    );
 }
 
 #[test]
@@ -603,17 +716,28 @@ fn actual_joined_queries_use_ordered_indexes_for_first_and_later_pages() {
     let mut query = children::ChildrenQuery::new(f.seed.vault_id, root);
     query.limit = PageSize::new(1).unwrap();
     let cursor = children(&mut f, query, None).unwrap().next.unwrap();
+    let mut query = search::SearchQuery::new(f.seed.vault_id, "").unwrap();
+    query.limit = PageSize::new(1).unwrap();
+    let search_cursor = search(&mut f, query, None).unwrap().next.unwrap();
     for visibility in [Visibility::Active, Visibility::Trashed, Visibility::All] {
         for prefix in [None, Some(""), Some("a"), Some("\u{10ffff}")] {
             for after in [false, true] {
                 let mut q = PageSql::new(f.seed.vault_id, visibility, KindFilter::Any);
-                if let Some(prefix) = prefix {
-                    q.sql.push_str(" AND n.parent_id IS NOT NULL");
-                    q.prefix(&search::SearchPrefix::new(prefix).unwrap());
+                let limit = PageSize::new(10).unwrap();
+                let q = if let Some(prefix) = prefix {
+                    q.prefix(
+                        search::SearchPrefix::new(prefix).unwrap().as_str(),
+                        search::SearchOrder::Folded,
+                    );
+                    q.finish_search(
+                        limit,
+                        after.then_some(&search_cursor),
+                        search::SearchOrder::Folded,
+                    )
                 } else {
                     q.parent(f.seed.root_id);
-                }
-                let q = q.finish(PageSize::new(10).unwrap(), after.then_some(&cursor));
+                    q.finish_sorted(limit, after.then_some(&cursor), SortKey::Name, false)
+                };
                 let mut stmt = f
                     .conn
                     .prepare(&format!("EXPLAIN QUERY PLAN {}", q.sql))
@@ -629,7 +753,16 @@ fn actual_joined_queries_use_ordered_indexes_for_first_and_later_pages() {
                 assert!(plan.contains("SEARCH n USING INDEX"), "{plan}");
                 assert!(!plan.contains("TEMP B-TREE"), "{plan}");
                 assert!(!plan.contains("SCAN n"), "{plan}");
-                if after {
+                if prefix.is_some() {
+                    assert!(plan.contains("USING INDEX ix_nodes_search"), "{plan}");
+                    if after || prefix.is_some_and(|p| !p.is_empty()) {
+                        assert!(
+                            plan.contains("search_key>?")
+                                || plan.contains("(search_key,name_key,node_id)>(?,?,?)"),
+                            "{plan}"
+                        );
+                    }
+                } else if after {
                     assert!(
                         plan.contains("name_key>?") || plan.contains("(name_key,node_id)>(?,?)"),
                         "cursor must seek into the index: {plan}"

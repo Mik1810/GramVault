@@ -153,6 +153,7 @@ gperf è uno strumento della build, non una DLL runtime del pacchetto. Il bundle
 ## Adozione GV-06 — 6 novembre 2026
 
 - unicode-normalization =0.1.25, default-features std: MIT OR Apache-2.0; tabelle Unicode 17.0.0 per NFC. La versione esatta è intenzionale per normalization_version=1, non un vincolo a usare sempre la latest.
+- Unicode Character Database 17.0.0, case folding predefinito completo (`C` e `F`). La tabella Rust deriva da `CaseFolding.txt` con `tools/generate_case_folding.py`, che verifica lo SHA-256 della sorgente. La licenza Unicode V3 è accanto alla tabella e inclusa negli avvisi dei pacchetti. Una modifica alle tabelle richiede una migrazione degli indici di ricerca. [Sorgente Unicode](https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt).
 - tinyvec 1.13.3 nel Cargo.lock, transitiva di unicode-normalization: Zlib OR Apache-2.0 OR MIT, con feature alloc della dipendenza risolta. Versione/licenze lette nei manifest effettivamente scaricati in WSL.
 - Lowercase: str::to_lowercase della toolchain Rust 1.99.1, char::UNICODE_VERSION=(17,0,0) verificata localmente; guardie compile time per entrambe le tabelle. Non si usa char::to_lowercase al posto della conversione contestuale della stringa.
 - uuid e serde riusati dal workspace per gli ID di ruolo; nessun nuovo binding nativo o dipendenza TDLib.

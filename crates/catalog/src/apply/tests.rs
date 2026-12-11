@@ -556,6 +556,46 @@ fn rows_raw(conn: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
 }
 
 #[test]
+fn v1_events_with_equal_search_keys_replay_with_distinct_logical_names() {
+    let mut previous = Fixture::at(16);
+    let mut current = Fixture::empty();
+    current.seed = previous.seed.clone();
+    transactions::create_vault(&mut current.conn, &current.seed).unwrap();
+    let root = previous.seed.root_id;
+    for (seq, name) in [(1, "Straße"), (2, "Strasse")] {
+        let node = NodeId::new_random();
+        let event = previous.envelope(
+            seq,
+            previous.record().head_hash.into(),
+            Mutation::DirCreate(DirCreate {
+                node_id: node.into(),
+                parent_id: root.into(),
+                name: LogicalName::new(name).unwrap().into(),
+            }),
+        );
+        assert_eq!(
+            previous.apply(&event, seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        assert_eq!(
+            current.apply(&event, seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        assert_eq!(previous.node(node), current.node(node));
+    }
+    assert_eq!(previous.record().head_hash, current.record().head_hash);
+    let query = queries::search::SearchQuery::new(current.seed.vault_id, "strasse").unwrap();
+    let page = queries::search::find(
+        &mut current.conn,
+        &mut queries::NavigationState::new(),
+        query,
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 2);
+}
+
+#[test]
 fn every_v1_mutation_replays_with_the_same_semantic_result() {
     let mut f = Fixture::new();
     let root = f.seed.root_id;

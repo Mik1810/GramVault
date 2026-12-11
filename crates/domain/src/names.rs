@@ -30,8 +30,7 @@ impl NameKey {
         &self.0
     }
 
-    /// Frozen v1 normalization for search input, including empty/partial names.
-    /// This constructs an equivalence key, not a valid file name.
+    /// Frozen v1 equivalence for logical names and legacy search prefixes.
     pub fn for_prefix(text: &str) -> Self {
         let normalized: String = text.nfc().collect();
         Self(normalized.to_lowercase().nfc().collect())

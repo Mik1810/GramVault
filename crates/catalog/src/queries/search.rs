@@ -1,16 +1,44 @@
 use super::{navigation::*, *};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchPrefix(NameKey);
+pub struct SearchPrefix {
+    folded: String,
+    legacy: NameKey,
+}
 impl SearchPrefix {
     pub fn new(text: &str) -> Result<Self, CatalogError> {
         if text.len() > 1024 {
             return Err(CatalogError::InvalidOptions);
         }
-        Ok(Self(NameKey::for_prefix(text)))
+        Ok(Self {
+            folded: gramvault_domain::search_key::fold(text),
+            legacy: NameKey::for_prefix(text),
+        })
     }
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        &self.folded
+    }
+
+    pub(super) fn for_order(&self, order: SearchOrder) -> &str {
+        match order {
+            SearchOrder::Legacy => self.legacy.as_str(),
+            SearchOrder::Folded => self.as_str(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchOrder {
+    Legacy,
+    Folded,
+}
+
+impl SearchOrder {
+    pub(super) fn column(self) -> &'static str {
+        match self {
+            Self::Legacy => "n.name_key",
+            Self::Folded => "n.search_key",
+        }
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,17 +83,25 @@ pub(crate) fn find(
 ) -> Result<CatalogPage, CatalogError> {
     let tx = conn.transaction()?;
     let (snapshot, _) = state.snapshot(&tx, query.vault_id)?;
-    let scope = Scope::Search(query.clone());
+    // A read-only viewer may open an older catalog before the writer migrates
+    // it. Read the version in the same snapshot used to validate the cursor.
+    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+    let order = if version >= 17 {
+        SearchOrder::Folded
+    } else {
+        SearchOrder::Legacy
+    };
+    let scope = Scope::Search(query.clone(), order);
     check_cursor(cursor.as_ref(), &scope, &snapshot)?;
     let mut sql = PageSql::new(query.vault_id, query.visibility, query.kind);
-    sql.sql.push_str(" AND n.parent_id IS NOT NULL");
-    sql.prefix(&query.prefix);
-    let result = execute(
+    sql.prefix(query.prefix.for_order(order), order);
+    let result = execute_sorted(
         &tx,
-        sql.finish(query.limit, cursor.as_ref()),
+        sql.finish_search(query.limit, cursor.as_ref(), order),
         scope,
         snapshot,
         query.limit,
+        SortKey::Name,
     )?;
     tx.commit()?;
     Ok(result)

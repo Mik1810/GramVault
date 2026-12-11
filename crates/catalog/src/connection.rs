@@ -13,6 +13,10 @@ pub(crate) fn register_functions(conn: &Connection) -> Result<(), CatalogError> 
             .map(|n| n.key().as_str().to_owned())
             .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
     })?;
+    conn.create_scalar_function("gv_search_key", 1, flags, |ctx| {
+        let name: Option<String> = ctx.get(0)?;
+        Ok(name.as_deref().map(gramvault_domain::search_key::fold))
+    })?;
     // Extension of a name key, for sorting by type (indexed in 0010).
     conn.create_scalar_function("gv_extension", 1, flags, |ctx| {
         let key: String = ctx.get(0)?;
