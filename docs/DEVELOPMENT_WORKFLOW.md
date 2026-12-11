@@ -19,6 +19,12 @@ Il repository corrente resta sul disco Windows, accessibile da WSL via /mnt/c. C
 
 Il primo comando esegue fmt e lint/test del package indicato; il secondo controlla tutto il workspace e il verificatore dei bundle. Eseguirli quando appropriato, senza ripetere una suite passata dopo sole modifiche documentali. La toolchain è quella fissata in rust-toolchain.toml. I target Cargo stabili sono gestiti dagli script esistenti.
 
+La suite del protocollo esegue una prova breve con mutazioni a seed fisso delle fixture sintetiche v1 e v2. La campagna locale stampa il seed e il numero di controlli, con 30 secondi di durata predefinita.
+
+    bash scripts/dev-wsl.sh test --release --locked -p gramvault-protocol --test document_fuzz fixture_mutations_timed -- --ignored --nocapture
+
+`GRAMVAULT_PROTOCOL_FUZZ_SECONDS` cambia la durata. Se un controllo fallisce, l'output riporta il seed e l'iterazione per riprodurre la sequenza di mutazioni.
+
 Per produrre gli EXE Windows da WSL usare scripts/build-windows-from-wsl.sh con le librerie MSVC/SDK già installate. Dalla #8, SQLite bundled richiede anche un compilatore C per target MSVC e i relativi header: le sole librerie di link non bastano. Il precedente cross-build senza C non prova questo percorso; fino alla configurazione di compilatore/header usare la CI Windows nativa per la build completa. I test Linux non sostituiscono quelli Windows. Una modifica Rust non richiede di ricompilare TDLib: il bundle deve corrispondere al pin e ai manifest verificati.
 
 ## Workflow

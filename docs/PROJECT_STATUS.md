@@ -49,6 +49,8 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 - Head consolidata 4a4b305: [Workspace checks](https://github.com/Mik1810/GramVault/actions/runs/42279957040) Linux e Windows passati; [smoke nativo Windows](https://github.com/Mik1810/GramVault/actions/runs/42279957453) passato, riutilizzando TDLib in cache.
 - Prova personale autorizzata: due documenti sintetici, 65.536 e 4.194.304 byte; conferme finali, ricerca server, download SHA-256, riavvio, cache e perdita rete osservata. Entrambe le probe eliminate; logout, rimozione chiave protetta, copia temporanea delle credenziali rimossa e Sandbox fermata. Nessun vault inizializzato. Resoconto GV-05.
 - Protocollo: schema wire, caption, hashing dei byte originali, limiti e checkpoint streaming con fixture. Il reducer v1 e il replay del catalogo sono verificati in GV-11 e GV-12.
+- **TEST-01**. Il test a modello confronta 192 creazioni, rinomine e spostamenti di cartelle con il catalogo SQLite e il trasporto simulato. Dopo ogni operazione controlla struttura, nomi, revisioni e sequenza degli eventi confermati. In caso di divergenza riporta il seed e tutte le operazioni fino al primo errore.
+  - La suite del protocollo usa le fixture sintetiche di eventi e checkpoint v1 e v2 per 160 controlli generati a seed fisso. Verifica gli hash dei byte ricevuti e il rifiuto delle parti alterate e dei conteggi incoerenti. La campagna locale più lunga si avvia con il comando nel [workflow di sviluppo](DEVELOPMENT_WORKFLOW.md#verifiche-locali).
 
 ## Requisiti ancora aperti
 

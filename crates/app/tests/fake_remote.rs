@@ -13,6 +13,9 @@ mod download_flow;
 #[path = "support/usecases_flow.rs"]
 mod usecases_flow;
 
+#[path = "support/tree_model.rs"]
+mod tree_model;
+
 #[path = "support/export_flow.rs"]
 mod export_flow;
 
