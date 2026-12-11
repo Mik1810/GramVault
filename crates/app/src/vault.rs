@@ -1603,6 +1603,8 @@ impl LiveVault {
         let _ = std::fs::remove_dir_all(&work);
         let report = report?;
         Ok(json!({
+            // The window shows a check only while its archive is open (UI-04).
+            "vault_id": self.vault().as_uuid(),
             "access": format!("{:?}", report.access),
             "head_seq": report.head_seq,
             "read_only": report.read_only.map(|reason| format!("{reason:?}")),

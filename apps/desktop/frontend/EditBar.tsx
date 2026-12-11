@@ -10,6 +10,7 @@ import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { nextScope, shownOutcome, type Scope } from './toastScope';
 
 /** What the download queue keeps of a file entry. */
 export function downloadItem(entry: Entry) {
@@ -208,7 +209,13 @@ function MainToast({ live }: { live: Live }) {
   const task = live.status?.snapshot?.task ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
-  const last = live.results.find((item) => edits.has(item.command));
+  // Only outcomes of the archive open now (UI-04): a notice of the previous
+  // archive leaves when another one opens.
+  const snapshot = live.status?.snapshot;
+  const vault = snapshot?.vault_open ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id ?? null : null;
+  const scope = useRef<Scope | null>(null);
+  scope.current = nextScope(scope.current, vault, live.results);
+  const last = shownOutcome(live.results, edits, scope.current);
   const [hidden, setHidden] = useState<Finished | null>(null);
   // A failed background step must not hide behind the queue message.
   const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
