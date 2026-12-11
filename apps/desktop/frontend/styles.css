@@ -284,6 +284,9 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .tree-toggle svg { width: 14px; height: 14px; }
 .tree-location { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 32px; padding: 0 6px 0 10px; text-align: left; }
 .tree-location span, .entry-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-status { padding: 4px 10px; color: var(--muted); font-size: 0.92308rem; }
+.tree-page-action { min-height: 28px; color: var(--accent); text-align: left; }
+.tree-page-action:hover { text-decoration: underline; }
 .trash, .nav-button {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; margin-top: 4px; padding: 0 10px; border-radius: 4px; text-align: left;
 }

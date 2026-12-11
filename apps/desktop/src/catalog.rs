@@ -1,8 +1,8 @@
 use gramvault_catalog::{
     CatalogError, CatalogReader,
     queries::{
-        NodeEntry, PageCursor, RemoteAvailability, SortKey, Visibility, children::ChildrenQuery,
-        search::SearchQuery,
+        KindFilter, NodeEntry, PageCursor, RemoteAvailability, SortKey, Visibility,
+        children::ChildrenQuery, search::SearchQuery,
     },
 };
 use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId};
@@ -38,6 +38,14 @@ pub struct ViewRequest {
     pub sort: Option<String>,
     #[serde(default)]
     pub descending: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderRequest {
+    pub source: Source,
+    pub parent: NodeId,
+    pub cursor: Option<OperationId>,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,17 +109,51 @@ pub struct View {
     pub total: Option<u64>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct FolderPage {
+    pub entries: Vec<Entry>,
+    pub next: Option<OperationId>,
+}
+
 pub struct Browser {
     root: PathBuf,
     sources: Vec<(Source, PathBuf)>,
     open: Option<OpenVault>,
+    sidebar: Option<OpenVault>,
 }
 
 struct OpenVault {
     source: Source,
     reader: CatalogReader,
     root: NodeId,
-    cursors: VecDeque<(OperationId, PageCursor)>,
+    cursors: Cursors,
+}
+
+#[derive(Default)]
+struct Cursors(VecDeque<(OperationId, PageCursor)>);
+
+impl Cursors {
+    fn read(&self, token: Option<OperationId>) -> Result<Option<PageCursor>, CatalogError> {
+        token
+            .map(|token| {
+                self.0
+                    .iter()
+                    .find(|(id, _)| *id == token)
+                    .map(|(_, cursor)| cursor.clone())
+                    .ok_or(CatalogError::StaleCursor)
+            })
+            .transpose()
+    }
+
+    fn remember(&mut self, cursor: Option<PageCursor>, capacity: usize) -> Option<OperationId> {
+        let cursor = cursor?;
+        let id = OperationId::new_random();
+        if self.0.len() == capacity {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, cursor));
+        Some(id)
+    }
 }
 
 fn directories(path: &Path) -> Result<Vec<fs::DirEntry>, CatalogError> {
@@ -136,6 +178,7 @@ impl Browser {
             root,
             sources: Vec::new(),
             open: None,
+            sidebar: None,
         }
     }
 
@@ -183,56 +226,68 @@ impl Browser {
         let result = sources.iter().map(|(source, _)| source.clone()).collect();
         self.sources = sources;
         self.open = None;
+        self.sidebar = None;
         Ok(result)
     }
 
-    pub fn view(&mut self, request: ViewRequest) -> Result<View, CatalogError> {
-        if self
-            .open
-            .as_ref()
-            .is_none_or(|open| open.source != request.source)
-        {
-            let (_, path) = self
-                .sources
+    fn open_source<'a>(
+        sources: &[(Source, PathBuf)],
+        slot: &'a mut Option<OpenVault>,
+        source: &Source,
+    ) -> Result<&'a mut OpenVault, CatalogError> {
+        if slot.as_ref().is_none_or(|open| &open.source != source) {
+            let (_, path) = sources
                 .iter()
-                .find(|(source, _)| *source == request.source)
+                .find(|(known, _)| known == source)
                 .ok_or(CatalogError::NotFound)?;
             let reader = CatalogReader::open(path)?;
-            let vault = reader.vault(request.source.vault)?;
-            if vault.account_id.to_string() != request.source.account {
+            let vault = reader.vault(source.vault)?;
+            if vault.account_id.to_string() != source.account {
                 return Err(CatalogError::Corrupt);
             }
-            self.open = Some(OpenVault {
-                source: request.source.clone(),
+            *slot = Some(OpenVault {
+                source: source.clone(),
                 reader,
                 root: vault.root_id,
-                cursors: VecDeque::new(),
+                cursors: Cursors::default(),
             });
         }
-        let open = self.open.as_mut().ok_or(CatalogError::NotFound)?;
+        slot.as_mut().ok_or(CatalogError::NotFound)
+    }
+
+    pub fn folders(&mut self, request: FolderRequest) -> Result<FolderPage, CatalogError> {
+        let open = Self::open_source(&self.sources, &mut self.sidebar, &request.source)?;
+        let cursor = open.cursors.read(request.cursor)?;
+        let path = active_path(open, request.parent)?;
+        let page = open.reader.children(
+            ChildrenQuery {
+                kind: KindFilter::Directories,
+                ..ChildrenQuery::new(open.source.vault, request.parent)
+            },
+            cursor,
+        )?;
+        if path.snapshot != page.snapshot {
+            return Err(CatalogError::StaleCursor);
+        }
+        Ok(FolderPage {
+            entries: page
+                .items
+                .into_iter()
+                .map(|item| Entry::node(item.node))
+                .collect(),
+            next: open.cursors.remember(page.next, 128),
+        })
+    }
+
+    pub fn view(&mut self, request: ViewRequest) -> Result<View, CatalogError> {
+        let open = Self::open_source(&self.sources, &mut self.open, &request.source)?;
         let folder = if request.trash {
             open.root
         } else {
             request.folder.unwrap_or(open.root)
         };
-        let cursor = request
-            .cursor
-            .map(|token| {
-                open.cursors
-                    .iter()
-                    .find(|(id, _)| *id == token)
-                    .map(|(_, cursor)| cursor.clone())
-                    .ok_or(CatalogError::StaleCursor)
-            })
-            .transpose()?;
-        let path = open.reader.breadcrumb(open.source.vault, folder)?;
-        if path
-            .nodes
-            .iter()
-            .any(|node| node.trashed || node.kind != NodeKind::Directory)
-        {
-            return Err(CatalogError::NotFound);
-        }
+        let cursor = open.cursors.read(request.cursor)?;
+        let path = active_path(open, folder)?;
         let prefix = request
             .prefix
             .as_deref()
@@ -267,15 +322,7 @@ impl Browser {
         if path.snapshot != page.snapshot {
             return Err(CatalogError::StaleCursor);
         }
-        let next = page.next.map(|cursor| {
-            const MAX_CURSORS: usize = 16;
-            let id = OperationId::new_random();
-            if open.cursors.len() == MAX_CURSORS {
-                open.cursors.pop_front();
-            }
-            open.cursors.push_back((id, cursor));
-            id
-        });
+        let next = open.cursors.remember(page.next, 16);
         // The first page of a folder longer than one page says how many
         // entries the folder holds, so the status bar never counts only
         // the rows loaded so far.
@@ -292,6 +339,21 @@ impl Browser {
             total,
         })
     }
+}
+
+fn active_path(
+    open: &mut OpenVault,
+    folder: NodeId,
+) -> Result<gramvault_catalog::queries::ancestors::Breadcrumb, CatalogError> {
+    let path = open.reader.breadcrumb(open.source.vault, folder)?;
+    if path
+        .nodes
+        .iter()
+        .any(|node| node.trashed || node.kind != NodeKind::Directory)
+    {
+        return Err(CatalogError::NotFound);
+    }
+    Ok(path)
 }
 
 #[cfg(test)]

@@ -8,6 +8,8 @@ import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
 import { dateFormat, language, numberFormat, t } from './i18n';
+import type { ReadFolderPage } from './sidebarPages';
+import { useSidebarBranch } from './useSidebarBranch';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -192,12 +194,20 @@ type TreeProps = {
   expanded: ReadonlySet<string>;
   navigate: (id: string) => void;
   toggle: (id: string) => void;
-  folders: (id: string) => readonly Folder[];
+  folders?: (id: string) => readonly Folder[];
+  readFolders?: ReadFolderPage;
+  folderGeneration?: number;
+  /** Keep the active breadcrumb visible even when its sibling page is still unloaded. */
+  pathChildren?: ReadonlyMap<string, Folder>;
 };
 
 function FolderBranch({ folder, ...tree }: TreeProps) {
-  const branches = tree.folders(folder.id);
   const isOpen = tree.expanded.has(folder.id);
+  const { page, loading, failed, more, retry } = useSidebarBranch(folder.id, isOpen, tree.readFolders, tree.folderGeneration ?? 0);
+  const children = tree.readFolders ? page?.entries ?? [] : tree.folders?.(folder.id) ?? [];
+  const onPath = tree.pathChildren?.get(folder.id);
+  const branches = onPath && !children.some((child) => child.id === onPath.id) ? [...children, onPath] : children;
+  const expandable = branches.length > 0 || (!!tree.readFolders && (!page || !!page.next || loading || failed));
   const ExpandIcon = isOpen ? ChevronDown : ChevronRight;
   return (
     <li>
@@ -206,11 +216,20 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
           {folder.parentId === null ? <Home className="entry-icon" aria-hidden="true" /> : <EntryIcon entry={folder} />}<span>{folderName(folder)}</span>
         </button>
         {/* Aligned with Cestino; the expand arrow sits on the right, like the archive menu's. */}
-        {branches.length > 0 && <button className="tree-toggle" aria-label={t(isOpen ? 'explorer.collapse' : 'explorer.expand', { name: folderName(folder) })} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
+        {expandable && <button className="tree-toggle" aria-label={t(isOpen ? 'explorer.collapse' : 'explorer.expand', { name: folderName(folder) })} aria-expanded={isOpen} onClick={() => tree.toggle(folder.id)}>
           <ExpandIcon aria-hidden="true" />
         </button>}
       </div>
-      {branches.length > 0 && isOpen && <ul>{branches.map((branch) => <FolderBranch key={branch.id} folder={branch} {...tree} />)}</ul>}
+      {isOpen && expandable && <ul aria-busy={loading}>
+        {branches.map((branch) => <FolderBranch key={branch.id} folder={branch} {...tree} />)}
+        {loading && <li className="tree-status" role="status">{t('explorer.readingFolders')}</li>}
+        {!loading && failed && <li className="tree-status">
+          <button className="tree-page-action" onClick={retry}>{t('explorer.retryFolders')}</button>
+        </li>}
+        {!loading && !failed && page?.next && <li className="tree-status">
+          <button className="tree-page-action" aria-label={t('explorer.moreFoldersIn', { name: folderName(folder) })} onClick={more}>{t('explorer.moreFolders')}</button>
+        </li>}
+      </ul>}
     </li>
   );
 }

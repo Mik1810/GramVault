@@ -112,6 +112,7 @@ fn main() -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![
             ipc::catalog_sources,
             ipc::catalog_view,
+            ipc::catalog_folders,
             ipc::live_start,
             ipc::live_poll,
             ipc::api_credentials,

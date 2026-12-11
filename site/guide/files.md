@@ -22,6 +22,8 @@ The window works like the file explorer of your PC:
 
 Long folders load as you scroll: only the rows you see are drawn, so a folder with 100,000 files stays smooth.
 
+The sidebar loads the folders under each branch as you expand it. If a branch has more folders than fit on one page, use **Show more folders** beneath that branch.
+
 ## Search
 
 Type in the search box at the top right. GramVault finds files and folders whose name starts with what you typed, across the whole archive, while you type and without a connection. In the results, **Go to folder** in the details opens the folder that holds the item.

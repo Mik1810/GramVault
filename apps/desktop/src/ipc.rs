@@ -1,5 +1,5 @@
 use crate::bridge::{CommandId, Submit};
-use crate::catalog::{Browser, Source, View, ViewRequest};
+use crate::catalog::{Browser, FolderPage, FolderRequest, Source, View, ViewRequest};
 use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus};
 use gramvault_app::driver::Command;
 use gramvault_app::user_error::{Code, UserError};
@@ -55,6 +55,14 @@ pub async fn catalog_view(
     request: ViewRequest,
 ) -> Result<View, UserError> {
     read(&state, move |browser| browser.view(request)).await
+}
+
+#[tauri::command]
+pub async fn catalog_folders(
+    state: tauri::State<'_, CatalogState>,
+    request: FolderRequest,
+) -> Result<FolderPage, UserError> {
+    read(&state, move |browser| browser.folders(request)).await
 }
 
 /// The Telegram session of this window. The UI polls it: no event
