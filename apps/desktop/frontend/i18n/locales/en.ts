@@ -252,6 +252,8 @@ export const en = {
     moreFolders: 'Show more folders',
     moreFoldersIn: 'Show more folders in {name}',
     readingFolders: 'Loading folders…',
+    sidebarWidth: 'Sidebar width',
+    sidebarWidthTip: 'Drag to widen or narrow it; double-click for the normal width',
     retryFolders: 'Try loading folders again',
     items: { one: '{count} item', other: '{count} items' },
     selected: { one: '{count} item selected', other: '{count} items selected' },

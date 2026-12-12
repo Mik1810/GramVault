@@ -11,6 +11,7 @@ import { dateFormat, language, numberFormat, t } from './i18n';
 import type { ReadFolderPage } from './sidebarPages';
 import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
+import { SIDEBAR_WIDTH, clampSidebarWidth, keyedSidebarWidth, saveSidebarWidth, storedSidebarWidth } from './sidebarWidth';
 import { highlightParts, rowLayout } from './searchGroups';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
@@ -412,6 +413,47 @@ type PendingListFocus =
   | { kind: 'page'; key: string; index: number; extend: boolean; focusOnly: boolean }
   | { kind: 'folder'; key: string };
 
+/**
+ * UI-06: the right edge of the sidebar, dragged to make it wider or
+ * narrower; arrows, Home and End when focused; a double click brings back
+ * the normal width. The width is kept on this PC once changed.
+ */
+function SidebarResize({ width, resize }: { width: number; resize: (width: number, keep: boolean) => void }) {
+  const [dragging, setDragging] = useState(false);
+  return <div className="sidebar-resize" role="separator" aria-orientation="vertical" tabIndex={0}
+    aria-label={t('explorer.sidebarWidth')} title={t('explorer.sidebarWidthTip')}
+    aria-valuemin={SIDEBAR_WIDTH.min} aria-valuemax={SIDEBAR_WIDTH.max} aria-valuenow={width}
+    data-dragging={dragging ? '' : undefined}
+    onDoubleClick={() => resize(SIDEBAR_WIDTH.normal, true)}
+    onKeyDown={(event) => {
+      const next = keyedSidebarWidth(width, event.key);
+      if (next === null) return;
+      event.preventDefault();
+      resize(next, true);
+    }}
+    onPointerDown={(event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const handle = event.currentTarget;
+      handle.setPointerCapture(event.pointerId);
+      setDragging(true);
+      const start = event.clientX;
+      const from = width;
+      let last = from;
+      const move = (next: PointerEvent) => { last = clampSidebarWidth(from + next.clientX - start); resize(last, false); };
+      const up = () => {
+        setDragging(false);
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        resize(last, true);
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+    }} />;
+}
+
 /** A name with the part that matches the search marked. */
 function MarkedName({ name, range }: { name: string; range?: readonly [number, number] }) {
   const parts = highlightParts(name, range);
@@ -422,6 +464,11 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
+  const [sideWidth, setSideWidth] = useState(storedSidebarWidth);
+  const resizeSidebar = (width: number, keep: boolean) => {
+    setSideWidth(width);
+    if (keep) saveSidebarWidth(width);
+  };
   const rows = useWindow(layout.rows, listDensity().height, more, !transfers?.active);
   const { rowHeight } = rows;
   const entryStart = layout.entryAt(rows.start);
@@ -649,7 +696,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const searchLabel = live ? t('explorer.searchArchive') : t('explorer.searchIn', { folder: folderName(current) });
   const SortIcon = ascending ? ArrowUp : ArrowDown;
   return (
-    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`}>
+    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`} style={{ '--side': `${sideWidth}px` } as CSSProperties}>
       <header className="addressbar">
         <Tooltips />
         <button className="icon-button" aria-label={t('explorer.back')} data-tip={t('explorer.backTip')} disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
@@ -686,6 +733,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
       </div>
 
       <aside className="sidebar">
+        <SidebarResize width={sideWidth} resize={resizeSidebar} />
         {archives}
         <nav className="folder-nav" aria-label={t('explorer.folders')}>
           <ul><FolderBranch folder={root} active={trashView || transfers?.active ? '' : current.id} highlight={highlight} {...tree} /></ul>

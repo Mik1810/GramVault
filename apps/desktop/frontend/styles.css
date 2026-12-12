@@ -110,12 +110,12 @@ h1, h2, p { margin: 0; }
 /* ---------- Explorer layout ---------- */
 .app-shell {
   display: grid; height: 100dvh; overflow: hidden;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: var(--side, 220px) minmax(0, 1fr);
   grid-template-rows: 52px minmax(46px, max-content) minmax(0, 1fr) max(26px, 1.35rem);
   grid-template-areas: 'addr addr' 'cmd cmd' 'side main' 'status status';
 }
 .app-shell.with-details {
-  grid-template-columns: 220px minmax(0, 1fr) 260px;
+  grid-template-columns: var(--side, 220px) minmax(0, 1fr) 260px;
   grid-template-areas: 'addr addr addr' 'cmd cmd cmd' 'side main details' 'status status status';
 }
 .app-shell.dragging, .app-shell.dragging * { cursor: grabbing; user-select: none; }
@@ -272,13 +272,26 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .details-toggle { margin-left: auto; }
 
 .sidebar {
-  grid-area: side; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  grid-area: side; position: relative; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
   padding: 8px 6px 0; background: var(--sidebar);
 }
 :root[data-theme='light'] .sidebar { border-right: 1px solid var(--stroke); }
 /* Only the tree scrolls: archive switcher and footer (connection, Impostazioni)
-   stay in view even in a low window, as in File Explorer. */
-.folder-nav { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+   stay in view even in a low window, as in File Explorer. Transfers and Trash
+   stay right under the tree, after a thin line, and in view when it is long
+   (UI-06); the same space under them as above them. */
+.folder-nav { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-bottom: 10px; }
+nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-y: auto; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--stroke); }
+.folder-nav > .trash { flex: none; }
+/* A deep branch never hides a name below about 11 characters: past that the
+   tree scrolls sideways (UI-06). */
+.folder-nav .tree-row { min-width: 152px; }
+.folder-nav .tree-location { min-width: 122px; }
+/* The right edge of the sidebar: drag it to change the width (UI-06). */
+.sidebar-resize { position: absolute; z-index: 3; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
+.sidebar-resize::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; background: transparent; transition: background .1s; }
+.sidebar-resize:hover::after, .sidebar-resize:focus-visible::after, .sidebar-resize[data-dragging]::after { background: var(--accent); }
+.sidebar-resize:focus-visible { outline: none; }
 .sidebar-footer { flex: none; }
 .archive-switcher { position: relative; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--stroke); }
 .archive-current { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px; border-radius: 4px; text-align: left; font-weight: 600; }
