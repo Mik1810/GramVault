@@ -4,6 +4,18 @@ export type FolderPage = { entries: Folder[]; next: string | null };
 export type ReadFolderPage = (parent: string, cursor: string | null) => Promise<FolderPage>;
 export type LoadedFolders = FolderPage & { pages: number };
 
+/**
+ * Whether a branch reload happens out of sight: the same archive already
+ * shows this branch and only the catalog generation moved (an edit
+ * confirmed, here or on another PC). Its folders stay on screen until the
+ * new ones arrive, without a loading row that would push the sidebar down
+ * at every confirmation. A first load, another archive or more pages of the
+ * same generation show the loading row.
+ */
+export function quietReload<R>(shown: { read: R; generation: number } | null, read: R, generation: number): boolean {
+  return !!shown && shown.read === read && shown.generation !== generation;
+}
+
 /** Rebuild a branch from its first page, or continue its own cursor. */
 export async function readSidebarPages(
   read: ReadFolderPage,

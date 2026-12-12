@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { isUserError } from './i18n/errors';
-import { readSidebarPages, type LoadedFolders, type ReadFolderPage } from './sidebarPages';
+import { quietReload, readSidebarPages, type LoadedFolders, type ReadFolderPage } from './sidebarPages';
 
 type CachedFolders = {
   read: ReadFolderPage;
@@ -24,8 +24,10 @@ export function useSidebarBranch(parent: string, open: boolean, read: ReadFolder
     if (previous && (previous.pages >= wanted || previous.next === null)) return;
     const controller = new AbortController();
     const { signal } = controller;
-    setLoading(true);
-    setFailed(false);
+    // A new generation of a branch already shown reloads out of sight.
+    const quiet = quietReload(stored, read, generation);
+    setLoading(!quiet);
+    if (!quiet) setFailed(false);
     async function request(load: ReadFolderPage) {
       try {
         return await readSidebarPages(load, parent, wanted, signal, previous);
@@ -42,6 +44,7 @@ export function useSidebarBranch(parent: string, open: boolean, read: ReadFolder
       cache.current = current;
       setPage(current);
       setLoading(false);
+      setFailed(false);
     }, () => {
       if (signal.aborted) return;
       setFailed(true);

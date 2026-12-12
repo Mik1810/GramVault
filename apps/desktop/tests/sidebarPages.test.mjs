@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readSidebarPages } from '../frontend/sidebarPages.ts';
+import { quietReload, readSidebarPages } from '../frontend/sidebarPages.ts';
 
 const children = Array.from({ length: 230 }, (_, index) => ({
   id: String(index), parentId: 'root', name: `Folder ${index}`, kind: 'folder',
@@ -45,4 +45,13 @@ test('an aborted branch discards the delayed page and does not request another',
   release({ entries: children.slice(0, 200), next: 'old-page' });
   await assert.rejects(result, { name: 'AbortError' });
   assert.equal(calls, 1);
+});
+
+test('a new generation of a branch already shown reloads without a loading row', () => {
+  const read = () => {};
+  const other = () => {};
+  assert.equal(quietReload(null, read, 1), false, 'first load');
+  assert.equal(quietReload({ read, generation: 1 }, read, 2), true, 'an edit was confirmed');
+  assert.equal(quietReload({ read, generation: 2 }, read, 2), false, 'more pages of the same generation');
+  assert.equal(quietReload({ read: other, generation: 1 }, read, 2), false, 'another archive');
 });
