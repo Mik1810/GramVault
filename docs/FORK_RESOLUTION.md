@@ -83,6 +83,8 @@ Casi particolari, scritti nella riga prima della conferma:
 - stesso file rinominato in modo diverso dai due PC: riga senza spunta di partenza;
 - elemento eliminato in modo definitivo dall'altro PC: riga grigia con il motivo.
 
+Le modifiche con un evento già preparato (`sent = 1` in `left_out`) non hanno un trattamento a parte (deciso il 12 dicembre). Il loro evento ha un numero uguale o successivo allo sdoppiamento perso, quindi è agganciato al ramo messo da parte. O non è mai partito, o è sul canale ma la ricostruzione lo ha messo da parte (`fork_set_aside` ne conserva l'`operation_id`). Un messaggio partito più tardi dalla coda di TDLib arriva con un numero vecchio e la regola della fase 1 lo mette da parte. Per questo il controllo si fa sul catalogo ricostruito, che è il ramo buono letto dal canale, senza altre letture di rete: una riga sparisce dall'elenco solo se la sua operazione è tra gli eventi applicati, e in quel caso finisce un avviso nella traccia, perché non dovrebbe succedere. Tutte le altre righe sono normali, spuntate all'inizio e senza note.
+
 Da verificare: se un file si può rimettere senza ricaricarlo, riusando il messaggio con i dati già sul canale.
 
 ## Test
