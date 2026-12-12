@@ -56,6 +56,14 @@ fn main() -> tauri::Result<()> {
         explorer::uninstall_cleanup_user();
         return Ok(());
     }
+    // `--quit`: the GramVault running on this data folder quits cleanly, as
+    // with Quit in the icon's menu; the exit code says how it went (0 closed,
+    // 2 not running, 3 still running after the wait). No window opens.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--quit") {
+        let wait = ipc::LIVE_SHUTDOWN + std::time::Duration::from_secs(5);
+        std::process::exit(background::quit_running(ipc::data_root().as_deref(), wait) as i32);
+    }
     // GramVault already runs on this data folder: it shows its window, and
     // this launch ends.
     #[cfg(windows)]
