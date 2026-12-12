@@ -529,8 +529,9 @@ export const it: Messages = {
       failed: 'non riuscita',
     },
     section: 'Rimaste fuori',
-    sectionText: { one: 'Una modifica fatta qui non è entrata nell’archivio dopo il riallineamento.', other: '{count} modifiche fatte qui non sono entrate nell’archivio dopo il riallineamento.' },
-    review: 'Rivedi',
+    rowTitle: { one: '1 modifica fatta qui non è entrata nell’archivio', other: '{count} modifiche fatte qui non sono entrate nell’archivio' },
+    rowDetail: 'Dopo il riallineamento · l’elenco resta fino al {date}',
+    review: 'Rivedi le modifiche rimaste fuori',
     applied: { one: 'Rimessa in coda 1 modifica: GramVault la conferma sul canale in sottofondo.', other: 'Rimesse in coda {count} modifiche: GramVault le conferma sul canale in sottofondo.' },
     partial: 'Rimesse in coda {done} modifiche; non rimesse: {refused}',
   },  skipped: {

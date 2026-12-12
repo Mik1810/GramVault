@@ -699,8 +699,10 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 .left-out-list label[data-blocked] svg { color: var(--disabled); }
 .left-out-name { display: grid; min-width: 0; }
 .left-out-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.left-out-section .action { justify-self: start; }
-.left-out-section { display: grid; gap: 8px; }
+.left-out-open { width: 100%; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.left-out-kind svg { color: var(--accent); }
+.left-out-chevron { width: 18px; height: 18px; flex: none; color: var(--muted); }
+.left-out-open:hover .left-out-chevron, .left-out-open:focus-visible .left-out-chevron { color: var(--text); }
 .tool-result summary { color: var(--accent); cursor: default; }
 .tool-result pre { max-height: 200px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 0.84615rem; }
 .results { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }

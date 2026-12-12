@@ -544,8 +544,9 @@ export const en = {
       failed: 'failed',
     },
     section: 'Left out',
-    sectionText: { one: 'One change made here did not make it into the archive after the realignment.', other: '{count} changes made here did not make it into the archive after the realignment.' },
-    review: 'Review',
+    rowTitle: { one: '1 change made here did not make it into the archive', other: '{count} changes made here did not make it into the archive' },
+    rowDetail: 'After the realignment · the list stays until {date}',
+    review: 'Review the changes left out',
     applied: { one: '1 change queued again: GramVault confirms it on the channel in the background.', other: '{count} changes queued again: GramVault confirms them on the channel in the background.' },
     partial: '{done} changes queued again; not queued: {refused}',
   },  /** Why a dropped file or folder was skipped. */

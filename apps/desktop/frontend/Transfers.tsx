@@ -1,4 +1,4 @@
-import { ArrowRightLeft, CheckCircle2, Clock3, Download, FilePlus2, FolderPlus, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
+import { ArrowRightLeft, CheckCircle2, ChevronRight, Clock3, Download, FilePlus2, FolderPlus, GitMerge, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { DownloadJob } from './downloads';
 import { failureReason, operationKind, remaining } from './EditBar';
@@ -151,6 +151,26 @@ function DownloadRow({ item, live, received }: {
   </li>;
 }
 
+/** A week after the realignment the list goes (see `left_out`). */
+const LEFT_OUT_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const day = dateFormat({ day: '2-digit', month: '2-digit' });
+
+/**
+ * STORAGE-03, phase 3: the changes a realignment left out, as one row like
+ * the others; the whole row opens the window that puts them back.
+ */
+function LeftOutRow({ entries, open }: { entries: { left_at: string }[]; open: () => void }) {
+  const last = entries.reduce((latest, entry) => Math.max(latest, Date.parse(entry.left_at) || 0), 0);
+  return <button type="button" className="transfer-row left-out-open" onClick={open} title={t('leftOut.review')}>
+    <span className="transfer-kind left-out-kind" aria-hidden="true"><GitMerge /></span>
+    <span className="transfer-main">
+      <span className="transfer-title"><span className="transfer-name">{t('leftOut.rowTitle', { count: entries.length })}</span></span>
+      <span className="transfer-detail">{t('leftOut.rowDetail', { date: day.format(new Date(last + LEFT_OUT_KEPT_MS)) })}</span>
+    </span>
+    <ChevronRight className="left-out-chevron" aria-hidden="true" />
+  </button>;
+}
+
 /**
  * Operations not yet confirmed on the channel and the latest closed ones,
  * read from the local catalog alongside the archive's downloads.
@@ -169,14 +189,16 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
     // The interval reads the latest state through `live` itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vault]);
-  // STORAGE-03, phase 3: the changes a realignment left out, read once per
-  // opening of the page; the list goes a week after the realignment.
+  // STORAGE-03, phase 3: the changes a realignment left out, read when the
+  // page opens and again after a realignment or after some were put back.
+  const putBack = live.lastOk.apply_left_out?.id;
+  const realigned = live.lastOk.realign_vault?.id;
   useEffect(() => {
     if (openLeftOut) void live.send({ command: 'left_out' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vault]);
-  const leftOutList = (live.lastOk.left_out?.result ?? null) as { vault_id?: string; entries?: unknown[] } | null;
-  const leftOut = leftOutList?.vault_id === vault ? leftOutList?.entries?.length ?? 0 : 0;
+  }, [vault, putBack, realigned]);
+  const leftOutList = (live.lastOk.left_out?.result ?? null) as { vault_id?: string; entries?: { left_at: string }[] } | null;
+  const leftOutEntries = leftOutList?.vault_id === vault ? leftOutList?.entries ?? [] : [];
 
   if (!listing || listing.vault_id !== vault) return <div className="table-empty"><Loader2 className="spinning" aria-hidden="true" /><p>{t('transfers.reading')}</p></div>;
   const task = live.status?.snapshot?.task;
@@ -205,10 +227,9 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
           {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
         </ul>}
     </section>
-    {openLeftOut && leftOut > 0 && <section className="left-out-section">
+    {openLeftOut && leftOutEntries.length > 0 && <section>
       <h2>{t('leftOut.section')}</h2>
-      <p className="hint">{t('leftOut.sectionText', { count: leftOut })}</p>
-      <button className="action" onClick={openLeftOut}>{t('leftOut.review')}</button>
+      <ul><li><LeftOutRow entries={leftOutEntries} open={openLeftOut} /></li></ul>
     </section>}
     <section>
       <h2>{t('transfers.recent')}</h2>
