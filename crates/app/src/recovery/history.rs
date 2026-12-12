@@ -30,6 +30,10 @@ pub enum RecoveryError {
     Unavailable,
     #[error("recovery work directory is not usable")]
     Io,
+    /// The checkpoint restored is on the branch that lost a fork
+    /// (STORAGE-03): restore again, in a new catalog, without it.
+    #[error("the checkpoint is on the branch that lost a fork")]
+    LosingCheckpoint(RemoteLocator),
 }
 
 impl From<RemoteError> for RecoveryError {
@@ -63,6 +67,8 @@ pub struct ReplayReport {
     pub invalid: u64,
     pub unavailable: u64,
     pub blocked: Option<ReadOnlyReason>,
+    /// Events of a branch that lost a fork (STORAGE-03): they change nothing.
+    pub set_aside: u64,
 }
 
 /// Result of reading one known reference directly, outside pagination.
@@ -328,6 +334,11 @@ impl HistoryScanner {
                     }) => {
                         report.deferred += 1;
                         None
+                    }
+                    // Not downloaded again: it stays aside on every reading.
+                    Ok(ApplyOutcome::SetAside { .. }) => {
+                        report.set_aside += 1;
+                        Some(Validation::Conflict)
                     }
                     Ok(ApplyOutcome::Blocked { reason }) => {
                         report.blocked = Some(reason);

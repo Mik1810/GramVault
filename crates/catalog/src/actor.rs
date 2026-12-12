@@ -141,6 +141,7 @@ enum Request {
     SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
     SettleRegisteredEvents(VaultId, Reply<u64>),
     CountObservations(VaultId, MarkerType, Option<Validation>, Reply<u64>),
+    ForkLost(VaultId, Reply<bool>),
     CopiesToCheck(
         VaultId,
         RemoteAvailability,
@@ -418,6 +419,11 @@ impl CatalogHandle {
     ) -> Result<u64, CatalogError> {
         self.call(|r| Request::CountObservations(vault, marker, validation, r))
             .await
+    }
+    /// True when this catalog lost a fork (STORAGE-03): its branch was not
+    /// kept and it must realign by rebuilding from the channel.
+    pub async fn fork_lost(&self, vault: VaultId) -> Result<bool, CatalogError> {
+        self.call(|r| Request::ForkLost(vault, r)).await
     }
     pub async fn copies_to_check(
         &self,
@@ -797,6 +803,9 @@ impl Catalog {
                         }
                         Request::CountObservations(v, m, val, r) => {
                             let _ = r.send(history::count(&conn, v, m, val));
+                        }
+                        Request::ForkLost(v, r) => {
+                            let _ = r.send(crate::apply::fork::lost(&conn, v));
                         }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));

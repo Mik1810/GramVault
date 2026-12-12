@@ -704,7 +704,7 @@ async fn publish_event(rig: &Rig, event: &Event) -> RemoteLocator {
 }
 
 #[tokio::test]
-async fn newest_first_history_waits_for_gap_ignores_duplicate_and_blocks_conflict() {
+async fn newest_first_history_waits_for_gap_ignores_duplicate_and_sets_a_later_sibling_aside() {
     let rig = Rig::new().await;
     let first = directory_event(&rig, 1, rig.seed.genesis_hash, "one");
     let previous = first.encode().unwrap().event_hash.into();
@@ -764,6 +764,8 @@ async fn newest_first_history_waits_for_gap_ignores_duplicate_and_blocks_conflic
     let before = rig.snapshot();
     assert_eq!(before[0].len(), 3);
     assert_eq!(before[5].len(), 2);
+    // A sibling of seq 2 that reached the channel later loses the fork
+    // (STORAGE-03): set aside, nothing changes and the vault stays writable.
     let changed = directory_event(&rig, 2, previous, "changed");
     let conflicting_remote = publish_event(&rig, &changed).await;
     assert_eq!(
@@ -771,9 +773,15 @@ async fn newest_first_history_waits_for_gap_ignores_duplicate_and_blocks_conflic
             .confirm(rig.receipt(conflicting_remote).await)
             .await
             .unwrap(),
-        ApplyOutcome::Blocked {
-            reason: ReadOnlyReason::EventFork
-        }
+        ApplyOutcome::SetAside { seq: 2 }
+    );
+    // Read again, it stays aside.
+    assert_eq!(
+        rig.committer()
+            .confirm(rig.receipt(conflicting_remote).await)
+            .await
+            .unwrap(),
+        ApplyOutcome::SetAside { seq: 2 }
     );
     let rig = rig.reopen();
     assert_eq!(
@@ -783,7 +791,14 @@ async fn newest_first_history_waits_for_gap_ignores_duplicate_and_blocks_conflic
             .await
             .unwrap()
             .read_only,
-        Some(ReadOnlyReason::EventFork)
+        None
+    );
+    assert!(
+        !rig.catalog
+            .handle()
+            .fork_lost(rig.seed.vault_id)
+            .await
+            .unwrap()
     );
     assert_eq!(rig.snapshot(), before);
 }

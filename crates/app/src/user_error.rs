@@ -561,6 +561,9 @@ impl From<RecoveryError> for UserError {
             RecoveryError::Denied => Code::NoPermission,
             RecoveryError::Unavailable => Code::Offline,
             RecoveryError::Io => Code::LocalFiles,
+            // Handled by restoring again without it; left here only if the
+            // caller has no other candidate to try.
+            RecoveryError::LosingCheckpoint(_) => Code::ArchiveRestoreIncomplete,
         };
         Self::of(code, &error)
     }

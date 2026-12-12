@@ -97,7 +97,7 @@ async fn queue_directory(rig: &Rig, name: &str) -> OperationId {
 }
 
 #[tokio::test]
-async fn concurrent_devices_block_further_events_and_report_the_fork_on_restore() {
+async fn concurrent_devices_keep_the_earlier_branch_and_a_rebuild_follows_it() {
     let first = Rig::new().await;
     let second = Rig::new().await;
     let vault = first.seed.vault_id;
@@ -145,47 +145,99 @@ async fn concurrent_devices_block_further_events_and_report_the_fork_on_restore(
     let a = first.catalog.handle().vault(vault).await.unwrap();
     let b = second.catalog.handle().vault(vault).await.unwrap();
     assert_ne!(a.head_hash, b.head_hash);
-    let queued = queue_directory(&first, "Must stay local").await;
-    for (device, old_head) in [(&first, a.head_hash), (&second, b.head_hash)] {
-        let report = reconciler(device)
-            .reconcile(&first.fake, &device.path("recovery"), 0)
+    // STORAGE-03: the event at seq 2 that reached the channel first wins.
+    let message_of = |device: &Rig| -> i64 {
+        Connection::open(device.path("catalog.sqlite3"))
+            .unwrap()
+            .query_row(
+                "SELECT message_id FROM applied_events WHERE seq=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let first_won = message_of(&first) < message_of(&second);
+    let heads = [a.head_hash, b.head_hash];
+    let devices = [first, second];
+    let (winner, loser) = if first_won { (0, 1) } else { (1, 0) };
+    // The channel both write to is the first device's fake.
+    let reports = [
+        reconciler(&devices[0])
+            .reconcile(&devices[0].fake, &devices[0].path("recovery"), 0)
             .await
-            .unwrap();
-        assert_eq!(report.replay.blocked, Some(ReadOnlyReason::EventFork));
-        assert_eq!(report.read_only, Some(ReadOnlyReason::EventFork));
-        assert_eq!((report.head_seq, report.head_hash), (2, old_head));
+            .unwrap(),
+        reconciler(&devices[1])
+            .reconcile(&devices[0].fake, &devices[1].path("recovery"), 0)
+            .await
+            .unwrap(),
+    ];
+    // The winner sets the later sibling aside and stays writable.
+    assert_eq!(reports[winner].replay.set_aside, 1);
+    assert_eq!(reports[winner].replay.blocked, None);
+    assert_eq!(reports[winner].read_only, None);
+    assert_eq!(
+        (reports[winner].head_seq, reports[winner].head_hash),
+        (2, heads[winner])
+    );
+    // The loser stays read-only, with the fork recorded as lost.
+    assert_eq!(reports[loser].read_only, Some(ReadOnlyReason::EventFork));
+    assert_eq!(
+        (reports[loser].head_seq, reports[loser].head_hash),
+        (2, heads[loser])
+    );
+    for (device, lost) in [(winner, false), (loser, true)] {
+        assert_eq!(
+            devices[device]
+                .catalog
+                .handle()
+                .fork_lost(vault)
+                .await
+                .unwrap(),
+            lost
+        );
     }
 
-    let first = first.reopen();
-    let second = second.reopen();
-    for (device, old_head) in [(&first, a.head_hash), (&second, b.head_hash)] {
-        let record = device.catalog.handle().vault(vault).await.unwrap();
-        assert_eq!(record.read_only, Some(ReadOnlyReason::EventFork));
-        assert_eq!(record.head_hash, old_head);
-        assert!(matches!(
-            device.committer().advance(time(), 0, &first.fake).await,
-            Err(CatalogError::Domain(DomainError::ReadOnly {
-                reason: ReadOnlyReason::EventFork
-            }))
-        ));
-    }
-    assert_eq!(first.operation(queued).await.state, State::ReadyToCommit);
+    let devices = devices.map(Rig::reopen);
+    let queued = queue_directory(&devices[winner], "After the fork").await;
     assert_eq!(
-        first
-            .fake
-            .history_page(first.chat(), None, 10)
+        devices[winner]
+            .committer()
+            .advance(time(), 0, &devices[0].fake)
+            .await
+            .unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 3 })
+    );
+    assert_eq!(
+        devices[winner].operation(queued).await.state,
+        State::Complete
+    );
+    // The loser refuses new operations and does not follow the winner's
+    // branch by itself: it realigns by rebuilding (phase 2).
+    assert_eq!(
+        devices[loser]
+            .catalog
+            .handle()
+            .vault(vault)
             .await
             .unwrap()
-            .len(),
-        3
+            .read_only,
+        Some(ReadOnlyReason::EventFork)
     );
+    let again = reconciler(&devices[loser])
+        .reconcile(&devices[0].fake, &devices[loser].path("recovery"), 0)
+        .await
+        .unwrap();
+    assert_eq!(again.read_only, Some(ReadOnlyReason::EventFork));
+    assert_eq!(again.head_seq, 2);
 
+    // A rebuild from the channel follows the winner's branch, writable.
+    let kept = devices[winner].catalog.handle().vault(vault).await.unwrap();
     let rebuilt_dir = tempfile::tempdir().unwrap();
     let rebuilt = Rig::open_catalog(rebuilt_dir.path());
     let report = restore(
         &rebuilt.handle(),
-        &first.seed,
-        &first.fake,
+        &devices[0].seed,
+        &devices[0].fake,
         &[],
         &rebuilt_dir.path().join("history"),
         &CheckpointBudget::default(),
@@ -194,12 +246,13 @@ async fn concurrent_devices_block_further_events_and_report_the_fork_on_restore(
     .await
     .unwrap();
     assert_eq!(report.source, RestoreSource::Bootstrap);
-    assert_eq!(report.replay.blocked, Some(ReadOnlyReason::EventFork));
-    assert!(!report.writable);
-    assert_eq!(
-        rebuilt.handle().vault(vault).await.unwrap().read_only,
-        Some(ReadOnlyReason::EventFork)
-    );
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(report.replay.set_aside, 1);
+    assert_eq!(report.head_seq, 3);
+    let record = rebuilt.handle().vault(vault).await.unwrap();
+    assert_eq!(record.read_only, None);
+    assert_eq!(record.head_hash, kept.head_hash);
+    assert!(!rebuilt.handle().fork_lost(vault).await.unwrap());
 }
 
 #[tokio::test]
@@ -242,7 +295,9 @@ async fn a_fork_blocks_the_next_part_of_an_existing_upload() {
         rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
         CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
     );
-    let conflicting = directory_event(&rig, 1, rig.seed.genesis_hash, "Other device");
+    // Seq 1 again, chained to an event this archive never had: not a fork
+    // between siblings the rule of STORAGE-03 decides, so the vault blocks.
+    let conflicting = directory_event(&rig, 1, Hash256::from_bytes([7; 32]), "Other device");
     publish_event(&rig, &conflicting).await;
     let report = reconciler(&rig)
         .reconcile(&rig.fake, &rig.path("recovery"), 0)

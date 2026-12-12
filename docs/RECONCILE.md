@@ -8,7 +8,7 @@ Codice: `crates/app/src/recovery/reconcile.rs`, conteggi del report in `crates/c
 
 1. **Invii incerti**: le operazioni con dati o evento dall'esito incerto vengono riprese. Se la ricevuta confermata viene trovata, l'operazione prosegue o si completa con lo stesso `operation_id`. Altrimenti resta ambigua, senza reinvii alla cieca e senza assegnare nuove `seq`.
 2. **Dati senza evento**: un'operazione con i dati confermati resta `ready_to_commit`, e sarà il committer a congelare l'evento se l'intenzione è ancora valida.
-3. **History**: la scansione incrementale (GV-19) riprende dal cursore, e il replay applica gli eventi confermati ma non ancora applicati. Un evento con lo stesso ID ma hash diverso è un fork: il vault passa in sola lettura e l'hash autorevole non viene mai riscritto.
+3. **History**: la scansione incrementale (GV-19) riprende dal cursore, e il replay applica gli eventi confermati ma non ancora applicati. Un evento con lo stesso ID ma hash diverso è un fork: il vault passa in sola lettura e l'hash autorevole non viene mai riscritto. Dal 12 dicembre (STORAGE-03) uno sdoppiamento tra due eventi sorelle si decide con l'ordine dei messaggi: il PC che ha applicato l'evento arrivato prima mette da parte l'altro ramo e resta scrivibile (`replay_set_aside` nel rapporto), quello che ha applicato l'evento arrivato dopo resta in sola lettura. [Regola](FORK_RESOLUTION.md).
 4. **Copie remote**: quelle con disponibilità `unknown` vengono ricontrollate per riferimento, entro un limite configurabile.
    - Trovata con la dimensione attesa: `available`.
    - Messaggio assente: `missing`.

@@ -1,0 +1,83 @@
+# Uscire da un conflitto tra due PC (STORAGE-03)
+
+Progetto del 12 dicembre 2026. Fino alla versione 1.3 un archivio in cui due PC hanno scritto nello stesso momento resta in sola lettura per sempre. Questo documento descrive come uscirne.
+
+## Il problema
+
+Ogni modifica sul canale ha un numero progressivo (`seq`) e l'impronta della modifica precedente (`prev_event_hash`): le modifiche formano una catena. Il protocollo v1 ammette un solo PC che scrive. Se due PC scrivono nello stesso momento, sul canale finiscono due modifiche con lo stesso numero agganciate alla stessa precedente, e la catena si sdoppia in due rami.
+
+Fino alla 1.3 il catalogo rileva lo sdoppiamento ([reducer](../crates/protocol/src/reducer.rs)), salva il motivo `event_fork` e da lì rifiuta ogni modifica, per sempre. Una ricostruzione dal canale applica un ramo fino allo sdoppiamento e si ferma, sempre in sola lettura. Lo sdoppiamento resta corto: ogni PC smette di scrivere appena se ne accorge, entro pochi secondi da STORAGE-02.
+
+## La regola
+
+**Allo sdoppiamento vale il ramo la cui prima modifica è arrivata prima sul canale.** Telegram numera i messaggi di un canale nell'ordine in cui li riceve, e quell'ordine è lo stesso per tutti i PC: ognuno arriva da solo alla stessa scelta, senza scrivere niente di nuovo sul canale.
+
+Definizioni:
+
+- due modifiche sono **sorelle** quando hanno lo stesso numero e la stessa modifica precedente, ma impronte diverse: lì la catena si sdoppia;
+- un **ramo** è la catena che parte da una sorella e prosegue seguendo le impronte;
+- vince la sorella con il **messaggio più vecchio** (numero di messaggio più basso); il suo ramo resta, l'altro viene **messo da parte**.
+
+Una modifica messa da parte non cambia il catalogo, ma non lo blocca: il catalogo ne ricorda l'impronta, il numero, il messaggio e l'operazione. Ogni modifica che si aggancia a una modifica messa da parte finisce anche lei da parte. Rileggere lo stesso messaggio dà sempre lo stesso esito.
+
+Il riconoscimento usa i messaggi e le impronte verificate, non il numero scritto nella didascalia. Una modifica falsa pubblicata nel canale con un numero vecchio arriva per forza dopo quella vera: perde e non blocca più l'archivio, come invece succedeva fino alla 1.3.
+
+## Il PC vincente e il PC perdente
+
+- **PC vincente**: ha applicato la sorella più vecchia. Quando arriva l'altra la mette da parte, insieme a tutto il suo ramo, e resta scrivibile.
+- **PC perdente**: ha applicato la sorella più recente, di solito la sua. Quando arriva quella più vecchia, il catalogo resta in sola lettura (motivo `event_fork`) e registra che questo PC ha perso lo sdoppiamento. Lo stesso vale se la modifica da mettere da parte è una delle sue: le sue operazioni già confermate non sono più nel ramo valido.
+
+Il PC perdente si riallinea ricostruendo il catalogo dal canale (fase 2). Lo stesso succede in un caso raro: un PC che ha applicato la sorella più recente perché la conferma della propria, più vecchia, è arrivata dopo. La ricostruzione segue la regola e lo porta sul ramo giusto.
+
+Restano bloccati come prima, perché non sono uno sdoppiamento tra sorelle:
+
+- una modifica con un numero già usato ma agganciata a una precedente diversa, che non è messa da parte;
+- uno sdoppiamento tra modifiche ancora in attesa di quelle mancanti prima di loro;
+- un'operazione locale che non corrisponde alla modifica confermata sul canale.
+
+## Ricostruzione e checkpoint
+
+Una ricostruzione dal canale legge le modifiche dalla più vecchia: applica per prima la sorella vincente e mette da parte l'altra, senza bisogno di altro.
+
+Un checkpoint creato dal PC perdente dopo lo sdoppiamento contiene il ramo sbagliato. Lo si riconosce durante la ricostruzione: arriva la sorella più vecchia di una modifica del checkpoint. La ricostruzione scarta quel checkpoint e riprova con il successivo, o dall'avvio dell'archivio.
+
+## Archivi già bloccati
+
+La migrazione allo schema 19 riesamina gli archivi bloccati per `event_fork` dalle versioni precedenti: toglie il blocco e segna da rileggere le modifiche rifiutate. Il controllo del canale successivo le rilegge con la regola: il PC vincente torna scrivibile, quello perdente torna in sola lettura con lo sdoppiamento registrato, e un caso che non è uno sdoppiamento tra sorelle torna bloccato come prima.
+
+## Compatibilità
+
+È un cambio di regola del protocollo v1: fino alla 1.3 uno sdoppiamento blocca l'archivio. Le versioni nuove si mettono d'accordo tra loro. Un PC con la 1.3 resta in sola lettura sugli archivi sdoppiati finché non viene aggiornato e non scrive niente. Nessun documento nuovo sul canale.
+
+## Fasi
+
+### Fase 1: la regola
+
+Catalogo: sorelle, rami e modifiche messe da parte (tabelle `fork_set_aside` e `forks`, schema 19); PC vincente scrivibile; PC perdente in sola lettura con lo sdoppiamento registrato; riesame degli archivi già bloccati. Ricostruzione: checkpoint del ramo perdente scartati.
+
+### Fase 2: il PC perdente si riallinea
+
+Il PC perdente ricostruisce il catalogo dal canale seguendo la regola e lo sostituisce, come fa lo sblocco su un PC nuovo. La coda di operazioni non ancora inviate sta nel file del catalogo: prima di ricostruire GramVault chiede di annullarla.
+
+### Fase 3: le modifiche rimaste fuori
+
+Dopo il riallineamento, una finestra elenca le modifiche di questo PC rimaste fuori, da rimettere nell'archivio come operazioni nuove:
+
+- titolo «Due PC hanno scritto insieme», icona azzurra come le altre;
+- riga «Seleziona tutto» con la spunta solo quando è spuntato tutto, e il conteggio delle righe selezionabili;
+- elenco scorrevole; i file sotto la cartella in cui erano stati caricati, rientrati come in un albero: spuntare un file spunta la sua cartella, togliere la cartella toglie i suoi file;
+- pulsanti «Lascia fuori» e «Applica (N)»; chiudendo, l'elenco resta in Trasferimenti per una settimana.
+
+Casi particolari, scritti nella riga prima della conferma:
+
+- le cartelle si riconoscono dall'identificativo, non dal nome: una cartella rinominata o spostata dall'altro PC riceve comunque il file («andrà in Ufficio, prima Lavoro»);
+- cartella messa nel cestino dall'altro PC: anche il file va nel cestino, insieme alla cartella, così si ripristinano insieme (ripristino della cartella, caricamento, cestino del file, cestino della cartella; da verificare con cartelle cestinate una dentro l'altra);
+- nome già occupato: un numero aggiunto («foto (2).png»), mai sostituzioni;
+- stesso file rinominato in modo diverso dai due PC: riga senza spunta di partenza;
+- elemento eliminato in modo definitivo dall'altro PC: riga grigia con il motivo.
+
+Da verificare: se un file si può rimettere senza ricaricarlo, riusando il messaggio con i dati già sul canale.
+
+## Test
+
+Due cataloghi e un canale simulato, come nella prova di STORAGE-01: la scrittura contemporanea, il PC vincente scrivibile e quello perdente in sola lettura; le modifiche successive del ramo perdente messe da parte; la ricostruzione da zero e da un checkpoint del ramo perdente; il riesame di un archivio bloccato dalla 1.3. Prova reale sul canale «GramVault prova conflitto», già sdoppiato.

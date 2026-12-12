@@ -498,6 +498,14 @@ pub async fn restore_with_progress(
         };
     }
     let replay = scanner.replay(backend, &work.join("events")).await?;
+    // STORAGE-03: a checkpoint made on the branch that lost a fork shows up
+    // here, when the earlier sibling of one of its events arrives. The
+    // caller restores again in a new catalog, without it.
+    if let RestoreSource::Checkpoint { root, .. } = source
+        && target.fork_lost(seed.vault_id).await?
+    {
+        return Err(RecoveryError::LosingCheckpoint(root));
+    }
     let record = target.vault(seed.vault_id).await?;
     let mut unresolved = 0;
     let mut after = 0;

@@ -859,11 +859,14 @@ async fn a_restore_downloads_only_the_events_after_the_checkpoint() {
         snapshot_of(&rig.path("catalog.sqlite3"))
     );
 
+    // Another event with an old seq reaches the channel after the real one:
+    // since STORAGE-03 it loses the fork and is set aside, without blocking.
     let forged = directory_event(&rig, 1, rig.seed.genesis_hash, "Other device");
     publish_event(&rig, &forged).await;
     let again = target();
     let report = again.restore_from(&rig, &[checkpoint.root]).await;
-    assert_eq!(report.replay.blocked, Some(ReadOnlyReason::EventFork));
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(report.replay.set_aside, 1);
     assert_eq!(
         again
             .catalog
@@ -872,8 +875,9 @@ async fn a_restore_downloads_only_the_events_after_the_checkpoint() {
             .await
             .unwrap()
             .read_only,
-        Some(ReadOnlyReason::EventFork)
+        None
     );
+    assert_eq!(again.snapshot(), snapshot_of(&rig.path("catalog.sqlite3")));
 }
 
 /// UI-03: a restore reports the checkpoint in bytes, the history read up to
@@ -998,4 +1002,75 @@ async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     assert_eq!(report.head_seq, checkpoint.seq, "stops before the gap");
     assert!(report.unresolved_events >= 1);
     assert!(!report.writable);
+}
+
+/// STORAGE-03: another PC's event reached the channel first, then this PC
+/// wrote the same seq and made a checkpoint of its branch. Restoring that
+/// checkpoint finds the earlier sibling and refuses it; a restore without
+/// it follows the other PC's branch and sets this one aside.
+#[tokio::test]
+async fn a_checkpoint_on_the_losing_branch_is_refused() {
+    let rig = Rig::new().await;
+    let other = directory_event(&rig, 1, rig.seed.genesis_hash, "Other PC");
+    publish_event(&rig, &other).await;
+    // This PC has not read the channel: it writes seq 1 too, later.
+    let mine = OperationId::new_random();
+    rig.enqueue(
+        mine,
+        Action::CreateDirectory {
+            node_id: NodeId::new_random(),
+            parent_id: rig.seed.root_id,
+            name: LogicalName::new("This PC").unwrap(),
+        },
+        DataPlan::None,
+    )
+    .await;
+    rig.change(mine, OperationChange::MetadataReady).await;
+    assert_eq!(
+        rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+    );
+    let checkpoint = create_checkpoint(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work"),
+        &CheckpointOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let refused = target();
+    let attempt = restore(
+        &refused.catalog.handle(),
+        &rig.seed,
+        &rig.fake,
+        &[checkpoint.root],
+        &refused.dir.path().join("work"),
+        &CheckpointBudget::default(),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(attempt, Err(RecoveryError::LosingCheckpoint(root)) if root == checkpoint.root),
+        "{attempt:?}"
+    );
+
+    let rebuilt = target();
+    let report = rebuilt.restore_from(&rig, &[]).await;
+    assert_eq!(report.source, RestoreSource::Bootstrap);
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(report.replay.set_aside, 1);
+    assert_eq!(report.head_seq, 1);
+    let record = rebuilt
+        .catalog
+        .handle()
+        .vault(rig.seed.vault_id)
+        .await
+        .unwrap();
+    assert_eq!(record.read_only, None);
+    assert_eq!(
+        record.head_hash,
+        Hash256::from(other.encode().unwrap().event_hash)
+    );
 }
