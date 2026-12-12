@@ -51,3 +51,19 @@ test('ticking a file ticks its folders; unticking a folder unticks what it holds
   assert.deepEqual([...toggle(rows, tram, 'gone', true)].sort(), ['day2', 'tram', 'trip'], 'a blocked row stays off');
   assert.deepEqual([...toggle(rows, tram, 'day2', false)], ['trip']);
 });
+
+test('a later change of a node made here follows its creation, without the indent', () => {
+  const rows = leftOutRows([
+    entry('trip', 'folder'),
+    entry('photo', 'upload', { folder: 'trip' }),
+    entry('budget', 'move', { requires: 'trip' }),
+    entry('bin', 'trash', { requires: 'photo' }),
+  ]);
+  assert.deepEqual(rows.map((row) => [row.entry.operation, row.depth]), [['trip', 0], ['photo', 1], ['budget', 0], ['bin', 0]]);
+  const ticked = toggle(rows, new Set(), 'bin', true);
+  assert.deepEqual([...ticked].sort(), ['bin', 'photo', 'trip'], 'the trash brings the upload and its folder');
+  assert.deepEqual([...toggle(rows, ticked, 'photo', false)].sort(), ['trip'], 'without the upload, no trash');
+  assert.deepEqual([...toggle(rows, new Set(selectable(rows)), 'trip', false)], [], 'without the folder, nothing that needs it');
+  const blocked = leftOutRows([entry('scan', 'upload', { state: 'blocked', reason: 'source_missing' }), entry('bin', 'trash', { requires: 'scan' })]);
+  assert.deepEqual(blocked.map((row) => row.blocked), ['source_missing', 'source_missing']);
+});

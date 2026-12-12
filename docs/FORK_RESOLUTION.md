@@ -78,14 +78,14 @@ Dopo il riallineamento, una finestra elenca le modifiche di questo PC rimaste fu
 Casi particolari, scritti nella riga prima della conferma:
 
 - le cartelle si riconoscono dall'identificativo, non dal nome: una cartella rinominata o spostata dall'altro PC riceve comunque il file («andrà in Ufficio, prima Lavoro»);
-- cartella messa nel cestino dall'altro PC: anche il file va nel cestino, insieme alla cartella, così si ripristinano insieme (ripristino della cartella, caricamento, cestino del file, cestino della cartella; da verificare con cartelle cestinate una dentro l'altra);
+- cartella messa nel cestino dall'altro PC: la riga resta grigia con il motivo «la cartella è nel cestino» (deciso il 12 dicembre, vedi il blocco 3b);
 - nome già occupato: un numero aggiunto («foto (2).png»), mai sostituzioni;
 - stesso file rinominato in modo diverso dai due PC: riga senza spunta di partenza;
 - elemento eliminato in modo definitivo dall'altro PC: riga grigia con il motivo.
 
 Le modifiche con un evento già preparato (`sent = 1` in `left_out`) non hanno un trattamento a parte (deciso il 12 dicembre). Il loro evento ha un numero uguale o successivo allo sdoppiamento perso, quindi è agganciato al ramo messo da parte. O non è mai partito, o è sul canale ma la ricostruzione lo ha messo da parte (`fork_set_aside` ne conserva l'`operation_id`). Un messaggio partito più tardi dalla coda di TDLib arriva con un numero vecchio e la regola della fase 1 lo mette da parte. Per questo il controllo si fa sul catalogo ricostruito, che è il ramo buono letto dal canale, senza altre letture di rete: una riga sparisce dall'elenco solo se la sua operazione è tra gli eventi applicati, e in quel caso finisce un avviso nella traccia, perché non dovrebbe succedere. Tutte le altre righe sono normali, spuntate all'inizio e senza note.
 
-Da verificare: se un file si può rimettere senza ricaricarlo, riusando il messaggio con i dati già sul canale.
+Riusare i dati già sul canale invece di ricaricare il file non si fa: `left_out` non conserva i messaggi dei dati (deciso il 12 dicembre).
 
 **Blocco 3a** (12 dicembre). Il comando `left_out` (lettura locale) elenca le modifiche rimaste fuori, dalla più vecchia, ognuna con cosa farebbe e se si può ripetere; quelle lasciate fuori da più di una settimana vengono dimenticate. Una rinomina o uno spostamento di un elemento creato da una modifica rimasta fuori si somma alla sua creazione (la cartella o il file rinasce con l'ultimo nome e posto). Ogni riga è:
 
@@ -95,7 +95,11 @@ Da verificare: se un file si può rimettere senza ricaricarlo, riusando il messa
 
 `apply_left_out { vault_id, operations }` rifà le scelte nell'ordine originale come operazioni nuove, controllate sul catalogo di adesso. Una cartella rifatta riceve un nodo nuovo e i file che stavano sotto vanno in quella, accodati dopo di lei come in un'importazione di cartella; altrove un nome occupato riceve un numero («foto (2).png»). Le righe rifatte escono dall'elenco, quelle non riuscite restano con il motivo. La finestra si apre da sola dopo un riallineamento che ha lasciato fuori qualcosa, e da Trasferimenti: la sezione «Rimaste fuori» è una riga come le altre, con il numero di modifiche e la data fino a cui resta l'elenco, che si apre con un clic. Prova dal vivo del 12 dicembre su «GramVault prova ascolto»: «Applica (1)» ha rifatto la cartella «Da Windows 2», confermata sul canale, e l'elenco è rimasto vuoto.
 
-Restano per il **blocco 3b**: il file che va nel cestino con la sua cartella cestinata dall'altro PC (oggi riga grigia «la cartella è nel cestino»), le modifiche successive su un elemento rifatto qui (oggi «non si può ancora rimettere da qui»), e il riuso delle copie di staging o del messaggio già sul canale invece di rileggere il file dal PC.
+**Blocco 3b** (12 dicembre).
+
+- Le modifiche successive su un elemento rifatto qui (cestino, ripristino, nuova versione) e lo spostamento di un elemento esistente in una cartella rifatta qui vengono accodati con una dipendenza, come in un'importazione di cartella: ognuno aspetta l'ultima operazione sullo stesso elemento, e il cestino di una cartella rifatta aspetta anche le operazioni su quello che contiene. Le revisioni attese si calcolano in anticipo (1 alla creazione, +1 a ogni modifica dello stesso elemento). Nella finestra queste righe seguono la creazione (`requires`): spuntarle spunta la creazione, togliere la creazione le toglie, una creazione bloccata le blocca. Limite già presente: se l'operazione da cui dipendono fallisce, restano ferme in Trasferimenti finché non vengono annullate.
+- Un caricamento il cui file non è più sul PC usa la copia di staging rimasta da prima (`<operazione>.ready`, solo archivi non cifrati e file in un pezzo): viene rinominata per la nuova operazione, che la usa senza copiarla di nuovo. Le copie delle modifiche rifatte, scadute dopo una settimana o già applicate vengono cancellate; prima restavano per sempre, perché dopo il riallineamento la pulizia dello staging non le riconosce più.
+- Il file da rimettere in una cartella cestinata dall'altro PC resta una riga grigia. La catena ripristino della cartella, caricamento, cestino del file, cestino della cartella metterebbe il file nel cestino, ma non garantirebbe il ripristino insieme: «Ripristina» riporta il contenuto di una cartella solo con il job di cestino di questo PC, che per una cartella cestinata dall'altro PC qui non esiste.
 ## Test
 
 Due cataloghi e un canale simulato, come nella prova di STORAGE-01: la scrittura contemporanea, il PC vincente scrivibile e quello perdente in sola lettura; le modifiche successive del ramo perdente messe da parte; la ricostruzione da zero e da un checkpoint del ramo perdente; il riesame di un archivio bloccato dalla 1.3. Prova reale sul canale «GramVault prova conflitto», già sdoppiato.

@@ -538,7 +538,6 @@ export const en = {
       source_missing: 'the file is no longer on this PC',
       not_folder: 'the destination is not a folder',
       already: 'already like this in the archive',
-      not_yet: 'cannot be put back from here yet',
       not_repeatable: 'cannot be made again from here',
       name_taken: 'no free name',
       failed: 'failed',

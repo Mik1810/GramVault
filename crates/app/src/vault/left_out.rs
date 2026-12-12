@@ -5,27 +5,30 @@
 //! A rename or a move of a node that a left-out change created is folded into
 //! that creation (the folder or file is made again with its last name and
 //! place). A folder made again gets a new node; the files left out below it
-//! go into the new one, queued after it like a folder import. A name taken
-//! in the meantime gets a number, never a replacement. What cannot be made
-//! again (the node is gone, the source file is no longer on this PC, the
-//! folder is in the trash) stays in the list with its reason; a change the
-//! other PC also touched starts unselected.
+//! go into the new one, queued after it like a folder import; later changes
+//! of a node made here (trash, restore, new version, a move into a folder
+//! made here) wait for it the same way. A name taken in the meantime gets a
+//! number, never a replacement. An upload whose file is gone from this PC
+//! uses the copy staged for it, when it is still there. What cannot be made
+//! again (the node is gone, no data for the upload, the folder is in the
+//! trash) stays in the list with its reason; a change the other PC also
+//! touched starts unselected.
 use super::{LiveVault, VaultError, precondition_cause};
 use crate::operations::OperationService;
 use crate::usecases::{FileOps, OpsError};
 use gramvault_catalog::{
     CatalogError,
     left_out::LeftOutEntry,
-    outbox::{DataPlan, Intention},
+    outbox::{DataPlan, Intention, RequiredRevision},
 };
 use gramvault_domain::{
-    LogicalName, NodeId, NodeKind, OperationId,
+    LogicalName, NodeId, NodeKind, OperationId, Revision,
     commands::{Action, Command},
 };
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -175,11 +178,49 @@ fn upload_error(error: crate::transfers::UploadError) -> VaultError {
     }
 }
 
-fn source_present(source: Option<&PathBuf>) -> bool {
-    source.is_some_and(|source| {
-        std::fs::symlink_metadata(source)
-            .is_ok_and(|metadata| !crate::transfers::is_link(&metadata) && metadata.is_file())
-    })
+fn regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|metadata| !crate::transfers::is_link(&metadata) && metadata.is_file())
+}
+
+/// Where the data of an upload made again comes from.
+#[derive(Debug, Clone)]
+enum Source {
+    /// The file on this PC, as when it was uploaded.
+    Original(PathBuf),
+    /// The file is gone from the PC, but the copy staged for the upload left
+    /// out is still there (an archive without encryption, a whole file): it
+    /// is renamed for the new upload, which uses it without copying it again.
+    Staged(PathBuf),
+}
+
+/// A node made again here: the new node, the last operation queued on it,
+/// the revision it will have after that one, and its old folder.
+#[derive(Debug, Clone, Copy)]
+struct Made {
+    node: NodeId,
+    last: OperationId,
+    revision: Revision,
+    parent: NodeId,
+}
+
+/// The made nodes below `node` (by their old folders), `node` excluded.
+fn made_below(made: &HashMap<NodeId, Made>, node: NodeId) -> Vec<OperationId> {
+    made.iter()
+        .filter(|(old, _)| **old != node)
+        .filter(|(old, _)| {
+            let mut cursor = made.get(old).map(|m| m.parent);
+            for _ in 0..=4096 {
+                match cursor {
+                    Some(parent) if parent == node => return true,
+                    Some(parent) => cursor = made.get(&parent).map(|m| m.parent),
+                    None => return false,
+                }
+            }
+            false
+        })
+        .map(|(_, m)| m.last)
+        .collect()
 }
 
 impl LiveVault {
@@ -198,7 +239,54 @@ impl LiveVault {
             // Its event is on the branch set aside: never expected.
             tracing::warn!(event = "left_out_already_applied", operation = %operation.as_uuid());
         }
+        for operation in list.applied.iter().chain(&list.expired) {
+            self.forget_staged(*operation);
+        }
         Ok(fold(list.entries))
+    }
+
+    /// Removes what was staged for an operation left out that will not be
+    /// made again from it: the copy, its parts, its event, its named copies.
+    fn forget_staged(&self, operation: OperationId) {
+        let staging = &self.paths.staging;
+        let Ok(entries) = std::fs::read_dir(staging) else {
+            return;
+        };
+        let prefix = format!("{operation}.");
+        let events = [
+            crate::transfers::control_name("event", &operation.to_string(), false),
+            crate::transfers::control_name("event", &operation.to_string(), true),
+        ];
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name.starts_with(&prefix) && !events.contains(&name) {
+                continue;
+            }
+            let path = staging.join(&name);
+            let removed = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = removed {
+                tracing::warn!(event = "left_out_staging_kept", error = %error);
+            }
+        }
+    }
+
+    /// The data of an upload left out: the file on this PC, or else the copy
+    /// staged for it.
+    fn source(&self, change: &Change) -> Option<Source> {
+        if let Some(path) = change.source.as_ref().filter(|path| regular_file(path)) {
+            return Some(Source::Original(path.clone()));
+        }
+        let staged = self
+            .paths
+            .staging
+            .join(format!("{}.ready", change.entry.operation_id));
+        regular_file(&staged).then_some(Source::Staged(staged))
     }
 
     /// True when `node` or one of its folders is in the trash.
@@ -242,7 +330,7 @@ impl LiveVault {
                 return Ok(placed(self.place(*parent_id, created).await?));
             }
             Action::CreateFile { parent_id, .. } => {
-                if !source_present(change.source.as_ref()) {
+                if self.source(change).is_none() {
                     return Ok(Blocked("source_missing"));
                 }
                 return Ok(placed(self.place(*parent_id, created).await?));
@@ -254,9 +342,15 @@ impl LiveVault {
             | Action::Trash { node_id, .. }
             | Action::Restore { node_id, .. } => *node_id,
         };
-        // A change to a node made again here waits for the next block.
+        // A change to a node made again here (renames and moves are folded
+        // into its creation) follows that creation: the window ticks both.
         if created.contains(&node_id) {
-            return Ok(Blocked("not_yet"));
+            return Ok(match &change.action {
+                Action::AddFileVersion { .. } if self.source(change).is_none() => {
+                    Blocked("source_missing")
+                }
+                _ => Ready,
+            });
         }
         let Some(node) = self.handle().node(self.vault(), node_id).await? else {
             return Ok(Blocked("missing"));
@@ -269,7 +363,7 @@ impl LiveVault {
                 *expected_revision,
                 if in_trash {
                     Some("in_trash")
-                } else if !source_present(change.source.as_ref()) {
+                } else if self.source(change).is_none() {
                     Some("source_missing")
                 } else {
                     None
@@ -299,8 +393,6 @@ impl LiveVault {
                     Some("in_trash")
                 } else if node.parent_id == Some(*parent_id) {
                     Some("already")
-                } else if created.contains(parent_id) {
-                    Some("not_yet")
                 } else {
                     self.place(*parent_id, created).await?
                 },
@@ -330,24 +422,51 @@ impl LiveVault {
             .map(|name| name.as_str().to_owned()))
     }
 
+    /// The name of a node: a node made again here is not in the catalog, so
+    /// its name is the one its creation gives it.
+    async fn name_of(
+        &self,
+        creators: &HashMap<NodeId, (OperationId, String, bool)>,
+        node: NodeId,
+    ) -> Result<Option<String>, VaultError> {
+        match creators.get(&node) {
+            Some((_, name, _)) => Ok(Some(name.clone())),
+            None => self.node_name(node).await,
+        }
+    }
+
     /// The changes left out, for the window: oldest first, each with what it
-    /// would do and whether it can be made again. Local read.
+    /// would do and whether it can be made again. A change that follows the
+    /// creation of its node, or moves a node into a folder made here, names
+    /// that creation in `requires`. Local read.
     pub async fn left_out(&self) -> Result<Value, VaultError> {
         let changes = self.changes().await?;
         let created = created_nodes(&changes);
-        let folders: HashMap<NodeId, OperationId> = changes
+        // Each node a change creates: that change and the node's name.
+        let creators: HashMap<NodeId, (OperationId, String, bool)> = changes
             .iter()
             .filter_map(|change| match &change.action {
-                Action::CreateDirectory { node_id, .. } => {
-                    Some((*node_id, change.entry.operation_id))
-                }
+                Action::CreateDirectory { node_id, name, .. } => Some((
+                    *node_id,
+                    (change.entry.operation_id, name.as_str().to_owned(), true),
+                )),
+                Action::CreateFile { node_id, name, .. } => Some((
+                    *node_id,
+                    (change.entry.operation_id, name.as_str().to_owned(), false),
+                )),
                 _ => None,
             })
             .collect();
+        let folder_of = |parent: &NodeId| {
+            creators
+                .get(parent)
+                .filter(|(_, _, folder)| *folder)
+                .map(|(operation, _, _)| *operation)
+        };
         let mut entries = Vec::with_capacity(changes.len());
         for change in &changes {
             let state = self.state(change, &created).await?;
-            let (name, to, folder) = match &change.action {
+            let (name, to, folder, requires) = match &change.action {
                 Action::CreateDirectory {
                     name, parent_id, ..
                 }
@@ -356,33 +475,36 @@ impl LiveVault {
                 } => (
                     Some(name.as_str().to_owned()),
                     None,
-                    folders.get(parent_id).copied(),
+                    folder_of(parent_id),
+                    None,
                 ),
                 Action::Rename { node_id, name, .. } => (
-                    self.node_name(*node_id).await?,
+                    self.name_of(&creators, *node_id).await?,
                     Some(name.as_str().to_owned()),
+                    None,
                     None,
                 ),
                 Action::Move {
                     node_id, parent_id, ..
                 } => (
-                    self.node_name(*node_id).await?,
-                    match changes.iter().find_map(|other| match &other.action {
-                        Action::CreateDirectory { node_id, name, .. } if node_id == parent_id => {
-                            Some(name.as_str().to_owned())
-                        }
-                        _ => None,
-                    }) {
-                        Some(name) => Some(name),
+                    self.name_of(&creators, *node_id).await?,
+                    match creators.get(parent_id) {
+                        Some((_, name, _)) => Some(name.clone()),
                         None if *parent_id == self.seed.root_id => Some(String::new()),
                         None => self.node_name(*parent_id).await?,
                     },
                     None,
+                    folder_of(parent_id),
                 ),
                 Action::AddFileVersion { node_id, .. }
                 | Action::Trash { node_id, .. }
-                | Action::Restore { node_id, .. } => (self.node_name(*node_id).await?, None, None),
-                Action::Purge { .. } => (None, None, None),
+                | Action::Restore { node_id, .. } => (
+                    self.name_of(&creators, *node_id).await?,
+                    None,
+                    None,
+                    creators.get(node_id).map(|(operation, _, _)| *operation),
+                ),
+                Action::Purge { .. } => (None, None, None, None),
             };
             let (state, reason) = match state {
                 State::Ready => ("ready", None),
@@ -395,6 +517,7 @@ impl LiveVault {
                 "name": name,
                 "to": to,
                 "folder": folder.map(|id| id.as_uuid()),
+                "requires": requires.map(|id| id.as_uuid()),
                 "state": state,
                 "reason": reason,
                 "left_at": change.entry.left_at,
@@ -410,8 +533,7 @@ impl LiveVault {
         let chosen: HashSet<OperationId> = chosen.iter().copied().collect();
         let changes = self.changes().await?;
         let created = created_nodes(&changes);
-        // Folders made again here: the old node, the new one and its operation.
-        let mut made: HashMap<NodeId, (NodeId, OperationId)> = HashMap::new();
+        let mut made: HashMap<NodeId, Made> = HashMap::new();
         let (mut done, mut failed, mut applied) = (Vec::new(), Vec::new(), 0_u64);
         for change in &changes {
             let id = change.entry.operation_id;
@@ -434,6 +556,10 @@ impl LiveVault {
                 Err(reason) => failed.push(json!({ "operation": id.as_uuid(), "reason": reason })),
             }
         }
+        for operation in &done {
+            // A copy not reused (the file was still on the PC) goes now.
+            self.forget_staged(*operation);
+        }
         self.handle().remove_left_out(self.vault(), done).await?;
         Ok(json!({
             "queued": true,
@@ -446,7 +572,7 @@ impl LiveVault {
     async fn make_again(
         &self,
         change: &Change,
-        made: &mut HashMap<NodeId, (NodeId, OperationId)>,
+        made: &mut HashMap<NodeId, Made>,
     ) -> Result<(), VaultError> {
         match &change.action {
             Action::CreateDirectory {
@@ -454,21 +580,70 @@ impl LiveVault {
                 parent_id,
                 name,
             } => {
-                let (node, operation) = self.create_again(*parent_id, name, None, made).await?;
-                made.insert(*node_id, (node, operation));
+                let (node, last) = self.create_again(*parent_id, name, None, made).await?;
+                made.insert(
+                    *node_id,
+                    Made {
+                        node,
+                        last,
+                        revision: Revision::ONE,
+                        parent: *parent_id,
+                    },
+                );
                 Ok(())
             }
             Action::CreateFile {
-                parent_id, name, ..
+                node_id,
+                parent_id,
+                name,
+                ..
             } => {
-                let source = change.source.clone().ok_or(VaultError::SourceMissing)?;
-                self.create_again(*parent_id, name, Some(source), made)
-                    .await
-                    .map(drop)
+                let source = self.source(change).ok_or(VaultError::SourceMissing)?;
+                let (node, last) = self
+                    .create_again(*parent_id, name, Some(source), made)
+                    .await?;
+                made.insert(
+                    *node_id,
+                    Made {
+                        node,
+                        last,
+                        revision: Revision::ONE,
+                        parent: *parent_id,
+                    },
+                );
+                Ok(())
             }
             Action::AddFileVersion { node_id, .. } => {
-                let source = change.source.as_deref().ok_or(VaultError::SourceMissing)?;
-                self.upload_version(*node_id, source).await.map(drop)
+                let source = self.source(change).ok_or(VaultError::SourceMissing)?;
+                let (node, revision, after) = match made.get(node_id) {
+                    Some(m) => (m.node, m.revision, vec![m.last]),
+                    None => {
+                        let current = self
+                            .handle()
+                            .node(self.vault(), *node_id)
+                            .await?
+                            .filter(|current| current.kind == NodeKind::File && !current.trashed)
+                            .ok_or(CatalogError::NotFound)?;
+                        (*node_id, current.revision, Vec::new())
+                    }
+                };
+                let command = self.command(Action::AddFileVersion {
+                    node_id: node,
+                    expected_revision: revision,
+                    version_id: gramvault_domain::VersionId::new_random(),
+                    blob_id: gramvault_domain::BlobId::new_random(),
+                });
+                if after.is_empty() {
+                    self.handle().validate(command.clone()).await?;
+                }
+                let operation = self
+                    .queue(command, Some(source), node, revision, after)
+                    .await?;
+                if let Some(m) = made.get_mut(node_id) {
+                    m.last = operation;
+                    m.revision = revision.next(node).map_err(CatalogError::from)?;
+                }
+                Ok(())
             }
             Action::Rename { node_id, name, .. } => {
                 let file = self
@@ -490,11 +665,154 @@ impl LiveVault {
             }
             Action::Move {
                 node_id, parent_id, ..
-            } => self.move_node(*node_id, *parent_id).await.map(drop),
-            Action::Trash { node_id, .. } => self.trash(*node_id).await.map(drop),
-            Action::Restore { node_id, .. } => self.restore_node(*node_id).await.map(drop),
+            } => match made.get(parent_id).copied() {
+                // Into a folder made here: the move waits for it.
+                Some(folder) => {
+                    let current = self
+                        .handle()
+                        .node(self.vault(), *node_id)
+                        .await?
+                        .ok_or(CatalogError::NotFound)?;
+                    let command = self.command(Action::Move {
+                        node_id: *node_id,
+                        expected_revision: current.revision,
+                        parent_id: folder.node,
+                    });
+                    self.queue(command, None, *node_id, current.revision, vec![folder.last])
+                        .await
+                        .map(drop)
+                }
+                None => self.move_node(*node_id, *parent_id).await.map(drop),
+            },
+            Action::Trash { node_id, .. } => match made.get(node_id).copied() {
+                // A node made here waits for its own last change and, for a
+                // folder, for the changes to what is inside it.
+                Some(m) => {
+                    let mut after = made_below(made, *node_id);
+                    after.push(m.last);
+                    let command = self.command(Action::Trash {
+                        node_id: m.node,
+                        expected_revision: m.revision,
+                    });
+                    let operation = self.queue(command, None, m.node, m.revision, after).await?;
+                    self.made_again(made, *node_id, operation, None)
+                }
+                None => self.trash(*node_id).await.map(drop),
+            },
+            Action::Restore {
+                node_id,
+                parent_id,
+                name,
+                ..
+            } => match made.get(node_id).copied() {
+                Some(m) => {
+                    let mut after = vec![m.last];
+                    let parent = match made.get(parent_id) {
+                        Some(folder) => {
+                            after.push(folder.last);
+                            folder.node
+                        }
+                        None => *parent_id,
+                    };
+                    let command = self.command(Action::Restore {
+                        node_id: m.node,
+                        expected_revision: m.revision,
+                        parent_id: parent,
+                        name: name.clone(),
+                    });
+                    let operation = self.queue(command, None, m.node, m.revision, after).await?;
+                    self.made_again(made, *node_id, operation, Some(*parent_id))
+                }
+                None => self.restore_node(*node_id).await.map(drop),
+            },
             Action::Purge { .. } => Err(CatalogError::InvalidTransition.into()),
         }
+    }
+
+    /// Records a change queued on a node made here.
+    fn made_again(
+        &self,
+        made: &mut HashMap<NodeId, Made>,
+        old: NodeId,
+        operation: OperationId,
+        parent: Option<NodeId>,
+    ) -> Result<(), VaultError> {
+        if let Some(m) = made.get_mut(&old) {
+            m.last = operation;
+            m.revision = m.revision.next(m.node).map_err(CatalogError::from)?;
+            if let Some(parent) = parent {
+                m.parent = parent;
+            }
+        }
+        Ok(())
+    }
+
+    fn command(&self, action: Action) -> Command {
+        Command {
+            operation_id: OperationId::new_random(),
+            vault_id: self.vault(),
+            action,
+        }
+    }
+
+    /// Queues a change of `node`, expected at `revision`, after the
+    /// operations `after`: checked again before it is sent, as any edit.
+    async fn queue(
+        &self,
+        command: Command,
+        source: Option<Source>,
+        node: NodeId,
+        revision: Revision,
+        after: Vec<OperationId>,
+    ) -> Result<OperationId, VaultError> {
+        let operation = command.operation_id;
+        let mut intention = Intention::new(command, DataPlan::None);
+        intention.revisions.push(RequiredRevision {
+            node_id: node,
+            revision,
+        });
+        intention.dependencies.extend(after);
+        intention.dependencies.sort();
+        intention.dependencies.dedup();
+        self.submit(intention, source).await?;
+        Ok(operation)
+    }
+
+    /// Submits an intention, with its data when it uploads. A staged copy is
+    /// renamed for the new operation first, and back if the queue refuses it.
+    async fn submit(
+        &self,
+        mut intention: Intention,
+        source: Option<Source>,
+    ) -> Result<(), VaultError> {
+        let Some(source) = source else {
+            OperationService::new(self.handle())
+                .submit(intention)
+                .await?;
+            return Ok(());
+        };
+        let renamed = match source {
+            Source::Original(path) => {
+                intention.data = DataPlan::Upload { source: path };
+                None
+            }
+            Source::Staged(old) => {
+                let new = self
+                    .paths
+                    .staging
+                    .join(format!("{}.ready", intention.command.operation_id));
+                std::fs::rename(&old, &new).map_err(|_| VaultError::Io)?;
+                intention.data = DataPlan::Upload {
+                    source: new.clone(),
+                };
+                Some((old, new))
+            }
+        };
+        let submitted = self.uploads()?.submit(intention).await;
+        if let (Err(_), Some((old, new))) = (&submitted, &renamed) {
+            let _ = std::fs::rename(new, old);
+        }
+        submitted.map(drop).map_err(upload_error)
     }
 
     /// A folder (no `source`) or a file made again below `parent`, or below
@@ -505,8 +823,8 @@ impl LiveVault {
         &self,
         parent: NodeId,
         name: &LogicalName,
-        source: Option<PathBuf>,
-        made: &HashMap<NodeId, (NodeId, OperationId)>,
+        source: Option<Source>,
+        made: &HashMap<NodeId, Made>,
     ) -> Result<(NodeId, OperationId), VaultError> {
         let file = source.is_some();
         let command = |parent_id: NodeId, name: LogicalName| {
@@ -526,19 +844,12 @@ impl LiveVault {
                     name,
                 }
             };
-            (
-                node_id,
-                Command {
-                    operation_id: OperationId::new_random(),
-                    vault_id: self.vault(),
-                    action,
-                },
-            )
+            (node_id, self.command(action))
         };
         let (node, command, dependency) = match made.get(&parent) {
-            Some((new_parent, operation)) => {
-                let (node, command) = command(*new_parent, name.clone());
-                (node, command, Some(*operation))
+            Some(folder) => {
+                let (node, command) = command(folder.node, name.clone());
+                (node, command, Some(folder.last))
             }
             None => {
                 let ops = FileOps::new(self.handle(), self.vault());
@@ -571,24 +882,9 @@ impl LiveVault {
             }
         };
         let operation = command.operation_id;
-        let mut intention = Intention::new(
-            command,
-            match source {
-                Some(source) => DataPlan::Upload { source },
-                None => DataPlan::None,
-            },
-        );
+        let mut intention = Intention::new(command, DataPlan::None);
         intention.dependencies.extend(dependency);
-        if file {
-            self.uploads()?
-                .submit(intention)
-                .await
-                .map_err(upload_error)?;
-        } else {
-            OperationService::new(self.handle())
-                .submit(intention)
-                .await?;
-        }
+        self.submit(intention, source).await?;
         Ok((node, operation))
     }
 }

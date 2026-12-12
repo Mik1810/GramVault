@@ -177,7 +177,10 @@ fn the_list_keeps_the_order_drops_what_was_applied_and_expires_after_a_week() {
     )
     .unwrap();
 
-    expire(&conn, vault, "2026-12-05T11:00:00Z").unwrap();
+    assert_eq!(
+        expire(&mut conn, vault, "2026-12-05T11:00:00Z").unwrap(),
+        vec![old]
+    );
     let listed = list(&mut conn, vault).unwrap();
     assert_eq!(listed.applied, vec![folder]);
     let ids: Vec<_> = listed.entries.iter().map(|e| e.operation_id).collect();

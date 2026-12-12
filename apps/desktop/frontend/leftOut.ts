@@ -2,7 +2,8 @@
  * STORAGE-03, phase 3: the changes of this PC that a realignment left out,
  * as the session lists them, and the rules of the window that makes them
  * again. Files go under the folder they were uploaded into; ticking a file
- * ticks its folder, unticking a folder unticks what is inside.
+ * ticks its folder, unticking a folder unticks what is inside. A later change of
+ * a node made here follows its creation the same way, without the indent.
  */
 export type LeftOutKind = 'folder' | 'upload' | 'version' | 'rename' | 'move' | 'trash' | 'restore' | 'other';
 export type LeftOutEntry = {
@@ -13,6 +14,8 @@ export type LeftOutEntry = {
   to: string | null;
   /** The left-out folder this change goes into, if any. */
   folder: string | null;
+  /** The left-out creation this change follows (a later change of a node made here, or a move into a folder made here). */
+  requires?: string | null;
   /** `changed`: the other PC changed it too, offered unticked. */
   state: 'ready' | 'changed' | 'blocked';
   reason: string | null;
@@ -31,13 +34,32 @@ export function leftOutRows(entries: readonly LeftOutEntry[]): LeftOutRow[] {
     if (entry.folder && byId.has(entry.folder)) children.set(entry.folder, [...(children.get(entry.folder) ?? []), entry]);
   }
   const rows: LeftOutRow[] = [];
-  const visit = (entry: LeftOutEntry, depth: number, inherited: string | null) => {
-    const blocked = entry.state === 'blocked' ? entry.reason ?? 'failed' : inherited;
-    rows.push({ entry, depth, blocked });
-    for (const child of children.get(entry.operation) ?? []) visit(child, depth + 1, blocked);
+  const visit = (entry: LeftOutEntry, depth: number) => {
+    rows.push({ entry, depth, blocked: null });
+    for (const child of children.get(entry.operation) ?? []) visit(child, depth + 1);
   };
-  for (const entry of entries) if (!entry.folder || !byId.has(entry.folder)) visit(entry, 0, null);
+  for (const entry of entries) if (!entry.folder || !byId.has(entry.folder)) visit(entry, 0);
+  // Blocked: its own reason, or the first one up its folders and the creations it follows.
+  for (const row of rows) {
+    for (const id of [row.entry.operation, ...above(byId, row.entry.operation)]) {
+      const entry = byId.get(id)!;
+      if (entry.state === 'blocked') { row.blocked = entry.reason ?? 'failed'; break; }
+    }
+  }
   return rows;
+}
+
+/** What a change needs first: its folders and the creations it follows, transitively. */
+function above(byId: ReadonlyMap<string, LeftOutEntry>, operation: string): string[] {
+  const found: string[] = [];
+  const queue = [operation];
+  while (queue.length) {
+    const entry = byId.get(queue.shift()!);
+    for (const next of [entry?.folder, entry?.requires]) {
+      if (next && byId.has(next) && !found.includes(next) && next !== operation) { found.push(next); queue.push(next); }
+    }
+  }
+  return found;
 }
 
 /** The changes ticked when the window opens: all but those the other PC changed too. */
@@ -53,16 +75,14 @@ export function selectable(rows: readonly LeftOutRow[]): string[] {
 /** Ticks or unticks one change, with its folders or with what it holds. */
 export function toggle(rows: readonly LeftOutRow[], selected: ReadonlySet<string>, operation: string, on: boolean): Set<string> {
   const next = new Set(selected);
-  const byId = new Map(rows.map((row) => [row.entry.operation, row]));
-  if (!byId.get(operation) || byId.get(operation)!.blocked) return next;
+  const row = rows.find((candidate) => candidate.entry.operation === operation);
+  if (!row || row.blocked) return next;
+  const byId = new Map(rows.map((candidate) => [candidate.entry.operation, candidate.entry]));
   if (on) {
-    for (let id: string | null = operation; id && byId.has(id); id = byId.get(id)!.entry.folder) next.add(id);
+    for (const id of [operation, ...above(byId, operation)]) next.add(id);
   } else {
-    const inside = (id: string): boolean => {
-      for (let at: string | null = id; at && byId.has(at); at = byId.get(at)!.entry.folder) if (at === operation) return true;
-      return false;
-    };
-    for (const row of rows) if (inside(row.entry.operation)) next.delete(row.entry.operation);
+    next.delete(operation);
+    for (const other of rows) if (above(byId, other.entry.operation).includes(operation)) next.delete(other.entry.operation);
   }
   return next;
 }

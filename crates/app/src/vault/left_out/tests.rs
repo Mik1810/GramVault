@@ -150,3 +150,38 @@ fn a_taken_name_gets_a_number_before_the_extension() {
         Some("Versione 1.2 (2)")
     );
 }
+
+#[test]
+fn trashing_a_folder_made_here_waits_for_what_is_inside_it() {
+    let (root, trip, day, photo, other) = (
+        NodeId::new_random(),
+        NodeId::new_random(),
+        NodeId::new_random(),
+        NodeId::new_random(),
+        NodeId::new_random(),
+    );
+    let made_node = |parent| Made {
+        node: NodeId::new_random(),
+        last: OperationId::new_random(),
+        revision: Revision::ONE,
+        parent,
+    };
+    let made: HashMap<NodeId, Made> = [
+        (trip, made_node(root)),
+        (day, made_node(trip)),
+        (photo, made_node(day)),
+        (other, made_node(root)),
+    ]
+    .into_iter()
+    .collect();
+    let mut below = made_below(&made, trip);
+    below.sort();
+    let mut expected = vec![made[&day].last, made[&photo].last];
+    expected.sort();
+    assert_eq!(below, expected, "the whole subtree, not the folder itself");
+    assert!(made_below(&made, photo).is_empty());
+    assert!(
+        made_below(&made, root).len() == 4,
+        "everything made under the root"
+    );
+}

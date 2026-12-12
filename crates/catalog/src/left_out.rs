@@ -134,6 +134,8 @@ pub struct LeftOutEntry {
 pub struct LeftOutList {
     pub entries: Vec<LeftOutEntry>,
     pub applied: Vec<OperationId>,
+    /// Forgotten a week after the realignment: their staged copies can go.
+    pub expired: Vec<OperationId>,
 }
 
 /// The changes left out, minus those whose operation the rebuilt catalog
@@ -206,12 +208,26 @@ pub(crate) fn remove(
 }
 
 /// Forgets the changes left out before `before` (an RFC 3339 instant, like
-/// `left_at`): the list stays for a week, then goes.
-pub(crate) fn expire(conn: &Connection, vault: VaultId, before: &str) -> Result<u64, CatalogError> {
-    Ok(conn.execute(
-        "DELETE FROM left_out WHERE vault_id=?1 AND left_at<?2",
-        params![vault.as_bytes(), before],
-    )? as u64)
+/// `left_at`): the list stays for a week, then goes. Returns them.
+pub(crate) fn expire(
+    conn: &mut Connection,
+    vault: VaultId,
+    before: &str,
+) -> Result<Vec<OperationId>, CatalogError> {
+    let tx = conn.transaction()?;
+    let expired = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT operation_id FROM left_out WHERE vault_id=?1 AND left_at<?2 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![vault.as_bytes(), before], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })?;
+        rows.map(|row| Ok(OperationId::from_bytes(crate::queries::bytes16(row?)?)?))
+            .collect::<Result<Vec<_>, CatalogError>>()?
+    };
+    remove_in(&tx, vault, &expired)?;
+    tx.commit()?;
+    Ok(expired)
 }
 
 /// How many operations of this PC a realignment left out.

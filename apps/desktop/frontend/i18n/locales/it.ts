@@ -523,7 +523,6 @@ export const it: Messages = {
       source_missing: 'il file non è più su questo PC',
       not_folder: 'la destinazione non è una cartella',
       already: 'è già così nell’archivio',
-      not_yet: 'non si può ancora rimettere da qui',
       not_repeatable: 'non si può ripetere da qui',
       name_taken: 'nessun nome libero',
       failed: 'non riuscita',

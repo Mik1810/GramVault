@@ -870,10 +870,14 @@ impl Catalog {
                             let _ = r.send(crate::left_out::count(&conn, v));
                         }
                         Request::ListLeftOut(v, before, r) => {
-                            let _ = r.send(
-                                crate::left_out::expire(&conn, v, &before)
-                                    .and_then(|_| crate::left_out::list(&mut conn, v)),
-                            );
+                            let _ =
+                                r.send(crate::left_out::expire(&mut conn, v, &before).and_then(
+                                    |expired| {
+                                        let mut list = crate::left_out::list(&mut conn, v)?;
+                                        list.expired = expired;
+                                        Ok(list)
+                                    },
+                                ));
                         }
                         Request::RemoveLeftOut(v, ops, r) => {
                             let _ = r.send(crate::left_out::remove(&mut conn, v, &ops));
