@@ -393,7 +393,12 @@ pub struct LiveCore {
     status: Arc<Mutex<LiveStatus>>,
     /// File content asked from File Explorer (#52), served by the session.
     pub mirror: gramvault_app::mirror::Hydrations,
+    /// Told when a realignment starts and ends (STORAGE-03).
+    rebuilding: Option<RebuildingHook>,
 }
+
+/// Told the vault whose catalog a realignment rebuilds, then None.
+pub type RebuildingHook = Arc<dyn Fn(Option<Uuid>) + Send + Sync>;
 
 /// Holds no command sender: dropping the bus in `stop` must end the queue.
 struct ThreadSink<E> {
@@ -401,6 +406,7 @@ struct ThreadSink<E> {
     status: Arc<Mutex<LiveStatus>>,
     mirror: gramvault_app::mirror::Hydrations,
     replies: Arc<CommandReplies>,
+    rebuilding: Option<RebuildingHook>,
 }
 
 impl<E> Drop for ThreadSink<E> {
@@ -462,6 +468,12 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     fn mirror(&self) -> Option<gramvault_app::mirror::Hydrations> {
         Some(self.mirror.clone())
     }
+
+    fn rebuilding(&mut self, vault: Option<Uuid>) {
+        if let Some(hook) = &self.rebuilding {
+            hook(vault);
+        }
+    }
 }
 
 async fn session(
@@ -508,7 +520,18 @@ impl LiveCore {
             running: Mutex::new(None),
             status: Arc::new(Mutex::new(LiveStatus::default())),
             mirror: gramvault_app::mirror::Hydrations::default(),
+            rebuilding: None,
         }
+    }
+
+    /// Whom to tell when a realignment starts and ends (STORAGE-03).
+    #[cfg_attr(
+        not(all(any(windows, target_os = "linux"), feature = "desktop-ui")),
+        allow(dead_code)
+    )]
+    pub fn on_rebuilding(mut self, hook: RebuildingHook) -> Self {
+        self.rebuilding = Some(hook);
+        self
     }
 
     pub fn status(&self) -> LiveStatus {
@@ -590,6 +613,7 @@ impl LiveCore {
             status: self.status.clone(),
             mirror: self.mirror.clone(),
             replies: replies.clone(),
+            rebuilding: self.rebuilding.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("gramvault-telegram".into())

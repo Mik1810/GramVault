@@ -70,6 +70,10 @@ fn main() -> tauri::Result<()> {
     if background::hand_over(ipc::data_root().as_deref()) {
         return Ok(());
     }
+    // The session tells the window when a realignment replaces a catalog
+    // it may keep open (STORAGE-03).
+    let catalog = ipc::CatalogState::new();
+    let live = ipc::LiveState::new(&catalog);
     let app = tauri::Builder::default()
         .setup(|app| {
             // The icon in the notification area, and later launches bringing
@@ -87,8 +91,8 @@ fn main() -> tauri::Result<()> {
         })
         // The hidden window is shown once the frontend has applied the
         // saved appearance and mounted the first screen.
-        .manage(ipc::CatalogState::new())
-        .manage(ipc::LiveState::new())
+        .manage(live)
+        .manage(catalog)
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(drag) => {
                 window.state::<ipc::LiveState>().drag(drag);

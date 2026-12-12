@@ -735,6 +735,10 @@ pub trait DriverSink<I> {
     fn mirror(&self) -> Option<crate::mirror::Hydrations> {
         None
     }
+    /// STORAGE-03: a realignment is about to rebuild and replace the catalog
+    /// of `vault` (Some), or is over (None). A window that keeps the catalog
+    /// open lets it go meanwhile: Windows renames no open file.
+    fn rebuilding(&mut self, _vault: Option<Uuid>) {}
 }
 
 /// Work left in the open vault: queued operations and interrupted jobs.
@@ -1487,7 +1491,17 @@ async fn drive<I>(
                     }
                 }
                 let changes = command.changes_catalog();
+                let realigning = match &command {
+                    Command::RealignVault { vault_id, .. } => Some(*vault_id),
+                    _ => None,
+                };
+                if realigning.is_some() {
+                    sink.rebuilding(realigning);
+                }
                 let outcome = execute(live, data_root, vault, challenge, command).await;
+                if realigning.is_some() {
+                    sink.rebuilding(None);
+                }
                 if let Some(open) = vault.as_ref() {
                     open.in_background();
                 }

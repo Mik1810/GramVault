@@ -24,6 +24,19 @@ impl CatalogState {
     pub fn new() -> Self {
         Self(data_root().map(|root| Arc::new(Mutex::new(Browser::new(root)))))
     }
+
+    /// STORAGE-03: the window lets the catalog of a vault go while a
+    /// realignment rebuilds and replaces it, and keeps it closed until then.
+    pub fn rebuilding_hook(&self) -> Option<crate::live::RebuildingHook> {
+        let browser = self.0.clone()?;
+        Some(Arc::new(move |vault: Option<uuid::Uuid>| {
+            let vault = vault.and_then(|id| gramvault_domain::VaultId::from_uuid(id).ok());
+            browser
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .hold(vault);
+        }))
+    }
 }
 
 async fn read<T: Send + 'static>(
@@ -76,12 +89,15 @@ pub struct LiveState {
 }
 
 impl LiveState {
-    pub fn new() -> Self {
+    pub fn new(catalog: &CatalogState) -> Self {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(PathBuf::from));
         Self {
-            core: LiveCore::new(data_root(), exe_dir),
+            core: match catalog.rebuilding_hook() {
+                Some(hook) => LiveCore::new(data_root(), exe_dir).on_rebuilding(hook),
+                None => LiveCore::new(data_root(), exe_dir),
+            },
             inbox: Inbox::default(),
             #[cfg(windows)]
             explorer: crate::explorer::Explorer::default(),

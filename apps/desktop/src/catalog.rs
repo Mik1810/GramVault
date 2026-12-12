@@ -135,6 +135,9 @@ pub struct Browser {
     sources: Vec<(Source, PathBuf)>,
     open: Option<OpenVault>,
     sidebar: Option<OpenVault>,
+    /// A realignment rebuilds and replaces the catalog of this vault
+    /// (STORAGE-03): it is not kept open meanwhile.
+    held: Option<VaultId>,
 }
 
 struct OpenVault {
@@ -194,6 +197,21 @@ impl Browser {
             sources: Vec::new(),
             open: None,
             sidebar: None,
+            held: None,
+        }
+    }
+
+    /// STORAGE-03: while a realignment rebuilds and replaces the catalog of
+    /// `vault`, the window lets it go (Windows renames no open file) and
+    /// reads of it answer busy; `None` when the realignment is over.
+    pub fn hold(&mut self, vault: Option<VaultId>) {
+        self.held = vault;
+        if let Some(vault) = vault {
+            for slot in [&mut self.open, &mut self.sidebar] {
+                if slot.as_ref().is_some_and(|open| open.source.vault == vault) {
+                    *slot = None;
+                }
+            }
         }
     }
 
@@ -249,7 +267,12 @@ impl Browser {
         sources: &[(Source, PathBuf)],
         slot: &'a mut Option<OpenVault>,
         source: &Source,
+        held: Option<VaultId>,
     ) -> Result<&'a mut OpenVault, CatalogError> {
+        if held == Some(source.vault) {
+            *slot = None;
+            return Err(CatalogError::Busy);
+        }
         if slot.as_ref().is_none_or(|open| &open.source != source) {
             let (_, path) = sources
                 .iter()
@@ -271,7 +294,7 @@ impl Browser {
     }
 
     pub fn folders(&mut self, request: FolderRequest) -> Result<FolderPage, CatalogError> {
-        let open = Self::open_source(&self.sources, &mut self.sidebar, &request.source)?;
+        let open = Self::open_source(&self.sources, &mut self.sidebar, &request.source, self.held)?;
         let cursor = open.cursors.read(request.cursor)?;
         let path = active_path(open, request.parent)?;
         let page = open.reader.children(
@@ -295,7 +318,7 @@ impl Browser {
     }
 
     pub fn view(&mut self, request: ViewRequest) -> Result<View, CatalogError> {
-        let open = Self::open_source(&self.sources, &mut self.open, &request.source)?;
+        let open = Self::open_source(&self.sources, &mut self.open, &request.source, self.held)?;
         let folder = if request.trash {
             open.root
         } else {

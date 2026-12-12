@@ -437,6 +437,22 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     assert_eq!(trash_search.inside_from, Some(0));
     let active = browser.view(request(None, None, None)).unwrap();
     assert!(active.entries.iter().all(|entry| entry.id != docs));
+    // STORAGE-03: while a realignment replaces this catalog the window lets
+    // it go and reads answer busy; once it is over they work again.
+    browser.hold(Some(vault));
+    assert!(matches!(
+        browser.view(request(None, None, None)),
+        Err(gramvault_catalog::CatalogError::Busy)
+    ));
+    assert!(matches!(
+        browser.folders(folders(root, None)),
+        Err(gramvault_catalog::CatalogError::Busy)
+    ));
+    browser.hold(None);
+    assert_eq!(
+        browser.view(request(None, None, None)).unwrap().path[0].id,
+        root
+    );
     drop(browser);
     writer.close().unwrap();
 }
