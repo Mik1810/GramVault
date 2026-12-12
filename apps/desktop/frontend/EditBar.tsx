@@ -11,6 +11,7 @@ import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 import { nextScope, shownOutcome, type Scope } from './toastScope';
+import { reasonText } from './LeftOutDialog';
 
 /** What the download queue keeps of a file entry. */
 export function downloadItem(entry: Entry) {
@@ -26,7 +27,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -63,6 +64,11 @@ function outcome(item: Finished): string {
     case 'realign_vault': {
       const left = (item.result as { left_out?: number } | null)?.left_out ?? 0;
       return t('toast.realigned', { count: left });
+    }
+    case 'apply_left_out': {
+      const put = (item.result ?? {}) as { applied?: number; failed?: { reason: string }[] };
+      if (put.failed?.length) return t('leftOut.partial', { done: put.applied ?? 0, refused: put.failed.map((entry) => reasonText(entry.reason)).join(' · ') });
+      return t('leftOut.applied', { count: put.applied ?? 0 });
     }
     case 'queue_downloads': return t('toast.downloadsQueued');
     case 'cancel_download': return t('toast.downloadCancelled');

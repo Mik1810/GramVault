@@ -132,6 +132,14 @@ pub enum Command {
         vault_id: Uuid,
         queued: u64,
     },
+    /// STORAGE-03, phase 3: the changes of this PC a realignment left out,
+    /// with what each would do now (local read).
+    LeftOut,
+    /// Makes again the chosen changes left out, as new operations.
+    ApplyLeftOut {
+        vault_id: Uuid,
+        operations: Vec<gramvault_domain::OperationId>,
+    },
     UnlockArchive {
         confirm_chat_id: i64,
         genesis_hash: String,
@@ -366,6 +374,8 @@ impl Command {
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
             Self::RealignVault { .. } => "realign_vault",
+            Self::LeftOut => "left_out",
+            Self::ApplyLeftOut { .. } => "apply_left_out",
             Self::UnlockArchive { .. } => "unlock_archive",
             Self::ChangeArchivePassword { .. } => "change_archive_password",
             Self::VaultStatus => "vault_status",
@@ -519,6 +529,11 @@ impl Command {
                 destination: Some(path),
                 ..
             } if !path.is_absolute() => Err(CommandError::RelativePath),
+            Self::ApplyLeftOut { operations, .. }
+                if operations.is_empty() || operations.len() > 1000 =>
+            {
+                Err(CommandError::NoSelection)
+            }
             Self::CreateFolder { name, .. } | Self::Rename { name, .. }
                 if name.trim().is_empty() || name.len() > 1024 =>
             {
@@ -536,6 +551,7 @@ impl Command {
             Self::Answer { .. }
                 | Self::VaultStatus
                 | Self::Transfers
+                | Self::LeftOut
                 | Self::QueueDownloads { .. }
                 | Self::CancelDownload { .. }
                 | Self::AutoCheckpoint { .. }
@@ -567,6 +583,7 @@ impl Command {
                 | Self::OpenVault
                 | Self::AdoptVault { .. }
                 | Self::RealignVault { .. }
+                | Self::ApplyLeftOut { .. }
                 | Self::UnlockArchive { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
@@ -1681,6 +1698,16 @@ async fn execute(
                     password,
                 } => open.change_password(live, confirm_vault_id, password).await,
                 Command::Transfers => open.transfers().await,
+                Command::LeftOut => open.left_out().await,
+                Command::ApplyLeftOut {
+                    vault_id,
+                    operations,
+                } => {
+                    if open.vault().as_uuid() != vault_id {
+                        return Err(UserError::from(CommandError::VaultChanged));
+                    }
+                    open.apply_left_out(&operations).await
+                }
                 Command::QueueDownloads {
                     vault_id,
                     nodes,

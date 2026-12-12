@@ -753,3 +753,24 @@ fn realigning_names_the_archive_and_the_queue_it_cancels() {
         "the archive is named"
     );
 }
+
+/// STORAGE-03, phase 3: the list of changes left out is a local read; making
+/// them again names the archive and at least one change.
+#[test]
+fn left_out_changes_are_read_offline_and_made_again_by_name() {
+    let list = parse(r#"{"command":"left_out"}"#);
+    assert_eq!(list.label(), "left_out");
+    assert!(!list.needs_connection());
+    assert!(!list.changes_catalog());
+    let apply = parse(
+        r#"{"command":"apply_left_out","vault_id":"17a6db3c-4a9e-44e7-ae81-79655eb7281b","operations":["27a6db3c-4a9e-44e7-ae81-79655eb7281b"]}"#,
+    );
+    assert_eq!(apply.label(), "apply_left_out");
+    assert!(apply.changes_catalog());
+    assert!(apply.needs_connection());
+    assert_eq!(apply.validate(), Ok(()));
+    let none = parse(
+        r#"{"command":"apply_left_out","vault_id":"17a6db3c-4a9e-44e7-ae81-79655eb7281b","operations":[]}"#,
+    );
+    assert_eq!(none.validate(), Err(CommandError::NoSelection));
+}

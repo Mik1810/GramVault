@@ -87,6 +87,15 @@ Le modifiche con un evento già preparato (`sent = 1` in `left_out`) non hanno u
 
 Da verificare: se un file si può rimettere senza ricaricarlo, riusando il messaggio con i dati già sul canale.
 
+**Blocco 3a** (12 dicembre). Il comando `left_out` (lettura locale) elenca le modifiche rimaste fuori, dalla più vecchia, ognuna con cosa farebbe e se si può ripetere; quelle lasciate fuori da più di una settimana vengono dimenticate. Una rinomina o uno spostamento di un elemento creato da una modifica rimasta fuori si somma alla sua creazione (la cartella o il file rinasce con l'ultimo nome e posto). Ogni riga è:
+
+- pronta, spuntata all'inizio;
+- cambiata anche dall'altro PC (revisione diversa da quella attesa): offerta senza spunta;
+- bloccata, grigia con il motivo: elemento non più nell'archivio, cartella nel cestino, file non più su questo PC, destinazione che non è una cartella, già così nell'archivio, eliminazione definitiva (mai ripetuta da qui).
+
+`apply_left_out { vault_id, operations }` rifà le scelte nell'ordine originale come operazioni nuove, controllate sul catalogo di adesso. Una cartella rifatta riceve un nodo nuovo e i file che stavano sotto vanno in quella, accodati dopo di lei come in un'importazione di cartella; altrove un nome occupato riceve un numero («foto (2).png»). Le righe rifatte escono dall'elenco, quelle non riuscite restano con il motivo. La finestra si apre da sola dopo un riallineamento che ha lasciato fuori qualcosa e da Trasferimenti («Rimaste fuori», «Rivedi»).
+
+Restano per il **blocco 3b**: il file che va nel cestino con la sua cartella cestinata dall'altro PC (oggi riga grigia «la cartella è nel cestino»), le modifiche successive su un elemento rifatto qui (oggi «non si può ancora rimettere da qui»), e il riuso delle copie di staging o del messaggio già sul canale invece di rileggere il file dal PC.
 ## Test
 
 Due cataloghi e un canale simulato, come nella prova di STORAGE-01: la scrittura contemporanea, il PC vincente scrivibile e quello perdente in sola lettura; le modifiche successive del ramo perdente messe da parte; la ricostruzione da zero e da un checkpoint del ramo perdente; il riesame di un archivio bloccato dalla 1.3. Prova reale sul canale «GramVault prova conflitto», già sdoppiato.

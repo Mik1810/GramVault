@@ -45,6 +45,7 @@ mod copies;
 pub(crate) use copies::CopyCheck;
 mod edit;
 pub use edit::Batch;
+mod left_out;
 mod queued_download;
 pub(crate) use queued_download::DownloadRunner;
 mod transfer;

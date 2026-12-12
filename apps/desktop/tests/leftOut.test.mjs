@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { allSelected, chosen, initialSelection, leftOutRows, selectable, toggle } from '../frontend/leftOut.ts';
+
+const entry = (operation, kind, extra = {}) => ({
+  operation, kind, name: operation, to: null, folder: null, state: 'ready', reason: null, left_at: '2026-12-12T11:00:00Z', ...extra,
+});
+
+// A folder with two photos, a nested folder with one file, a rename the
+// other PC also changed and a change that cannot be made again.
+const entries = [
+  entry('trip', 'folder'),
+  entry('rename', 'rename', { state: 'changed' }),
+  entry('alfama', 'upload', { folder: 'trip' }),
+  entry('day2', 'folder', { folder: 'trip' }),
+  entry('tram', 'upload', { folder: 'day2' }),
+  entry('belem', 'upload', { folder: 'trip' }),
+  entry('gone', 'trash', { state: 'blocked', reason: 'missing' }),
+];
+
+test('files go under their folder, in tree order and with their depth', () => {
+  const rows = leftOutRows(entries);
+  assert.deepEqual(rows.map((row) => [row.entry.operation, row.depth]),
+    [['trip', 0], ['alfama', 1], ['day2', 1], ['tram', 2], ['belem', 1], ['rename', 0], ['gone', 0]]);
+  assert.equal(rows.find((row) => row.entry.operation === 'gone').blocked, 'missing');
+});
+
+test('what goes into a folder that cannot be made again cannot be made either', () => {
+  const rows = leftOutRows([entry('trip', 'folder', { state: 'blocked', reason: 'in_trash' }), entry('alfama', 'upload', { folder: 'trip' })]);
+  assert.deepEqual(rows.map((row) => row.blocked), ['in_trash', 'in_trash']);
+  assert.deepEqual(selectable(rows), []);
+  assert.equal(allSelected(rows, new Set()), false, 'nothing to select');
+});
+
+test('everything ready starts ticked, a change the other PC touched does not', () => {
+  const rows = leftOutRows(entries);
+  const start = initialSelection(rows);
+  assert.deepEqual([...start].sort(), ['alfama', 'belem', 'day2', 'tram', 'trip']);
+  assert.equal(allSelected(rows, start), false);
+  assert.equal(allSelected(rows, new Set(selectable(rows))), true);
+  assert.ok(!selectable(rows).includes('gone'));
+});
+
+test('ticking a file ticks its folders; unticking a folder unticks what it holds', () => {
+  const rows = leftOutRows(entries);
+  const off = toggle(rows, initialSelection(rows), 'trip', false);
+  assert.deepEqual([...off], [], 'the folder takes its files with it');
+  const tram = toggle(rows, off, 'tram', true);
+  assert.deepEqual([...tram].sort(), ['day2', 'tram', 'trip']);
+  assert.deepEqual(chosen(rows, tram), ['trip', 'day2', 'tram'], 'folders first');
+  assert.deepEqual([...toggle(rows, tram, 'gone', true)].sort(), ['day2', 'tram', 'trip'], 'a blocked row stays off');
+  assert.deepEqual([...toggle(rows, tram, 'day2', false)], ['trip']);
+});

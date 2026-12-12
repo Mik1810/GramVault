@@ -680,6 +680,27 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 .fork-notice ul { margin: 0; padding-left: 20px; line-height: 1.6; }
 .fork-notice-actions { display: flex; justify-content: flex-end; }
 .fork-notice .rebuild-progress { max-width: none; margin-top: 0; }
+/* STORAGE-03, phase 3: the changes a realignment left out. */
+.left-out-dialog { width: min(520px, 100%); max-height: 100%; overflow: hidden; grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
+.left-out-dialog h2 { display: flex; align-items: center; gap: 8px; }
+.left-out-dialog h2 svg { width: 20px; height: 20px; flex: none; color: var(--accent); }
+.left-out-text { margin: 0; line-height: 1.5; }
+.left-out-reading { display: flex; align-items: center; gap: 8px; }
+.left-out-reading svg { width: 16px; height: 16px; }
+.left-out-box { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; border: 1px solid var(--stroke); border-radius: 6px; background: var(--window); }
+.dialog .left-out-box label { display: grid; grid-template-columns: 16px 16px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 32px; padding: 4px 10px; color: var(--text); }
+.dialog .left-out-box input { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
+.dialog .left-out-box label.left-out-all { grid-template-columns: 16px minmax(0, 1fr) auto; border-bottom: 1px solid var(--stroke); font-weight: 600; }
+.left-out-list { list-style: none; margin: 0; padding: 4px 0; max-height: 260px; overflow-y: auto; }
+.left-out-list label:hover:not([data-blocked]) { background: var(--hover); }
+.dialog .left-out-list label[data-blocked] { color: var(--disabled); }
+.left-out-list svg { width: 16px; height: 16px; color: var(--muted); }
+.left-out-list svg.folder { color: var(--accent); }
+.left-out-list label[data-blocked] svg { color: var(--disabled); }
+.left-out-name { display: grid; min-width: 0; }
+.left-out-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.left-out-section .action { justify-self: start; }
+.left-out-section { display: grid; gap: 8px; }
 .tool-result summary { color: var(--accent); cursor: default; }
 .tool-result pre { max-height: 200px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 0.84615rem; }
 .results { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }

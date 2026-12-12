@@ -116,6 +116,104 @@ pub(crate) fn record(
     Ok(())
 }
 
+/// One change left out, as the window lists it (phase 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOutEntry {
+    pub operation_id: OperationId,
+    pub kind: String,
+    pub payload_json: String,
+    pub sent: bool,
+    pub left_at: String,
+}
+
+/// What a realignment left out and can still be made again, oldest first.
+/// `applied` lists the operations dropped because the rebuilt catalog has
+/// their event: it should never happen (their event is on the branch set
+/// aside), so the caller writes it in the trace.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LeftOutList {
+    pub entries: Vec<LeftOutEntry>,
+    pub applied: Vec<OperationId>,
+}
+
+/// The changes left out, minus those whose operation the rebuilt catalog
+/// applied (removed from the table, and reported in `applied`).
+pub(crate) fn list(conn: &mut Connection, vault: VaultId) -> Result<LeftOutList, CatalogError> {
+    let tx = conn.transaction()?;
+    let mut out = LeftOutList::default();
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT l.operation_id,l.kind,l.payload_json,l.sent,l.left_at,
+                    EXISTS(SELECT 1 FROM applied_events a WHERE a.vault_id=l.vault_id AND a.operation_id=l.operation_id)
+               FROM left_out l LEFT JOIN operations o ON o.operation_id=l.operation_id
+              WHERE l.vault_id=?1 ORDER BY COALESCE(o.created_at,l.left_at),l.left_at,l.rowid",
+        )?;
+        let rows = stmt.query_map([vault.as_bytes()], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, bool>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, kind, payload_json, sent, left_at, applied) = row?;
+            let operation_id = OperationId::from_bytes(crate::queries::bytes16(id)?)?;
+            if applied {
+                out.applied.push(operation_id);
+            } else {
+                out.entries.push(LeftOutEntry {
+                    operation_id,
+                    kind,
+                    payload_json,
+                    sent,
+                    left_at,
+                });
+            }
+        }
+    }
+    remove_in(&tx, vault, &out.applied)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+fn remove_in(
+    conn: &Connection,
+    vault: VaultId,
+    operations: &[OperationId],
+) -> Result<u64, CatalogError> {
+    let mut delete =
+        conn.prepare_cached("DELETE FROM left_out WHERE vault_id=?1 AND operation_id=?2")?;
+    let mut removed = 0;
+    for id in operations {
+        removed += delete.execute(params![vault.as_bytes(), id.as_uuid().as_bytes()])? as u64;
+    }
+    Ok(removed)
+}
+
+/// Forgets changes made again (or given up); returns how many were removed.
+pub(crate) fn remove(
+    conn: &mut Connection,
+    vault: VaultId,
+    operations: &[OperationId],
+) -> Result<u64, CatalogError> {
+    let tx = conn.transaction()?;
+    let removed = remove_in(&tx, vault, operations)?;
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// Forgets the changes left out before `before` (an RFC 3339 instant, like
+/// `left_at`): the list stays for a week, then goes.
+pub(crate) fn expire(conn: &Connection, vault: VaultId, before: &str) -> Result<u64, CatalogError> {
+    Ok(conn.execute(
+        "DELETE FROM left_out WHERE vault_id=?1 AND left_at<?2",
+        params![vault.as_bytes(), before],
+    )? as u64)
+}
+
 /// How many operations of this PC a realignment left out.
 pub(crate) fn count(conn: &Connection, vault: VaultId) -> Result<u64, CatalogError> {
     let count: i64 = conn.query_row(

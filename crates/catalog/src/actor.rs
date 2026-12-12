@@ -146,6 +146,8 @@ enum Request {
     CollectLeftOut(VaultId, Reply<Vec<crate::left_out::LeftOut>>),
     RecordLeftOut(VaultId, Vec<crate::left_out::LeftOut>, String, Reply<()>),
     LeftOutCount(VaultId, Reply<u64>),
+    ListLeftOut(VaultId, String, Reply<crate::left_out::LeftOutList>),
+    RemoveLeftOut(VaultId, Vec<OperationId>, Reply<u64>),
     CopiesToCheck(
         VaultId,
         RemoteAvailability,
@@ -449,6 +451,25 @@ impl CatalogHandle {
     /// How many operations of this PC a realignment left out.
     pub async fn left_out_count(&self, vault: VaultId) -> Result<u64, CatalogError> {
         self.call(|r| Request::LeftOutCount(vault, r)).await
+    }
+    /// The changes left out that can be made again (phase 3), after
+    /// forgetting those left out before expire_before (RFC 3339).
+    pub async fn list_left_out(
+        &self,
+        vault: VaultId,
+        expire_before: String,
+    ) -> Result<crate::left_out::LeftOutList, CatalogError> {
+        self.call(|r| Request::ListLeftOut(vault, expire_before, r))
+            .await
+    }
+    /// Forgets changes left out that were made again or given up.
+    pub async fn remove_left_out(
+        &self,
+        vault: VaultId,
+        operations: Vec<OperationId>,
+    ) -> Result<u64, CatalogError> {
+        self.call(|r| Request::RemoveLeftOut(vault, operations, r))
+            .await
     }
     /// kept and it must realign by rebuilding from the channel.
     pub async fn fork_lost(&self, vault: VaultId) -> Result<bool, CatalogError> {
@@ -847,6 +868,15 @@ impl Catalog {
                         }
                         Request::LeftOutCount(v, r) => {
                             let _ = r.send(crate::left_out::count(&conn, v));
+                        }
+                        Request::ListLeftOut(v, before, r) => {
+                            let _ = r.send(
+                                crate::left_out::expire(&conn, v, &before)
+                                    .and_then(|_| crate::left_out::list(&mut conn, v)),
+                            );
+                        }
+                        Request::RemoveLeftOut(v, ops, r) => {
+                            let _ = r.send(crate::left_out::remove(&mut conn, v, &ops));
                         }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));

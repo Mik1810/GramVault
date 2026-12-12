@@ -155,7 +155,7 @@ function DownloadRow({ item, live, received }: {
  * Operations not yet confirmed on the channel and the latest closed ones,
  * read from the local catalog alongside the archive's downloads.
  */
-export function Transfers({ live }: { live: Live }) {
+export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () => void }) {
   const running = live.status?.snapshot?.busy ?? null;
   const listing = live.lastOk.transfers?.result as Listing | undefined;
   const snapshot = live.status?.snapshot;
@@ -169,6 +169,14 @@ export function Transfers({ live }: { live: Live }) {
     // The interval reads the latest state through `live` itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vault]);
+  // STORAGE-03, phase 3: the changes a realignment left out, read once per
+  // opening of the page; the list goes a week after the realignment.
+  useEffect(() => {
+    if (openLeftOut) void live.send({ command: 'left_out' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vault]);
+  const leftOutList = (live.lastOk.left_out?.result ?? null) as { vault_id?: string; entries?: unknown[] } | null;
+  const leftOut = leftOutList?.vault_id === vault ? leftOutList?.entries?.length ?? 0 : 0;
 
   if (!listing || listing.vault_id !== vault) return <div className="table-empty"><Loader2 className="spinning" aria-hidden="true" /><p>{t('transfers.reading')}</p></div>;
   const task = live.status?.snapshot?.task;
@@ -197,6 +205,11 @@ export function Transfers({ live }: { live: Live }) {
           {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
         </ul>}
     </section>
+    {openLeftOut && leftOut > 0 && <section className="left-out-section">
+      <h2>{t('leftOut.section')}</h2>
+      <p className="hint">{t('leftOut.sectionText', { count: leftOut })}</p>
+      <button className="action" onClick={openLeftOut}>{t('leftOut.review')}</button>
+    </section>}
     <section>
       <h2>{t('transfers.recent')}</h2>
       {recent.length === 0 ? <p className="hint">{t('transfers.noneRecent')}</p> : <ul>{recent.map((item) => item.row)}</ul>}

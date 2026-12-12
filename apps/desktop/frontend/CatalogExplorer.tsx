@@ -7,6 +7,8 @@ import { EditBar, TrashBar } from './EditBar';
 import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
 import { ForkNotice, queuedTotal } from './ForkNotice';
+import { LeftOutDialog } from './LeftOutDialog';
+import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
@@ -52,6 +54,28 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const selectMany = (ids: string[], focus: string | null) => setSelection({ ids: new Set(ids), focus });
   const [renaming, setRenaming] = useState<string | null>(null);
   const [showTransfers, setShowTransfers] = useState(false);
+  // STORAGE-03, phase 3: the window of the changes a realignment left out.
+  // It opens by itself after a realignment that left some out, and from
+  // Transfers; the list is read again each time it opens.
+  // `asked` is the list read before this opening: the window waits for a newer one.
+  const [leftOut, setLeftOut] = useState<{ asked: number } | null>(null);
+  const leftOutRead = live?.lastOk.left_out;
+  const openLeftOut = useCallback(() => setLeftOut({ asked: leftOutRead?.id ?? -1 }), [leftOutRead]);
+  const realigned = live?.lastOk.realign_vault;
+  const seenRealign = useRef(realigned?.id ?? null);
+  useEffect(() => {
+    if (!realigned || realigned.id === seenRealign.current) return;
+    seenRealign.current = realigned.id;
+    if (((realigned.result as { left_out?: number } | null)?.left_out ?? 0) > 0) openLeftOut();
+  }, [realigned, openLeftOut]);
+  const leftOutOpen = leftOut !== null;
+  const sendCommand = live?.send;
+  useEffect(() => {
+    if (leftOutOpen && sendCommand) void sendCommand({ command: 'left_out' });
+  }, [leftOutOpen, sendCommand]);
+  const leftOutList = leftOut && leftOutRead && leftOutRead.id > leftOut.asked
+    ? leftOutRead.result as { vault_id?: string; entries?: LeftOutEntry[] } | null : null;
+  const leftOutEntries = leftOutList && leftOutList.vault_id === source.vault ? leftOutList.entries ?? [] : null;
   const [lastFolderPath, setLastFolderPath] = useState<Folder[]>([]);
   const { account, vault } = source;
   const readFolders = useCallback((parent: string, cursor: string | null) =>
@@ -238,7 +262,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       rebuild={realigning ? live.status?.rebuild ?? { phase: 'channel', done: 0, total: 0 } : null}
       realign={() => void live.send({ command: 'realign_vault', vault_id: source.vault, queued: queuedTotal(fork ?? {}) })} />
     : undefined);
-  return <Explorer live notice={forkNotice} path={view.path} trashView={request.trash} openTrash={openTrash}
+  const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} close={() => setLeftOut(null)}
+    apply={(operations) => { setLeftOut(null); void live.send({ command: 'apply_left_out', vault_id: source.vault, operations }); }} /> : null;
+  return <><Explorer live notice={forkNotice} path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send(openCommand(id)) : undefined}
@@ -253,7 +279,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       open: () => { select(null); setShowTransfers(true); },
       active: showTransfers,
       count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + (live.status?.snapshot?.pending_downloads ?? 0),
-      view: <Transfers live={live} />,
+      view: <Transfers live={live} openLeftOut={openLeftOut} />,
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
     rename={(node, name) => { setRenaming(null); if (live && name) void live.send({ command: 'rename', node, name }); }}
@@ -263,5 +289,5 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     insideAt={view.insideAt} matches={view.highlights}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
-    reload={first} loading={loading} error={error} />;
+    reload={first} loading={loading} error={error} />{leftOutDialog}</>;
 }

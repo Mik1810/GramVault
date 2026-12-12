@@ -124,3 +124,74 @@ fn the_queue_is_counted_by_kind_and_a_lost_fork_leaves_out_its_branch_and_the_qu
     record(&mut rebuilt, vault, &left, "2026-12-12T11:05:00Z").unwrap();
     assert_eq!(count(&rebuilt, vault).unwrap(), 4);
 }
+
+fn left(id: OperationId, kind: &str, sent: bool) -> LeftOut {
+    LeftOut {
+        operation_id: id,
+        kind: kind.to_owned(),
+        payload_json: format!("{{\"kind\":\"{kind}\"}}"),
+        sent,
+        event_bytes: sent.then(|| b"event".to_vec()),
+    }
+}
+
+#[test]
+fn the_list_keeps_the_order_drops_what_was_applied_and_expires_after_a_week() {
+    let (mut conn, seed, _dir) = catalog();
+    let vault = seed.vault_id;
+    let (folder, upload, rename, old) = (
+        OperationId::new_random(),
+        OperationId::new_random(),
+        OperationId::new_random(),
+        OperationId::new_random(),
+    );
+    record(
+        &mut conn,
+        vault,
+        &[left(old, "node_trash", false)],
+        "2026-12-01T09:00:00Z",
+    )
+    .unwrap();
+    record(
+        &mut conn,
+        vault,
+        &[
+            left(folder, "dir_create", true),
+            left(upload, "file_create", false),
+            left(rename, "node_rename", false),
+        ],
+        "2026-12-12T11:00:00Z",
+    )
+    .unwrap();
+    // The rebuilt catalog applied the folder's event: never expected, so it
+    // is dropped and reported.
+    conn.execute(
+        "INSERT INTO applied_events(vault_id,seq,event_id,operation_id,event_hash,prev_hash,message_id) VALUES(?1,1,?2,?3,?4,?5,10)",
+        params![
+            vault.as_bytes(),
+            OperationId::new_random().as_uuid().as_bytes(),
+            folder.as_uuid().as_bytes(),
+            [1_u8; 32],
+            [0_u8; 32]
+        ],
+    )
+    .unwrap();
+
+    expire(&conn, vault, "2026-12-05T11:00:00Z").unwrap();
+    let listed = list(&mut conn, vault).unwrap();
+    assert_eq!(listed.applied, vec![folder]);
+    let ids: Vec<_> = listed.entries.iter().map(|e| e.operation_id).collect();
+    assert_eq!(ids, vec![upload, rename], "a week old is gone, order kept");
+    assert_eq!(listed.entries[0].kind, "file_create");
+    assert_eq!(listed.entries[0].left_at, "2026-12-12T11:00:00Z");
+    assert_eq!(count(&conn, vault).unwrap(), 2);
+
+    assert_eq!(remove(&mut conn, vault, &[upload, folder]).unwrap(), 1);
+    let ids: Vec<_> = list(&mut conn, vault)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.operation_id)
+        .collect();
+    assert_eq!(ids, vec![rename]);
+}
