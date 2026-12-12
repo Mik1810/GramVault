@@ -26,7 +26,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -60,6 +60,10 @@ function outcome(item: Finished): string {
   if (!item.ok) return t('toast.failed', { title, error: errorText(item.error) });
   const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
+    case 'realign_vault': {
+      const left = (item.result as { left_out?: number } | null)?.left_out ?? 0;
+      return t('toast.realigned', { count: left });
+    }
     case 'queue_downloads': return t('toast.downloadsQueued');
     case 'cancel_download': return t('toast.downloadCancelled');
     case 'retry_operation': return t('toast.requeued');

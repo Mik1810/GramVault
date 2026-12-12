@@ -262,6 +262,8 @@ function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | 
 }
 
 type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
+  /** A card above the file list about the whole archive (a fork to realign). */
+  notice?: ReactNode;
   path: readonly Folder[];
   shown: readonly Entry[];
   /** The focused entry: the one clicked last. */
@@ -416,7 +418,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -700,6 +702,7 @@ export function Explorer({ path, shown, selectedId, select, selectedIds, selectM
       </aside>
 
       <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
+        {notice}
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
           tabIndex={entryStart < entryEnd ? -1 : 0} onKeyDown={listKeys}

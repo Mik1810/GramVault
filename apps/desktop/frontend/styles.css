@@ -672,6 +672,14 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
    it takes the whole width, without the side line of an outcome. */
 .rebuild-progress { width: 100%; max-width: 420px; margin-top: 8px; }
 .tool-progress .rebuild-progress { max-width: none; margin-top: 0; }
+/* STORAGE-03: a PC that lost a fork, above the file list until it realigns. */
+.fork-notice { display: grid; gap: 8px; margin: 10px 12px 4px; padding: 14px 16px; background: var(--settings-card); border: 1px solid var(--stroke); border-radius: 8px; }
+.fork-notice h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1.07692rem; font-weight: 600; }
+.fork-notice h2 svg { width: 18px; height: 18px; color: var(--accent); }
+.fork-notice p { margin: 0; line-height: 1.5; }
+.fork-notice ul { margin: 0; padding-left: 20px; line-height: 1.6; }
+.fork-notice-actions { display: flex; justify-content: flex-end; }
+.fork-notice .rebuild-progress { max-width: none; margin-top: 0; }
 .tool-result summary { color: var(--accent); cursor: default; }
 .tool-result pre { max-height: 200px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 0.84615rem; }
 .results { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }

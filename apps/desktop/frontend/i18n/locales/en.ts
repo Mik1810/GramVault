@@ -360,6 +360,7 @@ export const en = {
     select_channel: 'Channel choice',
     open_vault: 'Opening the archive',
     adopt_vault: 'Taking over',
+    realign_vault: 'Realigning',
     unlock_archive: 'Unlocking the archive',
     change_archive_password: 'Changing the archive password',
     vault_status: 'Archive status',
@@ -399,6 +400,11 @@ export const en = {
   },
   /** The notices at the bottom right of the explorer. */
   toast: {
+    realigned: {
+      zero: 'Copy realigned.',
+      one: 'Copy realigned. One change made here was left out: you can make it again.',
+      other: 'Copy realigned. {count} changes made here were left out: you can make them again.',
+    },
     failed: '{title} failed: {error}',
     requeued: 'Queued again: GramVault confirms it on the channel in the background.',
     cancelled: 'Operation cancelled. Nothing was deleted from Telegram.',
@@ -481,6 +487,27 @@ export const en = {
     events: 'Applying the changes',
     changes: '{done} of {total} changes',
     noChanges: 'No change to download',
+  },
+  /** A PC that lost a fork and must realign with the channel (STORAGE-03). */
+  fork: {
+    title: 'This copy is out of date',
+    text: 'The archive on Telegram changed while you were working here. Realign this copy to edit it again.',
+    queued: {
+      one: 'This cancels an operation that hasn’t started yet{kinds}.',
+      other: 'This cancels {count} operations that haven’t started yet{kinds}.',
+    },
+    kinds: {
+      upload: { one: '1 upload', other: '{count} uploads' },
+      folder: { one: '1 new folder', other: '{count} new folders' },
+      rename: { one: '1 rename', other: '{count} renames' },
+      move: { one: '1 move', other: '{count} moves' },
+      trash: { one: '1 deletion', other: '{count} deletions' },
+      other: { one: '1 other', other: '{count} others' },
+    },
+    kept: 'Your changes won’t be lost: you can make them again later.',
+    realign: 'Realign',
+    cancelAndRealign: { one: 'Cancel 1 operation and realign', other: 'Cancel {count} operations and realign' },
+    realigning: 'Realigning',
   },
   /** Why a dropped file or folder was skipped. */
   skipped: {
@@ -815,6 +842,8 @@ export const en = {
     archive_key_document_missing: 'The password-protected document is missing from the channel. Use the recovery key.',
     archive_key_storage: 'Could not save the key in protected storage. Check the system keyring and try again.',
     archive_restore_incomplete: 'GramVault could not verify the entire catalog. Check the channel and try again.',
+    archive_not_behind: 'This copy is already up to date: it does not need realigning.',
+    queue_changed: 'The operations waiting changed in the meantime: check them and realign again.',
     name_invalid: 'The name is empty or too long.',
     name_reserved: 'Another change not yet confirmed in this folder is already using this name.',
     name_windows: 'This name cannot be used for a file on this system.',

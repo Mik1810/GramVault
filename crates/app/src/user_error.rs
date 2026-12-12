@@ -89,6 +89,8 @@ codes! {
     ArchiveKeyDocumentMissing = "archive_key_document_missing",
     ArchiveKeyStorage = "archive_key_storage",
     ArchiveRestoreIncomplete = "archive_restore_incomplete",
+    ArchiveNotBehind = "archive_not_behind",
+    QueueChanged = "queue_changed",
     // Edits
     NameInvalid = "name_invalid",
     NameReserved = "name_reserved",
@@ -607,6 +609,8 @@ impl From<VaultError> for UserError {
             E::Pending => Code::UploadsPending,
             E::KeyStorage => Code::ArchiveKeyStorage,
             E::RecoveryIncomplete => Code::ArchiveRestoreIncomplete,
+            E::NotBehind => Code::ArchiveNotBehind,
+            E::QueueChanged => Code::QueueChanged,
             E::NoCheckpoint => Code::NoCheckpoint,
             E::SourceMissing => Code::SourceMissing,
             E::TooMany => {

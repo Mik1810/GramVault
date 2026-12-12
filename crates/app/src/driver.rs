@@ -125,6 +125,13 @@ pub enum Command {
         confirm_chat_id: i64,
         genesis_hash: String,
     },
+    /// STORAGE-03: the open copy lost a fork. Rebuilds its catalog from the
+    /// channel and replaces it, cancelling the `queued` operations not sent
+    /// yet (the count the window showed) and keeping what was left out.
+    RealignVault {
+        vault_id: Uuid,
+        queued: u64,
+    },
     UnlockArchive {
         confirm_chat_id: i64,
         genesis_hash: String,
@@ -358,6 +365,7 @@ impl Command {
             Self::SelectChannel { .. } => "select_channel",
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
+            Self::RealignVault { .. } => "realign_vault",
             Self::UnlockArchive { .. } => "unlock_archive",
             Self::ChangeArchivePassword { .. } => "change_archive_password",
             Self::VaultStatus => "vault_status",
@@ -558,6 +566,7 @@ impl Command {
                 | Self::InitializeChannel { .. }
                 | Self::OpenVault
                 | Self::AdoptVault { .. }
+                | Self::RealignVault { .. }
                 | Self::UnlockArchive { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
@@ -636,6 +645,9 @@ pub struct Snapshot {
     pub pending_downloads: Option<u64>,
     /// Trash or restore jobs interrupted before the end (open vault only).
     pub interrupted_jobs: Option<u64>,
+    /// The open copy lost a fork and must realign (STORAGE-03): its
+    /// operations still queued, by kind. None otherwise.
+    pub fork: Option<crate::vault::ForkQueue>,
     /// Label of a download or open running in the background, if any: other
     /// commands are accepted meanwhile.
     pub task: Option<&'static str>,
@@ -680,6 +692,7 @@ impl Snapshot {
             pending_operations: work.operations,
             pending_downloads: work.downloads,
             interrupted_jobs: work.jobs,
+            fork: work.fork,
             task,
         }
     }
@@ -702,6 +715,7 @@ impl Snapshot {
             pending_operations: None,
             pending_downloads: None,
             interrupted_jobs: None,
+            fork: None,
             task: None,
         }
     }
@@ -729,6 +743,8 @@ pub(crate) struct Work {
     operations: Option<u64>,
     jobs: Option<u64>,
     downloads: Option<u64>,
+    /// The open copy lost a fork (STORAGE-03): its queued operations.
+    fork: Option<crate::vault::ForkQueue>,
 }
 
 impl Work {
@@ -744,6 +760,7 @@ impl Work {
                 .await
                 .ok()
                 .map(|jobs| jobs.len() as u64),
+            fork: open.fork_queue().await.ok().flatten(),
         }
     }
 
@@ -1457,6 +1474,7 @@ async fn drive<I>(
                         | Command::SelectChannel { .. }
                         | Command::OpenVault
                         | Command::AdoptVault { .. }
+                        | Command::RealignVault { .. }
                         | Command::UnlockArchive { .. }
                 ) {
                     download_runner = DownloadRunner::default();
@@ -1567,6 +1585,31 @@ async fn execute(
         Command::InitializeChannel { chat_id } => {
             connected(live).await?;
             initialize(live, data_root, vault, chat_id, None).await
+        }
+        Command::RealignVault { vault_id, queued } => {
+            let open = vault
+                .take()
+                .ok_or_else(|| UserError::from(CommandError::NoVault))?;
+            if open.vault().as_uuid() != vault_id {
+                *vault = Some(open);
+                return Err(UserError::from(CommandError::VaultChanged));
+            }
+            match LiveVault::realign(open, live, data_root, queued).await {
+                Ok((opened, mut report)) => {
+                    let status = opened.status(live).await.map_err(UserError::from);
+                    *vault = Some(opened);
+                    report["vault"] = status?;
+                    Ok(report)
+                }
+                Err((kept, error)) => {
+                    *vault = match kept {
+                        Some(open) => Some(*open),
+                        // Closed for the rebuild: open again what is on disk.
+                        None => LiveVault::open(live, data_root).await.ok(),
+                    };
+                    Err(UserError::from(error))
+                }
+            }
         }
         Command::OpenVault | Command::AdoptVault { .. } | Command::UnlockArchive { .. } => {
             if let Some(open) = vault.take() {

@@ -142,6 +142,10 @@ enum Request {
     SettleRegisteredEvents(VaultId, Reply<u64>),
     CountObservations(VaultId, MarkerType, Option<Validation>, Reply<u64>),
     ForkLost(VaultId, Reply<bool>),
+    QueuedByKind(VaultId, Reply<Vec<(String, u64)>>),
+    CollectLeftOut(VaultId, Reply<Vec<crate::left_out::LeftOut>>),
+    RecordLeftOut(VaultId, Vec<crate::left_out::LeftOut>, String, Reply<()>),
+    LeftOutCount(VaultId, Reply<u64>),
     CopiesToCheck(
         VaultId,
         RemoteAvailability,
@@ -421,6 +425,31 @@ impl CatalogHandle {
             .await
     }
     /// True when this catalog lost a fork (STORAGE-03): its branch was not
+    /// Operations not sent yet and not finished, by kind (STORAGE-03).
+    pub async fn queued_by_kind(&self, vault: VaultId) -> Result<Vec<(String, u64)>, CatalogError> {
+        self.call(|r| Request::QueuedByKind(vault, r)).await
+    }
+    /// The operations of this PC a realignment leaves out (STORAGE-03).
+    pub async fn collect_left_out(
+        &self,
+        vault: VaultId,
+    ) -> Result<Vec<crate::left_out::LeftOut>, CatalogError> {
+        self.call(|r| Request::CollectLeftOut(vault, r)).await
+    }
+    /// Keeps the operations left out in a rebuilt catalog, at `at`.
+    pub async fn record_left_out(
+        &self,
+        vault: VaultId,
+        left: Vec<crate::left_out::LeftOut>,
+        at: String,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RecordLeftOut(vault, left, at, r))
+            .await
+    }
+    /// How many operations of this PC a realignment left out.
+    pub async fn left_out_count(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::LeftOutCount(vault, r)).await
+    }
     /// kept and it must realign by rebuilding from the channel.
     pub async fn fork_lost(&self, vault: VaultId) -> Result<bool, CatalogError> {
         self.call(|r| Request::ForkLost(vault, r)).await
@@ -806,6 +835,18 @@ impl Catalog {
                         }
                         Request::ForkLost(v, r) => {
                             let _ = r.send(crate::apply::fork::lost(&conn, v));
+                        }
+                        Request::QueuedByKind(v, r) => {
+                            let _ = r.send(crate::left_out::queued_by_kind(&conn, v));
+                        }
+                        Request::CollectLeftOut(v, r) => {
+                            let _ = r.send(crate::left_out::collect(&conn, v));
+                        }
+                        Request::RecordLeftOut(v, left, at, r) => {
+                            let _ = r.send(crate::left_out::record(&mut conn, v, &left, &at));
+                        }
+                        Request::LeftOutCount(v, r) => {
+                            let _ = r.send(crate::left_out::count(&conn, v));
                         }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));

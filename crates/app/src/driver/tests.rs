@@ -736,3 +736,20 @@ fn unlock_command_validates_scope_and_redacts_the_credential() {
         Err(CommandError::ArchiveUnlockValue)
     );
 }
+
+/// STORAGE-03: realigning names the copy and the queue the window counted,
+/// replaces the catalog and needs Telegram.
+#[test]
+fn realigning_names_the_archive_and_the_queue_it_cancels() {
+    let command = parse(
+        r#"{"command":"realign_vault","vault_id":"17a6db3c-4a9e-44e7-ae81-79655eb7281b","queued":2}"#,
+    );
+    assert_eq!(command.label(), "realign_vault");
+    assert!(command.changes_catalog());
+    assert!(command.needs_connection());
+    assert!(matches!(command, Command::RealignVault { queued: 2, .. }));
+    assert!(
+        serde_json::from_str::<Command>(r#"{"command":"realign_vault","queued":2}"#).is_err(),
+        "the archive is named"
+    );
+}

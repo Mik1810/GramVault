@@ -6,6 +6,7 @@ import type { CatalogFile, Entry, Folder } from './demo';
 import { EditBar, TrashBar } from './EditBar';
 import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
+import { ForkNotice, queuedTotal } from './ForkNotice';
 import { startDownloads } from './downloads';
 import { downloadItem } from './EditBar';
 import { connectionLabel, editable, openCommand, type Live } from './live';
@@ -32,7 +33,7 @@ type View = {
   highlights: ReadonlyMap<string, Highlight>;
 };
 
-export function CatalogExplorer({ source, switchArchive, settings, live, archives }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode }) {
+export function CatalogExplorer({ source, switchArchive, settings, live, archives, notice }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode; notice?: React.ReactNode }) {
   const generation = live?.catalogGeneration ?? 0;
   const [request, setRequest] = useState<CatalogQuery>({
     folder: null, prefix: '', cursor: null, trash: false, sort: 'name', descending: false, generation,
@@ -227,7 +228,17 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
     ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} />
     : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} />;
-  return <Explorer live path={view.path} trashView={request.trash} openTrash={openTrash}
+  // STORAGE-03: this copy lost a fork. The card stays until the user
+  // realigns; while it runs, it shows the rebuild bar (the session reports
+  // the first phase a moment after the command starts).
+  const fork = canEdit ? live?.status?.snapshot?.fork ?? null : null;
+  const realigning = live?.status?.snapshot?.busy === 'realign_vault';
+  const forkNotice = notice ?? (live && (fork || realigning)
+    ? <ForkNotice queued={fork ?? {}} transfer={live.status?.transfer ?? null}
+      rebuild={realigning ? live.status?.rebuild ?? { phase: 'channel', done: 0, total: 0 } : null}
+      realign={() => void live.send({ command: 'realign_vault', vault_id: source.vault, queued: queuedTotal(fork ?? {}) })} />
+    : undefined);
+  return <Explorer live notice={forkNotice} path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
     activate={canEdit && live ? (id) => void live.send(openCommand(id)) : undefined}

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
 import { readFinishedPoll } from './finishedPoll';
 import type { Rebuild } from './rebuildProgress';
+import type { Queued } from './forkQueue';
 import { t } from './i18n';
 import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
@@ -14,6 +15,8 @@ export type Snapshot = {
   vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
+  /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */
+  fork?: Queued | null;
   /** A download or open running in the background; other commands stay available. */
   task: string | null;
 };

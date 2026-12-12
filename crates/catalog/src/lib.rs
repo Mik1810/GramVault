@@ -11,6 +11,7 @@ pub mod export;
 pub mod fsck;
 pub mod history;
 pub mod jobs;
+pub mod left_out;
 pub mod migrations;
 pub mod outbox;
 pub mod publish;

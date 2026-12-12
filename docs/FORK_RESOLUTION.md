@@ -59,6 +59,13 @@ Catalogo: sorelle, rami e modifiche messe da parte (tabelle `fork_set_aside` e `
 
 Il PC perdente ricostruisce il catalogo dal canale seguendo la regola e lo sostituisce, come fa lo sblocco su un PC nuovo. La coda di operazioni non ancora inviate sta nel file del catalogo: prima di ricostruire GramVault chiede di annullarla.
 
+Fatta il 12 dicembre 2026. Il riallineamento parte solo dal pulsante, mai da solo.
+
+- **Cosa si vede.** Sopra l'elenco dei file compare una scheda: «Questa copia non è aggiornata. L'archivio su Telegram è cambiato mentre lavoravi qui. Riallinea questa copia per tornare a modificarlo.» Sotto, in grigio, le operazioni non ancora partite, contate per tipo («Verranno annullate 12 operazioni non ancora partite (8 caricamenti, 1 cartella nuova, 3 rinomine).»; il dettaglio solo con più tipi) e «Le modifiche non andranno perse, potrai ripeterle in un secondo momento.». Il pulsante è «Riallinea», o «Annulla N operazioni e riallinea» con la coda. Durante il riallineamento la scheda mostra la barra della ricostruzione (UI-03); alla fine un avviso dice quante modifiche fatte qui sono rimaste fuori.
+- **Lo stato.** Lo snapshot del driver porta `fork`: assente se la copia non ha perso uno sdoppiamento, altrimenti le operazioni in coda per tipo (`upload`, `folder`, `rename`, `move`, `trash`, `other`), cioè quelle ancora senza un evento preparato.
+- **Il comando.** `realign_vault { vault_id, queued }`: `queued` è il numero che la finestra ha mostrato, e una coda cambiata nel frattempo viene rifiutata (`queue_changed`); una copia che non ha perso viene rifiutata (`archive_not_behind`). Prima di chiudere il catalogo raccoglie le operazioni di questo PC che la ricostruzione lascerà fuori: quelle con un evento dallo sdoppiamento in poi (inviate sul ramo messo da parte) e quelle ancora in coda. Poi ricostruisce in un catalogo temporaneo, provando i propri checkpoint dal più recente (uno del ramo perdente viene scartato), registra nel catalogo nuovo le operazioni rimaste fuori (tabella `left_out`, schema 20, con intenzione ed evento) e lo sostituisce al vecchio, che resta tra le copie `before-restore`. Se qualcosa va storto prima della sostituzione, il driver riapre il catalogo che c'è sul disco.
+- **Limiti noti.** Le copie di staging delle operazioni annullate restano nella cartella di staging dell'archivio; la fase 3 potrà riusarle per ripetere i caricamenti.
+
 ### Fase 3: le modifiche rimaste fuori
 
 Dopo il riallineamento, una finestra elenca le modifiche di questo PC rimaste fuori, da rimettere nell'archivio come operazioni nuove:
