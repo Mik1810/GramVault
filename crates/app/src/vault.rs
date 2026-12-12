@@ -575,14 +575,14 @@ impl LiveVault {
                 .collect();
             roots.sort_by_key(|c| std::cmp::Reverse(c.seq));
             let candidates: Vec<_> = roots
-                .into_iter()
+                .iter()
                 .filter_map(|c| c.root)
                 .filter_map(|message| locator(self.seed.chat_id, message.get()))
                 .collect();
-            Ok::<_, VaultError>((left, candidates))
+            Ok::<_, VaultError>((left, candidates, roots))
         }
         .await;
-        let (left, candidates) = match checked {
+        let (left, candidates, checkpoints) = match checked {
             Ok(found) => found,
             Err(error) => return Err((Some(Box::new(self)), error)),
         };
@@ -631,11 +631,23 @@ impl LiveVault {
                     .handle()
                     .record_left_out(seed.vault_id, left, at.as_str().to_owned())
                     .await?;
-                Ok::<(), VaultError>(())
+                // Its own checkpoints still on the history kept: a later
+                // rebuild starts from them again.
+                let trusted = match report.source {
+                    crate::recovery::RestoreSource::Checkpoint { seq, .. } => seq,
+                    crate::recovery::RestoreSource::Bootstrap => 0,
+                };
+                let kept = scratch
+                    .catalog
+                    .handle()
+                    .keep_checkpoints(seed.vault_id, checkpoints, trusted)
+                    .await?;
+                Ok::<u64, VaultError>(kept)
             }
             .await;
             let closed = close_catalog(live, scratch.catalog).await;
-            let result = published.and(closed).and_then(|()| {
+            let kept = published.as_ref().map_or(0, |kept| *kept);
+            let result = published.map(drop).and(closed).and_then(|()| {
                 gramvault_catalog::publish::replace_catalog(
                     &file,
                     &paths.catalog.join("catalog.sqlite3"),
@@ -645,6 +657,7 @@ impl LiveVault {
             let _ = std::fs::remove_dir_all(&scratch.dir);
             result?;
             json["left_out"] = json!(left_count);
+            json["checkpoints_kept"] = json!(kept);
             Ok::<Value, VaultError>(json)
         }
         .await;

@@ -217,6 +217,19 @@ async fn a_checkpoint_and_later_events_restore_the_same_catalog_in_a_new_directo
         }
     );
     assert!(report.rejected.is_empty());
+    // The restored catalog records the checkpoint it started from.
+    let kept = restored
+        .catalog
+        .handle()
+        .checkpoints(rig.seed.vault_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.iter()
+            .map(|c| (c.seq, c.root, c.state.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(checkpoint.seq, Some(checkpoint.root.message_id), "complete")]
+    );
     assert_eq!(report.head_seq, head(&rig).await);
     assert_eq!(report.unresolved_events, 0);
     assert!(

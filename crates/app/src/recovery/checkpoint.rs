@@ -691,5 +691,26 @@ async fn try_checkpoint(
         .restore_checkpoint(seed.clone(), r.seq.get(), r.head_hash.into(), records)
         .await
         .map_err(|_| Rejected::Reason("invalid_tree"))?;
+    // The catalog starts from this checkpoint: it records it, so a later
+    // rebuild can start from it again and the history check finds where the
+    // events begin. A checkpoint of a branch set aside goes with the catalog
+    // the caller throws away.
+    target
+        .record_checkpoint(
+            seed.vault_id,
+            gramvault_catalog::checkpoint::CheckpointRecord {
+                checkpoint_id: gramvault_domain::CheckpointId::from_uuid(
+                    *r.checkpoint_id.as_uuid(),
+                )
+                .map_err(|_| Rejected::Reason("invalid_root"))?,
+                seq: r.seq.get(),
+                head_hash: r.head_hash.into(),
+                root: Some(locator.message_id),
+                state: "complete".to_owned(),
+                created_at: r.created_at.clone(),
+            },
+        )
+        .await
+        .map_err(|_| Rejected::Reason("io"))?;
     Ok(r.seq.get())
 }

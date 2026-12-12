@@ -774,3 +774,38 @@ fn left_out_changes_are_read_offline_and_made_again_by_name() {
     );
     assert_eq!(none.validate(), Err(CommandError::NoSelection));
 }
+
+/// STORAGE-03: after a realignment that read many changes again, the next
+/// quiet moment makes a checkpoint, even below the usual frequency; only
+/// while automatic checkpoints are on.
+#[test]
+fn a_realignment_asks_for_a_checkpoint_until_one_is_made() {
+    let start = Instant::now();
+    let mut auto = AutoCheckpoint::default();
+    auto.set(500);
+    auto.looked(start);
+    assert!(!auto.wanted(302, 500), "below the frequency: not yet");
+    auto.after_realign();
+    assert_eq!(
+        auto.due_to_look(start),
+        Some(500),
+        "looked at again at once"
+    );
+    assert!(auto.wanted(302, 500));
+    // A failed attempt keeps the request for the retry.
+    auto.failed(start);
+    assert!(auto.wanted(302, 500));
+    auto.created();
+    assert!(!auto.wanted(302, 500));
+    // Few changes left to cover: no early checkpoint.
+    auto.after_realign();
+    assert!(!auto.wanted(CHECKPOINT_AFTER_REALIGN - 1, 500));
+    assert!(
+        !auto.wanted(CHECKPOINT_AFTER_REALIGN + 1, 500),
+        "the request is gone"
+    );
+    // Off: the driver never looks, so no checkpoint either.
+    auto.set(0);
+    auto.after_realign();
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_RETRY), None);
+}

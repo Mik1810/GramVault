@@ -160,6 +160,7 @@ enum Request {
     CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
     RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
     RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
+    KeepCheckpoints(VaultId, Vec<CheckpointRecord>, u64, Reply<u64>),
     Checkpoints(VaultId, Reply<Vec<CheckpointRecord>>),
     Wake,
     #[cfg(test)]
@@ -520,6 +521,18 @@ impl CatalogHandle {
         record: CheckpointRecord,
     ) -> Result<(), CatalogError> {
         self.call(|r| Request::RecordCheckpoint(vault, record, r))
+            .await
+    }
+    /// Keeps, in a rebuilt catalog, the checkpoints of the one it replaces
+    /// that are still on its history (`trusted_up_to`: the checkpoint the
+    /// rebuild started from). Returns how many were kept.
+    pub async fn keep_checkpoints(
+        &self,
+        vault: VaultId,
+        records: Vec<CheckpointRecord>,
+        trusted_up_to: u64,
+    ) -> Result<u64, CatalogError> {
+        self.call(|r| Request::KeepCheckpoints(vault, records, trusted_up_to, r))
             .await
     }
     pub async fn checkpoints(&self, vault: VaultId) -> Result<Vec<CheckpointRecord>, CatalogError> {
@@ -901,6 +914,11 @@ impl Catalog {
                         }
                         Request::RecordCheckpoint(v, record, r) => {
                             let _ = r.send(checkpoint::record_checkpoint(&conn, v, &record));
+                        }
+                        Request::KeepCheckpoints(v, records, trusted, r) => {
+                            let _ = r.send(checkpoint::keep_checkpoints(
+                                &mut conn, v, &records, trusted,
+                            ));
                         }
                         Request::Checkpoints(v, r) => {
                             let _ = r.send(checkpoint::checkpoints(&conn, v));

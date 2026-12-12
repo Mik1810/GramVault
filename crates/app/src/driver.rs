@@ -977,13 +977,42 @@ pub(crate) struct AutoCheckpoint {
     every: Option<u64>,
     looked: Option<Instant>,
     retry_after: Option<Instant>,
+    /// STORAGE-03: a realignment just read many changes again; one
+    /// checkpoint comes sooner than `every`, so the next rebuild starts
+    /// from it.
+    soon: bool,
 }
+
+/// Changes since the newest checkpoint after which a realignment asks for a
+/// checkpoint at once.
+pub(crate) const CHECKPOINT_AFTER_REALIGN: u64 = 100;
 
 impl AutoCheckpoint {
     pub(crate) fn set(&mut self, every: u64) {
         self.every = (every > 0).then_some(every);
         self.looked = None;
         self.retry_after = None;
+    }
+
+    /// After a realignment: a checkpoint at the first quiet moment, if
+    /// automatic checkpoints are on and enough changes are not covered.
+    pub(crate) fn after_realign(&mut self) {
+        self.soon = true;
+        self.looked = None;
+    }
+
+    /// Whether `since` changes call for a checkpoint now, with `every` the
+    /// frequency in use. The request after a realignment stays until a
+    /// checkpoint is made, or goes when few changes are left to cover.
+    pub(crate) fn wanted(&mut self, since: u64, every: u64) -> bool {
+        if since < CHECKPOINT_AFTER_REALIGN {
+            self.soon = false;
+        }
+        since >= every || self.soon
+    }
+
+    pub(crate) fn created(&mut self) {
+        self.soon = false;
     }
 
     /// The frequency to check against now, if it is time to look: on, not
@@ -1369,16 +1398,19 @@ async fn drive<I>(
                 // been confirmed since the newest complete one.
                 auto_checkpoint.looked(now);
                 match open.changes_since_checkpoint().await {
-                    Ok(since) if since >= every => match open.checkpoint(live).await {
-                        Ok(report) => {
-                            tracing::info!(event = "auto_checkpoint", since, every);
-                            sink.background(AUTO_CHECKPOINT, Ok(report));
+                    Ok(since) if auto_checkpoint.wanted(since, every) => {
+                        match open.checkpoint(live).await {
+                            Ok(report) => {
+                                auto_checkpoint.created();
+                                tracing::info!(event = "auto_checkpoint", since, every);
+                                sink.background(AUTO_CHECKPOINT, Ok(report));
+                            }
+                            Err(error) => {
+                                auto_checkpoint.failed(Instant::now());
+                                tracing::warn!(event = "auto_checkpoint_failed", error = %error);
+                            }
                         }
-                        Err(error) => {
-                            auto_checkpoint.failed(Instant::now());
-                            tracing::warn!(event = "auto_checkpoint_failed", error = %error);
-                        }
-                    },
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(event = "auto_checkpoint_look_failed", error = %error)
@@ -1518,6 +1550,9 @@ async fn drive<I>(
                 let outcome = execute(live, data_root, vault, challenge, command).await;
                 if realigning.is_some() {
                     sink.rebuilding(None);
+                    if outcome.is_ok() {
+                        auto_checkpoint.after_realign();
+                    }
                 }
                 if let Some(open) = vault.as_ref() {
                     open.in_background();
