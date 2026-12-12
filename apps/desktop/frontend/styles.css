@@ -668,6 +668,10 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 .tool-list p { margin-top: 3px; }
 .tool-result { display: grid; gap: 4px; padding: 6px 0 0 10px; border-left: 3px solid var(--green); color: var(--muted); font-size: 0.92308rem; }
 .tool-result.failed { border-left-color: var(--danger); color: var(--danger); }
+/* The rebuild bar follows the card it is in (UI-03); in a maintenance row
+   it takes the whole width, without the side line of an outcome. */
+.rebuild-progress { width: 100%; max-width: 420px; margin-top: 8px; }
+.tool-progress .rebuild-progress { max-width: none; margin-top: 0; }
 .tool-result summary { color: var(--accent); cursor: default; }
 .tool-result pre { max-height: 200px; margin: 6px 0 0; overflow: auto; color: var(--subtle); font-size: 0.84615rem; }
 .results { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }

@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
 import { readFinishedPoll } from './finishedPoll';
+import type { Rebuild } from './rebuildProgress';
 import { t } from './i18n';
 import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
@@ -22,6 +23,8 @@ export type Status = {
   /** No usable API credentials: the setup asks for them. */
   needsCredentials: boolean;
   newProfile: boolean; transfer: Transfer | null;
+  /** A catalog rebuild from the channel in progress (UI-03). */
+  rebuild?: Rebuild | null;
 };
 export type Finished = { id: number; command: string; ok: boolean; result: unknown; error: UserError | null };
 export type Command = { command: string; [field: string]: unknown };

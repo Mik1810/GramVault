@@ -740,6 +740,8 @@ impl LiveSession {
         confirm_chat_id: i64,
         genesis_hash: &str,
     ) -> Result<(VaultSeed, Vec<gramvault_protocol::scalars::RemoteLocator>), BootstrapError> {
+        self.rebuild_progress()
+            .report(crate::rebuild_progress::RebuildPhase::Channel, 0, 0);
         let (scan, authority) = self.scan_selected_bootstrap().await?;
         let selection = authority.selection;
         let (message, bootstrap) = scan
@@ -783,6 +785,8 @@ impl LiveSession {
         credential: UnlockCredential,
         previous_writer_stopped: bool,
     ) -> Result<UnlockedArchive, BootstrapError> {
+        self.rebuild_progress()
+            .report(crate::rebuild_progress::RebuildPhase::Channel, 0, 0);
         let (scan, authority) = self.scan_selected_bootstrap().await?;
         let selection = authority.selection;
         let (message, bootstrap) = scan

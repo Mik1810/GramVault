@@ -9,6 +9,7 @@
 use super::history::{HistoryScanner, RecoveryError, ReplayReport, ScanProgress};
 use crate::{
     committer::SendOutcome,
+    rebuild_progress::{RebuildPhase, RebuildReporter},
     remote::{Document, DocumentSource, RemoteBackend},
 };
 use gramvault_catalog::{
@@ -408,6 +409,32 @@ pub async fn restore(
     budget: &CheckpointBudget,
     key: Option<Arc<ArchiveKey>>,
 ) -> Result<RestoreReport, RecoveryError> {
+    restore_with_progress(
+        target,
+        seed,
+        backend,
+        candidates,
+        work,
+        budget,
+        key,
+        &RebuildReporter::default(),
+    )
+    .await
+}
+
+/// `restore`, reporting its phases (UI-03): checkpoint bytes, history read,
+/// changes downloaded.
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_with_progress(
+    target: &CatalogHandle,
+    seed: &VaultSeed,
+    backend: &impl RemoteBackend,
+    candidates: &[RemoteLocator],
+    work: &Path,
+    budget: &CheckpointBudget,
+    key: Option<Arc<ArchiveKey>>,
+    progress: &RebuildReporter,
+) -> Result<RestoreReport, RecoveryError> {
     if !work.is_absolute() {
         return Err(RecoveryError::Io);
     }
@@ -436,6 +463,7 @@ pub async fn restore(
             &dir,
             budget,
             key.as_deref(),
+            progress,
         )
         .await;
         let _ = fs::remove_dir_all(&dir);
@@ -458,7 +486,8 @@ pub async fn restore(
     if let Some(key) = key {
         target.unlock(seed.vault_id, key).await?;
     }
-    let scanner = HistoryScanner::new(target.clone(), seed.vault_id, chat);
+    let scanner =
+        HistoryScanner::new(target.clone(), seed.vault_id, chat).with_progress(progress.clone());
     let mut scan = scanner.scan(backend, u64::MAX).await?;
     if let ScanProgress::NoProgress { .. } = scan {
         // Reported as is: the replay below uses what was observed.
@@ -557,6 +586,7 @@ fn read_part<R: BufRead>(
 /// Validates one candidate completely, then restores its records. With
 /// `key` (#90) root and parts are sealed: each part's size and SHA-256 are
 /// checked on the sealed bytes, then it is opened.
+#[allow(clippy::too_many_arguments)]
 async fn try_checkpoint(
     target: &CatalogHandle,
     seed: &VaultSeed,
@@ -565,6 +595,7 @@ async fn try_checkpoint(
     dir: &Path,
     budget: &CheckpointBudget,
     key: Option<&ArchiveKey>,
+    progress: &RebuildReporter,
 ) -> Result<u64, Rejected> {
     if locator.chat_id.get() != seed.chat_id {
         return Err(Rejected::Reason("foreign_chat"));
@@ -608,6 +639,11 @@ async fn try_checkpoint(
             .open(&records)
             .map_err(|_| Rejected::Reason("io"))?,
     );
+    // Bytes of the parts as the root names them; the bytes of the part being
+    // downloaded come from the transfer progress.
+    let total: u64 = r.parts.iter().map(|part| part.size.get()).sum();
+    let mut fetched = 0;
+    progress.report(RebuildPhase::Checkpoint, fetched, total);
     for part in &r.parts {
         let part_path = dir.join(format!("part-{}.jsonl", part.index.get()));
         fetch(
@@ -634,6 +670,8 @@ async fn try_checkpoint(
             }
         }
         let _ = fs::remove_file(&part_path);
+        fetched += part.size.get();
+        progress.report(RebuildPhase::Checkpoint, fetched, total);
     }
     assembler
         .finish()

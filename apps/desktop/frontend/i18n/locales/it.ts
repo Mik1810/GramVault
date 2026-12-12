@@ -459,6 +459,16 @@ export const it: Messages = {
     rate: '{rate}/s',
     about: 'circa {time}',
   },
+  rebuild: {
+    channel: 'Controllo del canale',
+    channelHint: 'Lettura dell’avvio dell’archivio…',
+    checkpoint: 'Download del checkpoint',
+    history: 'Lettura della storia del canale',
+    messages: '{count} messaggi letti',
+    events: 'Applicazione delle modifiche',
+    changes: '{done} di {total} modifiche',
+    noChanges: 'Nessuna modifica da scaricare',
+  },
   skipped: {
     too_large: 'troppo grande: il limite è 999 parti da 1900 MB (circa 1,85 TB)',
     no_space: 'spazio su disco insufficiente per prepararlo',

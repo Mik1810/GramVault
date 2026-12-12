@@ -9,6 +9,7 @@ import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/er
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { commandLabel, type Finished, type Live } from './live';
 import { isWindows } from './platform';
+import { RebuildBar } from './RebuildBar';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
 const promptSteps: Record<string, { key: 'phone' | 'code' | 'password' | 'emailAddress' | 'emailCode'; type: string }> = {
@@ -410,6 +411,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   if ((chat !== undefined || create !== undefined) && !unlock && (awaitingPick || busy || vault || (lastStart?.ok && lastStart !== setAside && !adopt && !emptyChannel))) return <Card>
     <h1>{create !== undefined ? t('archive.creating') : t('archive.opening')}</h1>
     <Waiting text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')} />
+    {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
   </Card>;
 
   if (setup && vault) return show(STEP.ready, t('setup.ready.title'), <ReadyPage />,
@@ -418,10 +420,13 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   // Re-reading the channel list keeps the list on screen instead of a wait card.
   const waiting = busy === 'list_channels' && channels !== null ? null : busy;
   if (!setup && !unlock && (waiting || vault)) return show(STEP.archive, busy === 'create_archive' ? t('archive.creating') : busy === 'initialize_channel' ? t('archive.preparing') : t('archive.opening'),
-    <Waiting text={busy === 'start' ? t('archive.waitStart')
-      : busy === 'create_archive' ? t('archive.waitCreate')
-        : busy === 'initialize_channel' ? t('archive.waitInitialize')
-          : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />);
+    <>
+      <Waiting text={busy === 'start' ? t('archive.waitStart')
+        : busy === 'create_archive' ? t('archive.waitCreate')
+          : busy === 'initialize_channel' ? t('archive.waitInitialize')
+            : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />
+      {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
+    </>);
 
   if (unlock) {
     const canUnlock = !!unlock.genesis_hash && !!unlockValue.trim() && (!unlock.rebuild || writerStopped);
@@ -452,6 +457,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
         <input type="checkbox" checked={writerStopped} disabled={!!busy} onChange={(event) => setWriterStopped(event.target.checked)} />
         {t('archive.confirmWriterStopped')}
       </label>}
+      {busy === 'unlock_archive' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
       {!unlockErrorDismissed && lastStart?.command === 'unlock_archive' && !lastStart.ok && <ErrorMessage error={lastStart.error} />}
       {notice && <p role="alert">{notice}</p>}
     </form>, busy === 'unlock_archive' ? waitButton(t('archive.unlock'), t('archive.unlocking'))
@@ -462,6 +468,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   if (adopt) return show(STEP.archive, t('archive.rebuildTitle'), <>
     <p>{t('archive.rebuildText')}</p>
     <p className="hint">{t('archive.rebuildHint')}</p>
+    {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
   </>, busy === 'adopt_vault' ? waitButton(t('archive.rebuild'), t('archive.rebuilding'))
     : { label: t('archive.rebuild'), disabled: !adopt.genesis_hash || !!busy, run: () => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash }) },
   { label: t('archive.otherChannel'), run: showChannels, disabled: !!busy });

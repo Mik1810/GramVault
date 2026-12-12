@@ -44,6 +44,7 @@ pub struct LiveSession {
     initialized_generation: Option<u64>,
     effects: VecDeque<SessionEffect>,
     transfers: crate::transfer_progress::Transfers,
+    rebuild: crate::rebuild_progress::RebuildReporter,
 }
 
 fn consume(
@@ -90,6 +91,7 @@ impl LiveSession {
             initialized_generation: None,
             effects: VecDeque::new(),
             transfers: Default::default(),
+            rebuild: Default::default(),
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -130,6 +132,20 @@ impl LiveSession {
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {
         self.transfers.set_hook(hook);
+    }
+
+    /// Receives the progress of a catalog rebuild (UI-03) while it runs,
+    /// and `None` when it ends.
+    pub fn set_rebuild_hook(&mut self, hook: Option<crate::rebuild_progress::RebuildHook>) {
+        self.rebuild = hook.map_or_else(
+            crate::rebuild_progress::RebuildReporter::default,
+            crate::rebuild_progress::RebuildReporter::new,
+        );
+    }
+
+    /// Where a rebuild reports its phases.
+    pub fn rebuild_progress(&self) -> crate::rebuild_progress::RebuildReporter {
+        self.rebuild.clone()
     }
 
     pub fn transfer_progress(&self) -> Option<crate::transfer_progress::TransferProgress> {

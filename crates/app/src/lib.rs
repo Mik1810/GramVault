@@ -15,6 +15,7 @@ pub mod mirror;
 pub mod operations;
 pub mod probe;
 pub mod profile;
+pub mod rebuild_progress;
 pub mod recovery;
 pub mod remote;
 pub mod runtime;

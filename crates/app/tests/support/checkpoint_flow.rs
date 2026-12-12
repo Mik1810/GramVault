@@ -876,6 +876,87 @@ async fn a_restore_downloads_only_the_events_after_the_checkpoint() {
     );
 }
 
+/// UI-03: a restore reports the checkpoint in bytes, the history read up to
+/// its whole extent and the later changes as «X of N», in this order.
+#[tokio::test]
+async fn a_restore_reports_its_phases_in_order() {
+    use gramvault_app::rebuild_progress::{RebuildPhase, RebuildProgress, RebuildReporter};
+    use std::sync::Mutex;
+    const LATER: u64 = 3;
+    let (rig, checkpoint) = after_checkpoint(LATER as usize).await;
+    let seen = Arc::new(Mutex::new(Vec::<Option<RebuildProgress>>::new()));
+    let sink = seen.clone();
+    let reporter = RebuildReporter::new(Arc::new(move |progress| {
+        sink.lock().unwrap().push(progress)
+    }));
+    let restored = target();
+    {
+        let _scope = reporter.scope();
+        gramvault_app::recovery::restore_with_progress(
+            &restored.catalog.handle(),
+            &rig.seed,
+            &rig.fake,
+            &[checkpoint.root],
+            &restored.dir.path().join("work"),
+            &CheckpointBudget::default(),
+            None,
+            &reporter,
+        )
+        .await
+        .unwrap();
+    }
+    let channel_messages = rig
+        .fake
+        .history_page(rig.chat(), None, 100)
+        .await
+        .unwrap()
+        .len() as u64;
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.last(), Some(&None), "cleared at the end");
+    let reports: Vec<RebuildProgress> = seen.iter().flatten().copied().collect();
+    let phases: Vec<RebuildPhase> = reports.iter().map(|p| p.phase).collect();
+    let mut order = phases.clone();
+    order.dedup();
+    assert_eq!(
+        order,
+        vec![
+            RebuildPhase::Checkpoint,
+            RebuildPhase::History,
+            RebuildPhase::Events
+        ]
+    );
+    let of = |phase| -> Vec<(u64, u64)> {
+        reports
+            .iter()
+            .filter(|p| p.phase == phase)
+            .map(|p| (p.done, p.total))
+            .collect()
+    };
+    let bytes = of(RebuildPhase::Checkpoint);
+    assert_eq!(bytes.first().unwrap().0, 0);
+    assert_eq!(bytes.last().unwrap(), &(checkpoint.bytes, checkpoint.bytes));
+    let history = of(RebuildPhase::History);
+    let (read, top) = *history.last().unwrap();
+    assert!(top > 0 && read == top, "the whole history: {history:?}");
+    assert!(
+        history.windows(2).all(|w| w[0].0 <= w[1].0),
+        "never backwards"
+    );
+    // The messages read are counted too: the whole channel at the end.
+    let messages = reports
+        .iter()
+        .filter(|p| p.phase == RebuildPhase::History)
+        .map(|p| p.messages)
+        .max()
+        .unwrap();
+    assert_eq!(messages, channel_messages);
+    let events = of(RebuildPhase::Events);
+    assert_eq!(
+        events,
+        (0..=LATER).map(|done| (done, LATER)).collect::<Vec<_>>()
+    );
+}
+
 #[tokio::test]
 async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     let rig = Rig::new().await;

@@ -471,6 +471,17 @@ export const en = {
     rate: '{rate}/s',
     about: 'about {time}',
   },
+  /** The progress of a catalog rebuild from the channel (UI-03). */
+  rebuild: {
+    channel: 'Checking the channel',
+    channelHint: 'Reading the start of the archive…',
+    checkpoint: 'Downloading the checkpoint',
+    history: 'Reading the channel history',
+    messages: '{count} messages read',
+    events: 'Applying the changes',
+    changes: '{done} of {total} changes',
+    noChanges: 'No change to download',
+  },
   /** Why a dropped file or folder was skipped. */
   skipped: {
     too_large: 'too large: the limit is 999 parts of 1900 MB (about 1.85 TB)',

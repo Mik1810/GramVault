@@ -2,7 +2,10 @@
 //! then fetched oldest first and applied in sequence order by the reducer.
 //! A scan describes what the API returned. Chain completeness is a separate
 //! property, checked through seq and hashes.
-use crate::remote::{RemoteBackend, RemoteError, RemoteMessage};
+use crate::{
+    rebuild_progress::{RebuildPhase, RebuildReporter},
+    remote::{RemoteBackend, RemoteError, RemoteMessage},
+};
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
@@ -77,6 +80,7 @@ pub struct HistoryScanner {
     vault: VaultId,
     chat: ChatId,
     page_limit: u16,
+    progress: RebuildReporter,
 }
 
 impl HistoryScanner {
@@ -86,7 +90,14 @@ impl HistoryScanner {
             vault,
             chat,
             page_limit: 100,
+            progress: RebuildReporter::default(),
         }
+    }
+
+    /// Reports the scan and the replay as phases of a rebuild (UI-03).
+    pub fn with_progress(mut self, progress: RebuildReporter) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Pages larger than 100 are not supported by TDLib.
@@ -158,6 +169,22 @@ impl HistoryScanner {
             }
         };
         let (mut pages, mut observed) = (0, 0);
+        // Message ids grow along the channel: the share between the newest
+        // id and the cursor estimates how much of the history is read.
+        let top = u64::try_from(state.upper.map_or(0, MessageId::get)).unwrap_or(0);
+        let read = |state: &gramvault_catalog::history::ScanState| {
+            if state.complete {
+                top
+            } else {
+                top.saturating_sub(u64::try_from(state.cursor).unwrap_or(0))
+                    .min(top)
+            }
+        };
+        if state.cursor == 0 && !state.complete {
+            self.progress.report_history(0, top, 0);
+        } else {
+            self.progress.report_history(read(&state), top, 0);
+        }
         while !state.complete {
             if pages >= max_pages {
                 return Ok(ScanProgress::Partial { pages, observed });
@@ -197,6 +224,7 @@ impl HistoryScanner {
                     complete: page.is_empty(),
                 })
                 .await?;
+            self.progress.report_history(read(&state), top, observed);
         }
         Ok(ScanProgress::Complete { pages, observed })
     }
@@ -225,6 +253,13 @@ impl HistoryScanner {
             already_applied: self.catalog.settle_registered_events(self.vault).await?,
             ..ReplayReport::default()
         };
+        // What is left is read one document at a time: «X of N».
+        let total = self
+            .catalog
+            .count_observations(self.vault, MarkerType::Event, Some(Validation::Unvalidated))
+            .await?;
+        let mut done = 0;
+        self.progress.report(RebuildPhase::Events, done, total);
         let mut after = 0;
         loop {
             let batch = self
@@ -255,6 +290,8 @@ impl HistoryScanner {
                     Err(error) => Err(error.into()),
                 };
                 let _ = fs::remove_file(&path);
+                done += 1;
+                self.progress.report(RebuildPhase::Events, done, total);
                 let bytes = match bytes {
                     Ok(bytes) => bytes,
                     Err(RecoveryError::Denied) => return Err(RecoveryError::Denied),

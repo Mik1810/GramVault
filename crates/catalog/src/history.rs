@@ -270,6 +270,26 @@ pub(crate) fn list(
     Ok(items)
 }
 
+/// How many observations of a kind (and state) the vault holds.
+pub(crate) fn count(
+    conn: &Connection,
+    vault: VaultId,
+    marker: MarkerType,
+    validation: Option<Validation>,
+) -> Result<u64, CatalogError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM observations o JOIN vaults v ON v.vault_id=o.vault_id AND v.chat_id=o.chat_id
+         WHERE o.vault_id=?1 AND o.marker_type=?2 AND (?3 IS NULL OR o.validation_state=?3)",
+        params![
+            vault.as_bytes(),
+            marker.as_str(),
+            validation.map(Validation::as_str)
+        ],
+        |row| row.get(0),
+    )?;
+    u64::try_from(count).map_err(|_| CatalogError::Corrupt)
+}
+
 /// Marks as valid, without reading them, the event messages the registry
 /// already holds: the same message of the vault's chat with the same
 /// operation in its caption. A restored checkpoint records the message of

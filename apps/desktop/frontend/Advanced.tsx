@@ -7,6 +7,7 @@ import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type Pa
 import { useEffect, useRef, useState } from 'react';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
 import { readCatalogCheck } from './catalogCheck';
+import { RebuildBar } from './RebuildBar';
 import { loadApiInfo, type ApiInfo } from './Setup';
 import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { absolutePath, examplePath } from './platform';
@@ -485,6 +486,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
               <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
               <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? t('settings.maintenance.running') : t('settings.maintenance.run')}</button>
             </div>
+            {running && tool.command === 'verify_restore' && live.status?.rebuild
+              && <div className="tool-progress" role="status"><RebuildBar rebuild={live.status.rebuild} transfer={live.status.transfer} /></div>}
             {outcome && <div className={`tool-result${failed ? ' failed' : ''}`} role="status">
               <span>{!outcome.ok ? errorText(outcome.error)
                 : !checks ? t('settings.maintenance.done')

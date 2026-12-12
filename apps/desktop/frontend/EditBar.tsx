@@ -129,7 +129,7 @@ function outcome(item: Finished): string {
 
 const mega = numberFormat({ maximumFractionDigits: 1 });
 
-function megabytes(bytes: number) {
+export function megabytes(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;
 }
 

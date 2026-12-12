@@ -140,6 +140,7 @@ enum Request {
     ),
     SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
     SettleRegisteredEvents(VaultId, Reply<u64>),
+    CountObservations(VaultId, MarkerType, Option<Validation>, Reply<u64>),
     CopiesToCheck(
         VaultId,
         RemoteAvailability,
@@ -406,6 +407,16 @@ impl CatalogHandle {
     /// become valid without being read; returns how many.
     pub async fn settle_registered_events(&self, vault: VaultId) -> Result<u64, CatalogError> {
         self.call(|r| Request::SettleRegisteredEvents(vault, r))
+            .await
+    }
+    /// How many observations of a kind (and state) the vault holds.
+    pub async fn count_observations(
+        &self,
+        vault: VaultId,
+        marker: MarkerType,
+        validation: Option<Validation>,
+    ) -> Result<u64, CatalogError> {
+        self.call(|r| Request::CountObservations(vault, marker, validation, r))
             .await
     }
     pub async fn copies_to_check(
@@ -783,6 +794,9 @@ impl Catalog {
                         }
                         Request::SettleRegisteredEvents(v, r) => {
                             let _ = r.send(history::settle_registered_events(&conn, v));
+                        }
+                        Request::CountObservations(v, m, val, r) => {
+                            let _ = r.send(history::count(&conn, v, m, val));
                         }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));

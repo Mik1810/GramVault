@@ -340,6 +340,9 @@ pub struct LiveStatus {
     /// Bytes moving to or from Telegram right now, updated by the session
     /// itself so it advances while a long command runs.
     pub transfer: Option<gramvault_app::transfer_progress::TransferProgress>,
+    /// Phase and progress of a catalog rebuild from the channel (UI-03),
+    /// updated by the session while the command runs.
+    pub rebuild: Option<gramvault_app::rebuild_progress::RebuildProgress>,
 }
 
 struct Running {
@@ -477,8 +480,12 @@ async fn session(
     )
     .await
     .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
+    let rebuilding = status.clone();
     live.set_progress_hook(Some(Box::new(move |progress| {
         status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
+    })));
+    live.set_rebuild_hook(Some(std::sync::Arc::new(move |progress| {
+        rebuilding.lock().unwrap_or_else(|e| e.into_inner()).rebuild = progress;
     })));
     let exit = driver::run(&mut live, &config.data_root, &mut commands, sink).await;
     let closed = match exit {
@@ -572,6 +579,7 @@ impl LiveCore {
             needs_credentials: false,
             new_profile: config.new_profile,
             transfer: None,
+            rebuild: None,
         };
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
         emit.state(&starting);
@@ -601,6 +609,7 @@ impl LiveCore {
                     });
                 sink.update(|status| {
                     status.transfer = None;
+                    status.rebuild = None;
                     status.running = false;
                     status.snapshot = Some(Snapshot::closed());
                     status.problem = result.err();

@@ -12,7 +12,9 @@ use crate::{
         ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
     },
     live_session::{LiveError, LiveSession},
-    recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore},
+    recovery::{
+        CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore_with_progress,
+    },
     session::{Connection, SessionError},
     transfers::{
         DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
@@ -292,6 +294,7 @@ impl LiveVault {
         confirm_chat_id: i64,
         genesis_hash: &str,
     ) -> Result<(Self, Value), VaultError> {
+        let _rebuild = live.rebuild_progress().scope();
         let (seed, checkpoints) = live
             .adopt_vault(data_root, confirm_chat_id, genesis_hash)
             .await?;
@@ -322,6 +325,8 @@ impl LiveVault {
         credential: UnlockCredential,
         previous_writer_stopped: bool,
     ) -> Result<Self, VaultError> {
+        let progress = live.rebuild_progress();
+        let _rebuild = progress.scope();
         let archive = live
             .unlock_archive(
                 data_root,
@@ -357,7 +362,7 @@ impl LiveVault {
                     .await?;
                     let restored = async {
                         let docs = TdDocuments::for_seed(live, &seed, &paths.staging)?;
-                        let report = restore(
+                        let report = restore_with_progress(
                             &target.handle(),
                             &seed,
                             &docs,
@@ -365,6 +370,7 @@ impl LiveVault {
                             &scratch.join("history"),
                             &CheckpointBudget::default(),
                             Some(key.clone()),
+                            &progress,
                         )
                         .await?;
                         if !matches!(report.scan, crate::recovery::ScanProgress::Complete { .. })
@@ -1432,6 +1438,7 @@ impl LiveVault {
     /// Restores the newest complete checkpoint into a scratch catalog and
     /// compares it with the live catalog. The live catalog is not modified.
     pub async fn verify_restore(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let _rebuild = live.rebuild_progress().scope();
         let root = self
             .handle()
             .checkpoints(self.vault())
@@ -1495,9 +1502,10 @@ impl LiveVault {
         candidates: &[RemoteLocator],
     ) -> Result<Value, VaultError> {
         let work = work_dir(&self.paths, "restore")?;
+        let progress = live.rebuild_progress();
         let report = {
             let docs = self.documents(live).await?;
-            restore(
+            restore_with_progress(
                 target,
                 &self.seed,
                 &docs,
@@ -1505,6 +1513,7 @@ impl LiveVault {
                 &work,
                 &CheckpointBudget::default(),
                 self.archive_key.clone(),
+                &progress,
             )
             .await
         };
