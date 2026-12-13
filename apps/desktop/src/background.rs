@@ -6,7 +6,10 @@
 //! does not start with Windows.
 //!
 //! Launching GramVault again while it runs brings the running window forward
-//! instead of a second window that would find the profile in use.
+//! instead of a second window that would find the profile in use. Launching
+//! it with `--quit` asks the running GramVault to quit, the same clean exit
+//! as Quit in the icon's menu, and waits for it to end: scripts and rebuilds
+//! close it without the menu.
 use std::cell::RefCell;
 use std::path::Path;
 use tauri::{AppHandle, Manager, Runtime};
@@ -96,9 +99,16 @@ pub fn create_tray(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// The name of the signal the running GramVault listens to: one per data
+/// What a signal asks the running GramVault.
+#[derive(Clone, Copy)]
+enum Signal {
+    Show,
+    Quit,
+}
+
+/// The name of a signal the running GramVault listens to: one per data
 /// folder, as each data folder is one profile.
-fn signal_name(data_root: Option<&Path>) -> HSTRING {
+fn signal_name(signal: Signal, data_root: Option<&Path>) -> HSTRING {
     // FNV-1a: the same value in every build, unlike std's hasher.
     let text = data_root
         .map(|path| path.to_string_lossy().to_lowercase())
@@ -106,41 +116,99 @@ fn signal_name(data_root: Option<&Path>) -> HSTRING {
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    HSTRING::from(format!("Local\\GramVault-show-{hash:016x}"))
+    let kind = match signal {
+        Signal::Show => "show",
+        Signal::Quit => "quit",
+    };
+    HSTRING::from(format!("Local\\GramVault-{kind}-{hash:016x}"))
 }
 
-/// True when another GramVault runs on the same data folder: it was asked to
-/// show its window, and this launch should end.
-pub fn hand_over(data_root: Option<&Path>) -> bool {
-    let name = signal_name(data_root);
+/// Sets the signal of the GramVault running on `data_root`; false when none
+/// runs there.
+fn send(signal: Signal, data_root: Option<&Path>) -> bool {
+    let name = signal_name(signal, data_root);
     let Ok(event) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) }) else {
         return false;
     };
     unsafe {
-        // This launch is in front: it lets the running GramVault come forward.
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let signalled = SetEvent(event).is_ok();
         let _ = CloseHandle(event);
         signalled
     }
 }
 
-/// Waits for later launches and shows the window for each.
+/// True when another GramVault runs on the same data folder: it was asked to
+/// show its window, and this launch should end.
+pub fn hand_over(data_root: Option<&Path>) -> bool {
+    // This launch is in front: it lets the running GramVault come forward.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    send(Signal::Show, data_root)
+}
+
+/// How `--quit` ended, as the process exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quit {
+    /// The running GramVault quit.
+    Closed = 0,
+    /// No GramVault runs on this data folder.
+    NotRunning = 2,
+    /// It was asked but still runs after the wait.
+    StillRunning = 3,
+}
+
+/// Asks the GramVault running on `data_root` to quit cleanly, as Quit in the
+/// icon's menu does, and waits up to `wait` for it to end. Its signals live
+/// as long as its process: when they can no longer be opened, it has ended.
+pub fn quit_running(data_root: Option<&Path>, wait: std::time::Duration) -> Quit {
+    if !send(Signal::Quit, data_root) {
+        return Quit::NotRunning;
+    }
+    let deadline = std::time::Instant::now() + wait;
+    let name = signal_name(Signal::Quit, data_root);
+    while std::time::Instant::now() < deadline {
+        match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) } {
+            Ok(event) => unsafe {
+                let _ = CloseHandle(event);
+            },
+            Err(_) => return Quit::Closed,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Quit::StillRunning
+}
+
+/// Waits for later launches: shows the window for each, or quits when a
+/// launch with `--quit` asks.
 pub fn listen(app: AppHandle, data_root: Option<&Path>) {
-    let name = signal_name(data_root);
-    let Ok(event) = (unsafe { CreateEventW(None, false, false, &name) }) else {
-        return;
-    };
-    let event = SendHandle(event);
-    let _ = std::thread::Builder::new()
-        .name("gramvault-show".into())
-        .spawn(move || {
-            let event = event;
-            while unsafe { WaitForSingleObject(event.0, INFINITE) } == WAIT_OBJECT_0 {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || show_window(&handle));
-            }
-        });
+    for signal in [Signal::Show, Signal::Quit] {
+        let name = signal_name(signal, data_root);
+        let Ok(event) = (unsafe { CreateEventW(None, false, false, &name) }) else {
+            continue;
+        };
+        let event = SendHandle(event);
+        let app = app.clone();
+        let _ = std::thread::Builder::new()
+            .name(
+                match signal {
+                    Signal::Show => "gramvault-show",
+                    Signal::Quit => "gramvault-quit",
+                }
+                .into(),
+            )
+            .spawn(move || {
+                let event = event;
+                while unsafe { WaitForSingleObject(event.0, INFINITE) } == WAIT_OBJECT_0 {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || match signal {
+                        Signal::Show => show_window(&handle),
+                        // The same clean exit as Quit in the icon's menu.
+                        Signal::Quit => handle.exit(0),
+                    });
+                }
+            });
+    }
 }
 
 /// The event lives as long as the process: the thread owns it.
@@ -153,11 +221,45 @@ mod tests {
 
     #[test]
     fn each_data_folder_has_its_own_signal_whatever_the_case() {
-        let installed = signal_name(Some(Path::new(r"C:\Users\me\AppData\Local\GramVault")));
-        let same = signal_name(Some(Path::new(r"c:\users\ME\appdata\local\gramvault")));
-        let dev = signal_name(Some(Path::new(r"C:\repo\.local\live-vault\data")));
+        let installed = signal_name(
+            Signal::Show,
+            Some(Path::new(r"C:\Users\me\AppData\Local\GramVault")),
+        );
+        let same = signal_name(
+            Signal::Show,
+            Some(Path::new(r"c:\users\ME\appdata\local\gramvault")),
+        );
+        let dev = signal_name(
+            Signal::Show,
+            Some(Path::new(r"C:\repo\.local\live-vault\data")),
+        );
         assert_eq!(installed, same);
         assert_ne!(installed, dev);
         assert!(installed.to_string().starts_with("Local\\GramVault-show-"));
+    }
+
+    #[test]
+    fn quit_has_its_own_signal_for_the_same_data_folder() {
+        let folder = Some(Path::new(r"C:\repo\.local\live-vault\data"));
+        let show = signal_name(Signal::Show, folder).to_string();
+        let quit = signal_name(Signal::Quit, folder).to_string();
+        assert!(quit.starts_with("Local\\GramVault-quit-"));
+        // Same folder, same hash: only the kind differs.
+        assert_eq!(
+            show["Local\\GramVault-show-".len()..],
+            quit["Local\\GramVault-quit-".len()..]
+        );
+    }
+
+    #[test]
+    fn quitting_with_nothing_running_says_so_at_once() {
+        let folder =
+            std::env::temp_dir().join(format!("gramvault-quit-test-{}", std::process::id()));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            quit_running(Some(&folder), std::time::Duration::from_secs(5)),
+            Quit::NotRunning
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }

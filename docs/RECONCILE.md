@@ -2,13 +2,13 @@
 
 Codice: `crates/app/src/recovery/reconcile.rs`, conteggi del report in `crates/catalog/src/content.rs`.
 
-`Reconciler::reconcile` viene eseguito all'avvio o alla riconnessione. Che un evento arrivi dall'invio locale o dalla history, conta come commit solo quando è confermato e applicato dal reducer.
+`Reconciler::reconcile` viene eseguito all'avvio, alla riconnessione e quando un altro PC scrive sul canale. Che un evento arrivi dall'invio locale o dalla history, conta come commit solo quando è confermato e applicato dal reducer.
 
 ## Passaggi
 
 1. **Invii incerti**: le operazioni con dati o evento dall'esito incerto vengono riprese. Se la ricevuta confermata viene trovata, l'operazione prosegue o si completa con lo stesso `operation_id`. Altrimenti resta ambigua, senza reinvii alla cieca e senza assegnare nuove `seq`.
 2. **Dati senza evento**: un'operazione con i dati confermati resta `ready_to_commit`, e sarà il committer a congelare l'evento se l'intenzione è ancora valida.
-3. **History**: la scansione incrementale (GV-19) riprende dal cursore, e il replay applica gli eventi confermati ma non ancora applicati. Un evento con lo stesso ID ma hash diverso è un fork: il vault passa in sola lettura e l'hash autorevole non viene mai riscritto.
+3. **History**: la scansione incrementale (GV-19) riprende dal cursore, e il replay applica gli eventi confermati ma non ancora applicati. Un evento con lo stesso ID ma hash diverso è un fork: il vault passa in sola lettura e l'hash autorevole non viene mai riscritto. Dal 12 dicembre (STORAGE-03) uno sdoppiamento tra due eventi sorelle si decide con l'ordine dei messaggi: il PC che ha applicato l'evento arrivato prima mette da parte l'altro ramo e resta scrivibile (`replay_set_aside` nel rapporto), quello che ha applicato l'evento arrivato dopo resta in sola lettura. [Regola](FORK_RESOLUTION.md).
 4. **Copie remote**: quelle con disponibilità `unknown` vengono ricontrollate per riferimento, entro un limite configurabile.
    - Trovata con la dimensione attesa: `available`.
    - Messaggio assente: `missing`.
@@ -32,13 +32,19 @@ Nessun messaggio viene cancellato dal canale.
 
 **Copie identiche (#61).** Se l'invio dei dati di un file viene ripetuto, per una risposta persa o un riavvio, sul canale restano due documenti dati con la stessa operazione e lo stesso blob nella didascalia. Dopo la scansione, `record_duplicate_copies` registra quello non ancora noto come un'altra copia del blob, già noto tramite l'altro documento della stessa operazione, con disponibilità `unknown`. Il ricontrollo che segue ne legge la dimensione e un download ne verifica lo SHA-256. Non nasce nessuna modifica logica e nulla viene cancellato; il download prova le copie in ordine, quindi usa quella di riserva se la prima sparisce. Il report conta le copie registrate (`copies_recorded`). Un documento dati la cui operazione non ha nessuna copia registrata resta un dato orfano.
 
+Il controllo locale del catalogo, che non contatta il canale, è descritto in [CATALOG_CHECK](CATALOG_CHECK.md).
+
 ## Nell'app desktop
 
 Il driver (`ChannelCheck` in `crates/app/src/driver.rs`) esegue il controllo del canale:
 
 - **all'apertura di ogni archivio** (`startup_check`), con la connessione pronta, il permesso di scrittura valido e nessun download in corso. L'esito compare sempre in un avviso.
 - **dopo ogni riconnessione** (`reconnect_check`): una caduta in «Rete assente» o «Connessione in corso» dopo il primo controllo lo rende di nuovo dovuto. I controlli sono distanziati di almeno 5 minuti, così un Wi-Fi instabile non li ripete di continuo. L'esito compare solo se c'è qualcosa da sapere: accesso perso, sola lettura, copie mancanti o inaccessibili, invii incerti, eventi non applicabili, o modifiche arrivate dal canale e applicate. Un controllo in ordine resta silenzioso.
+- **dopo un messaggio di un altro PC** (`channel_recheck`, dall'11 dicembre 2026, STORAGE-02). All'apertura il driver apre il canale in TDLib (`openChat`; `closeChat` cambiando archivio): per i canali TDLib consegna i messaggi nuovi solo con la chat aperta. Un messaggio nuovo nel canale che arriva già inviato, senza `sending_state`, viene da un altro dispositivo dello stesso account: i nostri invii arrivano ancora «in invio». Due secondi dopo l'ultimo di una raffica il driver rilegge la storia nuova, senza controllare copie e senza far ripartire la verifica delle copie. Le modifiche dell'altro PC vengono applicate e compaiono da sole; un conflitto mette subito l'archivio in sola lettura.
+- **ogni 5 minuti senza controlli** (`channel_recheck`): la stessa lettura leggera, per un aggiornamento che TDLib non avesse consegnato.
 
-Ogni passaggio controlla fino a 20 copie remote e scrive una riga `channel_check` nel `vault-trace.jsonl` dell'archivio, con il motivo (`startup_check`, `reconnect_check`, `command`, `cli`), la durata e i conteggi, senza nomi né contenuti.
+Le letture `channel_recheck` mostrano un avviso solo per novità: modifiche applicate, accesso perso o uno stato di sola lettura diverso dall'ultimo mostrato. Copie già note come mancanti e un blocco già segnalato non vengono ripetuti. Resta possibile un conflitto tra due modifiche fatte a uno o due secondi di distanza: il protocollo v1 non ha un blocco condiviso tra PC, e il conflitto viene rilevato, non fuso. Prova reale: [STORAGE-01](validation/STORAGE-01.md).
+
+Ogni passaggio controlla fino a 20 copie remote e scrive una riga `channel_check` nel `vault-trace.jsonl` dell'archivio, con il motivo (`startup_check`, `reconnect_check`, `channel_recheck`, `command`, `cli`), la durata e i conteggi, senza nomi né contenuti.
 
 Il resoconto nella finestra (`CheckReport.tsx`) traduce il report in righe leggibili: accesso, scrittura o motivo della sola lettura, ultima modifica confermata, copie per stato, file verificati per contenuto (SHA-256) sul totale, modifiche in coda, invii incerti e risolti, eventi non applicabili e dati orfani. Compare in Impostazioni → Manutenzione → «Controlla il canale» e, quando un controllo automatico trova problemi, nell'avviso sotto «Resoconto». `updateDeleteMessages` permanenti e la sospensione con `StopJobs` sono collegati dal 30 novembre ([adattatore TDLib](TDLIB_ADAPTER.md#rete-e-permesso-di-scrittura)).

@@ -1,5 +1,5 @@
 use crate::bridge::{CommandId, Submit};
-use crate::catalog::{Browser, Source, View, ViewRequest};
+use crate::catalog::{Browser, FolderPage, FolderRequest, Source, View, ViewRequest};
 use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus};
 use gramvault_app::driver::Command;
 use gramvault_app::user_error::{Code, UserError};
@@ -23,6 +23,19 @@ pub struct CatalogState(Option<Arc<Mutex<Browser>>>);
 impl CatalogState {
     pub fn new() -> Self {
         Self(data_root().map(|root| Arc::new(Mutex::new(Browser::new(root)))))
+    }
+
+    /// STORAGE-03: the window lets the catalog of a vault go while a
+    /// realignment rebuilds and replaces it, and keeps it closed until then.
+    pub fn rebuilding_hook(&self) -> Option<crate::live::RebuildingHook> {
+        let browser = self.0.clone()?;
+        Some(Arc::new(move |vault: Option<uuid::Uuid>| {
+            let vault = vault.and_then(|id| gramvault_domain::VaultId::from_uuid(id).ok());
+            browser
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .hold(vault);
+        }))
     }
 }
 
@@ -57,6 +70,14 @@ pub async fn catalog_view(
     read(&state, move |browser| browser.view(request)).await
 }
 
+#[tauri::command]
+pub async fn catalog_folders(
+    state: tauri::State<'_, CatalogState>,
+    request: FolderRequest,
+) -> Result<FolderPage, UserError> {
+    read(&state, move |browser| browser.folders(request)).await
+}
+
 /// The Telegram session of this window. The UI polls it: no event
 /// permission is needed and a missed poll loses nothing.
 pub struct LiveState {
@@ -68,12 +89,15 @@ pub struct LiveState {
 }
 
 impl LiveState {
-    pub fn new() -> Self {
+    pub fn new(catalog: &CatalogState) -> Self {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(PathBuf::from));
         Self {
-            core: LiveCore::new(data_root(), exe_dir),
+            core: match catalog.rebuilding_hook() {
+                Some(hook) => LiveCore::new(data_root(), exe_dir).on_rebuilding(hook),
+                None => LiveCore::new(data_root(), exe_dir),
+            },
             inbox: Inbox::default(),
             #[cfg(windows)]
             explorer: crate::explorer::Explorer::default(),
@@ -210,13 +234,6 @@ pub struct LiveView {
     inbox: InboxView,
 }
 
-fn view(state: &LiveState) -> LiveView {
-    LiveView {
-        status: state.core.status(),
-        inbox: state.inbox.take(),
-    }
-}
-
 impl LiveState {
     /// Shell drag-and-drop events from the window (#25).
     pub fn drag(&self, event: &tauri::DragDropEvent) {
@@ -334,9 +351,8 @@ pub fn default_download_dir() -> Option<String> {
 /// Reads the saved credentials, which on Linux may wait for the user to unlock
 /// the system keyring: async, so the UI thread keeps drawing meanwhile.
 #[tauri::command]
-pub async fn live_start(state: tauri::State<'_, LiveState>) -> Result<LiveView, UserError> {
-    state.core.start(state.inbox.clone());
-    Ok(view(&state))
+pub async fn live_start(state: tauri::State<'_, LiveState>) -> Result<LiveStatus, UserError> {
+    Ok(state.core.start(state.inbox.clone()))
 }
 
 /// Async for the same reason as `live_start`: it may wait for the keyring.
@@ -417,8 +433,11 @@ pub async fn save_api_credentials(
 }
 
 #[tauri::command]
-pub fn live_poll(state: tauri::State<'_, LiveState>) -> LiveView {
-    view(&state)
+pub fn live_poll(state: tauri::State<'_, LiveState>, after: Option<u64>) -> LiveView {
+    LiveView {
+        status: state.core.status(),
+        inbox: state.inbox.poll(after),
+    }
 }
 
 /// Direct reply to the creation dialog. It never enters the driver status or command history.
@@ -445,4 +464,12 @@ pub fn live_submit(
         busy: outcome == Submit::Busy,
         closed: outcome == Submit::Closed,
     })
+}
+
+#[tauri::command]
+pub async fn live_queue_download_batch(
+    state: tauri::State<'_, LiveState>,
+    command: Command,
+) -> Result<serde_json::Value, UserError> {
+    state.core.queue_download_batch(command).await
 }

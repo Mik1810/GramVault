@@ -115,7 +115,7 @@ Un risultato di rete ambiguo mantiene evento e byte immutabili, blocca il commit
 5. Applicare tutte le precondizioni del dominio contro lo stato corrente; errore invalida il replay da quel punto, senza mutazioni parziali.
 6. In un'unica transazione aggiornare entità, registro e head. Rollback ripristina tutto, compreso lo stato dell'intenzione locale se presente.
 
-History viene letta in pagine e può arrivare in ordine inverso; ordinare per seq e conservare candidati sul DB. Due payload diversi per stessa seq/identità o previous hash incompatibile producono event_fork, non un merge per timestamp. Tipo/versione evento ignoti non vengono ignorati. Apertura resta all'ultima head validata con motivo di blocco e report.
+History viene letta in pagine e può arrivare in ordine inverso; ordinare per seq e conservare candidati sul DB. Due payload diversi per stessa seq/identità o previous hash incompatibile producono event_fork, non un merge per timestamp. Dal 12 dicembre 2026 (STORAGE-03, [regola dello sdoppiamento](FORK_RESOLUTION.md)) due eventi sorelle, stessa seq e stesso previous hash, si decidono con l'ordine dei messaggi del canale: vale quello arrivato prima, l'altro e gli eventi agganciati a lui vengono messi da parte senza bloccare; il catalogo che aveva applicato l'evento arrivato dopo resta in sola lettura e registra di aver perso. Gli altri conflitti producono event_fork come prima. Tipo/versione evento ignoti non vengono ignorati. Apertura resta all'ultima head validata con motivo di blocco e report.
 
 ## 9. Checkpoint e recupero
 

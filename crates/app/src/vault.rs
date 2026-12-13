@@ -7,12 +7,14 @@
 //! Nothing here deletes remote messages.
 use crate::{
     bootstrap::{BootstrapError, UnlockCredential},
-    cache::{BlobCache, CacheConfig, CacheError},
+    cache::{CacheError, DownloadArea},
     folders::{
         ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
     },
     live_session::{LiveError, LiveSession},
-    recovery::{CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore},
+    recovery::{
+        CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore_with_progress,
+    },
     session::{Connection, SessionError},
     transfers::{
         DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
@@ -40,8 +42,12 @@ use std::{
 };
 
 mod copies;
+pub(crate) use copies::CopyCheck;
 mod edit;
 pub use edit::Batch;
+mod left_out;
+mod queued_download;
+pub(crate) use queued_download::DownloadRunner;
 mod transfer;
 pub use transfer::MAX_DROPPED;
 
@@ -68,7 +74,6 @@ fn part_operation(name: &str) -> Option<gramvault_domain::OperationId> {
 /// Staging holds staged copies until each upload is confirmed: room for two
 /// files at the upload limit. Free disk space is checked separately.
 const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
-pub(crate) const CACHE_BUDGET: u64 = 1 << 30;
 /// A drain gives up after this long without any byte moving: a large file
 /// on a slow line may take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
@@ -111,6 +116,12 @@ pub enum VaultError {
     KeyStorage,
     #[error("the complete archive history could not be verified")]
     RecoveryIncomplete,
+    /// STORAGE-03: realigning a copy that did not lose a fork.
+    #[error("this copy of the archive is not behind the channel")]
+    NotBehind,
+    /// STORAGE-03: the queue changed after the window counted it.
+    #[error("the operations waiting changed; check them and realign again")]
+    QueueChanged,
     #[error("uploads are still pending after the drain limit; run the same command again")]
     Pending,
     #[error("no complete checkpoint is recorded for this vault")]
@@ -234,6 +245,132 @@ fn work_dir(paths: &AppPaths, kind: &str) -> Result<PathBuf, VaultError> {
     Ok(dir)
 }
 
+/// The operations queued on a copy that lost a fork (STORAGE-03), by kind:
+/// the realignment cancels them, and the window says how many and of which
+/// kinds before it starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ForkQueue {
+    pub upload: u64,
+    pub folder: u64,
+    pub rename: u64,
+    #[serde(rename = "move")]
+    pub moves: u64,
+    pub trash: u64,
+    pub other: u64,
+}
+
+impl ForkQueue {
+    pub fn total(self) -> u64 {
+        self.upload + self.folder + self.rename + self.moves + self.trash + self.other
+    }
+}
+
+/// Where the documents of a restore come from: the open archive, which can
+/// reauthorize, or the seed of an archive being taken over or unlocked.
+#[derive(Clone, Copy)]
+enum RestoreFrom<'v> {
+    Open(&'v LiveVault),
+    Seed,
+}
+
+/// A restore into a new catalog in a work folder, still open: the caller
+/// checks it, publishes or compares it, closes it and removes the folder.
+struct Scratch {
+    dir: PathBuf,
+    catalog: Catalog,
+    report: crate::recovery::RestoreReport,
+}
+
+impl Scratch {
+    fn catalog_file(&self) -> PathBuf {
+        self.dir.join("catalog").join("catalog.sqlite3")
+    }
+}
+
+/// Restores into a new catalog in a work folder of `paths`, trying the
+/// `candidates` newest first. A checkpoint found on the branch that lost a
+/// fork (STORAGE-03) is left out, and the restore starts again in another
+/// new catalog without it.
+async fn restore_scratch(
+    live: &mut LiveSession,
+    paths: &AppPaths,
+    seed: &VaultSeed,
+    candidates: &[RemoteLocator],
+    key: Option<Arc<gramvault_protocol::crypto::ArchiveKey>>,
+    kind: &str,
+    from: RestoreFrom<'_>,
+) -> Result<Scratch, VaultError> {
+    let mut candidates = candidates.to_vec();
+    loop {
+        let dir = work_dir(paths, kind)?;
+        let target =
+            match open_catalog(live, dir.clone(), dir.join("catalog"), dir.join("backups")).await {
+                Ok(target) => target,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(error);
+                }
+            };
+        let progress = live.rebuild_progress();
+        let restored = async {
+            let docs = match from {
+                RestoreFrom::Open(vault) => vault.documents(live).await?,
+                RestoreFrom::Seed => TdDocuments::for_seed(live, seed, &paths.staging)?,
+            };
+            Ok::<_, VaultError>(
+                restore_with_progress(
+                    &target.handle(),
+                    seed,
+                    &docs,
+                    &candidates,
+                    &dir.join("history"),
+                    &CheckpointBudget::default(),
+                    key.clone(),
+                    &progress,
+                )
+                .await?,
+            )
+        }
+        .await;
+        match restored {
+            Ok(report) => {
+                return Ok(Scratch {
+                    dir,
+                    catalog: target,
+                    report,
+                });
+            }
+            Err(error) => {
+                let _ = close_catalog(live, target).await;
+                let _ = std::fs::remove_dir_all(&dir);
+                match error {
+                    VaultError::Recovery(RecoveryError::LosingCheckpoint(root))
+                        if candidates.contains(&root) =>
+                    {
+                        candidates.retain(|candidate| *candidate != root);
+                    }
+                    error => return Err(error),
+                }
+            }
+        }
+    }
+}
+
+/// The restore report without content, for the window and the trace.
+fn restore_json(report: &crate::recovery::RestoreReport) -> Value {
+    json!({
+        "source": format!("{:?}", report.source),
+        "rejected": report.rejected.iter().map(|(_, reason)| *reason).collect::<Vec<_>>(),
+        "scan": format!("{:?}", report.scan),
+        "replay_applied": report.replay.applied,
+        "replay_invalid": report.replay.invalid,
+        "replay_unavailable": report.replay.unavailable,
+        "replay_set_aside": report.replay.set_aside,
+        "head_seq": report.head_seq,
+        "unresolved_events": report.unresolved_events,
+    })
+}
+
 fn locator(chat: i64, message: i64) -> Option<RemoteLocator> {
     Some(RemoteLocator {
         chat_id: ChatId::new(chat)?,
@@ -275,6 +412,9 @@ impl LiveVault {
         vault.settle_imports().await?;
         // The open-copies folder of earlier versions is no longer used.
         vault.remove_retired_open_copies();
+        // Downloads go straight to their folder: the copies earlier versions
+        // kept, and whatever a crash left, are deleted.
+        vault.clear_download_area();
         Ok(vault)
     }
 
@@ -287,26 +427,43 @@ impl LiveVault {
         confirm_chat_id: i64,
         genesis_hash: &str,
     ) -> Result<(Self, Value), VaultError> {
-        let seed = live
+        let _rebuild = live.rebuild_progress().scope();
+        let (seed, checkpoints) = live
             .adopt_vault(data_root, confirm_chat_id, genesis_hash)
             .await?;
         let paths = AppPaths::for_vault(data_root, seed.account_id, seed.vault_id.as_uuid())?;
         paths.create_directories()?;
-        let catalog = open_live(live, &paths).await?;
-        let vault = Self {
-            catalog,
-            paths,
-            seed,
-            archive_key: None,
-            data_root: data_root.to_owned(),
-            reauthorized: Cell::new(0),
-            background: Cell::new(false),
-            bootstrap_message: Cell::new(live.session().bootstrap_message()),
-        };
-        let report = vault
-            .restore_into(live, &vault.catalog.handle(), &[])
+        // Rebuilt in a work folder, then published as the archive's catalog,
+        // as the unlock does: a checkpoint of a branch that lost a fork is
+        // left out by starting again in a new catalog (STORAGE-03).
+        let report = {
+            let _writer = WriterLock::acquire(&paths.vault_root)?;
+            let scratch = restore_scratch(
+                live,
+                &paths,
+                &seed,
+                &checkpoints,
+                None,
+                "adopt",
+                RestoreFrom::Seed,
+            )
             .await?;
-        Ok((vault, report))
+            let report = restore_json(&scratch.report);
+            let file = scratch.catalog_file();
+            let published = async {
+                close_catalog(live, scratch.catalog).await?;
+                gramvault_catalog::publish::replace_catalog(
+                    &file,
+                    &paths.catalog.join("catalog.sqlite3"),
+                )?;
+                Ok::<(), VaultError>(())
+            }
+            .await;
+            let _ = std::fs::remove_dir_all(&scratch.dir);
+            published?;
+            report
+        };
+        Ok((Self::open(live, data_root).await?, report))
     }
 
     pub(crate) async fn unlock(
@@ -317,6 +474,7 @@ impl LiveVault {
         credential: UnlockCredential,
         previous_writer_stopped: bool,
     ) -> Result<Self, VaultError> {
+        let _rebuild = live.rebuild_progress().scope();
         let archive = live
             .unlock_archive(
                 data_root,
@@ -340,59 +498,176 @@ impl LiveVault {
                 crate::archive_key::save(&paths, seed.vault_id, &key)
                     .map_err(|_| VaultError::KeyStorage)?;
             } else {
-                let scratch = work_dir(&paths, "unlock")?;
+                let scratch = restore_scratch(
+                    live,
+                    &paths,
+                    &seed,
+                    &archive.checkpoints,
+                    Some(key.clone()),
+                    "unlock",
+                    RestoreFrom::Seed,
+                )
+                .await?;
+                let report = &scratch.report;
+                let checked =
+                    if !matches!(report.scan, crate::recovery::ScanProgress::Complete { .. })
+                        || report.replay.unavailable > 0
+                    {
+                        Err(VaultError::Recovery(RecoveryError::Unavailable))
+                    } else if report.unresolved_events > 0
+                        || report.replay.invalid > 0
+                        || report.replay.blocked.is_some()
+                    {
+                        Err(VaultError::RecoveryIncomplete)
+                    } else {
+                        Ok(())
+                    };
+                let file = scratch.catalog_file();
                 let result = async {
-                    let scratch_catalog = scratch.join("catalog");
-                    let target = open_catalog(
-                        live,
-                        scratch.clone(),
-                        scratch_catalog.clone(),
-                        scratch.join("backups"),
-                    )
-                    .await?;
-                    let restored = async {
-                        let docs = TdDocuments::for_seed(live, &seed, &paths.staging)?;
-                        let report = restore(
-                            &target.handle(),
-                            &seed,
-                            &docs,
-                            &archive.checkpoints,
-                            &scratch.join("history"),
-                            &CheckpointBudget::default(),
-                            Some(key.clone()),
-                        )
-                        .await?;
-                        if !matches!(report.scan, crate::recovery::ScanProgress::Complete { .. })
-                            || report.replay.unavailable > 0
-                        {
-                            return Err(VaultError::Recovery(RecoveryError::Unavailable));
-                        }
-                        if report.unresolved_events > 0
-                            || report.replay.invalid > 0
-                            || report.replay.blocked.is_some()
-                        {
-                            return Err(VaultError::RecoveryIncomplete);
-                        }
-                        Ok::<(), VaultError>(())
-                    }
-                    .await;
-                    let closed = close_catalog(live, target).await;
-                    restored?;
+                    let closed = close_catalog(live, scratch.catalog).await;
+                    checked?;
                     closed?;
                     crate::archive_key::save(&paths, seed.vault_id, &key)
                         .map_err(|_| VaultError::KeyStorage)?;
-                    gramvault_catalog::publish::replace_catalog(
-                        &scratch_catalog.join("catalog.sqlite3"),
-                        &catalog_file,
-                    )?;
+                    gramvault_catalog::publish::replace_catalog(&file, &catalog_file)?;
                     Ok::<(), VaultError>(())
                 }
                 .await;
-                let _ = std::fs::remove_dir_all(&scratch);
+                let _ = std::fs::remove_dir_all(&scratch.dir);
                 result?;
             }
         }
         Self::open(live, data_root).await
+    }
+
+    /// STORAGE-03, phase 2: this copy lost a fork. Rebuilds its catalog from
+    /// the channel, which follows the branch kept, and replaces it; the
+    /// previous catalog stays among the `before-restore` copies. The
+    /// operations of this PC the rebuild leaves out (sent on the branch set
+    /// aside, or still queued and so cancelled) are kept in the new catalog
+    /// to be made again. `queued` is the count the window showed: a queue
+    /// that changed since is refused. On an error before the catalog is
+    /// closed the open copy comes back; after it, None, and the caller opens
+    /// what is on disk again.
+    pub async fn realign(
+        self,
+        live: &mut LiveSession,
+        data_root: &Path,
+        queued: u64,
+    ) -> Result<(Self, Value), (Option<Box<Self>>, VaultError)> {
+        let handle = self.handle();
+        let vault = self.vault();
+        let checked = async {
+            if !handle.fork_lost(vault).await? {
+                return Err(VaultError::NotBehind);
+            }
+            let left = handle.collect_left_out(vault).await?;
+            if left.iter().filter(|item| !item.sent).count() as u64 != queued {
+                return Err(VaultError::QueueChanged);
+            }
+            // Its own checkpoints, newest first: one of the branch set aside
+            // is refused by the restore, which then tries the next one.
+            let mut roots: Vec<_> = handle
+                .checkpoints(vault)
+                .await?
+                .into_iter()
+                .filter(|c| c.state == "complete")
+                .collect();
+            roots.sort_by_key(|c| std::cmp::Reverse(c.seq));
+            let candidates: Vec<_> = roots
+                .iter()
+                .filter_map(|c| c.root)
+                .filter_map(|message| locator(self.seed.chat_id, message.get()))
+                .collect();
+            Ok::<_, VaultError>((left, candidates, roots))
+        }
+        .await;
+        let (left, candidates, checkpoints) = match checked {
+            Ok(found) => found,
+            Err(error) => return Err((Some(Box::new(self)), error)),
+        };
+        let LiveVault {
+            catalog,
+            paths,
+            seed,
+            archive_key,
+            ..
+        } = self;
+        let _rebuild = live.rebuild_progress().scope();
+        if let Err(error) = close_catalog(live, catalog).await {
+            return Err((None, error));
+        }
+        let left_count = left.len() as u64;
+        let rebuilt = async {
+            let _writer = WriterLock::acquire(&paths.vault_root)?;
+            let scratch = restore_scratch(
+                live,
+                &paths,
+                &seed,
+                &candidates,
+                archive_key,
+                "realign",
+                RestoreFrom::Seed,
+            )
+            .await?;
+            let report = &scratch.report;
+            let complete = matches!(report.scan, crate::recovery::ScanProgress::Complete { .. })
+                && report.replay.unavailable == 0
+                && report.unresolved_events == 0
+                && report.replay.invalid == 0
+                && report.replay.blocked.is_none();
+            let mut json = restore_json(report);
+            let file = scratch.catalog_file();
+            let published = async {
+                if !complete {
+                    return Err(VaultError::RecoveryIncomplete);
+                }
+                let at = gramvault_protocol::scalars::Timestamp::from_system_time(
+                    std::time::SystemTime::now(),
+                )
+                .ok_or(VaultError::Io)?;
+                scratch
+                    .catalog
+                    .handle()
+                    .record_left_out(seed.vault_id, left, at.as_str().to_owned())
+                    .await?;
+                // Its own checkpoints still on the history kept: a later
+                // rebuild starts from them again.
+                let trusted = match report.source {
+                    crate::recovery::RestoreSource::Checkpoint { seq, .. } => seq,
+                    crate::recovery::RestoreSource::Bootstrap => 0,
+                };
+                let kept = scratch
+                    .catalog
+                    .handle()
+                    .keep_checkpoints(seed.vault_id, checkpoints, trusted)
+                    .await?;
+                Ok::<u64, VaultError>(kept)
+            }
+            .await;
+            let closed = close_catalog(live, scratch.catalog).await;
+            let kept = published.as_ref().map_or(0, |kept| *kept);
+            let result = published.map(drop).and(closed).and_then(|()| {
+                gramvault_catalog::publish::replace_catalog(
+                    &file,
+                    &paths.catalog.join("catalog.sqlite3"),
+                )
+                .map_err(VaultError::from)
+            });
+            let _ = std::fs::remove_dir_all(&scratch.dir);
+            result?;
+            json["left_out"] = json!(left_count);
+            json["checkpoints_kept"] = json!(kept);
+            Ok::<Value, VaultError>(json)
+        }
+        .await;
+        match rebuilt {
+            Ok(report) => match Self::open(live, data_root).await {
+                Ok(opened) => Ok((opened, report)),
+                Err(error) => Err((None, error)),
+            },
+            Err(error) => Err((None, error)),
+        }
     }
 
     pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {
@@ -423,6 +698,11 @@ impl LiveVault {
 
     pub(crate) fn vault(&self) -> VaultId {
         self.seed.vault_id
+    }
+
+    /// The channel that holds the archive.
+    pub(crate) fn chat_id(&self) -> i64 {
+        self.seed.chat_id
     }
 
     fn handle(&self) -> CatalogHandle {
@@ -809,7 +1089,9 @@ impl LiveVault {
                 recent.push(self.transfer_entry(&op).await);
             }
         }
-        Ok(json!({ "active": active, "recent": recent }))
+        Ok(
+            json!({ "vault_id": self.vault(), "active": active, "recent": recent, "downloads": self.list_downloads().await? }),
+        )
     }
 
     /// States of the operations still pending (first page), for the trace.
@@ -850,6 +1132,27 @@ impl LiveVault {
         Ok(UploadService::new(self.handle(), self.vault(), stager))
     }
 
+    /// STORAGE-03: when this copy lost a fork, the operations still queued,
+    /// by the kinds the window shows; None when it did not.
+    pub async fn fork_queue(&self) -> Result<Option<ForkQueue>, VaultError> {
+        if !self.handle().fork_lost(self.vault()).await? {
+            return Ok(None);
+        }
+        let mut queue = ForkQueue::default();
+        for (kind, count) in self.handle().queued_by_kind(self.vault()).await? {
+            let slot = match kind.as_str() {
+                "file_create" | "file_version_add" => &mut queue.upload,
+                "dir_create" => &mut queue.folder,
+                "node_rename" => &mut queue.rename,
+                "node_move" => &mut queue.moves,
+                "node_trash" => &mut queue.trash,
+                _ => &mut queue.other,
+            };
+            *slot += count;
+        }
+        Ok(Some(queue))
+    }
+
     /// Intentions recorded locally and not yet confirmed on the channel.
     pub async fn pending_operations(&self) -> Result<u64, VaultError> {
         Ok(self
@@ -857,6 +1160,19 @@ impl LiveVault {
             .recovery_counts(self.vault())
             .await?
             .pending_operations)
+    }
+
+    /// The local check of the catalog (FEAT-02). Reads only; the channel is
+    /// not contacted.
+    pub async fn check_catalog(&self) -> Result<Value, VaultError> {
+        let report = self.handle().check(self.vault()).await?;
+        Ok(crate::fsck::check_json(&report))
+    }
+
+    /// The space the archive's files take, with the ten largest.
+    pub async fn storage_space(&self) -> Result<Value, VaultError> {
+        let space = self.handle().space(self.vault(), 10).await?;
+        Ok(crate::fsck::space_json(&space))
     }
 
     pub async fn status(&self, live: &LiveSession) -> Result<Value, VaultError> {
@@ -873,7 +1189,6 @@ impl LiveVault {
             "read_only": record.read_only.map(|reason| format!("{reason:?}")),
             "pending_operations": counts.pending_operations,
             "blobs": counts.blobs,
-            "blobs_verified": counts.blobs_verified,
             "copies_available": counts.copies_available,
             "copies_unknown": counts.copies_unknown,
             "copies_missing": counts.copies_missing,
@@ -1237,8 +1552,8 @@ impl LiveVault {
         })))
     }
 
-    /// Removes the local copies of purged content and, when the user chose
-    /// so, deletes its data documents from the channel, a few per step.
+    /// Closes the deletions of purged content and, when the user chose so,
+    /// deletes its data documents from the channel, a few per step.
     /// Content kept on the channel needs no connection. Returns how many
     /// are still waiting; the queue survives restarts.
     async fn delete_purged(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
@@ -1247,14 +1562,12 @@ impl LiveVault {
         if queue.is_empty() {
             return Ok(0);
         }
-        let cache = self.downloads()?;
         let mut deleted = 0;
         let mut removed = 0u64;
         for item in queue.iter().filter(|item| !item.delete_remote) {
             self.handle()
                 .close_deletion(self.vault(), item.message_id, false)
                 .await?;
-            let _ = cache.cache().discard(item.blob_id);
             deleted += 1;
         }
         queue.retain(|item| item.delete_remote);
@@ -1293,7 +1606,6 @@ impl LiveVault {
                     self.handle()
                         .close_deletion(self.vault(), item.message_id, done)
                         .await?;
-                    let _ = cache.cache().discard(item.blob_id);
                     deleted += 1;
                     removed += u64::from(done);
                 }
@@ -1320,15 +1632,8 @@ impl LiveVault {
     }
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {
-        let cache = BlobCache::open(
-            self.handle(),
-            self.vault(),
-            CacheConfig {
-                root: self.paths.cache.clone(),
-                budget_bytes: CACHE_BUDGET,
-            },
-        )?;
-        let downloads = DownloadService::new(self.handle(), self.vault(), cache);
+        let area = DownloadArea::open(&self.paths.cache)?;
+        let downloads = DownloadService::new(self.handle(), self.vault(), area);
         Ok(match &self.archive_key {
             Some(key) => downloads.with_archive_key(key.clone()),
             None => downloads,
@@ -1338,6 +1643,14 @@ impl LiveVault {
     /// Deletes the open-copies folder of earlier versions: files are now
     /// opened from the downloads folder. A copy still held by an application
     /// stays until a later opening of the archive.
+    /// Empties the download work area: run when the archive opens, before
+    /// any download starts.
+    fn clear_download_area(&self) {
+        if let Ok(area) = DownloadArea::open(&self.paths.cache) {
+            let _ = area.clear();
+        }
+    }
+
     fn remove_retired_open_copies(&self) {
         let folder = self.paths.retired_open_copies();
         match std::fs::symlink_metadata(&folder) {
@@ -1410,6 +1723,7 @@ impl LiveVault {
     /// Restores the newest complete checkpoint into a scratch catalog and
     /// compares it with the live catalog. The live catalog is not modified.
     pub async fn verify_restore(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let _rebuild = live.rebuild_progress().scope();
         let root = self
             .handle()
             .checkpoints(self.vault())
@@ -1420,36 +1734,35 @@ impl LiveVault {
             .and_then(|c| c.root)
             .and_then(|message| locator(self.seed.chat_id, message.get()))
             .ok_or(VaultError::NoCheckpoint)?;
-        let scratch = work_dir(&self.paths, "restore-check")?;
-        let target = open_catalog(
-            live,
-            scratch.clone(),
-            scratch.join("catalog"),
-            scratch.join("backups"),
-        )
-        .await;
         let started = Instant::now();
         let mut restored_in = None;
-        let result = match target {
-            Ok(target) => {
-                let report = self.restore_into(live, &target.handle(), &[root]).await;
+        let result = match restore_scratch(
+            live,
+            &self.paths,
+            &self.seed,
+            &[root],
+            self.archive_key.clone(),
+            "restore-check",
+            RestoreFrom::Open(self),
+        )
+        .await
+        {
+            Ok(scratch) => {
                 restored_in = Some(started.elapsed());
-                let compared = match &report {
-                    Ok(_) => self.compare(&target.handle(), &scratch).await,
-                    Err(_) => Ok(json!(null)),
-                };
-                let closed = close_catalog(live, target).await;
-                match (report, compared, closed) {
-                    (Ok(mut report), Ok(compared), Ok(())) => {
+                let mut report = restore_json(&scratch.report);
+                let compared = self.compare(&scratch.catalog.handle(), &scratch.dir).await;
+                let closed = close_catalog(live, scratch.catalog).await;
+                let _ = std::fs::remove_dir_all(&scratch.dir);
+                match (compared, closed) {
+                    (Ok(compared), Ok(())) => {
                         report["comparison"] = compared;
                         Ok(report)
                     }
-                    (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
+                    (Err(error), _) | (_, Err(error)) => Err(error),
                 }
             }
             Err(error) => Err(error),
         };
-        let _ = std::fs::remove_dir_all(&scratch);
         // Timing for the checkpoint cadence (#27): reading the checkpoint and
         // downloading each later event dominate. Counts only, no content.
         let mut detail = match &result {
@@ -1464,40 +1777,6 @@ impl LiveVault {
         detail["restore_ms"] = json!(restored_in.map(|d| d.as_millis()));
         self.trace(live, "restore_check", detail);
         result
-    }
-
-    async fn restore_into(
-        &self,
-        live: &mut LiveSession,
-        target: &CatalogHandle,
-        candidates: &[RemoteLocator],
-    ) -> Result<Value, VaultError> {
-        let work = work_dir(&self.paths, "restore")?;
-        let report = {
-            let docs = self.documents(live).await?;
-            restore(
-                target,
-                &self.seed,
-                &docs,
-                candidates,
-                &work,
-                &CheckpointBudget::default(),
-                self.archive_key.clone(),
-            )
-            .await
-        };
-        let _ = std::fs::remove_dir_all(&work);
-        let report = report?;
-        Ok(json!({
-            "source": format!("{:?}", report.source),
-            "rejected": report.rejected.iter().map(|(_, reason)| *reason).collect::<Vec<_>>(),
-            "scan": format!("{:?}", report.scan),
-            "replay_applied": report.replay.applied,
-            "replay_invalid": report.replay.invalid,
-            "replay_unavailable": report.replay.unavailable,
-            "head_seq": report.head_seq,
-            "unresolved_events": report.unresolved_events,
-        }))
     }
 
     /// Same head and same active tree, compared as snapshot hashes.
@@ -1581,12 +1860,15 @@ impl LiveVault {
         let _ = std::fs::remove_dir_all(&work);
         let report = report?;
         Ok(json!({
+            // The window shows a check only while its archive is open (UI-04).
+            "vault_id": self.vault().as_uuid(),
             "access": format!("{:?}", report.access),
             "head_seq": report.head_seq,
             "read_only": report.read_only.map(|reason| format!("{reason:?}")),
             "scan": report.scan.map(|scan| format!("{scan:?}")),
             "replay_applied": report.replay.applied,
             "replay_already_applied": report.replay.already_applied,
+            "replay_set_aside": report.replay.set_aside,
             "resolved_operations": report.resolved_operations,
             "still_ambiguous": report.still_ambiguous,
             "copies_recorded": report.copies_recorded,
@@ -1596,7 +1878,6 @@ impl LiveVault {
             "copies_missing": report.counts.copies_missing,
             "copies_inaccessible": report.counts.copies_inaccessible,
             "blobs": report.counts.blobs,
-            "blobs_verified": report.counts.blobs_verified,
             "pending_operations": report.counts.pending_operations,
             "orphan_data": report.counts.orphan_data,
             "unresolved_events": report.counts.unresolved_events,

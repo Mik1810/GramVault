@@ -6,7 +6,7 @@
 //! the driver's background steps upload and confirm. A download writes a
 //! verified copy into the destination folder and never replaces a file
 //! already there.
-use super::{LiveVault, MAX_FILE_BYTES, VaultError};
+use super::{CopyCheck, LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
@@ -23,6 +23,16 @@ use std::path::{Path, PathBuf};
 
 /// Upper bound for the items of one drop.
 pub const MAX_DROPPED: usize = 1000;
+
+/// Above this size «Apri» reuses an unchanged copy (same size and dates)
+/// without reading it again; up to it, the copy's SHA-256 is checked at every
+/// opening (BUG-01). Rereading a larger file would make each opening wait.
+pub const QUICK_OPEN_ABOVE: u64 = 1_000_000_000;
+
+/// Whether «Apri» may trust the metadata of a copy of size bytes.
+fn quick_open(open: bool, size: u64) -> bool {
+    open && size > QUICK_OPEN_ABOVE
+}
 
 /// Why a dropped path was not queued; shown next to its name.
 fn skipped(path: &Path, reason: &str) -> Value {
@@ -188,12 +198,13 @@ impl LiveVault {
     /// GramVault wrote earlier and still intact is reused; otherwise the bytes
     /// come from the verified cache, or are downloaded and verified first.
     /// An existing file with the same name is kept: the copy gets a number.
-    pub async fn deliver_file(
+    pub(crate) async fn deliver_file(
         &self,
         live: &mut LiveSession,
         node: NodeId,
         destination: &Path,
         open: bool,
+        copy_check: &mut CopyCheck,
     ) -> Result<Value, VaultError> {
         if !destination.is_absolute() || !destination.is_dir() {
             return Err(CatalogError::InvalidOptions.into());
@@ -206,13 +217,16 @@ impl LiveVault {
             .and_then(|node| node.name)
             .ok_or(CatalogError::NotFound)?;
         let copies = super::copies::LocalCopies::new(&self.paths.config);
-        let found = copies.find(
-            node,
-            content.blob_id,
-            content.sha256,
-            name.as_str(),
-            destination,
-        );
+        let found = copy_check
+            .poll(
+                &copies,
+                node,
+                &content,
+                &name,
+                destination,
+                quick_open(open, content.size),
+            )
+            .await?;
         let reused = found.is_some();
         let path = match found {
             Some(path) => path,
@@ -227,7 +241,7 @@ impl LiveVault {
                 let path = match outcome {
                     ExportOutcome::Written(path) | ExportOutcome::Skipped(path) => path,
                 };
-                copies.remember(node, content.blob_id, &path);
+                copies.remember(node, content.blob_id, &name, &path);
                 path
             }
         };
@@ -264,21 +278,26 @@ impl LiveVault {
         })
     }
 
-    /// Disk used by GramVault's verified cache and by TDLib's own files.
+    /// Disk used by TDLib's own files. GramVault keeps no copy of its own.
     pub async fn cache_usage(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
-        let usage = self
-            .downloads()?
-            .cache()
-            .usage()
-            .map_err(|_| VaultError::Io)?;
-        let tdlib = {
-            let docs = self.documents(live).await?;
-            docs.tdlib_cache_bytes().await.map_err(VaultError::Remote)?
-        };
-        Ok(json!({
-            "gramvault_bytes": usage.total(),
-            "gramvault_limit": super::CACHE_BUDGET,
-            "tdlib_bytes": tdlib,
-        }))
+        let docs = self.documents(live).await?;
+        let tdlib = docs.tdlib_cache_bytes().await.map_err(VaultError::Remote)?;
+        Ok(json!({ "tdlib_bytes": tdlib }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_checks_every_copy_up_to_one_gigabyte() {
+        assert!(!quick_open(true, 100));
+        assert!(!quick_open(true, QUICK_OPEN_ABOVE));
+        assert!(quick_open(true, QUICK_OPEN_ABOVE + 1));
+        assert!(
+            !quick_open(false, QUICK_OPEN_ABOVE + 1),
+            "«Scarica» always checks"
+        );
     }
 }

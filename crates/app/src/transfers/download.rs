@@ -1,21 +1,26 @@
-//! Download, open and export of catalog files (#17). Bytes reach the user
-//! only from the verified cache: a download is a temporary source until its
-//! size and SHA-256 match the catalog.
+//! Download, open and export of catalog files (#17). Every download is
+//! rebuilt in the folder the user chose and takes its name only once its
+//! size and SHA-256 match the catalog; GramVault keeps no other copy.
 use crate::{
-    cache::{BlobCache, CacheError, Conflict, ExportOutcome, Lease},
+    cache::{self, CacheError, Conflict, DownloadArea, ExportOutcome},
     remote::{RemoteBackend, RemoteError},
     transfer_progress::Frame,
 };
 use gramvault_catalog::{
-    CatalogError, CatalogHandle, content::ContentRef, queries::RemoteAvailability,
+    CatalogError, CatalogHandle,
+    content::ContentRef,
+    downloads::{DownloadChange, DownloadJob},
+    queries::RemoteAvailability,
 };
-use gramvault_domain::{BlobId, Hash256, NodeId, VaultId};
+use gramvault_domain::{BlobId, Hash256, LogicalName, NodeId, VaultId};
 use gramvault_protocol::{
     crypto::ArchiveKey,
     scalars::{RemoteLocator, Timestamp},
 };
 use std::{
+    fs::{self, File, OpenOptions},
     future::Future,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -64,8 +69,10 @@ pub enum DownloadError {
     NoCopy,
     #[error("access to the vault channel was denied")]
     Denied,
-    #[error("Telegram is unreachable; only files already in the cache can be opened")]
+    #[error("Telegram is unreachable; only files already downloaded can be opened")]
     Offline,
+    #[error("the download destination is temporarily unavailable")]
+    DestinationUnavailable,
     #[error("every copy failed verification; the file was not opened")]
     Corrupt,
     #[error("saved, but Windows has no app associated with the file")]
@@ -75,20 +82,28 @@ pub enum DownloadError {
     InProgress,
 }
 
+/// Bytes that differ from the catalog's are reported like a copy that failed.
+fn placed(error: CacheError) -> DownloadError {
+    match error {
+        CacheError::Corrupt => DownloadError::Corrupt,
+        error => error.into(),
+    }
+}
+
 #[derive(Clone)]
 pub struct DownloadService {
     catalog: CatalogHandle,
     vault: VaultId,
-    cache: BlobCache,
+    area: DownloadArea,
     key: Option<Arc<ArchiveKey>>,
 }
 
 impl DownloadService {
-    pub fn new(catalog: CatalogHandle, vault: VaultId, cache: BlobCache) -> Self {
+    pub fn new(catalog: CatalogHandle, vault: VaultId, area: DownloadArea) -> Self {
         Self {
             catalog,
             vault,
-            cache,
+            area,
             key: None,
         }
     }
@@ -98,33 +113,132 @@ impl DownloadService {
         self
     }
 
-    pub fn cache(&self) -> &BlobCache {
-        &self.cache
+    pub fn area(&self) -> &DownloadArea {
+        &self.area
     }
 
-    pub async fn fetch_node(
+    /// «Scarica» and «Apri»: the current version of `node`, under its name,
+    /// in `destination`.
+    pub async fn export_node(
         &self,
         node: NodeId,
+        destination: &Path,
+        conflict: Conflict,
         transport: &impl DownloadTransport,
-    ) -> Result<Lease, DownloadError> {
+    ) -> Result<ExportOutcome, DownloadError> {
+        let name = self.name(node).await?;
         let content = self.catalog.node_content(self.vault, node).await?;
-        self.fetch(content, transport).await
+        self.export(&content, destination, &name, conflict, transport)
+            .await
     }
 
-    pub async fn fetch_blob(
+    /// One file of a folder export: the content `blob` as `name` in
+    /// `destination`.
+    pub async fn export_blob(
         &self,
         blob: BlobId,
+        destination: &Path,
+        name: &LogicalName,
+        conflict: Conflict,
         transport: &impl DownloadTransport,
-    ) -> Result<Lease, DownloadError> {
+    ) -> Result<ExportOutcome, DownloadError> {
         let content = self.catalog.blob_content(self.vault, blob).await?;
-        self.fetch(content, transport).await
+        self.export(&content, destination, name, conflict, transport)
+            .await
     }
 
-    async fn fetch(
+    async fn export(
         &self,
-        content: ContentRef,
+        content: &ContentRef,
+        destination: &Path,
+        name: &LogicalName,
+        conflict: Conflict,
         transport: &impl DownloadTransport,
-    ) -> Result<Lease, DownloadError> {
+    ) -> Result<ExportOutcome, DownloadError> {
+        let name = cache::validated_name(name)?.to_owned();
+        let io_dir = cache::usable_dir(destination)?;
+        self.check_key(content).await?;
+        let _flight = self.area.flight(content.blob_id).await;
+        if conflict == Conflict::Skip && fs::symlink_metadata(io_dir.join(&name)).is_ok() {
+            return Ok(ExportOutcome::Skipped(destination.join(&name)));
+        }
+        // A stable name: the parts already appended survive while TDLib
+        // still downloads the next one, or the connection comes back.
+        let rebuilt = format!(".gramvault-{}.part", content.blob_id);
+        if rebuilt.eq_ignore_ascii_case(&name) {
+            return Err(CacheError::InvalidName.into());
+        }
+        let assembly = io_dir.join(rebuilt);
+        match self.fill(content, None, &assembly, transport).await {
+            Ok(()) => {}
+            Err(error @ (DownloadError::InProgress | DownloadError::Offline)) => {
+                return Err(error);
+            }
+            // A missing or refused copy, or bytes that differ, end it: the
+            // file, possibly several GB, is not kept.
+            Err(error) => {
+                discard(assembly).await;
+                return Err(error);
+            }
+        }
+        let dir = destination.to_owned();
+        let expected = (content.size, content.sha256);
+        tokio::task::spawn_blocking(move || {
+            cache::place(&assembly, &dir, &name, conflict, expected, false)
+        })
+        .await
+        .map_err(|_| CacheError::Worker)?
+        .map_err(placed)
+    }
+
+    /// One job of the «Scarica» queue, rebuilt in its destination under a
+    /// name of its own, `.gramvault-<job>.part`, so it resumes after a
+    /// restart. A name taken meanwhile leaves the rebuilt file for the
+    /// queue to publish under another name.
+    pub async fn export_queued(
+        &self,
+        job: &DownloadJob,
+        transport: &impl DownloadTransport,
+    ) -> Result<ExportOutcome, DownloadError> {
+        let content = self.catalog.blob_content(self.vault, job.blob).await?;
+        let target = job.target.as_ref().ok_or(CatalogError::InvalidOptions)?;
+        let name = cache::validated_name(target)?.to_owned();
+        let dir = queued_directory(&job.destination)?;
+        self.check_key(&content).await?;
+        let _flight = self.area.flight(content.blob_id).await;
+        let assembly = queued_assembly(job, &dir).ok_or(CacheError::InvalidName)?;
+        let result = match self.fill(&content, Some(job), &assembly, transport).await {
+            Ok(()) => {
+                let destination = job.destination.clone();
+                let expected = (content.size, content.sha256);
+                tokio::task::spawn_blocking(move || {
+                    cache::place(
+                        &assembly,
+                        &destination,
+                        &name,
+                        Conflict::Skip,
+                        expected,
+                        true,
+                    )
+                })
+                .await
+                .map_err(|_| CacheError::Worker)?
+                .map_err(placed)
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_err()
+            && matches!(
+                queued_directory(&job.destination),
+                Err(DownloadError::DestinationUnavailable)
+            )
+        {
+            return Err(DownloadError::DestinationUnavailable);
+        }
+        result
+    }
+
+    async fn check_key(&self, content: &ContentRef) -> Result<(), DownloadError> {
         if content.stored.is_some() || content.parts.iter().any(|part| part.stored.is_some()) {
             let key = self.key.as_ref().ok_or(CatalogError::Locked)?;
             let expected = self.catalog.vault(self.vault).await?.recipient_sha256;
@@ -132,13 +246,36 @@ impl DownloadService {
                 return Err(CatalogError::WrongKey.into());
             }
         }
-        let _flight = self.cache.flight(content.blob_id).await;
-        if let Some(lease) = self.cache.lookup(&content).await? {
-            return Ok(lease);
+        Ok(())
+    }
+
+    /// Writes the whole content into `assembly`, verified part by part.
+    async fn fill(
+        &self,
+        content: &ContentRef,
+        job: Option<&DownloadJob>,
+        assembly: &Path,
+        transport: &impl DownloadTransport,
+    ) -> Result<(), DownloadError> {
+        if content.parts.is_empty() {
+            return self.fill_whole(content, assembly, transport).await;
         }
-        if !content.parts.is_empty() {
-            return self.fetch_parts(&content, transport).await;
+        let result = self.fill_parts(content, job, assembly, transport).await;
+        // While TDLib still downloads, the frame stays for the next call.
+        if !matches!(result, Err(DownloadError::InProgress)) {
+            transport.download_frame(None).await;
         }
+        result
+    }
+
+    /// A file in one document: its copies are tried in turn until one has
+    /// the expected bytes, which are decrypted when sealed.
+    async fn fill_whole(
+        &self,
+        content: &ContentRef,
+        assembly: &Path,
+        transport: &impl DownloadTransport,
+    ) -> Result<(), DownloadError> {
         let mut failure = DownloadError::NoCopy;
         for copy in &content.copies {
             if matches!(
@@ -147,21 +284,34 @@ impl DownloadService {
             ) {
                 continue;
             }
-            let partial = self.cache.partial_path(content.blob_id);
+            let partial = self.area.partial_path(content.blob_id);
             let bytes = content.stored.map_or(content.size, |stored| stored.0);
             match transport
                 .download(copy.locator, bytes, partial.clone())
                 .await
             {
-                Ok(()) => match self.publish_whole(&content, partial).await {
-                    Ok(lease) => {
-                        self.mark(copy.locator, RemoteAvailability::Available).await;
-                        return Ok(lease);
+                Ok(()) => {
+                    let (from, to) = (partial.clone(), assembly.to_owned());
+                    let (size, hash, stored) = (content.size, content.sha256, content.stored);
+                    let key = self.key.clone();
+                    let appended = tokio::task::spawn_blocking(move || {
+                        append_part(&from, &to, 0, size, hash, key.as_deref().zip(stored))
+                    })
+                    .await
+                    .map_err(|_| CacheError::Worker)?;
+                    discard(partial).await;
+                    match appended {
+                        Ok(true) => {
+                            self.mark(copy.locator, RemoteAvailability::Available).await;
+                            return Ok(());
+                        }
+                        // This copy's bytes differ; another copy may still be valid.
+                        Ok(false) | Err(crate::transfers::StagingError::SourceChanged) => {
+                            failure = DownloadError::Corrupt;
+                        }
+                        Err(_) => return Err(CacheError::Io.into()),
                     }
-                    // This copy's bytes differ; another copy may still be valid.
-                    Err(CacheError::Corrupt) => failure = DownloadError::Corrupt,
-                    Err(error) => return Err(error.into()),
-                },
+                }
                 Err(RemoteError::InProgress) => {
                     discard(partial).await;
                     return Err(DownloadError::InProgress);
@@ -189,81 +339,44 @@ impl DownloadService {
         Err(failure)
     }
 
-    async fn publish_whole(
-        &self,
-        content: &ContentRef,
-        partial: PathBuf,
-    ) -> Result<Lease, CacheError> {
-        let Some(stored) = content.stored else {
-            return self.cache.publish(content, partial).await;
-        };
-        let key = self.key.clone().ok_or(CacheError::Corrupt)?;
-        let clear = self.cache.partial_path(content.blob_id);
-        let (from, to, size, hash) = (partial.clone(), clear.clone(), content.size, content.sha256);
-        let verified = tokio::task::spawn_blocking(move || {
-            append_part(&from, &to, 0, size, hash, Some((&key, stored)))
-        })
-        .await;
-        discard(partial).await;
-        let error = match verified {
-            Ok(Ok(true)) => return self.cache.publish(content, clear).await,
-            Ok(Ok(false)) => CacheError::Corrupt,
-            Ok(Err(error)) => error.into(),
-            Err(_) => CacheError::Worker,
-        };
-        discard(clear).await;
-        Err(error)
-    }
-
     /// A file in parts (#87): each part is downloaded, checked against its
-    /// SHA-256 and appended to the file being rebuilt; the whole file is
-    /// verified before it reaches the cache. Appended parts stay between
-    /// calls, so while TDLib downloads a part the next call resumes there.
-    async fn fetch_parts(
+    /// SHA-256 and appended to the file being rebuilt. Appended parts stay
+    /// between calls, so while TDLib downloads a part the next call resumes
+    /// there; the whole file is verified when it takes its name.
+    async fn fill_parts(
         &self,
         content: &ContentRef,
+        job: Option<&DownloadJob>,
+        assembly: &Path,
         transport: &impl DownloadTransport,
-    ) -> Result<Lease, DownloadError> {
-        let result = self.fetch_parts_in(content, transport).await;
-        // While TDLib still downloads, the frame stays for the next call.
-        if !matches!(result, Err(DownloadError::InProgress)) {
-            transport.download_frame(None).await;
+    ) -> Result<(), DownloadError> {
+        let committed = job.map_or(content.parts.len(), |job| job.parts_done);
+        let sizes: Vec<u64> = content
+            .parts
+            .iter()
+            .take(committed)
+            .map(|p| p.size)
+            .collect();
+        let path = assembly.to_owned();
+        let done = tokio::task::spawn_blocking(move || assembled(&path, &sizes))
+            .await
+            .map_err(|_| CacheError::Worker)?
+            .map_err(CacheError::from)?;
+        if let Some(job) = job
+            && done != committed
+        {
+            self.save_parts(job, done).await?;
         }
-        // The rebuilt start stays only for a download that can go on: one
-        // TDLib is still running, or one waiting for the connection. A
-        // missing or refused part, or bytes that differ, end it: the file,
-        // possibly several GB, is not kept.
-        if matches!(
-            result,
-            Err(DownloadError::NoCopy | DownloadError::Denied | DownloadError::Corrupt)
-        ) {
-            discard(self.cache.assembly_path(content.blob_id)).await;
-        }
-        result
-    }
-
-    async fn fetch_parts_in(
-        &self,
-        content: &ContentRef,
-        transport: &impl DownloadTransport,
-    ) -> Result<Lease, DownloadError> {
         // A part known to be missing or refused: nothing is downloaded.
-        for part in &content.parts {
+        for part in &content.parts[done..] {
             match part.availability {
                 RemoteAvailability::Missing => return Err(DownloadError::NoCopy),
                 RemoteAvailability::Inaccessible => return Err(DownloadError::Denied),
                 _ => {}
             }
         }
-        let assembly = self.cache.assembly_path(content.blob_id);
-        let sizes: Vec<u64> = content.parts.iter().map(|p| p.size).collect();
-        let path = assembly.clone();
-        let done = tokio::task::spawn_blocking(move || assembled(&path, &sizes))
-            .await
-            .map_err(|_| CacheError::Worker)?
-            .map_err(CacheError::from)?;
-        for part in &content.parts[done..] {
-            let partial = self.cache.partial_path(content.blob_id);
+        for (index, part) in content.parts.iter().enumerate().skip(done) {
+            let partial = self.area.partial_path(content.blob_id);
             let offset = part.offset(&content.parts);
             transport
                 .download_frame(Some(Frame {
@@ -280,7 +393,7 @@ impl DownloadService {
             {
                 Ok(()) => {
                     let (from, to, size, hash) =
-                        (partial.clone(), assembly.clone(), part.size, part.sha256);
+                        (partial.clone(), assembly.to_owned(), part.size, part.sha256);
                     let stored = part.stored;
                     let key = self.key.clone();
                     let appended = tokio::task::spawn_blocking(move || {
@@ -290,7 +403,12 @@ impl DownloadService {
                     .map_err(|_| CacheError::Worker)?;
                     discard(partial).await;
                     match appended {
-                        Ok(true) => self.mark(part.locator, RemoteAvailability::Available).await,
+                        Ok(true) => {
+                            if let Some(job) = job {
+                                self.save_parts(job, index + 1).await?;
+                            }
+                            self.mark(part.locator, RemoteAvailability::Available).await;
+                        }
                         Ok(false) | Err(crate::transfers::StagingError::SourceChanged) => {
                             return Err(DownloadError::Corrupt);
                         }
@@ -320,11 +438,18 @@ impl DownloadService {
                 }
             }
         }
-        match self.cache.publish(content, assembly).await {
-            Ok(lease) => Ok(lease),
-            Err(CacheError::Corrupt) => Err(DownloadError::Corrupt),
-            Err(error) => Err(error.into()),
+        Ok(())
+    }
+
+    async fn save_parts(&self, job: &DownloadJob, count: usize) -> Result<(), DownloadError> {
+        let changed = self
+            .catalog
+            .change_download(self.vault, DownloadChange::PartsDone(job.id, count))
+            .await?;
+        if changed != 1 {
+            return Err(CatalogError::InvalidTransition.into());
         }
+        Ok(())
     }
 
     async fn mark(&self, locator: RemoteLocator, state: RemoteAvailability) {
@@ -337,28 +462,49 @@ impl DownloadService {
         }
     }
 
-    pub async fn export_node(
-        &self,
-        node: NodeId,
-        destination: &Path,
-        conflict: Conflict,
-        transport: &impl DownloadTransport,
-    ) -> Result<ExportOutcome, DownloadError> {
-        let name = self.name(node).await?;
-        let lease = self.fetch_node(node, transport).await?;
-        Ok(self
-            .cache
-            .export(&lease, destination, &name, conflict)
-            .await?)
-    }
-
-    async fn name(&self, node: NodeId) -> Result<gramvault_domain::LogicalName, DownloadError> {
+    async fn name(&self, node: NodeId) -> Result<LogicalName, DownloadError> {
         let node = self
             .catalog
             .node(self.vault, node)
             .await?
             .ok_or(CatalogError::NotFound)?;
         Ok(node.name.ok_or(CatalogError::NotFound)?)
+    }
+}
+
+pub(crate) fn queued_directory(path: &Path) -> Result<PathBuf, DownloadError> {
+    fn directory_error(error: io::Error) -> DownloadError {
+        match error.kind() {
+            io::ErrorKind::NotFound
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable => DownloadError::DestinationUnavailable,
+            _ => CacheError::InvalidDestination.into(),
+        }
+    }
+
+    let metadata = path.symlink_metadata().map_err(directory_error)?;
+    if !path.is_absolute() || !metadata.is_dir() || crate::transfers::is_link(&metadata) {
+        return Err(CacheError::InvalidDestination.into());
+    }
+    path.canonicalize().map_err(directory_error)
+}
+
+fn queued_assembly(job: &DownloadJob, directory: &Path) -> Option<PathBuf> {
+    let name = format!(".gramvault-{}.part", job.id);
+    let target = job.target.as_ref()?;
+    // Keep this path distinct from the user-selected output, including on Windows.
+    (!target.as_str().eq_ignore_ascii_case(&name)).then(|| directory.join(name))
+}
+
+pub(crate) fn discard_queued_assembly(job: &DownloadJob) {
+    if let Ok(dir) = queued_directory(&job.destination)
+        && let Some(path) = queued_assembly(job, &dir)
+        && path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+    {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -370,12 +516,12 @@ async fn discard(partial: PathBuf) {
 /// back to the end of the last whole part, so an append interrupted by a
 /// crash is done again.
 pub(crate) fn assembled(path: &Path, sizes: &[u64]) -> std::io::Result<usize> {
-    let length = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && !crate::transfers::is_link(&meta) => meta.len(),
-        Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
+    let file = match open_assembly(path, false) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
     };
+    let length = file.metadata()?.len();
     let (mut end, mut count) = (0_u64, 0);
     for &size in sizes {
         if end + size > length {
@@ -385,12 +531,42 @@ pub(crate) fn assembled(path: &Path, sizes: &[u64]) -> std::io::Result<usize> {
         count += 1;
     }
     if end != length {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)?
-            .set_len(end)?;
+        file.set_len(end)?;
     }
     Ok(count)
+}
+
+fn open_assembly(path: &Path, create: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(create);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    let single_link = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink() == 1
+    };
+    #[cfg(windows)]
+    let single_link = {
+        let info = winapi_util::file::information(&file)?;
+        info.number_of_links() == 1 && info.file_attributes() & 0x400 == 0
+    };
+    if !metadata.is_file() || !single_link {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
 }
 
 /// Appends one downloaded part at `offset` of the file being rebuilt,
@@ -417,11 +593,7 @@ pub(crate) fn append_part(
         }
         input.rewind()?;
     }
-    let mut output = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(assembly)?;
+    let mut output = open_assembly(assembly, true)?;
     output.set_len(offset)?;
     output.seek(SeekFrom::Start(offset))?;
     let hash = match sealed {
@@ -434,11 +606,57 @@ pub(crate) fn append_part(
     match hash {
         Ok(hash) if hash == sha256 => {
             output.sync_all()?;
+            if offset == 0
+                && let Some(parent) = assembly.parent()
+            {
+                cache::sync_dir(parent)?;
+            }
             Ok(true)
         }
         other => {
             output.set_len(offset)?;
             other.map(|_| false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_hard_link_cannot_truncate_an_unrelated_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("original");
+        let partial = directory.path().join("partial");
+        fs::write(&original, b"keep me").unwrap();
+        fs::hard_link(&original, &partial).unwrap();
+        assert_eq!(
+            assembled(&partial, &[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read(original).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn complete_assembly_with_the_wrong_hash_is_not_published() {
+        let directory = tempfile::tempdir().unwrap();
+        let from = directory.path().join(".gramvault-job.part");
+        let to = directory.path().join("final");
+        fs::write(&from, b"bad").unwrap();
+        let placed = cache::place(
+            &from,
+            directory.path(),
+            "final",
+            Conflict::Skip,
+            (3, Hash256::from_bytes([0; 32])),
+            true,
+        );
+        assert!(matches!(
+            placed.map_err(super::placed),
+            Err(DownloadError::Corrupt)
+        ));
+        assert!(!to.exists());
+        assert!(!from.exists(), "bytes that differ are not kept");
     }
 }

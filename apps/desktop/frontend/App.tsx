@@ -1,4 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArchiveSwitcher } from './Archives';
 import type { NewArchive } from './ArchiveEncryption';
@@ -87,6 +88,7 @@ type Screen = { kind: 'start'; pick: boolean; chat?: number; create?: string; cr
 
 function CatalogLauncher() {
   const live = useLive();
+  const [dismissedGap, setDismissedGap] = useState<number>();
   const [screen, setScreen] = useState<Screen>({ kind: 'start', pick: false });
   const pendingEncryption = useRef<NewArchive['encryption']>(undefined);
   const takeEncryption = useCallback(() => {
@@ -127,26 +129,39 @@ function CatalogLauncher() {
     if (sessionClosed && (screen.kind === 'explorer' || screen.kind === 'advanced')) setScreen({ kind: 'start', pick: false });
   }, [sessionClosed, screen.kind]);
 
-  switch (screen.kind) {
-    case 'demo': return <DemoExplorer switchArchive={() => setScreen({ kind: 'offline' })} />;
-    case 'offline': return <OfflineLauncher open={(source) => setScreen({ kind: 'explorer', source })}
-      demo={() => setScreen({ kind: 'demo' })} back={() => setScreen({ kind: 'start', pick: false })} />;
-    case 'advanced': return <Advanced live={live}
-      back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
-      changeCredentials={changeCredentials} />;
-    case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
-      settings={() => setScreen({ kind: 'advanced', source: screen.source })}
-      archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
-        create={(archive) => {
-          pendingEncryption.current = archive.encryption;
-          setScreen({ kind: 'start', pick: true, create: archive.title });
-        }} />} />;
-    case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
-      takeEncryption={takeEncryption} credentialsFirst={screen.credentials} offline={() => {
-        pendingEncryption.current = undefined;
-        setScreen({ kind: 'offline' });
-      }} />;
+  function renderScreen() {
+    switch (screen.kind) {
+      case 'demo': return <DemoExplorer switchArchive={() => setScreen({ kind: 'offline' })} />;
+      case 'offline': return <OfflineLauncher open={(source) => setScreen({ kind: 'explorer', source })}
+        demo={() => setScreen({ kind: 'demo' })} back={() => setScreen({ kind: 'start', pick: false })} />;
+      case 'advanced': return <Advanced live={live}
+        back={() => setScreen(screen.source ? { kind: 'explorer', source: screen.source } : { kind: 'start', pick: false })}
+        changeCredentials={changeCredentials} />;
+      case 'explorer': return <CatalogExplorer key={`${screen.source.account}:${screen.source.vault}`} source={screen.source} live={live}
+        settings={() => setScreen({ kind: 'advanced', source: screen.source })}
+        archives={<ArchiveSwitcher live={live} open={(chat) => setScreen({ kind: 'start', pick: true, chat })}
+          create={(archive) => {
+            pendingEncryption.current = archive.encryption;
+            setScreen({ kind: 'start', pick: true, create: archive.title });
+          }} />} />;
+      case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
+        takeEncryption={takeEncryption} credentialsFirst={screen.credentials} offline={() => {
+          pendingEncryption.current = undefined;
+          setScreen({ kind: 'offline' });
+        }} />;
+    }
   }
+
+  const gap = live.resultsGap;
+  return <>
+    {renderScreen()}
+    {gap !== undefined && gap !== dismissedGap && <div className="toasts results-gap">
+      <div className="toast failed" role="status" aria-live="polite">
+        <span>{t('toast.resultsGap')}</span>
+        <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setDismissedGap(gap)}><X aria-hidden="true" /></button>
+      </div>
+    </div>}
+  </>;
 }
 export function App() {
   return isTauri() ? <CatalogLauncher /> : <DemoExplorer />;

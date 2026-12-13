@@ -8,8 +8,8 @@
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
 use crate::user_error::UserError;
-use crate::vault::{Batch, LiveVault};
-use gramvault_domain::NodeId;
+use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault};
+use gramvault_domain::{JobId, NodeId, VaultId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,21 @@ pub enum Command {
         confirm_chat_id: i64,
         genesis_hash: String,
     },
+    /// STORAGE-03: the open copy lost a fork. Rebuilds its catalog from the
+    /// channel and replaces it, cancelling the `queued` operations not sent
+    /// yet (the count the window showed) and keeping what was left out.
+    RealignVault {
+        vault_id: Uuid,
+        queued: u64,
+    },
+    /// STORAGE-03, phase 3: the changes of this PC a realignment left out,
+    /// with what each would do now (local read).
+    LeftOut,
+    /// Makes again the chosen changes left out, as new operations.
+    ApplyLeftOut {
+        vault_id: Uuid,
+        operations: Vec<gramvault_domain::OperationId>,
+    },
     UnlockArchive {
         confirm_chat_id: i64,
         genesis_hash: String,
@@ -176,6 +191,15 @@ pub enum Command {
         node: NodeId,
         #[serde(default)]
         destination: Option<PathBuf>,
+    },
+    QueueDownloads {
+        vault_id: VaultId,
+        nodes: Vec<NodeId>,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+    },
+    CancelDownload {
+        job: JobId,
     },
     /// Disk used by GramVault's cache and by TDLib's own files.
     CacheUsage,
@@ -244,6 +268,10 @@ pub enum Command {
     /// Head, newest complete checkpoint and changes since; local read.
     CheckpointStatus,
     VerifyRestore,
+    /// Local check of the catalog (FEAT-02); reads only and works offline.
+    CheckCatalog,
+    /// Space taken by the archive's files; local read.
+    StorageSpace,
     Reconcile {
         #[serde(default = "default_copy_checks")]
         copy_checks: u64,
@@ -345,6 +373,9 @@ impl Command {
             Self::SelectChannel { .. } => "select_channel",
             Self::OpenVault => "open_vault",
             Self::AdoptVault { .. } => "adopt_vault",
+            Self::RealignVault { .. } => "realign_vault",
+            Self::LeftOut => "left_out",
+            Self::ApplyLeftOut { .. } => "apply_left_out",
             Self::UnlockArchive { .. } => "unlock_archive",
             Self::ChangeArchivePassword { .. } => "change_archive_password",
             Self::VaultStatus => "vault_status",
@@ -358,6 +389,8 @@ impl Command {
             Self::CacheUsage => "cache_usage",
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
+            Self::QueueDownloads { .. } => "queue_downloads",
+            Self::CancelDownload { .. } => "cancel_download",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
             Self::Move { .. } => "move",
@@ -370,6 +403,8 @@ impl Command {
             Self::AutoCheckpoint { .. } => "auto_checkpoint",
             Self::CheckpointStatus => "checkpoint_status",
             Self::VerifyRestore => "verify_restore",
+            Self::CheckCatalog => "check_catalog",
+            Self::StorageSpace => "storage_space",
             Self::Reconcile { .. } => "reconcile",
             Self::Close => "close",
             Self::Logout => "logout",
@@ -476,7 +511,17 @@ impl Command {
             Self::ImportPaths { paths, .. } if paths.iter().any(|path| !path.is_absolute()) => {
                 Err(CommandError::RelativePath)
             }
-            Self::DownloadFile {
+            Self::QueueDownloads { nodes, .. }
+                if nodes.is_empty()
+                    || nodes.len() > gramvault_catalog::downloads::MAX_DOWNLOAD_BATCH =>
+            {
+                Err(CommandError::NotAsked)
+            }
+            Self::QueueDownloads {
+                destination: Some(path),
+                ..
+            }
+            | Self::DownloadFile {
                 destination: Some(path),
                 ..
             }
@@ -484,6 +529,11 @@ impl Command {
                 destination: Some(path),
                 ..
             } if !path.is_absolute() => Err(CommandError::RelativePath),
+            Self::ApplyLeftOut { operations, .. }
+                if operations.is_empty() || operations.len() > 1000 =>
+            {
+                Err(CommandError::NoSelection)
+            }
             Self::CreateFolder { name, .. } | Self::Rename { name, .. }
                 if name.trim().is_empty() || name.len() > 1024 =>
             {
@@ -501,8 +551,13 @@ impl Command {
             Self::Answer { .. }
                 | Self::VaultStatus
                 | Self::Transfers
+                | Self::LeftOut
+                | Self::QueueDownloads { .. }
+                | Self::CancelDownload { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
+                | Self::CheckCatalog
+                | Self::StorageSpace
                 | Self::CancelOperation { .. }
                 | Self::Close
                 | Self::Logout
@@ -527,6 +582,8 @@ impl Command {
                 | Self::InitializeChannel { .. }
                 | Self::OpenVault
                 | Self::AdoptVault { .. }
+                | Self::RealignVault { .. }
+                | Self::ApplyLeftOut { .. }
                 | Self::UnlockArchive { .. }
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
@@ -602,8 +659,12 @@ pub struct Snapshot {
     /// Local intentions not yet confirmed on the channel (open vault only).
     /// They are not part of the confirmed catalog until their event lands.
     pub pending_operations: Option<u64>,
+    pub pending_downloads: Option<u64>,
     /// Trash or restore jobs interrupted before the end (open vault only).
     pub interrupted_jobs: Option<u64>,
+    /// The open copy lost a fork and must realign (STORAGE-03): its
+    /// operations still queued, by kind. None otherwise.
+    pub fork: Option<crate::vault::ForkQueue>,
     /// Label of a download or open running in the background, if any: other
     /// commands are accepted meanwhile.
     pub task: Option<&'static str>,
@@ -646,7 +707,9 @@ impl Snapshot {
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
             pending_operations: work.operations,
+            pending_downloads: work.downloads,
             interrupted_jobs: work.jobs,
+            fork: work.fork,
             task,
         }
     }
@@ -667,7 +730,9 @@ impl Snapshot {
             connection: "Unknown".into(),
             account_id: None,
             pending_operations: None,
+            pending_downloads: None,
             interrupted_jobs: None,
+            fork: None,
             task: None,
         }
     }
@@ -687,6 +752,10 @@ pub trait DriverSink<I> {
     fn mirror(&self) -> Option<crate::mirror::Hydrations> {
         None
     }
+    /// STORAGE-03: a realignment is about to rebuild and replace the catalog
+    /// of `vault` (Some), or is over (None). A window that keeps the catalog
+    /// open lets it go meanwhile: Windows renames no open file.
+    fn rebuilding(&mut self, _vault: Option<Uuid>) {}
 }
 
 /// Work left in the open vault: queued operations and interrupted jobs.
@@ -694,6 +763,9 @@ pub trait DriverSink<I> {
 pub(crate) struct Work {
     operations: Option<u64>,
     jobs: Option<u64>,
+    downloads: Option<u64>,
+    /// The open copy lost a fork (STORAGE-03): its queued operations.
+    fork: Option<crate::vault::ForkQueue>,
 }
 
 impl Work {
@@ -703,11 +775,13 @@ impl Work {
         };
         Self {
             operations: open.pending_operations().await.ok(),
+            downloads: open.pending_downloads().await.ok(),
             jobs: open
                 .resumable_jobs()
                 .await
                 .ok()
                 .map(|jobs| jobs.len() as u64),
+            fork: open.fork_queue().await.ok().flatten(),
         }
     }
 
@@ -738,6 +812,9 @@ pub const BACKGROUND_DRAIN: &str = "background_drain";
 pub const STARTUP_CHECK: &str = "startup_check";
 /// Label of the channel check run again after the connection came back.
 pub const RECONNECT_CHECK: &str = "reconnect_check";
+/// Label of the light channel read after another PC wrote to the channel,
+/// or after a while with nothing heard (STORAGE-02).
+pub const CHANNEL_RECHECK: &str = "channel_recheck";
 /// Remote copies verified by the startup and reconnect checks: none, so the
 /// archive opens at once; [`CopySweep`] reads them right after.
 const STARTUP_COPY_CHECKS: u64 = 0;
@@ -783,6 +860,13 @@ impl CopySweep {
 /// must not turn into a check every few seconds.
 const RECHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// Wait after the last message from another PC before reading the channel:
+/// a burst of changes is read once.
+const ACTIVITY_SETTLE: Duration = Duration::from_secs(2);
+/// A channel read when nothing was heard for this long: the safety net for
+/// a message whose update never arrived (STORAGE-02).
+const IDLE_RECHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+
 /// Which channel check is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckKind {
@@ -790,6 +874,10 @@ pub(crate) enum CheckKind {
     Startup,
     /// After the connection was lost and came back.
     Reconnect,
+    /// A message from another PC reached the channel.
+    Activity,
+    /// Nothing heard for [`IDLE_RECHECK_EVERY`].
+    Idle,
 }
 
 impl CheckKind {
@@ -797,19 +885,29 @@ impl CheckKind {
         match self {
             Self::Startup => STARTUP_CHECK,
             Self::Reconnect => RECONNECT_CHECK,
+            Self::Activity | Self::Idle => CHANNEL_RECHECK,
         }
+    }
+
+    /// Startup and reconnect checks also start the sweep of remote copies;
+    /// the light rechecks only read the new history.
+    fn sweeps_copies(self) -> bool {
+        matches!(self, Self::Startup | Self::Reconnect)
     }
 }
 
-/// When the driver checks the channel: once after an archive opens, and
-/// again after the connection was lost and came back (what happened on the
+/// When the driver checks the channel: once after an archive opens; again
+/// after the connection was lost and came back (what happened on the
 /// channel while offline is not known from updates alone), at most every
-/// [`RECHECK_EVERY`].
+/// [`RECHECK_EVERY`]; shortly after another PC wrote to the channel; and
+/// every [`IDLE_RECHECK_EVERY`] without a check (STORAGE-02).
 #[derive(Debug, Default)]
 pub(crate) struct ChannelCheck {
     checked: Option<gramvault_domain::VaultId>,
     lost: bool,
     last: Option<Instant>,
+    /// The latest message from another PC not read yet.
+    activity: Option<Instant>,
 }
 
 impl ChannelCheck {
@@ -820,22 +918,48 @@ impl ChannelCheck {
         }
     }
 
+    /// Remembers a message from another PC; before the first check of an
+    /// archive the startup check reads it anyway.
+    pub(crate) fn activity(&mut self, now: Instant) {
+        if self.checked.is_some() {
+            self.activity = Some(now);
+        }
+    }
+
     pub(crate) fn due(&self, vault: gramvault_domain::VaultId, now: Instant) -> Option<CheckKind> {
         if self.checked != Some(vault) {
             return Some(CheckKind::Startup);
         }
-        (self.lost
-            && self
-                .last
-                .is_none_or(|last| now.saturating_duration_since(last) >= RECHECK_EVERY))
-        .then_some(CheckKind::Reconnect)
+        let since = |at: Instant| now.saturating_duration_since(at);
+        if self.lost && self.last.is_none_or(|last| since(last) >= RECHECK_EVERY) {
+            return Some(CheckKind::Reconnect);
+        }
+        if self.activity.is_some_and(|at| since(at) >= ACTIVITY_SETTLE) {
+            return Some(CheckKind::Activity);
+        }
+        self.last
+            .is_some_and(|last| since(last) >= IDLE_RECHECK_EVERY)
+            .then_some(CheckKind::Idle)
     }
 
     pub(crate) fn done(&mut self, vault: gramvault_domain::VaultId, now: Instant) {
         self.checked = Some(vault);
         self.lost = false;
         self.last = Some(now);
+        self.activity = None;
     }
+}
+
+/// Whether a light recheck found something the user did not know yet: changes
+/// applied, lost access, or a read-only state that differs from the one
+/// `known` from the previous check. Copies already known missing or a block
+/// already shown are not repeated every few minutes.
+pub(crate) fn recheck_worth_showing(report: &Value, known: &Value) -> bool {
+    report["read_only"] != *known
+        || report["access"]
+            .as_str()
+            .is_some_and(|access| access != "Ok")
+        || report["replay_applied"].as_u64().unwrap_or(0) > 0
 }
 
 /// Label of a checkpoint the driver created by itself.
@@ -853,13 +977,42 @@ pub(crate) struct AutoCheckpoint {
     every: Option<u64>,
     looked: Option<Instant>,
     retry_after: Option<Instant>,
+    /// STORAGE-03: a realignment just read many changes again; one
+    /// checkpoint comes sooner than `every`, so the next rebuild starts
+    /// from it.
+    soon: bool,
 }
+
+/// Changes since the newest checkpoint after which a realignment asks for a
+/// checkpoint at once.
+pub(crate) const CHECKPOINT_AFTER_REALIGN: u64 = 100;
 
 impl AutoCheckpoint {
     pub(crate) fn set(&mut self, every: u64) {
         self.every = (every > 0).then_some(every);
         self.looked = None;
         self.retry_after = None;
+    }
+
+    /// After a realignment: a checkpoint at the first quiet moment, if
+    /// automatic checkpoints are on and enough changes are not covered.
+    pub(crate) fn after_realign(&mut self) {
+        self.soon = true;
+        self.looked = None;
+    }
+
+    /// Whether `since` changes call for a checkpoint now, with `every` the
+    /// frequency in use. The request after a realignment stays until a
+    /// checkpoint is made, or goes when few changes are left to cover.
+    pub(crate) fn wanted(&mut self, since: u64, every: u64) -> bool {
+        if since < CHECKPOINT_AFTER_REALIGN {
+            self.soon = false;
+        }
+        since >= every || self.soon
+    }
+
+    pub(crate) fn created(&mut self) {
+        self.soon = false;
     }
 
     /// The frequency to check against now, if it is time to look: on, not
@@ -1004,6 +1157,7 @@ async fn drive<I>(
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
+    let mut download_runner = DownloadRunner::default();
     let mirror = sink.mirror();
     let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
@@ -1012,6 +1166,10 @@ async fn drive<I>(
     let mut checks = ChannelCheck::default();
     let mut sweep = CopySweep::default();
     let mut auto_checkpoint = AutoCheckpoint::default();
+    // The archive's channel as opened in TDLib, so that its new messages
+    // arrive as updates (STORAGE-02), and the read-only state last reported.
+    let mut open_chat = None::<i64>;
+    let mut known_read_only = Value::Null;
     loop {
         let challenge = live.advance().await?;
         if let Some(available) =
@@ -1025,12 +1183,19 @@ async fn drive<I>(
         // a failure, so it never feeds the backoff; revocations are frequent
         // (every connection change) and would otherwise starve the queue.
         while let Some(effect) = live.take_effect() {
-            if effect == crate::session::SessionEffect::StopJobs {
-                step_wait = STOP_PAUSE;
+            match effect {
+                crate::session::SessionEffect::StopJobs => step_wait = STOP_PAUSE,
+                crate::session::SessionEffect::ChannelActivity => checks.activity(Instant::now()),
+                _ => {}
             }
         }
         checks.observe(live.session().connection());
-        let task = reads.first().map(|read| read.label);
+        let queue_ready = work.downloads.unwrap_or(0) > 0
+            && live.session().connection() == crate::session::Connection::Ready;
+        let task = reads
+            .first()
+            .map(|read| read.label)
+            .or(queue_ready.then_some("download_file"));
         let snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
@@ -1047,7 +1212,7 @@ async fn drive<I>(
         // With work queued the next step comes as soon as it is worth it.
         // File Explorer requests (#52) are picked up within REFRESH, then
         // followed as often as downloads.
-        let tick = if !reads.is_empty() || !hydrating.is_empty() {
+        let tick = if !reads.is_empty() || !hydrating.is_empty() || queue_ready {
             READ_POLL
         } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
@@ -1057,6 +1222,19 @@ async fn drive<I>(
         let next = tokio::time::timeout(tick, commands.recv());
         let Ok(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
+            if queue_ready
+                && reads.is_empty()
+                && live.session().destination().is_ok()
+                && let Some(open) = vault.as_ref()
+            {
+                match open.step_download(live, &mut download_runner).await {
+                    Ok(true) => work.downloads = open.pending_downloads().await.ok(),
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(event = "download_queue_step_failed", error = %error)
+                    }
+                }
+            }
             if let Some(mirror) = &mirror {
                 hydrating.extend(mirror.take().into_iter().map(crate::mirror::Hydration::new));
                 let mut still = Vec::with_capacity(hydrating.len());
@@ -1068,6 +1246,24 @@ async fn drive<I>(
                 hydrating = still;
             }
             let now = Instant::now();
+            let wanted = vault.as_ref().map(|open| open.chat_id());
+            if wanted != open_chat
+                && live.session().connection() == crate::session::Connection::Ready
+            {
+                if let Some(chat) = open_chat
+                    && let Err(error) = live.set_chat_open(chat, false).await
+                {
+                    tracing::warn!(event = "close_chat_failed", error = %error);
+                }
+                if let Some(chat) = wanted
+                    && let Err(error) = live.set_chat_open(chat, true).await
+                {
+                    tracing::warn!(event = "open_chat_failed", error = %error);
+                }
+                // Not retried on failure: the light rechecks still read the channel.
+                open_chat = wanted;
+                continue;
+            }
             // The connection is back but the write authority is not: get it
             // back now (one bootstrap check), at most every few seconds.
             if let Some(open) = vault.as_ref()
@@ -1106,7 +1302,9 @@ async fn drive<I>(
                     outcome => {
                         checks.done(open.vault(), Instant::now());
                         // The copies are read right after, a few at a time.
-                        sweep = CopySweep::default();
+                        if kind.sweeps_copies() {
+                            sweep = CopySweep::default();
+                        }
                         let changed = outcome
                             .as_ref()
                             .is_ok_and(|report| report["replay_applied"].as_u64() > Some(0));
@@ -1116,11 +1314,17 @@ async fn drive<I>(
                         let show = match (&outcome, kind) {
                             (_, CheckKind::Startup) => true,
                             (Ok(report), CheckKind::Reconnect) => check_found_something(report),
-                            (Err(error), CheckKind::Reconnect) => {
-                                tracing::warn!(event = "reconnect_check_failed", error = %error);
+                            (Ok(report), CheckKind::Activity | CheckKind::Idle) => {
+                                recheck_worth_showing(report, &known_read_only)
+                            }
+                            (Err(error), _) => {
+                                tracing::warn!(event = "channel_recheck_failed", kind = kind.label(), error = %error);
                                 false
                             }
                         };
+                        if let Ok(report) = &outcome {
+                            known_read_only = report["read_only"].clone();
+                        }
                         tracing::info!(
                             event = "channel_checked",
                             kind = kind.label(),
@@ -1194,16 +1398,19 @@ async fn drive<I>(
                 // been confirmed since the newest complete one.
                 auto_checkpoint.looked(now);
                 match open.changes_since_checkpoint().await {
-                    Ok(since) if since >= every => match open.checkpoint(live).await {
-                        Ok(report) => {
-                            tracing::info!(event = "auto_checkpoint", since, every);
-                            sink.background(AUTO_CHECKPOINT, Ok(report));
+                    Ok(since) if auto_checkpoint.wanted(since, every) => {
+                        match open.checkpoint(live).await {
+                            Ok(report) => {
+                                auto_checkpoint.created();
+                                tracing::info!(event = "auto_checkpoint", since, every);
+                                sink.background(AUTO_CHECKPOINT, Ok(report));
+                            }
+                            Err(error) => {
+                                auto_checkpoint.failed(Instant::now());
+                                tracing::warn!(event = "auto_checkpoint_failed", error = %error);
+                            }
                         }
-                        Err(error) => {
-                            auto_checkpoint.failed(Instant::now());
-                            tracing::warn!(event = "auto_checkpoint_failed", error = %error);
-                        }
-                    },
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(event = "auto_checkpoint_look_failed", error = %error)
@@ -1287,6 +1494,7 @@ async fn drive<I>(
                         node,
                         destination,
                         open,
+                        copy_check: CopyCheck::default(),
                     },
                 };
                 if let Some(read) = advance_read(live, vault.as_ref(), read, sink).await {
@@ -1319,8 +1527,10 @@ async fn drive<I>(
                         | Command::SelectChannel { .. }
                         | Command::OpenVault
                         | Command::AdoptVault { .. }
+                        | Command::RealignVault { .. }
                         | Command::UnlockArchive { .. }
                 ) {
+                    download_runner = DownloadRunner::default();
                     for read in reads.drain(..) {
                         sink.finished(
                             read.id,
@@ -1330,7 +1540,20 @@ async fn drive<I>(
                     }
                 }
                 let changes = command.changes_catalog();
+                let realigning = match &command {
+                    Command::RealignVault { vault_id, .. } => Some(*vault_id),
+                    _ => None,
+                };
+                if realigning.is_some() {
+                    sink.rebuilding(realigning);
+                }
                 let outcome = execute(live, data_root, vault, challenge, command).await;
+                if realigning.is_some() {
+                    sink.rebuilding(None);
+                    if outcome.is_ok() {
+                        auto_checkpoint.after_realign();
+                    }
+                }
                 if let Some(open) = vault.as_ref() {
                     open.in_background();
                 }
@@ -1429,6 +1652,31 @@ async fn execute(
             connected(live).await?;
             initialize(live, data_root, vault, chat_id, None).await
         }
+        Command::RealignVault { vault_id, queued } => {
+            let open = vault
+                .take()
+                .ok_or_else(|| UserError::from(CommandError::NoVault))?;
+            if open.vault().as_uuid() != vault_id {
+                *vault = Some(open);
+                return Err(UserError::from(CommandError::VaultChanged));
+            }
+            match LiveVault::realign(open, live, data_root, queued).await {
+                Ok((opened, mut report)) => {
+                    let status = opened.status(live).await.map_err(UserError::from);
+                    *vault = Some(opened);
+                    report["vault"] = status?;
+                    Ok(report)
+                }
+                Err((kept, error)) => {
+                    *vault = match kept {
+                        Some(open) => Some(*open),
+                        // Closed for the rebuild: open again what is on disk.
+                        None => LiveVault::open(live, data_root).await.ok(),
+                    };
+                    Err(UserError::from(error))
+                }
+            }
+        }
         Command::OpenVault | Command::AdoptVault { .. } | Command::UnlockArchive { .. } => {
             if let Some(open) = vault.take() {
                 open.close(live).await.map_err(UserError::from)?;
@@ -1485,6 +1733,30 @@ async fn execute(
                     password,
                 } => open.change_password(live, confirm_vault_id, password).await,
                 Command::Transfers => open.transfers().await,
+                Command::LeftOut => open.left_out().await,
+                Command::ApplyLeftOut {
+                    vault_id,
+                    operations,
+                } => {
+                    if open.vault().as_uuid() != vault_id {
+                        return Err(UserError::from(CommandError::VaultChanged));
+                    }
+                    open.apply_left_out(&operations).await
+                }
+                Command::QueueDownloads {
+                    vault_id,
+                    nodes,
+                    destination,
+                } => {
+                    if open.vault() != vault_id {
+                        return Err(UserError::from(CommandError::VaultChanged));
+                    }
+                    let destination = destination
+                        .or_else(downloads_dir)
+                        .ok_or_else(|| UserError::from(CommandError::NoDownloads))?;
+                    open.enqueue_downloads(nodes, destination).await
+                }
+                Command::CancelDownload { job } => open.cancel_download(job).await,
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
                 Command::CancelOperation { operation } => {
                     open.cancel_operation(live, operation).await
@@ -1524,6 +1796,8 @@ async fn execute(
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,
+                Command::CheckCatalog => open.check_catalog().await,
+                Command::StorageSpace => open.storage_space().await,
                 Command::Reconcile { copy_checks } => {
                     open.reconcile(live, copy_checks, "command").await
                 }
@@ -1592,6 +1866,7 @@ enum Job {
         node: NodeId,
         destination: PathBuf,
         open: bool,
+        copy_check: CopyCheck,
     },
     /// `root` is the export folder once the first pass created it.
     Export {
@@ -1616,7 +1891,11 @@ async fn advance_read<I>(
                     node,
                     destination,
                     open: opening,
-                } => open.deliver_file(live, *node, destination, *opening).await,
+                    copy_check,
+                } => {
+                    open.deliver_file(live, *node, destination, *opening, copy_check)
+                        .await
+                }
                 Job::Export { destination, root } => {
                     match open.export_step(live, destination, root.as_deref()).await {
                         Ok(crate::vault::ExportStep::Running(folder)) => {

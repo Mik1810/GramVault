@@ -13,6 +13,8 @@ Folders, names and states come back as they were. Files are downloaded only when
 
 ::: warning One PC at a time
 An archive must be edited by one PC at a time: GramVault cannot stop two PCs from writing to it together. Rebuild on the new PC only once the old one is no longer used.
+
+While an archive is open, GramVault notices within a few seconds when another PC changes it: the changes show up by themselves. If both PCs changed it at the same moment, the archive becomes read-only with an explanation, and nothing already confirmed is lost.
 :::
 
 To check that the channel can rebuild your archive without moving PC, use **Check the restore** in [Settings](./settings#maintenance): it rebuilds the catalog as a test and compares it with yours.

@@ -102,3 +102,73 @@ fn records_restore_into_an_empty_catalog_and_orphans_are_refused() {
         .unwrap();
     assert_eq!(vaults, 0, "nothing partial is kept");
 }
+
+#[test]
+fn a_rebuilt_catalog_keeps_only_the_checkpoints_still_on_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = open(dir.path());
+    let seed = seed();
+    transactions::create_vault(&mut conn, &seed).unwrap();
+    let vault = seed.vault_id;
+    // The rebuild started from the checkpoint at 3 and applied 4 and 5.
+    for seq in [4_u8, 5] {
+        conn.execute(
+            "INSERT INTO applied_events(vault_id,seq,event_id,operation_id,event_hash,prev_hash,message_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                vault.as_bytes(),
+                i64::from(seq),
+                OperationId::new_random().as_bytes(),
+                OperationId::new_random().as_bytes(),
+                [seq; 32],
+                [seq - 1; 32],
+                i64::from(seq) * 10
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute("UPDATE vaults SET head_seq=5", []).unwrap();
+    let record = |seq: u64, head: u8, state: &str, root: Option<i64>| CheckpointRecord {
+        checkpoint_id: CheckpointId::new_random(),
+        seq,
+        head_hash: Hash256::from_bytes([head; 32]),
+        root: root.and_then(MessageId::new),
+        state: state.to_owned(),
+        created_at: Timestamp::parse("2026-12-12T10:00:00Z").unwrap(),
+    };
+    let before = record(2, 2, "complete", Some(20));
+    let started = record(3, 3, "complete", Some(30));
+    let applied = record(4, 4, "complete", Some(40));
+    let records = vec![
+        before.clone(),
+        started.clone(),
+        applied.clone(),
+        record(5, 9, "complete", Some(50)), // the branch set aside
+        record(7, 7, "complete", Some(70)), // beyond the head
+        record(4, 4, "failed", Some(41)),   // never completed
+        record(2, 2, "complete", None),     // no root to start from
+    ];
+
+    assert_eq!(keep_checkpoints(&mut conn, vault, &records, 3).unwrap(), 3);
+    let mut kept: Vec<_> = checkpoints(&conn, vault)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.checkpoint_id)
+        .collect();
+    kept.sort();
+    let mut expected = vec![
+        before.checkpoint_id,
+        started.checkpoint_id,
+        applied.checkpoint_id,
+    ];
+    expected.sort();
+    assert_eq!(kept, expected);
+    // Without a trusted start, only those matching an applied event stay.
+    let other = tempfile::tempdir().unwrap();
+    let mut fresh = open(other.path());
+    transactions::create_vault(&mut fresh, &seed).unwrap();
+    assert_eq!(
+        keep_checkpoints(&mut fresh, vault, &records, 0).unwrap(),
+        0,
+        "head 0: nothing applied yet"
+    );
+}

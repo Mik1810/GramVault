@@ -15,7 +15,7 @@ use gramvault_catalog::{
         OperationState, OperationUpdate, PartPlan, PartState, ProgressUpdate, TransferState,
     },
 };
-use gramvault_domain::{BlobId, Hash256, OperationId, VaultId, commands::Action};
+use gramvault_domain::{BlobId, DomainError, Hash256, OperationId, VaultId, commands::Action};
 use gramvault_protocol::{
     caption::Marker,
     scalars::{ChatId, RemoteLocator, WireInt},
@@ -321,6 +321,11 @@ impl UploadService {
         let Some(part) = op.next_part().cloned() else {
             return self.reconcile_data(op, transport).await;
         };
+        // Avoid staging a part while writes are blocked. BeginPartSend
+        // checks again in the catalog transaction after staging.
+        if let Some(reason) = self.catalog.vault(self.vault).await?.read_only {
+            return Err(CatalogError::from(DomainError::ReadOnly { reason }).into());
+        }
         let offset = part.offset(&op.parts);
         let stager = self.stager.clone().for_blob(blob(&op)?);
         let staged = tokio::task::spawn_blocking(move || {

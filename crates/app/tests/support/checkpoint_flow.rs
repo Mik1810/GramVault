@@ -217,6 +217,19 @@ async fn a_checkpoint_and_later_events_restore_the_same_catalog_in_a_new_directo
         }
     );
     assert!(report.rejected.is_empty());
+    // The restored catalog records the checkpoint it started from.
+    let kept = restored
+        .catalog
+        .handle()
+        .checkpoints(rig.seed.vault_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.iter()
+            .map(|c| (c.seq, c.root, c.state.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(checkpoint.seq, Some(checkpoint.root.message_id), "complete")]
+    );
     assert_eq!(report.head_seq, head(&rig).await);
     assert_eq!(report.unresolved_events, 0);
     assert!(
@@ -817,6 +830,150 @@ async fn measure_restore_in_difficult_cases() {
     assert_eq!(report.head_seq, head(&rig).await);
 }
 
+/// PERF-02: after a checkpoint only the later events are downloaded; those
+/// it covers are settled from its registry (same message, same operation).
+/// A message the checkpoint does not know is still read: another event with
+/// an old seq is a fork.
+#[tokio::test]
+async fn a_restore_downloads_only_the_events_after_the_checkpoint() {
+    use std::sync::atomic::Ordering::Relaxed;
+    const LATER: u64 = 3;
+    let (rig, checkpoint) = after_checkpoint(LATER as usize).await;
+    assert_eq!(checkpoint.parts, 1);
+    assert!(checkpoint.seq > 1, "events before the checkpoint");
+    let backend = Slow::new(&rig.fake, 0, 0, 0);
+    let restored = target();
+    let report = restore(
+        &restored.catalog.handle(),
+        &rig.seed,
+        &backend,
+        &[checkpoint.root],
+        &restored.dir.path().join("work"),
+        &CheckpointBudget::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report.source,
+        RestoreSource::Checkpoint {
+            root: checkpoint.root,
+            seq: checkpoint.seq
+        }
+    );
+    assert_eq!(report.replay.already_applied, checkpoint.seq);
+    assert_eq!(report.replay.applied, LATER);
+    // The root, its only part and the later events: nothing before them.
+    assert_eq!(backend.downloads.load(Relaxed), 2 + LATER);
+    assert_eq!(report.unresolved_events, 0);
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+
+    // Another event with an old seq reaches the channel after the real one:
+    // since STORAGE-03 it loses the fork and is set aside, without blocking.
+    let forged = directory_event(&rig, 1, rig.seed.genesis_hash, "Other device");
+    publish_event(&rig, &forged).await;
+    let again = target();
+    let report = again.restore_from(&rig, &[checkpoint.root]).await;
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(report.replay.set_aside, 1);
+    assert_eq!(
+        again
+            .catalog
+            .handle()
+            .vault(rig.seed.vault_id)
+            .await
+            .unwrap()
+            .read_only,
+        None
+    );
+    assert_eq!(again.snapshot(), snapshot_of(&rig.path("catalog.sqlite3")));
+}
+
+/// UI-03: a restore reports the checkpoint in bytes, the history read up to
+/// its whole extent and the later changes as «X of N», in this order.
+#[tokio::test]
+async fn a_restore_reports_its_phases_in_order() {
+    use gramvault_app::rebuild_progress::{RebuildPhase, RebuildProgress, RebuildReporter};
+    use std::sync::Mutex;
+    const LATER: u64 = 3;
+    let (rig, checkpoint) = after_checkpoint(LATER as usize).await;
+    let seen = Arc::new(Mutex::new(Vec::<Option<RebuildProgress>>::new()));
+    let sink = seen.clone();
+    let reporter = RebuildReporter::new(Arc::new(move |progress| {
+        sink.lock().unwrap().push(progress)
+    }));
+    let restored = target();
+    {
+        let _scope = reporter.scope();
+        gramvault_app::recovery::restore_with_progress(
+            &restored.catalog.handle(),
+            &rig.seed,
+            &rig.fake,
+            &[checkpoint.root],
+            &restored.dir.path().join("work"),
+            &CheckpointBudget::default(),
+            None,
+            &reporter,
+        )
+        .await
+        .unwrap();
+    }
+    let channel_messages = rig
+        .fake
+        .history_page(rig.chat(), None, 100)
+        .await
+        .unwrap()
+        .len() as u64;
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.last(), Some(&None), "cleared at the end");
+    let reports: Vec<RebuildProgress> = seen.iter().flatten().copied().collect();
+    let phases: Vec<RebuildPhase> = reports.iter().map(|p| p.phase).collect();
+    let mut order = phases.clone();
+    order.dedup();
+    assert_eq!(
+        order,
+        vec![
+            RebuildPhase::Checkpoint,
+            RebuildPhase::History,
+            RebuildPhase::Events
+        ]
+    );
+    let of = |phase| -> Vec<(u64, u64)> {
+        reports
+            .iter()
+            .filter(|p| p.phase == phase)
+            .map(|p| (p.done, p.total))
+            .collect()
+    };
+    let bytes = of(RebuildPhase::Checkpoint);
+    assert_eq!(bytes.first().unwrap().0, 0);
+    assert_eq!(bytes.last().unwrap(), &(checkpoint.bytes, checkpoint.bytes));
+    let history = of(RebuildPhase::History);
+    let (read, top) = *history.last().unwrap();
+    assert!(top > 0 && read == top, "the whole history: {history:?}");
+    assert!(
+        history.windows(2).all(|w| w[0].0 <= w[1].0),
+        "never backwards"
+    );
+    // The messages read are counted too: the whole channel at the end.
+    let messages = reports
+        .iter()
+        .filter(|p| p.phase == RebuildPhase::History)
+        .map(|p| p.messages)
+        .max()
+        .unwrap();
+    assert_eq!(messages, channel_messages);
+    let events = of(RebuildPhase::Events);
+    assert_eq!(
+        events,
+        (0..=LATER).map(|done| (done, LATER)).collect::<Vec<_>>()
+    );
+}
+
 #[tokio::test]
 async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     let rig = Rig::new().await;
@@ -858,4 +1015,75 @@ async fn a_gap_after_the_checkpoint_stops_at_the_coherent_head() {
     assert_eq!(report.head_seq, checkpoint.seq, "stops before the gap");
     assert!(report.unresolved_events >= 1);
     assert!(!report.writable);
+}
+
+/// STORAGE-03: another PC's event reached the channel first, then this PC
+/// wrote the same seq and made a checkpoint of its branch. Restoring that
+/// checkpoint finds the earlier sibling and refuses it; a restore without
+/// it follows the other PC's branch and sets this one aside.
+#[tokio::test]
+async fn a_checkpoint_on_the_losing_branch_is_refused() {
+    let rig = Rig::new().await;
+    let other = directory_event(&rig, 1, rig.seed.genesis_hash, "Other PC");
+    publish_event(&rig, &other).await;
+    // This PC has not read the channel: it writes seq 1 too, later.
+    let mine = OperationId::new_random();
+    rig.enqueue(
+        mine,
+        Action::CreateDirectory {
+            node_id: NodeId::new_random(),
+            parent_id: rig.seed.root_id,
+            name: LogicalName::new("This PC").unwrap(),
+        },
+        DataPlan::None,
+    )
+    .await;
+    rig.change(mine, OperationChange::MetadataReady).await;
+    assert_eq!(
+        rig.committer().advance(time(), 0, &rig.fake).await.unwrap(),
+        CommitStep::Received(ApplyOutcome::Applied { seq: 1 })
+    );
+    let checkpoint = create_checkpoint(
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work"),
+        &CheckpointOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let refused = target();
+    let attempt = restore(
+        &refused.catalog.handle(),
+        &rig.seed,
+        &rig.fake,
+        &[checkpoint.root],
+        &refused.dir.path().join("work"),
+        &CheckpointBudget::default(),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(attempt, Err(RecoveryError::LosingCheckpoint(root)) if root == checkpoint.root),
+        "{attempt:?}"
+    );
+
+    let rebuilt = target();
+    let report = rebuilt.restore_from(&rig, &[]).await;
+    assert_eq!(report.source, RestoreSource::Bootstrap);
+    assert_eq!(report.replay.blocked, None);
+    assert_eq!(report.replay.set_aside, 1);
+    assert_eq!(report.head_seq, 1);
+    let record = rebuilt
+        .catalog
+        .handle()
+        .vault(rig.seed.vault_id)
+        .await
+        .unwrap();
+    assert_eq!(record.read_only, None);
+    assert_eq!(
+        record.head_hash,
+        Hash256::from(other.encode().unwrap().event_hash)
+    );
 }

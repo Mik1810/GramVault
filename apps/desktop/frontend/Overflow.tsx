@@ -131,13 +131,20 @@ export function More({ label, title, className = 'command more-button', items }:
   </span>;
 }
 
-function Menu({ label, close, children }: { label: string; close: (focus: boolean) => void; children: ReactNode }) {
+export function Menu({ label, close, children, className = 'more-menu' }: {
+  label: string;
+  close: (focus: boolean) => void;
+  children: ReactNode;
+  className?: string;
+}) {
   const menu = useRef<HTMLDivElement>(null);
   // Always inside the window: open towards the left when the right edge is near.
   useLayoutEffect(() => {
     const element = menu.current!;
     if (element.getBoundingClientRect().right > window.innerWidth - 8) element.dataset.align = 'end';
-    (element.querySelector('button:not(:disabled)') as HTMLElement | null)?.focus();
+    const first = element.querySelector<HTMLElement>('button[aria-current]:not(:disabled)')
+      ?? element.querySelector<HTMLElement>('button:not(:disabled)') ?? element;
+    first.focus();
   }, []);
   useEffect(() => {
     const away = (event: PointerEvent) => {
@@ -156,7 +163,7 @@ function Menu({ label, close, children }: { label: string; close: (focus: boolea
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'Escape' || event.key === 'Tab') {
       if (event.key === 'Escape') event.preventDefault();
-      close(event.key === 'Escape');
+      close(true);
       return;
     }
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
@@ -165,10 +172,11 @@ function Menu({ label, close, children }: { label: string; close: (focus: boolea
     const entries = Array.from(menu.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
     if (!entries.length) return;
     const at = entries.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1 : (at + step + entries.length) % entries.length;
+    const next = event.key === 'Home' || (at < 0 && step > 0) ? 0
+      : event.key === 'End' || at < 0 ? entries.length - 1 : (at + step + entries.length) % entries.length;
     entries[next].focus();
   };
-  return <div ref={menu} className="more-menu" role="menu" aria-label={label} onKeyDown={keys}>{children}</div>;
+  return <div ref={menu} className={className} role="menu" aria-label={label} tabIndex={-1} onKeyDown={keys}>{children}</div>;
 }
 
 /**

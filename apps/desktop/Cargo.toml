@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:windows", "dep:tray-icon"]
+desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:windows", "dep:tray-icon", "dep:zbus", "dep:futures-util"]
 custom-protocol = ["tauri?/custom-protocol"]
 
 [dependencies]
@@ -63,6 +63,9 @@ tauri = { version = "=2.12.5", optional = true, default-features = false, featur
 rfd = { version = "=0.18.0", optional = true, default-features = false, features = ["xdg-portal", "wayland"] }
 # The GTK that Tauri already uses, to ask for the dark variant of the theme.
 gtk = { version = "=0.18.2", optional = true }
+# Follow the desktop appearance through the same D-Bus library as platform.
+zbus = { workspace = true, optional = true }
+futures-util = { version = "=0.3.34", optional = true, default-features = false }
 
 [build-dependencies]
 tauri-build = { version = "=2.7.4", optional = true , features = [] }

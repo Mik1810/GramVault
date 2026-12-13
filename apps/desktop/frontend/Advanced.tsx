@@ -1,8 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Scale, ShieldCheck, Trash2, UserRound, Wrench } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
+import { currentAppearance, saveAppearance, type Appearance } from './appearance';
+import { DiscreteSlider } from './DiscreteSlider';
+import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
-import { CheckReport, checkProblems } from './CheckReport';
+import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
+import { readCatalogCheck } from './catalogCheck';
+import { RebuildBar } from './RebuildBar';
 import { loadApiInfo, type ApiInfo } from './Setup';
 import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { absolutePath, examplePath } from './platform';
@@ -22,6 +27,51 @@ function LanguageCard() {
       <p className="hint">{t('language.hint')}</p>
     </div>
     <LanguagePicker />
+  </section>;
+}
+
+const APPEARANCES = [
+  { value: 'light', Icon: Sun },
+  { value: 'dark', Icon: Moon },
+  { value: 'system', Icon: Monitor },
+] as const;
+
+function AppearanceCard() {
+  const { t } = useI18n();
+  const [selected, setSelected] = useState(currentAppearance);
+  function choose(value: Appearance) {
+    if (selected === value) return;
+    setSelected(value);
+    saveAppearance(value);
+  }
+
+  return <section className="settings-card appearance-card">
+    <h2 id="appearance-title"><Palette aria-hidden="true" />{t('settings.appearance.title')}</h2>
+    <div className="appearance-choices" role="group" aria-labelledby="appearance-title">
+      {APPEARANCES.map(({ value, Icon }) =>
+        <button key={value} className="action" type="button" aria-pressed={selected === value} onClick={() => choose(value)}>
+          <Icon aria-hidden="true" />{t(`settings.appearance.${value}`)}
+        </button>
+      )}
+    </div>
+  </section>;
+}
+
+function ListDensityCard() {
+  const { t } = useI18n();
+  const [density, setDensity] = useState(listDensity);
+  const options = LIST_DENSITIES.map(({ id, height }) => {
+    const label = t(`settings.density.${id}`);
+    return { label, valueText: t('settings.density.value', { label, height }) };
+  });
+  return <section className="settings-card density-card">
+    <h2><FolderOpen aria-hidden="true" />{t('settings.density.title')}</h2>
+    <DiscreteSlider id="list-density" label={t('settings.density.height')}
+      options={options} selected={LIST_DENSITIES.indexOf(density)} onSelect={(index) => {
+        const next = LIST_DENSITIES[index];
+        setDensity(next);
+        setListDensity(next);
+      }} />
   </section>;
 }
 
@@ -139,7 +189,6 @@ type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: st
 function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
   const { t } = useI18n();
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
-  const [drag, setDrag] = useState<number | null>(null);
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
   const making = busy === 'create_checkpoint';
@@ -158,14 +207,9 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   }
 
   const step = CHECKPOINT_STEPS.indexOf(setting.every as (typeof CHECKPOINT_STEPS)[number]);
-  const position = drag ?? step;
-  const last = CHECKPOINT_STEPS.length - 1;
-  function select(index: number) {
-    const every = CHECKPOINT_STEPS[Math.round(index)];
-    setDrag(null);
-    if (every !== setting.every) change({ ...setting, every });
-  }
-  const frequency = t('settings.checkpoint.changes', { count: CHECKPOINT_STEPS[Math.round(position)] });
+  const options = CHECKPOINT_STEPS.map((value) => ({
+    label: count.format(value), valueText: t('settings.checkpoint.changes', { count: value }),
+  }));
   const age = status && (status.since === 0 ? t('settings.checkpoint.upToDate') : t('settings.checkpoint.ago', { count: status.since }));
   return <section className="settings-card checkpoint-card">
     <div className="settings-switch-head">
@@ -175,28 +219,10 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
         onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
     </div>
     <p className="hint">{t('settings.checkpoint.hint')}</p>
-    {setting.on && <div className="checkpoint-frequency">
-      <label htmlFor="checkpoint-every">{t('settings.checkpoint.frequency')}</label>
-      <span className="checkpoint-value">{frequency}</span>
-      <div className="checkpoint-slider">
-        <div className="checkpoint-track" aria-hidden="true"><i style={{ width: `${position / last * 100}%` }} /></div>
-        <input id="checkpoint-every" type="range" min={0} max={last} step={drag === null ? 1 : 'any'} value={position}
-          aria-valuetext={frequency}
-          onPointerDown={event => {
-            if (!event.isPrimary || event.button !== 0) return;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            setDrag(step);
-          }}
-          onChange={event => drag === null ? select(event.target.valueAsNumber) : setDrag(event.target.valueAsNumber)}
-          onPointerUp={event => { if (event.isPrimary && drag !== null) select(event.currentTarget.valueAsNumber); }}
-          onLostPointerCapture={() => setDrag(null)}
-          onPointerCancel={() => setDrag(null)} />
-        <div className="checkpoint-ticks" aria-hidden="true">{CHECKPOINT_STEPS.map((value, i) =>
-          <span key={value} className={i === Math.round(position) ? 'selected' : undefined}
-            style={{ left: `${i / last * 100}%` }}>{count.format(value)}</span>)}</div>
-      </div>
+    {setting.on && <DiscreteSlider id="checkpoint-every" label={t('settings.checkpoint.frequency')}
+      options={options} selected={step} onSelect={(index) => change({ ...setting, every: CHECKPOINT_STEPS[index] })}>
       <p className="hint">{t('settings.checkpoint.restoreHint')}</p>
-    </div>}
+    </DiscreteSlider>}
     <div className="settings-row">
       <span className={failed && !making ? 'error' : 'hint'}>
         {failed && !making ? t('settings.checkpoint.failed', { error: errorText(failed.error) })
@@ -220,11 +246,38 @@ function size(value: number) {
   return `${bytes.format(value / 1e3)} KB`;
 }
 
+type Amount = { count: number; bytes: number };
+type Space = { files?: Amount; trash?: Amount };
+
+/** What the archive's files take, read from the catalog once per visit. */
+function SpaceCard({ live }: { live: Live }) {
+  const { t } = useI18n();
+  const asked = useRef(false);
+  const send = live.send;
+  useEffect(() => {
+    if (asked.current) return;
+    asked.current = true;
+    void send({ command: 'storage_space' });
+  }, [send]);
+  const space = live.lastOk.storage_space?.result as Space | undefined;
+  const of = (value?: Amount) => ({ count: value?.count ?? 0, size: size(value?.bytes ?? 0) });
+  return <section className="settings-card space-card">
+    <h2><ChartPie aria-hidden="true" />{t('settings.space.title')}</h2>
+    {!space ? <p className="hint" role="status">{t('settings.space.reading')}</p> :
+      <dl className="usage">
+        <div><dt>{t('settings.space.files')}</dt><dd>{t('settings.space.filesValue', of(space.files))}</dd></div>
+        <div><dt>{t('settings.space.trash')}</dt><dd>{t('settings.space.trashValue', of(space.trash))}</dd></div>
+      </dl>
+    }
+  </section>;
+}
+
 /** Maintenance tools, each with one line on what it does. */
 const tools: { command: string; extra?: Record<string, unknown>; title: Key; text: Key }[] = [
   { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
   { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
   { command: 'verify_restore', title: 'settings.maintenance.verifyRestore', text: 'settings.maintenance.verifyRestoreText' },
+  { command: 'check_catalog', title: 'settings.maintenance.checkCatalog', text: 'settings.maintenance.checkCatalogText' },
   { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
 ];
 
@@ -321,7 +374,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
     }
   }, [open, busy, send]);
   const usageResult = live.results.find((item) => item.ok && (item.command === 'cache_usage' || item.command === 'free_space'));
-  const usage = usageResult?.result as { gramvault_bytes?: number; gramvault_limit?: number; tdlib_bytes?: number | null } | undefined;
+  const usage = usageResult?.result as { tdlib_bytes?: number | null } | undefined;
 
   function saveFolder(path: string) {
     const value = path.trim();
@@ -344,6 +397,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
 
     <div className="settings-grid">
       <div className="settings-column">
+        <AppearanceCard />
+        <ListDensityCard />
         <section className="settings-card">
           <h2><Download aria-hidden="true" />{t('settings.download.title')}</h2>
           <p className="hint">{systemDir ? t('settings.download.hintWith', { path: systemDir }) : t('settings.download.hint')}</p>
@@ -362,7 +417,6 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         <section className="settings-card">
           <h2><HardDrive aria-hidden="true" />{t('settings.disk.title')}</h2>
           <dl className="usage">
-            <div><dt>{t('settings.disk.cache')}</dt><dd>{usage ? t('settings.disk.cacheValue', { used: size(usage.gramvault_bytes ?? 0), limit: size(usage.gramvault_limit ?? 0) }) : '—'}</dd></div>
             <div><dt>{t('settings.disk.telegram')}</dt><dd>{usage ? (usage.tdlib_bytes == null ? t('settings.disk.na') : size(usage.tdlib_bytes)) : '—'}</dd></div>
           </dl>
           <div className="settings-row">
@@ -370,6 +424,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
             <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>{t('settings.disk.free')}</button>
           </div>
         </section>
+
+        {open && <SpaceCard live={live} />}
 
         <section className="settings-card">
           <div className="settings-switch-head">
@@ -417,18 +473,29 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           // The outcome stays in the tool's own row: a floating notice would
           // cover the rows below it when the window is low.
           const outcome = !running && last?.command === tool.command ? last : null;
+          // The two checks explain what they found; the other tools only finish.
+          const checks = tool.command === 'reconcile' || tool.command === 'check_catalog';
+          const problems = !outcome?.ok ? []
+            : tool.command === 'reconcile' ? checkProblems(outcome.result)
+              : tool.command === 'check_catalog' ? catalogProblems(outcome.result) : [];
+          // A catalog check fails on errors only; its warnings are things to know.
+          const failed = !!outcome && (!outcome.ok || (tool.command === 'reconcile' && problems.length > 0)
+            || (tool.command === 'check_catalog' && !readCatalogCheck(outcome.result).ok));
           return <li key={tool.command}>
             <div className="tool-row">
               <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
               <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? t('settings.maintenance.running') : t('settings.maintenance.run')}</button>
             </div>
-            {outcome && <div className={`tool-result${outcome.ok && !(tool.command === 'reconcile' && checkProblems(outcome.result).length) ? '' : ' failed'}`} role="status">
+            {running && tool.command === 'verify_restore' && live.status?.rebuild
+              && <div className="tool-progress" role="status"><RebuildBar rebuild={live.status.rebuild} transfer={live.status.transfer} /></div>}
+            {outcome && <div className={`tool-result${failed ? ' failed' : ''}`} role="status">
               <span>{!outcome.ok ? errorText(outcome.error)
-                : tool.command !== 'reconcile' ? t('settings.maintenance.done')
-                  : checkProblems(outcome.result).length ? t('settings.maintenance.toKnow', { problems: checkProblems(outcome.result).join(' · ') }) : t('settings.maintenance.allGood')}</span>
+                : !checks ? t('settings.maintenance.done')
+                  : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
               {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
                 ? <CheckReport result={outcome.result} />
-                : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
+                : tool.command === 'check_catalog' ? <CatalogCheckReport result={outcome.result} />
+                  : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
               {!outcome.ok && <ErrorDetails error={outcome.error} />}
             </div>}
           </li>;

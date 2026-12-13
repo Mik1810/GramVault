@@ -129,6 +129,10 @@ impl Committer {
             caption,
             bytes: event.bytes.clone(),
         };
+        // Recovery test (STORAGE-03): the event is frozen with its seq and
+        // the process ends before sending it, so another PC can take that
+        // seq first.
+        crate::debug_marks::failpoint("event_frozen");
         let result = transport.send_event(document).await;
         let (change, step) = match result {
             SendOutcome::Confirmed(remote) => {

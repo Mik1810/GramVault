@@ -288,7 +288,7 @@ fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
     // Updating is not a loss; Connecting or no network is.
     checks.observe(Connection::Updating);
     checks.observe(Connection::Ready);
-    assert_eq!(checks.due(first, start + RECHECK_EVERY), None);
+    assert_eq!(checks.due(first, start + RECHECK_EVERY / 2), None);
     checks.observe(Connection::Connecting);
     checks.observe(Connection::Ready);
     // At most one check every RECHECK_EVERY, kept due until it can run.
@@ -296,12 +296,63 @@ fn the_channel_is_checked_at_opening_and_after_a_reconnection() {
     let later = start + RECHECK_EVERY;
     assert_eq!(checks.due(first, later), Some(CheckKind::Reconnect));
     checks.done(first, later);
-    assert_eq!(checks.due(first, later + RECHECK_EVERY), None);
+    assert_eq!(checks.due(first, later + RECHECK_EVERY / 2), None);
     // Another archive is checked at opening, whatever happened before.
     checks.observe(Connection::WaitingForNetwork);
     assert_eq!(checks.due(other, later), Some(CheckKind::Startup));
     checks.done(other, later);
-    assert_eq!(checks.due(other, later + RECHECK_EVERY), None);
+    assert_eq!(checks.due(other, later + RECHECK_EVERY / 2), None);
+}
+
+/// STORAGE-02: a message from another PC is read shortly after the burst
+/// ends, and a channel nothing was heard from is read again every few
+/// minutes; neither restarts the sweep of remote copies.
+#[test]
+fn the_channel_is_read_again_after_activity_and_when_idle() {
+    let start = Instant::now();
+    let vault = gramvault_domain::VaultId::new_random();
+    let mut checks = ChannelCheck::default();
+    // Before the first check, the startup check covers any activity.
+    checks.activity(start);
+    assert_eq!(checks.due(vault, start), Some(CheckKind::Startup));
+    checks.done(vault, start);
+    assert_eq!(checks.due(vault, start + ACTIVITY_SETTLE), None);
+    // A burst: read once, ACTIVITY_SETTLE after its last message.
+    checks.activity(start + Duration::from_secs(1));
+    checks.activity(start + Duration::from_secs(2));
+    assert_eq!(checks.due(vault, start + Duration::from_secs(3)), None);
+    let read = start + Duration::from_secs(2) + ACTIVITY_SETTLE;
+    assert_eq!(checks.due(vault, read), Some(CheckKind::Activity));
+    checks.done(vault, read);
+    assert_eq!(checks.due(vault, read + ACTIVITY_SETTLE), None);
+    // Nothing heard: the safety net after IDLE_RECHECK_EVERY.
+    assert_eq!(checks.due(vault, read + IDLE_RECHECK_EVERY / 2), None);
+    assert_eq!(
+        checks.due(vault, read + IDLE_RECHECK_EVERY),
+        Some(CheckKind::Idle)
+    );
+    assert_eq!(CheckKind::Activity.label(), CHANNEL_RECHECK);
+    assert!(!CheckKind::Activity.sweeps_copies() && !CheckKind::Idle.sweeps_copies());
+    assert!(CheckKind::Startup.sweeps_copies() && CheckKind::Reconnect.sweeps_copies());
+}
+
+#[test]
+fn a_recheck_shows_only_what_is_new() {
+    let quiet = json!({"access":"Ok","read_only":null,"replay_applied":0,"copies_missing":3});
+    assert!(
+        !recheck_worth_showing(&quiet, &Value::Null),
+        "known missing copies stay quiet"
+    );
+    let applied = json!({"access":"Ok","read_only":null,"replay_applied":2});
+    assert!(recheck_worth_showing(&applied, &Value::Null));
+    let fork = json!({"access":"Ok","read_only":"EventFork","replay_applied":0});
+    assert!(
+        recheck_worth_showing(&fork, &Value::Null),
+        "a new block is shown"
+    );
+    assert!(!recheck_worth_showing(&fork, &json!("EventFork")), "once");
+    let denied = json!({"access":"Denied","read_only":null});
+    assert!(recheck_worth_showing(&denied, &Value::Null));
 }
 
 #[test]
@@ -389,7 +440,11 @@ fn a_check_after_a_reconnection_is_shown_only_when_it_found_something() {
 #[test]
 fn background_work_counts_operations_and_interrupted_jobs() {
     assert_eq!(Work::default().total(), None);
-    let work = |operations, jobs| Work { operations, jobs };
+    let work = |operations, jobs| Work {
+        operations,
+        jobs,
+        ..Work::default()
+    };
     assert_eq!(work(Some(0), Some(0)).total(), Some(0));
     assert_eq!(work(Some(2), Some(1)).total(), Some(3));
     // A failed count does not hide the other kind of work.
@@ -478,6 +533,17 @@ fn only_writing_commands_invalidate_the_explorer() {
     assert!(parse(r#"{"command":"drain_uploads"}"#).changes_catalog());
     assert!(!parse(r#"{"command":"vault_status"}"#).changes_catalog());
     assert!(!parse(r#"{"command":"verify_restore"}"#).changes_catalog());
+    // The local check and the space report read only, even offline.
+    for command in [
+        r#"{"command":"check_catalog"}"#,
+        r#"{"command":"storage_space"}"#,
+    ] {
+        let parsed = parse(command);
+        assert!(
+            !parsed.changes_catalog() && !parsed.needs_connection(),
+            "{command}"
+        );
+    }
     // Opening downloads into the cache but never changes the tree.
     assert!(
         !parse(r#"{"command":"open_file","node":"8e7b1c52-4d6a-4f1e-9b3a-2c5d7e9f0a1b"}"#)
@@ -669,4 +735,77 @@ fn unlock_command_validates_scope_and_redacts_the_credential() {
         make(-10042, genesis, "").validate(),
         Err(CommandError::ArchiveUnlockValue)
     );
+}
+
+/// STORAGE-03: realigning names the copy and the queue the window counted,
+/// replaces the catalog and needs Telegram.
+#[test]
+fn realigning_names_the_archive_and_the_queue_it_cancels() {
+    let command = parse(
+        r#"{"command":"realign_vault","vault_id":"17a6db3c-4a9e-44e7-ae81-79655eb7281b","queued":2}"#,
+    );
+    assert_eq!(command.label(), "realign_vault");
+    assert!(command.changes_catalog());
+    assert!(command.needs_connection());
+    assert!(matches!(command, Command::RealignVault { queued: 2, .. }));
+    assert!(
+        serde_json::from_str::<Command>(r#"{"command":"realign_vault","queued":2}"#).is_err(),
+        "the archive is named"
+    );
+}
+
+/// STORAGE-03, phase 3: the list of changes left out is a local read; making
+/// them again names the archive and at least one change.
+#[test]
+fn left_out_changes_are_read_offline_and_made_again_by_name() {
+    let list = parse(r#"{"command":"left_out"}"#);
+    assert_eq!(list.label(), "left_out");
+    assert!(!list.needs_connection());
+    assert!(!list.changes_catalog());
+    let apply = parse(
+        r#"{"command":"apply_left_out","vault_id":"17a6db3c-4a9e-44e7-ae81-79655eb7281b","operations":["27a6db3c-4a9e-44e7-ae81-79655eb7281b"]}"#,
+    );
+    assert_eq!(apply.label(), "apply_left_out");
+    assert!(apply.changes_catalog());
+    assert!(apply.needs_connection());
+    assert_eq!(apply.validate(), Ok(()));
+    let none = parse(
+        r#"{"command":"apply_left_out","vault_id":"17a6db3c-4a9e-44e7-ae81-79655eb7281b","operations":[]}"#,
+    );
+    assert_eq!(none.validate(), Err(CommandError::NoSelection));
+}
+
+/// STORAGE-03: after a realignment that read many changes again, the next
+/// quiet moment makes a checkpoint, even below the usual frequency; only
+/// while automatic checkpoints are on.
+#[test]
+fn a_realignment_asks_for_a_checkpoint_until_one_is_made() {
+    let start = Instant::now();
+    let mut auto = AutoCheckpoint::default();
+    auto.set(500);
+    auto.looked(start);
+    assert!(!auto.wanted(302, 500), "below the frequency: not yet");
+    auto.after_realign();
+    assert_eq!(
+        auto.due_to_look(start),
+        Some(500),
+        "looked at again at once"
+    );
+    assert!(auto.wanted(302, 500));
+    // A failed attempt keeps the request for the retry.
+    auto.failed(start);
+    assert!(auto.wanted(302, 500));
+    auto.created();
+    assert!(!auto.wanted(302, 500));
+    // Few changes left to cover: no early checkpoint.
+    auto.after_realign();
+    assert!(!auto.wanted(CHECKPOINT_AFTER_REALIGN - 1, 500));
+    assert!(
+        !auto.wanted(CHECKPOINT_AFTER_REALIGN + 1, 500),
+        "the request is gone"
+    );
+    // Off: the driver never looks, so no checkpoint either.
+    auto.set(0);
+    auto.after_realign();
+    assert_eq!(auto.due_to_look(start + CHECKPOINT_RETRY), None);
 }

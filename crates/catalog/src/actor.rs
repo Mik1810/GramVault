@@ -6,7 +6,8 @@ use crate::{
     CatalogError,
     checkpoint::{self, CheckpointRecord, CheckpointSnapshot},
     connection,
-    content::{self, CacheEntry, ContentRef, CopyToCheck, RecoveryCounts},
+    content::{self, ContentRef, CopyToCheck, RecoveryCounts},
+    downloads::{self, DownloadChange, DownloadJob},
     export::{self, SnapshotInfo},
     history::{self, MarkerType, Observation, ScanPage, ScanState, Validation},
     jobs::{self, DiscoveredItem, Job, JobItem, JobItemUpdate, JobState, NewJob},
@@ -74,6 +75,8 @@ type Reply<T> = oneshot::Sender<Result<T, CatalogError>>;
 enum Request {
     Info(Reply<CatalogInfo>),
     Integrity(Reply<()>),
+    Check(VaultId, Reply<crate::fsck::CheckReport>),
+    Space(VaultId, u16, Reply<crate::fsck::SpaceReport>),
     Checkpoint(Reply<CheckpointInfo>),
     Vault(VaultId, Reply<VaultRecord>),
     Node(VaultId, NodeId, Reply<Option<Node>>),
@@ -96,6 +99,9 @@ enum Request {
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
     NodeContent(VaultId, NodeId, Reply<ContentRef>),
+    DownloadChange(VaultId, DownloadChange, Reply<usize>),
+    Downloads(VaultId, bool, u16, Reply<Vec<DownloadJob>>),
+    DownloadCount(VaultId, Reply<u64>),
     BlobContent(VaultId, BlobId, Reply<ContentRef>),
     MarkRemote(
         VaultId,
@@ -104,11 +110,6 @@ enum Request {
         Timestamp,
         Reply<()>,
     ),
-    CachePut(VaultId, CacheEntry, Reply<()>),
-    CacheGet(VaultId, BlobId, Reply<Option<CacheEntry>>),
-    CacheList(VaultId, Reply<Vec<CacheEntry>>),
-    CacheTouch(VaultId, Vec<(BlobId, Timestamp)>, Reply<()>),
-    CacheRemove(VaultId, BlobId, Reply<()>),
     CreateJob(VaultId, NewJob, Reply<Job>),
     GetJob(VaultId, JobId, Reply<Job>),
     ActiveJobs(VaultId, Reply<Vec<Job>>),
@@ -138,6 +139,15 @@ enum Request {
         Reply<Vec<Observation>>,
     ),
     SetValidation(VaultId, RemoteLocator, Validation, Reply<()>),
+    SettleRegisteredEvents(VaultId, Reply<u64>),
+    CountObservations(VaultId, MarkerType, Option<Validation>, Reply<u64>),
+    ForkLost(VaultId, Reply<bool>),
+    QueuedByKind(VaultId, Reply<Vec<(String, u64)>>),
+    CollectLeftOut(VaultId, Reply<Vec<crate::left_out::LeftOut>>),
+    RecordLeftOut(VaultId, Vec<crate::left_out::LeftOut>, String, Reply<()>),
+    LeftOutCount(VaultId, Reply<u64>),
+    ListLeftOut(VaultId, String, Reply<crate::left_out::LeftOutList>),
+    RemoveLeftOut(VaultId, Vec<OperationId>, Reply<u64>),
     CopiesToCheck(
         VaultId,
         RemoteAvailability,
@@ -150,6 +160,7 @@ enum Request {
     CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
     RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
     RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
+    KeepCheckpoints(VaultId, Vec<CheckpointRecord>, u64, Reply<u64>),
     Checkpoints(VaultId, Reply<Vec<CheckpointRecord>>),
     Wake,
     #[cfg(test)]
@@ -263,31 +274,31 @@ impl CatalogHandle {
         self.call(|r| Request::MarkRemote(vault, locator, state, checked_at, r))
             .await
     }
-    pub async fn cache_put(&self, vault: VaultId, entry: CacheEntry) -> Result<(), CatalogError> {
-        self.call(|r| Request::CachePut(vault, entry, r)).await
-    }
-    pub async fn cache_get(
-        &self,
-        vault: VaultId,
-        blob: BlobId,
-    ) -> Result<Option<CacheEntry>, CatalogError> {
-        self.call(|r| Request::CacheGet(vault, blob, r)).await
-    }
-    pub async fn cache_list(&self, vault: VaultId) -> Result<Vec<CacheEntry>, CatalogError> {
-        self.call(|r| Request::CacheList(vault, r)).await
-    }
-    pub async fn cache_touch(
-        &self,
-        vault: VaultId,
-        accesses: Vec<(BlobId, Timestamp)>,
-    ) -> Result<(), CatalogError> {
-        self.call(|r| Request::CacheTouch(vault, accesses, r)).await
-    }
-    pub async fn cache_remove(&self, vault: VaultId, blob: BlobId) -> Result<(), CatalogError> {
-        self.call(|r| Request::CacheRemove(vault, blob, r)).await
-    }
     pub async fn create_job(&self, vault: VaultId, job: NewJob) -> Result<Job, CatalogError> {
         self.call(|r| Request::CreateJob(vault, job, r)).await
+    }
+
+    pub async fn change_download(
+        &self,
+        vault: VaultId,
+        change: DownloadChange,
+    ) -> Result<usize, CatalogError> {
+        self.call(|r| Request::DownloadChange(vault, change, r))
+            .await
+    }
+
+    pub async fn downloads(
+        &self,
+        vault: VaultId,
+        active: bool,
+        limit: u16,
+    ) -> Result<Vec<DownloadJob>, CatalogError> {
+        self.call(|r| Request::Downloads(vault, active, limit, r))
+            .await
+    }
+
+    pub async fn download_count(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::DownloadCount(vault, r)).await
     }
     pub async fn job(&self, vault: VaultId, job: JobId) -> Result<Job, CatalogError> {
         self.call(|r| Request::GetJob(vault, job, r)).await
@@ -400,6 +411,71 @@ impl CatalogHandle {
         self.call(|r| Request::SetValidation(vault, locator, validation, r))
             .await
     }
+    /// Event messages already in the registry (a restored checkpoint)
+    /// become valid without being read; returns how many.
+    pub async fn settle_registered_events(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::SettleRegisteredEvents(vault, r))
+            .await
+    }
+    /// How many observations of a kind (and state) the vault holds.
+    pub async fn count_observations(
+        &self,
+        vault: VaultId,
+        marker: MarkerType,
+        validation: Option<Validation>,
+    ) -> Result<u64, CatalogError> {
+        self.call(|r| Request::CountObservations(vault, marker, validation, r))
+            .await
+    }
+    /// True when this catalog lost a fork (STORAGE-03): its branch was not
+    /// Operations not sent yet and not finished, by kind (STORAGE-03).
+    pub async fn queued_by_kind(&self, vault: VaultId) -> Result<Vec<(String, u64)>, CatalogError> {
+        self.call(|r| Request::QueuedByKind(vault, r)).await
+    }
+    /// The operations of this PC a realignment leaves out (STORAGE-03).
+    pub async fn collect_left_out(
+        &self,
+        vault: VaultId,
+    ) -> Result<Vec<crate::left_out::LeftOut>, CatalogError> {
+        self.call(|r| Request::CollectLeftOut(vault, r)).await
+    }
+    /// Keeps the operations left out in a rebuilt catalog, at `at`.
+    pub async fn record_left_out(
+        &self,
+        vault: VaultId,
+        left: Vec<crate::left_out::LeftOut>,
+        at: String,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RecordLeftOut(vault, left, at, r))
+            .await
+    }
+    /// How many operations of this PC a realignment left out.
+    pub async fn left_out_count(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::LeftOutCount(vault, r)).await
+    }
+    /// The changes left out that can be made again (phase 3), after
+    /// forgetting those left out before expire_before (RFC 3339).
+    pub async fn list_left_out(
+        &self,
+        vault: VaultId,
+        expire_before: String,
+    ) -> Result<crate::left_out::LeftOutList, CatalogError> {
+        self.call(|r| Request::ListLeftOut(vault, expire_before, r))
+            .await
+    }
+    /// Forgets changes left out that were made again or given up.
+    pub async fn remove_left_out(
+        &self,
+        vault: VaultId,
+        operations: Vec<OperationId>,
+    ) -> Result<u64, CatalogError> {
+        self.call(|r| Request::RemoveLeftOut(vault, operations, r))
+            .await
+    }
+    /// kept and it must realign by rebuilding from the channel.
+    pub async fn fork_lost(&self, vault: VaultId) -> Result<bool, CatalogError> {
+        self.call(|r| Request::ForkLost(vault, r)).await
+    }
     pub async fn copies_to_check(
         &self,
         vault: VaultId,
@@ -447,6 +523,18 @@ impl CatalogHandle {
         self.call(|r| Request::RecordCheckpoint(vault, record, r))
             .await
     }
+    /// Keeps, in a rebuilt catalog, the checkpoints of the one it replaces
+    /// that are still on its history (`trusted_up_to`: the checkpoint the
+    /// rebuild started from). Returns how many were kept.
+    pub async fn keep_checkpoints(
+        &self,
+        vault: VaultId,
+        records: Vec<CheckpointRecord>,
+        trusted_up_to: u64,
+    ) -> Result<u64, CatalogError> {
+        self.call(|r| Request::KeepCheckpoints(vault, records, trusted_up_to, r))
+            .await
+    }
     pub async fn checkpoints(&self, vault: VaultId) -> Result<Vec<CheckpointRecord>, CatalogError> {
         self.call(|r| Request::Checkpoints(vault, r)).await
     }
@@ -475,6 +563,18 @@ impl CatalogHandle {
     }
     pub async fn check_integrity(&self) -> Result<(), CatalogError> {
         self.call(Request::Integrity).await
+    }
+    /// The local check of a vault's catalog (FEAT-02); read-only.
+    pub async fn check(&self, vault: VaultId) -> Result<crate::fsck::CheckReport, CatalogError> {
+        self.call(|r| Request::Check(vault, r)).await
+    }
+    /// The space a vault's files take, with the `top` largest files.
+    pub async fn space(
+        &self,
+        vault: VaultId,
+        top: u16,
+    ) -> Result<crate::fsck::SpaceReport, CatalogError> {
+        self.call(|r| Request::Space(vault, top, r)).await
     }
     pub async fn checkpoint(&self) -> Result<CheckpointInfo, CatalogError> {
         self.call(Request::Checkpoint).await
@@ -585,6 +685,12 @@ impl Catalog {
                         Request::Integrity(r) => {
                             let _ = r.send(queries::integrity(&conn));
                         }
+                        Request::Check(v, r) => {
+                            let _ = r.send(crate::fsck::check(&conn, v));
+                        }
+                        Request::Space(v, top, r) => {
+                            let _ = r.send(crate::fsck::space(&conn, v, top));
+                        }
                         Request::Checkpoint(r) => {
                             let _ = r.send(queries::checkpoint(&conn, false));
                         }
@@ -670,26 +776,20 @@ impl Catalog {
                         Request::NodeContent(v, n, r) => {
                             let _ = r.send(content::node_content(&conn, v, n));
                         }
+                        Request::DownloadChange(v, change, r) => {
+                            let _ = r.send(downloads::change(&mut conn, v, change));
+                        }
+                        Request::Downloads(v, active, limit, r) => {
+                            let _ = r.send(downloads::list(&conn, v, active, limit));
+                        }
+                        Request::DownloadCount(v, r) => {
+                            let _ = r.send(downloads::count(&conn, v));
+                        }
                         Request::BlobContent(v, b, r) => {
                             let _ = r.send(content::blob_content(&conn, v, b));
                         }
                         Request::MarkRemote(v, l, s, t, r) => {
                             let _ = r.send(content::mark_remote(&conn, v, l, s, &t));
-                        }
-                        Request::CachePut(v, e, r) => {
-                            let _ = r.send(content::cache_put(&conn, v, &e));
-                        }
-                        Request::CacheGet(v, b, r) => {
-                            let _ = r.send(content::cache_get(&conn, v, b));
-                        }
-                        Request::CacheList(v, r) => {
-                            let _ = r.send(content::cache_list(&conn, v));
-                        }
-                        Request::CacheTouch(v, a, r) => {
-                            let _ = r.send(content::cache_touch(&mut conn, v, &a));
-                        }
-                        Request::CacheRemove(v, b, r) => {
-                            let _ = r.send(content::cache_remove(&conn, v, b));
                         }
                         Request::CreateJob(v, job, r) => {
                             let _ = r.send(jobs::create(&mut conn, v, &job));
@@ -761,6 +861,40 @@ impl Catalog {
                         Request::SetValidation(v, l, val, r) => {
                             let _ = r.send(history::set_validation(&conn, v, l, val));
                         }
+                        Request::SettleRegisteredEvents(v, r) => {
+                            let _ = r.send(history::settle_registered_events(&conn, v));
+                        }
+                        Request::CountObservations(v, m, val, r) => {
+                            let _ = r.send(history::count(&conn, v, m, val));
+                        }
+                        Request::ForkLost(v, r) => {
+                            let _ = r.send(crate::apply::fork::lost(&conn, v));
+                        }
+                        Request::QueuedByKind(v, r) => {
+                            let _ = r.send(crate::left_out::queued_by_kind(&conn, v));
+                        }
+                        Request::CollectLeftOut(v, r) => {
+                            let _ = r.send(crate::left_out::collect(&conn, v));
+                        }
+                        Request::RecordLeftOut(v, left, at, r) => {
+                            let _ = r.send(crate::left_out::record(&mut conn, v, &left, &at));
+                        }
+                        Request::LeftOutCount(v, r) => {
+                            let _ = r.send(crate::left_out::count(&conn, v));
+                        }
+                        Request::ListLeftOut(v, before, r) => {
+                            let _ =
+                                r.send(crate::left_out::expire(&mut conn, v, &before).and_then(
+                                    |expired| {
+                                        let mut list = crate::left_out::list(&mut conn, v)?;
+                                        list.expired = expired;
+                                        Ok(list)
+                                    },
+                                ));
+                        }
+                        Request::RemoveLeftOut(v, ops, r) => {
+                            let _ = r.send(crate::left_out::remove(&mut conn, v, &ops));
+                        }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));
                         }
@@ -780,6 +914,11 @@ impl Catalog {
                         }
                         Request::RecordCheckpoint(v, record, r) => {
                             let _ = r.send(checkpoint::record_checkpoint(&conn, v, &record));
+                        }
+                        Request::KeepCheckpoints(v, records, trusted, r) => {
+                            let _ = r.send(checkpoint::keep_checkpoints(
+                                &mut conn, v, &records, trusted,
+                            ));
                         }
                         Request::Checkpoints(v, r) => {
                             let _ = r.send(checkpoint::checkpoints(&conn, v));

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
@@ -10,6 +10,8 @@ import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { nextScope, shownOutcome, type Scope } from './toastScope';
+import { reasonText } from './LeftOutDialog';
 
 /** What the download queue keeps of a file entry. */
 export function downloadItem(entry: Entry) {
@@ -25,14 +27,10 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
-const channelChecks = new Set(['startup_check', 'reconnect_check']);
-
-function typing(target: EventTarget | null) {
-  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
-}
+const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
 
 /** Why a dropped item was skipped, in the current language; an unknown code stays as it is. */
 function skipReason(reason: string): string {
@@ -63,6 +61,17 @@ function outcome(item: Finished): string {
   if (!item.ok) return t('toast.failed', { title, error: errorText(item.error) });
   const result = (item.result ?? {}) as { name?: string; saved?: string; files?: number; folders?: number; skipped?: Skipped[] };
   switch (item.command) {
+    case 'realign_vault': {
+      const left = (item.result as { left_out?: number } | null)?.left_out ?? 0;
+      return t('toast.realigned', { count: left });
+    }
+    case 'apply_left_out': {
+      const put = (item.result ?? {}) as { applied?: number; failed?: { reason: string }[] };
+      if (put.failed?.length) return t('leftOut.partial', { done: put.applied ?? 0, refused: put.failed.map((entry) => reasonText(entry.reason)).join(' · ') });
+      return t('leftOut.applied', { count: put.applied ?? 0 });
+    }
+    case 'queue_downloads': return t('toast.downloadsQueued');
+    case 'cancel_download': return t('toast.downloadCancelled');
     case 'retry_operation': return t('toast.requeued');
     case 'cancel_operation': {
       const outcome = (item.result as { outcome?: string } | null)?.outcome;
@@ -101,6 +110,13 @@ function outcome(item: Finished): string {
       const line = problems ? t(after ? 'toast.checkProblemsAfter' : 'toast.checkProblems', { problems }) : t(after ? 'toast.checkOkAfter' : 'toast.checkOk');
       return [line, check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : ''].filter(Boolean).join(' ');
     }
+    case 'channel_recheck': {
+      // Shown only when something is new: a block, lost access or changes applied.
+      const check = (item.result ?? {}) as Check;
+      const problems = checkProblems(item.result).join(' · ');
+      const applied = check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : '';
+      return [problems ? t('toast.checkProblems', { problems }) : '', applied].filter(Boolean).join(' ') || t('toast.checkOk');
+    }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
       return t('toast.purging', { count });
@@ -123,7 +139,7 @@ function outcome(item: Finished): string {
 
 const mega = numberFormat({ maximumFractionDigits: 1 });
 
-function megabytes(bytes: number) {
+export function megabytes(bytes: number) {
   return bytes >= 1e9 ? `${mega.format(bytes / 1e9)} GB` : `${mega.format(bytes / 1e6)} MB`;
 }
 
@@ -203,7 +219,13 @@ function MainToast({ live }: { live: Live }) {
   const task = live.status?.snapshot?.task ?? null;
   const pending = live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
-  const last = live.results.find((item) => edits.has(item.command));
+  // Only outcomes of the archive open now (UI-04): a notice of the previous
+  // archive leaves when another one opens.
+  const snapshot = live.status?.snapshot;
+  const vault = snapshot?.vault_open ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id ?? null : null;
+  const scope = useRef<Scope | null>(null);
+  scope.current = nextScope(scope.current, vault, live.results);
+  const last = shownOutcome(live.results, edits, scope.current);
   const [hidden, setHidden] = useState<Finished | null>(null);
   // A failed background step must not hide behind the queue message.
   const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
@@ -261,8 +283,13 @@ function MainToast({ live }: { live: Live }) {
 
 /** Notices stacked at the bottom right: failures above, progress below. */
 function Status({ live }: { live: Live }) {
+  const downloadNotice = live.downloadNotice;
   return <div className="toasts">
     <Failures live={live} />
+    {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
+      <span>{downloadNotice.message}</span>
+      <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={live.dismissDownloadNotice}><X aria-hidden="true" /></button>
+    </div>}
     <MainToast live={live} />
   </div>;
 }
@@ -332,14 +359,17 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
   /** Several files download one after the other, each verified. */
   function download() {
     if (!files.length) return;
-    startDownloads(live, files.map(downloadItem));
+    void startDownloads(live, files.map(downloadItem));
   }
 
-  // F2 renames and Canc trashes the selection, outside text fields.
+  // F2 and Delete act on the file selection only while the list has focus.
   useEffect(() => {
     function key(event: KeyboardEvent) {
       if (event.key === 'Escape') { setKind(null); return; }
-      if (busy || !targets.length || typing(event.target)) return;
+      if (busy || !targets.length || event.repeat || event.defaultPrevented || event.isComposing
+        || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || !(event.target instanceof HTMLElement)
+        || !event.target.matches('button.entry-name, [data-file-list]')) return;
       if (event.key === 'F2') { event.preventDefault(); startRename(); }
       else if (event.key === 'Delete') { event.preventDefault(); trash(); }
     }
@@ -385,6 +415,9 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
   const [confirm, setConfirm] = useState<{ nodes: string[] | null; name: string | null; folder: boolean } | null>(null);
+  const purge = useRef<HTMLButtonElement>(null);
+  const emptyTrash = useRef<HTMLButtonElement>(null);
+  const focusOnClose = useRef<'selected' | 'all' | null>(null);
   const ask = (chosen: Entry[] | null) => setConfirm(chosen
     ? {
       nodes: chosen.map((entry) => entry.id),
@@ -395,21 +428,36 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   // Permanent deletion exists only to free space on Telegram: without the
   // setting the trash keeps everything restorable and offers only Ripristina.
   const purging = purgeRemote();
+  function dismiss() {
+    focusOnClose.current = confirm?.nodes ? 'selected' : 'all';
+    setConfirm(null);
+  }
+  useLayoutEffect(() => {
+    if ((confirm && purging) || !focusOnClose.current) return;
+    const opener = focusOnClose.current === 'selected' ? purge.current : emptyTrash.current;
+    focusOnClose.current = null;
+    const commands = (opener ?? purge.current ?? emptyTrash.current)?.closest('.commands-box');
+    const target = opener?.matches(':not(:disabled):not([data-overflow])') ? opener
+      : commands?.querySelector<HTMLButtonElement>('.more-button') ?? commands?.querySelector<HTMLButtonElement>('button:not(:disabled):not([data-overflow])');
+    target?.focus();
+  }, [confirm, purging]);
   // One line in the command row: the name shortens, the warning stays.
   const detail = t('trash.detail');
-  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label={t('trash.confirmLabel')} title={detail}>
-    <p>{confirm.name !== null ? <>
+  if (confirm && purging) return <div className="confirm-bar" role="alertdialog" aria-label={t('trash.confirmLabel')}
+    aria-describedby="trash-confirm-description" title={detail}
+    onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } }}>
+    <p id="trash-confirm-description">{confirm.name !== null ? <>
       <strong>{t('trash.deleteForever')}&nbsp;</strong>
       <span className="confirm-name">{confirm.nodes && confirm.nodes.length > 1 ? confirm.name : t('common.quoted', { name: confirm.name })}{confirm.folder ? (confirm.nodes && confirm.nodes.length > 1 ? t('trash.withFolders') : t('trash.withContent')) : ''}</span>
       <span className="confirm-note">?&nbsp;</span>
     </> : <strong>{t('trash.emptyForever')}&nbsp;</strong>}
       <span className="confirm-note">{t('trash.note')}</span></p>
     <div className="actions">
-      <button className="action danger" autoFocus onClick={() => {
+      <button className="action danger" onClick={() => {
         void live.send(confirm.nodes ? { command: 'purge', nodes: confirm.nodes, delete_remote: true } : { command: 'purge', delete_remote: true });
-        setConfirm(null);
+        dismiss();
       }}>{t('trash.purge')}</button>
-      <button className="action" onClick={() => setConfirm(null)}>{t('common.cancel')}</button>
+      <button className="action" autoFocus onClick={dismiss}>{t('common.cancel')}</button>
     </div>
   </div>;
   return <>
@@ -419,11 +467,11 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
         <RotateCcw aria-hidden="true" />{t('trash.restore')}
       </button>
       {purging && <>
-        <button className="command danger" disabled={!!busy || !targets.length} onClick={() => ask(targets)}
+        <button ref={purge} className="command danger" disabled={!!busy || !targets.length} onClick={() => ask(targets)}
           title={t('trash.purgeTip')}>
           <XCircle aria-hidden="true" />{t('trash.purge')}
         </button>
-        <button className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
+        <button ref={emptyTrash} className="command danger" disabled={!!busy || empty} onClick={() => ask(null)}
           title={t('trash.emptyTip')}>
           <Trash2 aria-hidden="true" />{t('trash.empty')}
         </button>

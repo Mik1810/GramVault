@@ -9,11 +9,13 @@ use gramvault_app::user_error::{Code, UserError};
 use gramvault_platform::credentials::{self, Credentials, PROTECTED_FILE};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// Commands waiting behind the one being executed; more answers `Busy`.
@@ -209,18 +211,18 @@ pub trait Emit: Send + Sync + 'static {
     fn invalidated(&self);
 }
 
-/// Results kept for the UI between two polls; older ones are dropped first.
+/// Unacknowledged results retained for the UI, oldest evicted on overflow.
 const INBOX: usize = 64;
 
-/// What the UI collects with each poll: the status is read from the core,
-/// finished commands are handed over once, and the catalog generation grows
-/// every time the open catalog changed.
+/// The UI acknowledges finished commands by completion order on its next poll.
 #[derive(Clone, Default)]
 pub struct Inbox(Arc<Mutex<InboxState>>);
 
 #[derive(Default)]
 struct InboxState {
-    finished: std::collections::VecDeque<Finished>,
+    finished: std::collections::VecDeque<SequencedFinished>,
+    finished_through: u64,
+    acknowledged: u64,
     catalog_generation: u64,
     drops: std::collections::VecDeque<Dropped>,
     hover: Option<(f64, f64)>,
@@ -235,11 +237,20 @@ pub struct Dropped {
     pub y: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SequencedFinished {
+    pub sequence: u64,
+    #[serde(flatten)]
+    pub finished: Finished,
+}
+
 /// What one poll hands to the UI.
 #[derive(Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxView {
-    pub finished: Vec<Finished>,
+    pub finished: Vec<SequencedFinished>,
+    pub finished_through: u64,
+    pub finished_gap: bool,
     pub catalog_generation: u64,
     pub drops: Vec<Dropped>,
     /// Files are being dragged over the window at this point.
@@ -247,12 +258,29 @@ pub struct InboxView {
 }
 
 impl Inbox {
-    /// Takes finished commands and drops not yet seen; generation and hover
-    /// are current values.
-    pub fn take(&self) -> InboxView {
+    /// Acknowledge only what the receiver already applied, and return newer
+    /// completions without removing them. Shell drops keep their own queue.
+    pub fn poll(&self, after: Option<u64>) -> InboxView {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let after = after
+            .filter(|value| *value <= state.finished_through)
+            .unwrap_or(state.acknowledged);
+        state.acknowledged = state.acknowledged.max(after);
+        while state
+            .finished
+            .front()
+            .is_some_and(|entry| entry.sequence <= after)
+        {
+            state.finished.pop_front();
+        }
+        let available_after = state
+            .finished
+            .front()
+            .map_or(state.finished_through, |first| first.sequence - 1);
         InboxView {
-            finished: state.finished.drain(..).collect(),
+            finished: state.finished.iter().cloned().collect(),
+            finished_through: state.finished_through,
+            finished_gap: after < available_after,
             catalog_generation: state.catalog_generation,
             drops: state.drops.drain(..).collect(),
             hover: state.hover,
@@ -285,7 +313,12 @@ impl Emit for Inbox {
         if state.finished.len() == INBOX {
             state.finished.pop_front();
         }
-        state.finished.push_back(finished.clone());
+        state.finished_through += 1;
+        let sequence = state.finished_through;
+        state.finished.push_back(SequencedFinished {
+            sequence,
+            finished: finished.clone(),
+        });
     }
 
     fn invalidated(&self) {
@@ -307,11 +340,50 @@ pub struct LiveStatus {
     /// Bytes moving to or from Telegram right now, updated by the session
     /// itself so it advances while a long command runs.
     pub transfer: Option<gramvault_app::transfer_progress::TransferProgress>,
+    /// Phase and progress of a catalog rebuild from the channel (UI-03),
+    /// updated by the session while the command runs.
+    pub rebuild: Option<gramvault_app::rebuild_progress::RebuildProgress>,
 }
 
 struct Running {
     bus: CommandBus<Command>,
     thread: JoinHandle<()>,
+    replies: Arc<CommandReplies>,
+}
+
+type CommandResult = Result<Value, UserError>;
+type CommandReply = oneshot::Receiver<CommandResult>;
+
+#[derive(Default)]
+struct CommandReplies(Mutex<HashMap<CommandId, oneshot::Sender<CommandResult>>>);
+
+impl CommandReplies {
+    fn submit(
+        &self,
+        bus: &CommandBus<Command>,
+        command: Command,
+    ) -> Result<CommandReply, UserError> {
+        // Hold the lock through submission so even an immediate completion
+        // cannot arrive before the reply has a receiver.
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match bus.submit(command) {
+            Submit::Accepted(id) => {
+                let (send, receive) = oneshot::channel();
+                pending.insert(id, send);
+                Ok(receive)
+            }
+            Submit::Busy => Err(UserError::new(Code::BusyRetry)),
+            Submit::Closed => Err(UserError::new(Code::SessionClosed)),
+        }
+    }
+
+    fn take(&self, id: CommandId) -> Option<oneshot::Sender<CommandResult>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+    }
+
+    fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 pub struct LiveCore {
@@ -321,13 +393,26 @@ pub struct LiveCore {
     status: Arc<Mutex<LiveStatus>>,
     /// File content asked from File Explorer (#52), served by the session.
     pub mirror: gramvault_app::mirror::Hydrations,
+    /// Told when a realignment starts and ends (STORAGE-03).
+    rebuilding: Option<RebuildingHook>,
 }
+
+/// Told the vault whose catalog a realignment rebuilds, then None.
+pub type RebuildingHook = Arc<dyn Fn(Option<Uuid>) + Send + Sync>;
 
 /// Holds no command sender: dropping the bus in `stop` must end the queue.
 struct ThreadSink<E> {
     emit: Arc<E>,
     status: Arc<Mutex<LiveStatus>>,
     mirror: gramvault_app::mirror::Hydrations,
+    replies: Arc<CommandReplies>,
+    rebuilding: Option<RebuildingHook>,
+}
+
+impl<E> Drop for ThreadSink<E> {
+    fn drop(&mut self) {
+        self.replies.clear();
+    }
 }
 
 impl<E: Emit> ThreadSink<E> {
@@ -348,6 +433,10 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     }
 
     fn finished(&mut self, id: CommandId, label: &'static str, outcome: Result<Value, UserError>) {
+        if let Some(reply) = self.replies.take(id) {
+            let _ = reply.send(outcome);
+            return;
+        }
         let finished = match outcome {
             Ok(result) => Finished {
                 id,
@@ -379,6 +468,12 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     fn mirror(&self) -> Option<gramvault_app::mirror::Hydrations> {
         Some(self.mirror.clone())
     }
+
+    fn rebuilding(&mut self, vault: Option<Uuid>) {
+        if let Some(hook) = &self.rebuilding {
+            hook(vault);
+        }
+    }
 }
 
 async fn session(
@@ -397,8 +492,12 @@ async fn session(
     )
     .await
     .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
+    let rebuilding = status.clone();
     live.set_progress_hook(Some(Box::new(move |progress| {
         status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
+    })));
+    live.set_rebuild_hook(Some(std::sync::Arc::new(move |progress| {
+        rebuilding.lock().unwrap_or_else(|e| e.into_inner()).rebuild = progress;
     })));
     let exit = driver::run(&mut live, &config.data_root, &mut commands, sink).await;
     let closed = match exit {
@@ -421,7 +520,18 @@ impl LiveCore {
             running: Mutex::new(None),
             status: Arc::new(Mutex::new(LiveStatus::default())),
             mirror: gramvault_app::mirror::Hydrations::default(),
+            rebuilding: None,
         }
+    }
+
+    /// Whom to tell when a realignment starts and ends (STORAGE-03).
+    #[cfg_attr(
+        not(all(any(windows, target_os = "linux"), feature = "desktop-ui")),
+        allow(dead_code)
+    )]
+    pub fn on_rebuilding(mut self, hook: RebuildingHook) -> Self {
+        self.rebuilding = Some(hook);
+        self
     }
 
     pub fn status(&self) -> LiveStatus {
@@ -492,14 +602,18 @@ impl LiveCore {
             needs_credentials: false,
             new_profile: config.new_profile,
             transfer: None,
+            rebuild: None,
         };
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
         emit.state(&starting);
         let progress = self.status.clone();
+        let replies = Arc::new(CommandReplies::default());
         let mut sink = ThreadSink {
             emit,
             status: self.status.clone(),
             mirror: self.mirror.clone(),
+            replies: replies.clone(),
+            rebuilding: self.rebuilding.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("gramvault-telegram".into())
@@ -519,13 +633,20 @@ impl LiveCore {
                     });
                 sink.update(|status| {
                     status.transfer = None;
+                    status.rebuild = None;
                     status.running = false;
                     status.snapshot = Some(Snapshot::closed());
                     status.problem = result.err();
                 });
             });
         match thread {
-            Ok(thread) => *running = Some(Running { bus, thread }),
+            Ok(thread) => {
+                *running = Some(Running {
+                    bus,
+                    thread,
+                    replies,
+                })
+            }
             Err(_) => {
                 let status = LiveStatus {
                     problem: Some(
@@ -548,6 +669,24 @@ impl LiveCore {
             return Ok(Submit::Closed);
         };
         Ok(current.bus.submit(command))
+    }
+
+    /// Returns only after the driver has committed or rejected the batch.
+    pub async fn queue_download_batch(&self, command: Command) -> CommandResult {
+        if !matches!(command, Command::QueueDownloads { .. }) {
+            return Err(UserError::new(Code::Unexpected));
+        }
+        command.validate()?;
+        let reply = {
+            let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            let current = running
+                .as_ref()
+                .ok_or_else(|| UserError::new(Code::SessionClosed))?;
+            current.replies.submit(&current.bus, command)?
+        };
+        reply
+            .await
+            .map_err(|_| UserError::new(Code::SessionStopped))?
     }
 
     /// Where the credentials come from and the api_id, for setup and Settings.
@@ -649,7 +788,7 @@ impl LiveCore {
     /// session), then waits up to `deadline`. A command still running at the
     /// deadline is left to the durable state: the next start reconciles it.
     pub fn stop(&self, deadline: Duration) -> bool {
-        let Some(Running { bus, thread }) = self
+        let Some(Running { bus, thread, .. }) = self
             .running
             .lock()
             .unwrap_or_else(|e| e.into_inner())

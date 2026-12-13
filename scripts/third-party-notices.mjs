@@ -54,6 +54,9 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
   }
   for (const [title, lines] of nativeExtra) section(title, lines);
 
+  const unicodeLicense = join(root, 'crates/domain/src/search_key/LICENSE-UNICODE.txt');
+  section('Unicode Character Database 17.0.0 (case folding)', ['', readFileSync(unicodeLicense, 'utf8').trim()]);
+
   // Icons copied into the frontend.
   section('Atom Material Icons 2.0.1 e Material Icon Theme (icone dei file)', ['',
     'MIT License', '',

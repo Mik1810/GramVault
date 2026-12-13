@@ -1,10 +1,10 @@
-import { ArrowRightLeft, CheckCircle2, Clock3, Download, FilePlus2, FolderPlus, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
+import { ArrowRightLeft, CheckCircle2, ChevronRight, Clock3, Download, FilePlus2, FolderPlus, GitMerge, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { cancelQueued, useDownloads, type DownloadItem } from './downloads';
+import type { DownloadJob } from './downloads';
 import { failureReason, operationKind, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
 import { dateFormat, numberFormat, t } from './i18n';
-import { errorText, type UserError } from './i18n/errors';
+import { errorText } from './i18n/errors';
 
 type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
@@ -13,7 +13,10 @@ type Entry = {
   /** A file in parts: how many, the one being sent and its size. */
   parts?: number | null; part?: number | null; part_bytes?: number | null;
 };
-type Listing = { active: Entry[]; recent: Entry[] };
+type Listing = {
+  vault_id: string; active: Entry[]; recent: Entry[];
+  downloads: { active: DownloadJob[]; recent: DownloadJob[] };
+};
 
 const kindIcons: Record<string, typeof Upload> = {
   upload: Upload, create_folder: FolderPlus, rename: PencilLine, move: ArrowRightLeft,
@@ -109,28 +112,27 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   </li>;
 }
 
-/**
- * A download of this session: running (with TDLib's counter), waiting in
- * the queue, or ended. Downloads change nothing on the channel, so they are
- * not in the catalog's operations; the window keeps them.
- */
-function DownloadRow({ item, state, received, error, saved, at }: {
-  item: DownloadItem; state: 'running' | 'queued' | 'done' | 'failed';
-  received?: Transfer | null; error?: UserError | null; saved?: string | null; at?: string;
+function DownloadRow({ item, live, received }: {
+  item: DownloadJob; live: Live; received?: Transfer | null;
 }) {
+  const { state, at } = item;
+  const { saved, error } = item.result ?? {};
+  const ended = state === 'failed' || state === 'cancelled';
+  const running = state === 'running' && live.status?.snapshot?.connection === 'Ready';
   const left = useTimeLeft(state === 'running' && received ? `download:${item.id}` : null, received ?? null);
   const total = received?.total ?? item.bytes ?? 0;
   const percent = state === 'running' && received && received.total > 0 ? Math.min(100, Math.floor((received.done / received.total) * 100)) : null;
-  const StateIcon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'queued' ? Clock3 : Loader2;
+  const StateIcon = state === 'complete' ? CheckCircle2 : ended ? XCircle : running ? Loader2 : Clock3;
   let detail = state === 'queued' ? t('transfers.downloadQueued')
-    : state === 'done' ? (saved ? t('transfers.downloadedIn', { path: saved }) : t('transfers.downloaded'))
+    : state === 'complete' ? (saved ? t('transfers.downloadedIn', { path: saved }) : t('transfers.downloaded'))
       : state === 'failed' ? t('transfers.downloadFailed', { error: errorText(error) })
-        : t('transfers.downloading');
+        : state === 'cancelled' ? stageLabel('cancelled')
+          : running ? t('transfers.downloading') : t('transfers.downloadQueued');
   if (percent !== null && received) {
     const eta = left === null ? '' : remaining(left);
     detail = [detail, t('transfers.sizeOf', { done: size(received.done), total: size(received.total) }), eta].filter(Boolean).join(' · ');
   }
-  return <li className="transfer-row" data-state={state === 'done' ? 'done' : state === 'failed' ? 'failed' : 'active'}>
+  return <li className="transfer-row" data-state={state === 'complete' ? 'done' : ended ? 'failed' : 'active'}>
     <span className="transfer-kind" title={t('transfers.download')} aria-label={t('transfers.download')} role="img"><Download aria-hidden="true" /></span>
     <div className="transfer-main">
       <div className="transfer-title">
@@ -140,23 +142,44 @@ function DownloadRow({ item, state, received, error, saved, at }: {
       {percent !== null && <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
         <div className="progress-fill" style={{ width: `${percent}%` }} />
       </div>}
-      <div className="transfer-detail" title={saved ?? undefined}><StateIcon className={`transfer-state${state === 'running' ? ' spinning' : ''}`} aria-hidden="true" />{detail}</div>
+      <div className="transfer-detail" title={saved ?? undefined}><StateIcon className={`transfer-state${running ? ' spinning' : ''}`} aria-hidden="true" />{detail}</div>
     </div>
     <div className="transfer-side">
       {at && <time className="transfer-time" dateTime={at}>{when.format(new Date(at))}</time>}
-      {state === 'queued' && <button className="action" onClick={() => cancelQueued(item.id)} title={t('transfers.removeTip')}>{t('transfers.cancel')}</button>}
+      {state === 'queued' && <button className="action" onClick={() => void live.send({ command: 'cancel_download', job: item.id })} title={t('transfers.removeTip')}>{t('transfers.cancel')}</button>}
     </div>
   </li>;
 }
 
+/** A week after the realignment the list goes (see `left_out`). */
+const LEFT_OUT_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const day = dateFormat({ day: '2-digit', month: '2-digit' });
+
+/**
+ * STORAGE-03, phase 3: the changes a realignment left out, as one row like
+ * the others; the whole row opens the window that puts them back.
+ */
+function LeftOutRow({ entries, open }: { entries: { left_at: string }[]; open: () => void }) {
+  const last = entries.reduce((latest, entry) => Math.max(latest, Date.parse(entry.left_at) || 0), 0);
+  return <button type="button" className="transfer-row left-out-open" onClick={open} title={t('leftOut.review')}>
+    <span className="transfer-kind left-out-kind" aria-hidden="true"><GitMerge /></span>
+    <span className="transfer-main">
+      <span className="transfer-title"><span className="transfer-name">{t('leftOut.rowTitle', { count: entries.length })}</span></span>
+      <span className="transfer-detail">{t('leftOut.rowDetail', { date: day.format(new Date(last + LEFT_OUT_KEPT_MS)) })}</span>
+    </span>
+    <ChevronRight className="left-out-chevron" aria-hidden="true" />
+  </button>;
+}
+
 /**
  * Operations not yet confirmed on the channel and the latest closed ones,
- * read from the local catalog, with the downloads of this session.
+ * read from the local catalog alongside the archive's downloads.
  */
-export function Transfers({ live }: { live: Live }) {
+export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () => void }) {
   const running = live.status?.snapshot?.busy ?? null;
   const listing = live.lastOk.transfers?.result as Listing | undefined;
-  const queue = useDownloads();
+  const snapshot = live.status?.snapshot;
+  const vault = (snapshot?.selection ?? snapshot?.saved_selection)?.vault_id;
 
   useEffect(() => {
     const read = () => { if (!live.status?.snapshot?.busy) void live.send({ command: 'transfers' }); };
@@ -165,9 +188,19 @@ export function Transfers({ live }: { live: Live }) {
     return () => window.clearInterval(timer);
     // The interval reads the latest state through `live` itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [vault]);
+  // STORAGE-03, phase 3: the changes a realignment left out, read when the
+  // page opens and again after a realignment or after some were put back.
+  const putBack = live.lastOk.apply_left_out?.id;
+  const realigned = live.lastOk.realign_vault?.id;
+  useEffect(() => {
+    if (openLeftOut) void live.send({ command: 'left_out' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vault, putBack, realigned]);
+  const leftOutList = (live.lastOk.left_out?.result ?? null) as { vault_id?: string; entries?: { left_at: string }[] } | null;
+  const leftOutEntries = leftOutList?.vault_id === vault ? leftOutList?.entries ?? [] : [];
 
-  if (!listing) return <div className="table-empty"><Loader2 className="spinning" aria-hidden="true" /><p>{t('transfers.reading')}</p></div>;
+  if (!listing || listing.vault_id !== vault) return <div className="table-empty"><Loader2 className="spinning" aria-hidden="true" /><p>{t('transfers.reading')}</p></div>;
   const task = live.status?.snapshot?.task;
   // TDLib's live upload counter names no operation: give it to the one
   // upload being sent, matched by size when several are.
@@ -176,14 +209,13 @@ export function Transfers({ live }: { live: Live }) {
   const owner = candidates.length === 1 ? candidates[0]
     : candidates.find((entry) => (entry.parts ? entry.part_bytes : entry.bytes_total) === upload?.total);
   const sentBy = (entry: Entry) => (owner && entry.id === owner.id ? upload : null);
-  const received = live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
+  const received = task === 'download_file' && live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
   // Opening a file or an export also runs in the background, without a row.
   const otherTask = task && task !== 'download_file' ? task : null;
-  const activeCount = listing.active.length + (queue.current ? 1 : 0) + queue.queued.length;
-  // Catalog operations and this session's downloads, newest first.
+  const activeCount = listing.active.length + listing.downloads.active.length;
   const recent = [
     ...listing.recent.map((entry) => ({ at: entry.at, row: <Row key={entry.id} entry={entry} live={live} sent={null} /> })),
-    ...queue.done.map((item) => ({ at: item.at, row: <DownloadRow key={`${item.id}:${item.at}`} item={item} state={item.ok ? 'done' : 'failed'} error={item.error} saved={item.saved} at={item.at} /> })),
+    ...listing.downloads.recent.map((item) => ({ at: item.at, row: <DownloadRow key={item.id} item={item} live={live} /> })),
   ].sort((a, b) => b.at.localeCompare(a.at));
   return <div className="transfers">
     <section>
@@ -191,11 +223,14 @@ export function Transfers({ live }: { live: Live }) {
       {otherTask && <p className="hint">{otherTask === 'export_vault' ? t('transfers.exporting') : t('transfers.openingFile')}</p>}
       {activeCount === 0 && !otherTask ? <p className="hint">{t('transfers.none')}</p>
         : <ul>
-          {queue.current && <DownloadRow item={queue.current} state="running" received={received} />}
-          {queue.queued.map((item) => <DownloadRow key={item.id} item={item} state="queued" />)}
+          {listing.downloads.active.map((item) => <DownloadRow key={item.id} item={item} live={live} received={item.state === 'running' ? received : null} />)}
           {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
         </ul>}
     </section>
+    {openLeftOut && leftOutEntries.length > 0 && <section>
+      <h2>{t('leftOut.section')}</h2>
+      <ul><li><LeftOutRow entries={leftOutEntries} open={openLeftOut} /></li></ul>
+    </section>}
     <section>
       <h2>{t('transfers.recent')}</h2>
       {recent.length === 0 ? <p className="hint">{t('transfers.noneRecent')}</p> : <ul>{recent.map((item) => item.row)}</ul>}

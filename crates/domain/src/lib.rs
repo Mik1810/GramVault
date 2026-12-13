@@ -5,6 +5,7 @@ pub mod errors;
 pub mod ids;
 pub mod names;
 pub mod nodes;
+pub mod search_key;
 
 pub use errors::DomainError;
 pub use ids::{

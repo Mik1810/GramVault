@@ -14,17 +14,23 @@ The window works like the file explorer of your PC:
 
 | To | Do this |
 | --- | --- |
-| Open a folder | Double-click it, or click it in the tree |
+| Open a folder | Double-click it, press **Enter** on its row, or click it in the tree |
 | Go back or forward | The arrows at the top left, **Alt+Left** and **Alt+Right**, or the side buttons of the mouse |
 | Go to the parent folder | The up arrow |
 | Sort | Click a column header; click again to reverse |
-| Select several items | **Ctrl+click**, **Shift+click** or **Ctrl+A** |
+| Move inside the file list | **↑/↓**, or **Home/End** for the first or last loaded row |
+| Select several items | **Ctrl+click**, **Shift+click**, **Shift+↑/↓**, or **Ctrl+A** in the list |
 
 Long folders load as you scroll: only the rows you see are drawn, so a folder with 100,000 files stays smooth.
+Press **↓** at the last loaded row to continue to the next page. **Ctrl+A** selects the rows loaded so far.
+
+The sidebar loads the folders under each branch as you expand it. If a branch has more folders than fit on one page, use **Show more folders** beneath that branch.
 
 ## Search
 
-Type in the search box at the top right. GramVault finds files and folders whose name starts with what you typed, across the whole archive, while you type and without a connection. In the results, **Go to folder** in the details opens the folder that holds the item.
+Type in the search box at the top right. GramVault searches the whole archive while you type, even without a connection. The list first shows the files and folders whose name starts with what you typed, then, below a **Containing "…"** line, those that contain it further on. The matching part of each name is highlighted. In the results, **Go to folder** in the details opens the folder that holds the item.
+
+Search uses Unicode case folding. For example, `strasse` can find `Straße`, while `café` matches either Unicode spelling of the accented name. A search for `cafe` and one for `café` use different prefixes. Results show each item's original spelling.
 
 ## Creating folders
 

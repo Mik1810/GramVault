@@ -22,6 +22,9 @@ pub enum SessionEffect {
     IdentifyAccount,
     StopJobs,
     RemoveSessionSecrets,
+    /// A message reached the archive's channel from elsewhere: another PC
+    /// of the same account. The driver reads the channel again (STORAGE-02).
+    ChannelActivity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,6 +429,17 @@ impl Session {
             self.last_revocation = Some(reason);
             self.full_scan_required = true;
             return Ok(SessionEffect::StopJobs);
+        }
+        // Every message is `outgoing` for the same account on two PCs; only the
+        // sending state tells them apart. TDLib announces our own sends as new
+        // messages still being sent, while one posted by another device
+        // arrives already sent. A wrong guess costs one light channel read.
+        if update["@type"] == "updateNewMessage"
+            && let Some(selection) = self.selected_channel()
+            && update["message"]["chat_id"].as_i64() == Some(selection.chat_id)
+            && update["message"]["sending_state"].is_null()
+        {
+            return Ok(SessionEffect::ChannelActivity);
         }
         let was_ready = self.auth.is_ready();
         let changed = match self.auth.observe(update) {

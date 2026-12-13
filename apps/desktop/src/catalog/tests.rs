@@ -185,7 +185,7 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         })
         .await
         .unwrap();
-    for index in 0..200 {
+    for index in 0..230 {
         handle
             .materialize_directory(
                 vault,
@@ -196,12 +196,45 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
             .await
             .unwrap();
     }
+    let other_source = Source {
+        account: "1".into(),
+        vault: VaultId::new_random(),
+    };
+    let other_root = NodeId::new_random();
+    let other_paths = AppPaths::for_vault(dir.path(), 1, other_source.vault.as_uuid()).unwrap();
+    other_paths.create_directories().unwrap();
+    let other_writer = Catalog::open_with_guard(
+        CatalogOptions::new(
+            other_paths.catalog.join("catalog.sqlite3"),
+            other_paths.backups,
+        ),
+        WriterLock::acquire(&other_paths.vault_root).unwrap(),
+    )
+    .unwrap();
+    other_writer
+        .handle()
+        .create_local_vault(VaultSeed {
+            vault_id: other_source.vault,
+            account_id: 1,
+            chat_id: -100124,
+            root_id: other_root,
+            writer_id: WriterId::new_random(),
+            genesis_hash: Hash256::from_bytes([2; 32]),
+            policy: VaultPolicy::default(),
+            recipient_sha256: None,
+        })
+        .await
+        .unwrap();
+    other_writer.close().unwrap();
     let mut browser = Browser::new(dir.path().to_owned());
     let source = Source {
         account: i64::MAX.to_string(),
         vault,
     };
-    assert_eq!(browser.sources().unwrap(), std::slice::from_ref(&source));
+    assert_eq!(
+        browser.sources().unwrap(),
+        [other_source.clone(), source.clone()]
+    );
     let request = |folder, prefix, cursor| ViewRequest {
         source: source.clone(),
         folder,
@@ -211,10 +244,59 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         sort: None,
         descending: false,
     };
+    let folders = |parent, cursor| FolderRequest {
+        source: source.clone(),
+        parent,
+        cursor,
+    };
     let first = browser.view(request(None, None, None)).unwrap();
     assert_eq!(first.path[0].id, root);
     assert_eq!(first.entries.len(), 200);
     assert_eq!(first.entries[0].id, docs);
+    // Load both sidebar pages before asking for the next central page.
+    let branch = browser.folders(folders(root, None)).unwrap();
+    assert_eq!(branch.entries.len(), 200);
+    assert!(matches!(
+        browser.folders(folders(root, first.next)),
+        Err(CatalogError::StaleCursor)
+    ));
+    assert!(matches!(
+        browser.view(request(None, None, branch.next)),
+        Err(CatalogError::StaleCursor)
+    ));
+    let rest = browser.folders(folders(root, branch.next)).unwrap();
+    assert_eq!(rest.entries.len(), 31);
+    assert_eq!(rest.entries[0].name, "Item-199");
+    assert_eq!(rest.entries.last().unwrap().name, "Item-229");
+    assert!(rest.next.is_none());
+    assert!(
+        branch
+            .entries
+            .iter()
+            .chain(&rest.entries)
+            .all(|entry| entry.kind == "folder")
+    );
+    // Documenti has a PDF but no subfolders.
+    assert!(
+        browser
+            .folders(folders(docs, None))
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    // A delayed sidebar read for an archive other than the one in the
+    // central pane must not reset that pane's cursor.
+    assert!(
+        browser
+            .folders(FolderRequest {
+                source: other_source,
+                parent: other_root,
+                cursor: None,
+            })
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     let second = browser.view(request(None, None, first.next)).unwrap();
     assert_eq!(second.entries[0].name, "Item-199");
     assert!(second.next.is_none());
@@ -235,6 +317,19 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     assert_eq!(search.entries.len(), 1);
     assert_eq!(search.entries[0].name, "Ésempio.pdf");
     assert_eq!(search.entries[0].parent_id, Some(docs));
+    assert_eq!(search.entries[0].highlight, Some([0, 2]));
+    assert_eq!(search.inside_from, None);
+    // Names that contain the text further on follow those that start with it.
+    let search = browser.view(request(None, Some("D".into()), None)).unwrap();
+    assert_eq!(
+        search
+            .entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.highlight))
+            .collect::<Vec<_>>(),
+        [("Documenti", Some([0, 1])), ("Ésempio.pdf", Some([9, 10]))]
+    );
+    assert_eq!(search.inside_from, Some(1));
     handle
         .materialize_directory(
             vault,
@@ -263,35 +358,49 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     // Mark the folder as trashed the way the catalog tests do: it leaves the
     // folder listing and appears in the trash view, wherever it was.
     let raw = rusqlite::Connection::open(paths.catalog.join("catalog.sqlite3")).unwrap();
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     // Same definition as the catalog connection: the schema triggers use it.
-    raw.create_scalar_function(
-        "gv_name_key",
-        1,
-        rusqlite::functions::FunctionFlags::SQLITE_UTF8
-            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            let text: String = ctx.get(0)?;
-            LogicalName::new(text)
-                .map(|name| name.key().as_str().to_owned())
-                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
-        },
-    )
+    raw.create_scalar_function("gv_name_key", 1, flags, |ctx| {
+        let text: String = ctx.get(0)?;
+        LogicalName::new(text)
+            .map(|name| name.key().as_str().to_owned())
+            .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
+    })
+    .unwrap();
+    raw.create_scalar_function("gv_search_key", 1, flags, |ctx| {
+        let name: Option<String> = ctx.get(0)?;
+        Ok(name.as_deref().map(gramvault_domain::search_key::fold))
+    })
     .unwrap();
     // The index for sorting by type uses it too.
-    raw.create_scalar_function(
-        "gv_extension",
-        1,
-        rusqlite::functions::FunctionFlags::SQLITE_UTF8
-            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            let key: String = ctx.get(0)?;
-            Ok(match key.rfind('.') {
-                Some(dot) if dot > 0 => key[dot + 1..].to_owned(),
-                _ => String::new(),
-            })
-        },
+    raw.create_scalar_function("gv_extension", 1, flags, |ctx| {
+        let key: String = ctx.get(0)?;
+        Ok(match key.rfind('.') {
+            Some(dot) if dot > 0 => key[dot + 1..].to_owned(),
+            _ => String::new(),
+        })
+    })
+    .unwrap();
+    let before = browser.folders(folders(root, None)).unwrap();
+    let old_tail = browser.folders(folders(root, before.next)).unwrap();
+    assert_eq!(old_tail.entries.len(), 32); // Nuovo was added above.
+    raw.execute(
+        "UPDATE nodes SET name='Z-Documenti',name_key='z-documenti',revision=revision+1 WHERE node_id=?1",
+        [docs.as_bytes()],
     )
     .unwrap();
+    assert!(matches!(
+        browser.folders(folders(root, before.next)),
+        Err(CatalogError::StaleCursor)
+    ));
+    let refreshed = browser.folders(folders(root, None)).unwrap();
+    let tail = browser.folders(folders(root, refreshed.next)).unwrap();
+    let all: Vec<_> = refreshed.entries.iter().chain(&tail.entries).collect();
+    assert_eq!(all.len(), 232);
+    assert_eq!(all.iter().filter(|entry| entry.id == docs).count(), 1);
+    assert_eq!(all.last().unwrap().name, "Z-Documenti");
+    assert_eq!(all.last().unwrap().id, docs);
     raw.execute(
         "UPDATE nodes SET deleted_at='2026-11-28' WHERE node_id=?1",
         [docs.as_bytes()],
@@ -311,8 +420,39 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
             .collect::<Vec<_>>(),
         [docs]
     );
+    let trash_search = browser
+        .view(ViewRequest {
+            trash: true,
+            ..request(None, Some("docu".into()), None)
+        })
+        .unwrap();
+    assert_eq!(
+        trash_search
+            .entries
+            .iter()
+            .map(|entry| (entry.id, entry.highlight))
+            .collect::<Vec<_>>(),
+        [(docs, Some([2, 6]))]
+    );
+    assert_eq!(trash_search.inside_from, Some(0));
     let active = browser.view(request(None, None, None)).unwrap();
     assert!(active.entries.iter().all(|entry| entry.id != docs));
+    // STORAGE-03: while a realignment replaces this catalog the window lets
+    // it go and reads answer busy; once it is over they work again.
+    browser.hold(Some(vault));
+    assert!(matches!(
+        browser.view(request(None, None, None)),
+        Err(gramvault_catalog::CatalogError::Busy)
+    ));
+    assert!(matches!(
+        browser.folders(folders(root, None)),
+        Err(gramvault_catalog::CatalogError::Busy)
+    ));
+    browser.hold(None);
+    assert_eq!(
+        browser.view(request(None, None, None)).unwrap().path[0].id,
+        root
+    );
     drop(browser);
     writer.close().unwrap();
 }

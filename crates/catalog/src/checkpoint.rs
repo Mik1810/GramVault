@@ -570,6 +570,47 @@ pub(crate) fn record_checkpoint(
     Ok(())
 }
 
+/// Keeps, in a rebuilt catalog, the complete checkpoints of the catalog it
+/// replaces that are still part of its history: the one the rebuild started
+/// from and those before it (`trusted_up_to`, verified with it), and those
+/// whose head is the event this catalog applied at their number. Others (a
+/// branch set aside, a history not read) are left out. Returns how many
+/// were kept.
+pub(crate) fn keep_checkpoints(
+    conn: &mut Connection,
+    vault: VaultId,
+    records: &[CheckpointRecord],
+    trusted_up_to: u64,
+) -> Result<u64, CatalogError> {
+    let tx = conn.transaction()?;
+    let head = queries::vault(&tx, vault)?.head_seq;
+    let mut kept = 0;
+    for record in records {
+        if record.state != "complete" || record.root.is_none() || record.seq > head {
+            continue;
+        }
+        let applied: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT event_hash FROM applied_events WHERE vault_id=?1 AND seq=?2",
+                params![
+                    vault.as_bytes(),
+                    i64::try_from(record.seq).map_err(|_| CatalogError::InvalidOptions)?
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let on_history = match applied {
+            Some(hash) => hash.as_slice() == record.head_hash.as_bytes(),
+            None => record.seq <= trusted_up_to,
+        };
+        if on_history {
+            record_checkpoint(&tx, vault, record)?;
+            kept += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(kept)
+}
 #[cfg(test)]
 mod tests;
 

@@ -171,3 +171,66 @@ fn observations_filter_by_marker_and_validation_oldest_first() {
         1
     );
 }
+
+/// PERF-02: only a message the registry holds with the same operation is
+/// settled without reading it; anything else stays to be read.
+#[test]
+fn registered_events_are_settled_only_with_the_same_message_and_operation() {
+    let (mut conn, seed, _dir) = catalog();
+    let vault = seed.vault_id;
+    let [seven, eight, other, nine] = [(); 4].map(|()| OperationId::new_random());
+    let event = |id: i64, operation: OperationId| Observation {
+        operation_id: Some(operation),
+        ..seen(&seed, id, MarkerType::Event)
+    };
+    let started = begin(&mut conn, vault, MessageId::new(9)).unwrap();
+    record_page(
+        &mut conn,
+        vault,
+        started.generation,
+        &[
+            event(9, nine),
+            event(8, other),
+            event(7, seven),
+            seen(&seed, 6, MarkerType::External),
+        ],
+        MessageId::new(6),
+        true,
+    )
+    .unwrap();
+    // The registry knows message 7 with its operation and message 8 with
+    // another one; message 9 is not registered.
+    for (seq, message, operation) in [(1_i64, 7_i64, seven), (2, 8, eight)] {
+        conn.execute(
+            "INSERT INTO applied_events(vault_id,seq,event_id,operation_id,event_hash,prev_hash,message_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                vault.as_bytes(),
+                seq,
+                gramvault_domain::EventId::new_random().as_uuid().as_bytes(),
+                operation.as_uuid().as_bytes(),
+                [seq as u8; 32],
+                [0_u8; 32],
+                message
+            ],
+        )
+        .unwrap();
+    }
+    assert_eq!(settle_registered_events(&conn, vault).unwrap(), 1);
+    let pending = list(
+        &conn,
+        vault,
+        MarkerType::Event,
+        Some(Validation::Unvalidated),
+        0,
+        10,
+    )
+    .unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|o| o.locator.message_id.get())
+            .collect::<Vec<_>>(),
+        vec![8, 9]
+    );
+    assert_eq!(settle_registered_events(&conn, vault).unwrap(), 0);
+}

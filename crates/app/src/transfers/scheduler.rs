@@ -20,7 +20,7 @@ use gramvault_catalog::{
         OperationUpdate,
     },
 };
-use gramvault_domain::{OperationId, VaultId};
+use gramvault_domain::{DomainError, OperationId, VaultId};
 use gramvault_protocol::scalars::Timestamp;
 use std::{
     cmp::{Ordering, Reverse},
@@ -124,6 +124,8 @@ pub enum ParkReason {
     /// uploading the same content).
     Dependencies,
     Peer,
+    /// The vault must accept writes before the upload can make progress.
+    ReadOnly,
 }
 
 /// Where an operation goes next, derived only from its persisted state.
@@ -821,6 +823,9 @@ async fn run_operation<T: UploadTransport + Sync>(
         Ok(_) => Outcome::Refresh,
         // Staging failures were persisted as terminal by the service.
         Err(UploadError::Staging(_)) => Outcome::Refresh,
+        Err(UploadError::Catalog(CatalogError::Domain(DomainError::ReadOnly { .. }))) => {
+            Outcome::Park(ParkReason::ReadOnly)
+        }
         Err(UploadError::Catalog(CatalogError::Domain(_))) => {
             fail_precondition(catalog, vault, id).await
         }

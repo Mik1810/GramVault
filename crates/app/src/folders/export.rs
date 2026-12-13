@@ -1,7 +1,7 @@
 //! Independent folder export (#19): verified bytes in a normal directory
 //! tree plus a versioned manifest that can be checked without GramVault,
 //! SQLite, a Telegram session or a network.
-use super::paths::NameMapper;
+use super::paths::{NameMapper, numbered_folder};
 use crate::{
     cache::{CacheError, Conflict, ExportOutcome},
     transfers::{
@@ -221,14 +221,6 @@ pub struct ExportOptions {
     pub include_older: bool,
 }
 
-/// `report.txt`, 2 → `report (versione 2).txt`; 1 is the oldest.
-fn version_name(name: &str, number: usize) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => format!("{stem} (versione {number}).{ext}"),
-        _ => format!("{name} (versione {number})"),
-    }
-}
-
 async fn write_blob(
     downloads: &DownloadService,
     transport: &impl DownloadTransport,
@@ -245,25 +237,20 @@ async fn write_blob(
     if *waiting {
         return Outcome::Pending;
     }
-    let lease = match downloads.fetch_blob(blob, transport).await {
-        Ok(lease) => lease,
-        Err(error) => {
-            let outcome = outcome(&error);
-            *waiting = outcome == Outcome::Pending;
-            return outcome;
-        }
-    };
     let Ok(name) = LogicalName::new(name) else {
         return Outcome::WriteFailed;
     };
     match downloads
-        .cache()
-        .export(&lease, parent, &name, Conflict::Skip)
+        .export_blob(blob, parent, &name, Conflict::Skip, transport)
         .await
     {
         Ok(ExportOutcome::Written(_)) => Outcome::Ok,
-        Err(CacheError::Corrupt) => Outcome::HashFailed,
-        _ => Outcome::WriteFailed,
+        Ok(ExportOutcome::Skipped(_)) => Outcome::WriteFailed,
+        Err(error) => {
+            let outcome = outcome(&error);
+            *waiting = outcome == Outcome::Pending;
+            outcome
+        }
     }
 }
 
@@ -331,7 +318,7 @@ pub async fn export_folder_with(
         let name = if n == 0 {
             base.clone()
         } else {
-            format!("{base} ({n})")
+            numbered_folder(&base, n)
         };
         match create_child(destination, &name) {
             Ok(path) => {
@@ -418,7 +405,7 @@ pub async fn export_folder_with(
             // Conserved versions sit next to the file under distinct names
             // from the same mapper, so they can never overwrite anything.
             for (index, older) in entry.older.iter().enumerate() {
-                let name = mapper.assign(&Some(parent), &version_name(&original, index + 1));
+                let (name, mapped) = mapper.assign_version(&Some(parent), &original, index + 1);
                 let path = if parent_rel.is_empty() {
                     name.clone()
                 } else {
@@ -444,7 +431,7 @@ pub async fn export_folder_with(
                     version_id: Some(older.version_id),
                     blob_id: Some(older.blob_id),
                     path,
-                    original_name: None,
+                    original_name: mapped.then(|| original.clone()),
                     size: Some(older.size),
                     sha256: Some(older.sha256),
                     outcome: result,

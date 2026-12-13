@@ -149,6 +149,21 @@ struct Scan {
     checkpoints: Vec<MessageId>,
 }
 
+/// The checkpoint roots a scan found, newest first: the restore tries them
+/// in this order and falls back to the bootstrap when none is valid.
+fn checkpoint_candidates(
+    checkpoints: &[MessageId],
+    chat: ChatId,
+) -> Vec<gramvault_protocol::scalars::RemoteLocator> {
+    checkpoints
+        .iter()
+        .map(|&message_id| gramvault_protocol::scalars::RemoteLocator {
+            chat_id: chat,
+            message_id,
+        })
+        .collect()
+}
+
 pub(crate) enum UnlockCredential {
     Password(SecretString),
     RecoveryKey(SecretString),
@@ -717,13 +732,16 @@ impl LiveSession {
     /// Takes over a vault from its channel on a new installation: there is
     /// no local catalog and the operator confirms channel and genesis hash,
     /// stating that the previous writer is stopped (protocol v1 has no
-    /// distributed lock). The caller restores the catalog from the channel.
+    /// distributed lock). The caller restores the catalog from the channel,
+    /// starting from the checkpoint roots returned, newest first (PERF-02).
     pub async fn adopt_vault(
         &mut self,
         data_root: &Path,
         confirm_chat_id: i64,
         genesis_hash: &str,
-    ) -> Result<VaultSeed, BootstrapError> {
+    ) -> Result<(VaultSeed, Vec<gramvault_protocol::scalars::RemoteLocator>), BootstrapError> {
+        self.rebuild_progress()
+            .report(crate::rebuild_progress::RebuildPhase::Channel, 0, 0);
         let (scan, authority) = self.scan_selected_bootstrap().await?;
         let selection = authority.selection;
         let (message, bootstrap) = scan
@@ -740,6 +758,8 @@ impl LiveSession {
         if seed.recipient_sha256.is_some() {
             return Err(CatalogError::Locked.into());
         }
+        let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
+        let candidates = checkpoint_candidates(&scan.checkpoints, chat);
         let paths = AppPaths::for_vault(data_root, selection.account_id, selection.vault_id)?;
         let path = paths.catalog.join("catalog.sqlite3");
         let found =
@@ -754,7 +774,7 @@ impl LiveSession {
         }
         self.authorize(authority, message)?;
         self.full_scan_done();
-        Ok(seed)
+        Ok((seed, candidates))
     }
 
     pub(crate) async fn unlock_archive(
@@ -765,6 +785,8 @@ impl LiveSession {
         credential: UnlockCredential,
         previous_writer_stopped: bool,
     ) -> Result<UnlockedArchive, BootstrapError> {
+        self.rebuild_progress()
+            .report(crate::rebuild_progress::RebuildPhase::Channel, 0, 0);
         let (scan, authority) = self.scan_selected_bootstrap().await?;
         let selection = authority.selection;
         let (message, bootstrap) = scan
@@ -781,6 +803,7 @@ impl LiveSession {
             return Err(BootstrapError::ConfirmationMismatch);
         }
         let chat = ChatId::new(selection.chat_id).ok_or(BootstrapError::InvalidDocument)?;
+        let checkpoints = checkpoint_candidates(&scan.checkpoints, chat);
         let mut history = TdHistory {
             live: self,
             authority,
@@ -845,14 +868,7 @@ impl LiveSession {
             seed,
             key,
             existing: found == Some(true),
-            checkpoints: scan
-                .checkpoints
-                .into_iter()
-                .map(|message_id| gramvault_protocol::scalars::RemoteLocator {
-                    chat_id: chat,
-                    message_id,
-                })
-                .collect(),
+            checkpoints,
         })
     }
 

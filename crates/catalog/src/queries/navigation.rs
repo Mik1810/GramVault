@@ -94,7 +94,7 @@ impl NavigationSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Scope {
     Children(children::ChildrenQuery),
-    Search(search::SearchQuery),
+    Search(search::SearchQuery, search::SearchOrder),
 }
 /// Opaque, process-local cursor. Query scope, BINARY name/id order and snapshot
 /// cannot be edited by callers; it is deliberately not a persisted wire token.
@@ -104,10 +104,11 @@ pub struct PageCursor {
     pub(super) snapshot: NavigationSnapshot,
     pub(super) key: String,
     pub(super) id: NodeId,
-    /// Folder listings show folders first: true once the folders are over
-    /// and the cursor walks the files.
+    /// Folder listings show folders first, and a search inside names shows
+    /// the names that start with the text first: true once that first range
+    /// is over and the cursor walks the second one.
     pub(super) files: bool,
-    /// The sort value of the last row when sorting by type, size or date.
+    /// The last row's sort value for folded search, type, size or date.
     pub(super) value: Value,
 }
 impl PageCursor {
@@ -132,6 +133,9 @@ pub struct CatalogPage {
     pub items: Vec<NodeEntry>,
     pub next: Option<PageCursor>,
     pub snapshot: NavigationSnapshot,
+    /// In a search inside names: the first item whose name contains the text
+    /// after its start, when the page has one. Every later item does too.
+    pub inside_from: Option<usize>,
 }
 pub(crate) struct NavigationState {
     epoch: OperationId,
@@ -223,26 +227,55 @@ impl PageSql {
         self.sql.push_str(" AND n.parent_id=?");
         self.values.push(Value::Blob(parent.into_bytes().to_vec()));
     }
-    pub fn prefix(&mut self, prefix: &search::SearchPrefix) {
-        if !prefix.as_str().is_empty() {
-            self.sql.push_str(" AND n.name_key>=? COLLATE BINARY");
-            self.values.push(prefix.as_str().to_owned().into());
-            if let Some(upper) = search::prefix_successor(prefix.as_str()) {
-                self.sql.push_str(" AND n.name_key<? COLLATE BINARY");
+    pub fn prefix(&mut self, prefix: &str, order: search::SearchOrder) {
+        self.sql.push_str(" AND n.parent_id IS NOT NULL");
+        if !prefix.is_empty() {
+            let column = order.column();
+            self.sql.push_str(&format!(" AND {column}>=?"));
+            self.values.push(prefix.to_owned().into());
+            if let Some(upper) = search::prefix_successor(prefix) {
+                self.sql.push_str(&format!(" AND {column}<?"));
                 self.values.push(upper.into());
             }
         }
     }
-    pub fn finish(self, limit: PageSize, cursor: Option<&PageCursor>) -> Self {
-        self.finish_sorted(limit, cursor, SortKey::Name, false)
+    /// Names that contain `text` after their first character: the ones that
+    /// start with it are the [Self::prefix] range. `instr` matches literally,
+    /// so `%` and `_` are ordinary characters, and it cannot use the index:
+    /// the ordered walk stops once the page is full.
+    pub fn inside(&mut self, text: &str, order: search::SearchOrder) {
+        let column = order.column();
+        self.sql.push_str(&format!(
+            " AND n.parent_id IS NOT NULL AND instr({column},?)>1"
+        ));
+        self.values.push(text.to_owned().into());
+    }
+    pub fn finish_search(
+        self,
+        limit: PageSize,
+        cursor: Option<&PageCursor>,
+        order: search::SearchOrder,
+    ) -> Self {
+        let leading_column = (order == search::SearchOrder::Folded).then(|| order.column());
+        self.finish_ordered(limit, cursor, leading_column, false)
     }
     /// Orders by `sort` (then name and id, all in the same direction) and
     /// continues after `cursor`.
     pub fn finish_sorted(
-        mut self,
+        self,
         limit: PageSize,
         cursor: Option<&PageCursor>,
         sort: SortKey,
+        descending: bool,
+    ) -> Self {
+        self.finish_ordered(limit, cursor, sort.expression(), descending)
+    }
+
+    fn finish_ordered(
+        mut self,
+        limit: PageSize,
+        cursor: Option<&PageCursor>,
+        leading_column: Option<&str>,
         descending: bool,
     ) -> Self {
         let (op, dir) = if descending {
@@ -254,7 +287,7 @@ impl PageSql {
             // name_key is declared COLLATE BINARY in the schema. Keep the left
             // row-value operands as bare columns: wrapping them in COLLATE here
             // prevents SQLite from using the name/id range as an index seek.
-            match sort.expression() {
+            match leading_column {
                 Some(expression) => {
                     self.sql.push_str(&format!(
                         " AND ({expression},n.name_key,n.node_id){op}(?,?,?)"
@@ -268,8 +301,7 @@ impl PageSql {
             self.values.push(c.key.clone().into());
             self.values.push(Value::Blob(c.id.into_bytes().to_vec()));
         }
-        let first = sort
-            .expression()
+        let first = leading_column
             .map(|expression| format!("{expression}{dir},"))
             .unwrap_or_default();
         self.sql.push_str(&format!(
@@ -294,16 +326,6 @@ pub(super) fn check_cursor(
     }
     Ok(())
 }
-pub(super) fn execute(
-    conn: &Connection,
-    q: PageSql,
-    scope: Scope,
-    snapshot: NavigationSnapshot,
-    limit: PageSize,
-) -> Result<CatalogPage, CatalogError> {
-    execute_sorted(conn, q, scope, snapshot, limit, SortKey::Name)
-}
-
 pub(super) fn execute_sorted(
     conn: &Connection,
     q: PageSql,
@@ -369,15 +391,12 @@ pub(super) fn execute_sorted(
     let next = if items.len() > usize::from(limit.get()) {
         items.pop();
         let last = items.last().ok_or(CatalogError::Corrupt)?;
-        let key: String = last
-            .node
-            .name
-            .as_ref()
-            .ok_or(CatalogError::Corrupt)?
-            .key()
-            .as_str()
-            .into();
+        let name = last.node.name.as_ref().ok_or(CatalogError::Corrupt)?;
+        let key = name.key().as_str().to_owned();
         let value = match sort {
+            SortKey::Name if matches!(scope, Scope::Search(_, search::SearchOrder::Folded)) => {
+                Value::Text(gramvault_domain::search_key::fold(name.as_str()))
+            }
             SortKey::Name => Value::Null,
             SortKey::Type => Value::Text(crate::connection::extension(&key).to_owned()),
             SortKey::Size => last
@@ -400,5 +419,6 @@ pub(super) fn execute_sorted(
         items,
         next,
         snapshot,
+        inside_from: None,
     })
 }

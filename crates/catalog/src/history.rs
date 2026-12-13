@@ -270,6 +270,48 @@ pub(crate) fn list(
     Ok(items)
 }
 
+/// How many observations of a kind (and state) the vault holds.
+pub(crate) fn count(
+    conn: &Connection,
+    vault: VaultId,
+    marker: MarkerType,
+    validation: Option<Validation>,
+) -> Result<u64, CatalogError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM observations o JOIN vaults v ON v.vault_id=o.vault_id AND v.chat_id=o.chat_id
+         WHERE o.vault_id=?1 AND o.marker_type=?2 AND (?3 IS NULL OR o.validation_state=?3)",
+        params![
+            vault.as_bytes(),
+            marker.as_str(),
+            validation.map(Validation::as_str)
+        ],
+        |row| row.get(0),
+    )?;
+    u64::try_from(count).map_err(|_| CatalogError::Corrupt)
+}
+
+/// Marks as valid, without reading them, the event messages the registry
+/// already holds: the same message of the vault's chat with the same
+/// operation in its caption. A restored checkpoint records the message of
+/// every event it covers, verified with the whole chain, so these documents
+/// cannot change the catalog. Any other event message is still fetched and
+/// checked by the reducer. Returns how many were marked.
+pub(crate) fn settle_registered_events(
+    conn: &Connection,
+    vault: VaultId,
+) -> Result<u64, CatalogError> {
+    let changed = conn.execute(
+        "UPDATE observations SET validation_state='valid'
+         WHERE vault_id=?1 AND marker_type='event' AND validation_state='unvalidated'
+           AND chat_id=(SELECT chat_id FROM vaults WHERE vault_id=?1)
+           AND EXISTS(SELECT 1 FROM applied_events a WHERE a.vault_id=?1
+             AND a.message_id=observations.message_id
+             AND a.operation_id=observations.marker_operation_id)",
+        params![vault.as_bytes()],
+    )?;
+    Ok(changed as u64)
+}
+
 pub(crate) fn set_validation(
     conn: &Connection,
     vault: VaultId,

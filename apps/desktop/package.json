@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test",
     "preview": "vite preview",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build --no-bundle -- --locked",

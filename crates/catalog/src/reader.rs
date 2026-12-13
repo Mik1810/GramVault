@@ -76,6 +76,20 @@ impl CatalogReader {
         crate::content::node_content(&self.connection, vault, node)
     }
 
+    /// The local check of the vault's catalog (FEAT-02).
+    pub fn check(&self, vault: VaultId) -> Result<crate::fsck::CheckReport, CatalogError> {
+        crate::fsck::check(&self.connection, vault)
+    }
+
+    /// The space the vault's files take, with the `top` largest files.
+    pub fn space(
+        &self,
+        vault: VaultId,
+        top: u16,
+    ) -> Result<crate::fsck::SpaceReport, CatalogError> {
+        crate::fsck::space(&self.connection, vault, top)
+    }
+
     /// How many active entries a folder holds, for the status bar while the
     /// list is still paged. ix_nodes_children holds only active entries, so
     /// the count never reads the table (left to itself SQLite picked an index

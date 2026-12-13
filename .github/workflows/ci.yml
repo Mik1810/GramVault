@@ -82,5 +82,7 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Install frontend dependencies
         run: npm ci
+      - name: Test the frontend
+        run: npm test
       - name: Type-check and build
         run: npm run build

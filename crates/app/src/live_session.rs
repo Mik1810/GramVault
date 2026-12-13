@@ -44,6 +44,7 @@ pub struct LiveSession {
     initialized_generation: Option<u64>,
     effects: VecDeque<SessionEffect>,
     transfers: crate::transfer_progress::Transfers,
+    rebuild: crate::rebuild_progress::RebuildReporter,
 }
 
 fn consume(
@@ -90,6 +91,7 @@ impl LiveSession {
             initialized_generation: None,
             effects: VecDeque::new(),
             transfers: Default::default(),
+            rebuild: Default::default(),
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -130,6 +132,20 @@ impl LiveSession {
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {
         self.transfers.set_hook(hook);
+    }
+
+    /// Receives the progress of a catalog rebuild (UI-03) while it runs,
+    /// and `None` when it ends.
+    pub fn set_rebuild_hook(&mut self, hook: Option<crate::rebuild_progress::RebuildHook>) {
+        self.rebuild = hook.map_or_else(
+            crate::rebuild_progress::RebuildReporter::default,
+            crate::rebuild_progress::RebuildReporter::new,
+        );
+    }
+
+    /// Where a rebuild reports its phases.
+    pub fn rebuild_progress(&self) -> crate::rebuild_progress::RebuildReporter {
+        self.rebuild.clone()
     }
 
     pub fn transfer_progress(&self) -> Option<crate::transfer_progress::TransferProgress> {
@@ -177,6 +193,20 @@ impl LiveSession {
 
     /// Drains updates while a request is pending: waiting for a response must
     /// never block the consumer of the bounded update queue.
+    /// Opens or closes the archive's channel in TDLib. For channels TDLib
+    /// delivers new messages as they arrive only while the chat is open
+    /// (STORAGE-02). Nothing is marked as read and nothing is sent.
+    pub(crate) async fn set_chat_open(
+        &mut self,
+        chat_id: i64,
+        open: bool,
+    ) -> Result<(), LiveError> {
+        let kind = if open { "openChat" } else { "closeChat" };
+        self.perform(Request::new(json!({"@type": kind, "chat_id": chat_id}))?)
+            .await
+            .map(|_| ())
+    }
+
     pub(crate) async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
         self.perform_observing(request, |_| {}).await
     }

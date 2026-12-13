@@ -2,7 +2,10 @@
 //! then fetched oldest first and applied in sequence order by the reducer.
 //! A scan describes what the API returned. Chain completeness is a separate
 //! property, checked through seq and hashes.
-use crate::remote::{RemoteBackend, RemoteError, RemoteMessage};
+use crate::{
+    rebuild_progress::{RebuildPhase, RebuildReporter},
+    remote::{RemoteBackend, RemoteError, RemoteMessage},
+};
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
@@ -27,6 +30,10 @@ pub enum RecoveryError {
     Unavailable,
     #[error("recovery work directory is not usable")]
     Io,
+    /// The checkpoint restored is on the branch that lost a fork
+    /// (STORAGE-03): restore again, in a new catalog, without it.
+    #[error("the checkpoint is on the branch that lost a fork")]
+    LosingCheckpoint(RemoteLocator),
 }
 
 impl From<RemoteError> for RecoveryError {
@@ -60,6 +67,8 @@ pub struct ReplayReport {
     pub invalid: u64,
     pub unavailable: u64,
     pub blocked: Option<ReadOnlyReason>,
+    /// Events of a branch that lost a fork (STORAGE-03): they change nothing.
+    pub set_aside: u64,
 }
 
 /// Result of reading one known reference directly, outside pagination.
@@ -77,6 +86,7 @@ pub struct HistoryScanner {
     vault: VaultId,
     chat: ChatId,
     page_limit: u16,
+    progress: RebuildReporter,
 }
 
 impl HistoryScanner {
@@ -86,7 +96,14 @@ impl HistoryScanner {
             vault,
             chat,
             page_limit: 100,
+            progress: RebuildReporter::default(),
         }
+    }
+
+    /// Reports the scan and the replay as phases of a rebuild (UI-03).
+    pub fn with_progress(mut self, progress: RebuildReporter) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Pages larger than 100 are not supported by TDLib.
@@ -158,6 +175,22 @@ impl HistoryScanner {
             }
         };
         let (mut pages, mut observed) = (0, 0);
+        // Message ids grow along the channel: the share between the newest
+        // id and the cursor estimates how much of the history is read.
+        let top = u64::try_from(state.upper.map_or(0, MessageId::get)).unwrap_or(0);
+        let read = |state: &gramvault_catalog::history::ScanState| {
+            if state.complete {
+                top
+            } else {
+                top.saturating_sub(u64::try_from(state.cursor).unwrap_or(0))
+                    .min(top)
+            }
+        };
+        if state.cursor == 0 && !state.complete {
+            self.progress.report_history(0, top, 0);
+        } else {
+            self.progress.report_history(read(&state), top, 0);
+        }
         while !state.complete {
             if pages >= max_pages {
                 return Ok(ScanProgress::Partial { pages, observed });
@@ -197,6 +230,7 @@ impl HistoryScanner {
                     complete: page.is_empty(),
                 })
                 .await?;
+            self.progress.report_history(read(&state), top, observed);
         }
         Ok(ScanProgress::Complete { pages, observed })
     }
@@ -219,7 +253,19 @@ impl HistoryScanner {
         } else {
             MAX_CONTROL_DOCUMENT_BYTES
         };
-        let mut report = ReplayReport::default();
+        // Events a restored checkpoint already covers (same message, same
+        // operation) are not downloaded again: the checkpoint verified them.
+        let mut report = ReplayReport {
+            already_applied: self.catalog.settle_registered_events(self.vault).await?,
+            ..ReplayReport::default()
+        };
+        // What is left is read one document at a time: «X of N».
+        let total = self
+            .catalog
+            .count_observations(self.vault, MarkerType::Event, Some(Validation::Unvalidated))
+            .await?;
+        let mut done = 0;
+        self.progress.report(RebuildPhase::Events, done, total);
         let mut after = 0;
         loop {
             let batch = self
@@ -250,6 +296,8 @@ impl HistoryScanner {
                     Err(error) => Err(error.into()),
                 };
                 let _ = fs::remove_file(&path);
+                done += 1;
+                self.progress.report(RebuildPhase::Events, done, total);
                 let bytes = match bytes {
                     Ok(bytes) => bytes,
                     Err(RecoveryError::Denied) => return Err(RecoveryError::Denied),
@@ -286,6 +334,11 @@ impl HistoryScanner {
                     }) => {
                         report.deferred += 1;
                         None
+                    }
+                    // Not downloaded again: it stays aside on every reading.
+                    Ok(ApplyOutcome::SetAside { .. }) => {
+                        report.set_aside += 1;
+                        Some(Validation::Conflict)
                     }
                     Ok(ApplyOutcome::Blocked { reason }) => {
                         report.blocked = Some(reason);

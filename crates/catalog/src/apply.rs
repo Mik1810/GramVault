@@ -1,4 +1,5 @@
 //! The authoritative catalog transaction for a confirmed event.
+pub(crate) mod fork;
 mod materialize;
 use crate::{
     CatalogError,
@@ -40,6 +41,11 @@ pub enum ApplyOutcome {
     },
     Blocked {
         reason: ReadOnlyReason,
+    },
+    /// The event lost a fork, or is chained to one that did (STORAGE-03):
+    /// it changes nothing and the catalog stays writable.
+    SetAside {
+        seq: u64,
     },
 }
 
@@ -170,6 +176,15 @@ fn apply_in(
     }
     let identity = Identity::from(&event);
     let message = document.remote.message_id.get();
+    // STORAGE-03: an event set aside after a fork stays aside, and so does
+    // every event chained to one, before any gap or conflict is looked at.
+    if fork::is_set_aside(conn, record.vault_id, identity.hash)? {
+        return Ok(ApplyOutcome::SetAside { seq: identity.seq });
+    }
+    let open = hard_block(record.read_only).is_none();
+    if open && fork::is_set_aside(conn, record.vault_id, identity.previous)? {
+        return fork::follow(conn, record, &event, message);
+    }
     let decision = reducer::decide(
         record.head_seq,
         record.head_hash.into(),
@@ -178,7 +193,12 @@ fn apply_in(
     );
     match decision {
         Replay::AlreadyApplied => return Ok(ApplyOutcome::AlreadyApplied { seq: identity.seq }),
-        Replay::Conflict => return block(conn, record, ReadOnlyReason::EventFork),
+        Replay::Conflict => {
+            if open && let Some(outcome) = fork::sibling(conn, record, &event, message)? {
+                return Ok(outcome);
+            }
+            return block(conn, record, ReadOnlyReason::EventFork);
+        }
         _ => {}
     }
     if let Some(reason) = hard_block(record.read_only) {
@@ -197,7 +217,15 @@ fn apply_in(
         return block(conn, record, ReadOnlyReason::EventFork);
     }
     let local = match match_outbox(conn, record.vault_id, &event, message)? {
-        Local::Conflict => return block(conn, record, ReadOnlyReason::EventFork),
+        Local::Conflict => {
+            // Another PC's event took the seq of an own operation not applied yet.
+            if matches!(decision, Replay::Apply)
+                && let Some(outcome) = fork::against_outbox(conn, record, &event, message)?
+            {
+                return Ok(outcome);
+            }
+            return block(conn, record, ReadOnlyReason::EventFork);
+        }
         local => local,
     };
     if let Replay::Gap { expected } = decision {

@@ -9,6 +9,7 @@
 use super::history::{HistoryScanner, RecoveryError, ReplayReport, ScanProgress};
 use crate::{
     committer::SendOutcome,
+    rebuild_progress::{RebuildPhase, RebuildReporter},
     remote::{Document, DocumentSource, RemoteBackend},
 };
 use gramvault_catalog::{
@@ -408,6 +409,32 @@ pub async fn restore(
     budget: &CheckpointBudget,
     key: Option<Arc<ArchiveKey>>,
 ) -> Result<RestoreReport, RecoveryError> {
+    restore_with_progress(
+        target,
+        seed,
+        backend,
+        candidates,
+        work,
+        budget,
+        key,
+        &RebuildReporter::default(),
+    )
+    .await
+}
+
+/// `restore`, reporting its phases (UI-03): checkpoint bytes, history read,
+/// changes downloaded.
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_with_progress(
+    target: &CatalogHandle,
+    seed: &VaultSeed,
+    backend: &impl RemoteBackend,
+    candidates: &[RemoteLocator],
+    work: &Path,
+    budget: &CheckpointBudget,
+    key: Option<Arc<ArchiveKey>>,
+    progress: &RebuildReporter,
+) -> Result<RestoreReport, RecoveryError> {
     if !work.is_absolute() {
         return Err(RecoveryError::Io);
     }
@@ -436,6 +463,7 @@ pub async fn restore(
             &dir,
             budget,
             key.as_deref(),
+            progress,
         )
         .await;
         let _ = fs::remove_dir_all(&dir);
@@ -458,7 +486,8 @@ pub async fn restore(
     if let Some(key) = key {
         target.unlock(seed.vault_id, key).await?;
     }
-    let scanner = HistoryScanner::new(target.clone(), seed.vault_id, chat);
+    let scanner =
+        HistoryScanner::new(target.clone(), seed.vault_id, chat).with_progress(progress.clone());
     let mut scan = scanner.scan(backend, u64::MAX).await?;
     if let ScanProgress::NoProgress { .. } = scan {
         // Reported as is: the replay below uses what was observed.
@@ -469,6 +498,14 @@ pub async fn restore(
         };
     }
     let replay = scanner.replay(backend, &work.join("events")).await?;
+    // STORAGE-03: a checkpoint made on the branch that lost a fork shows up
+    // here, when the earlier sibling of one of its events arrives. The
+    // caller restores again in a new catalog, without it.
+    if let RestoreSource::Checkpoint { root, .. } = source
+        && target.fork_lost(seed.vault_id).await?
+    {
+        return Err(RecoveryError::LosingCheckpoint(root));
+    }
     let record = target.vault(seed.vault_id).await?;
     let mut unresolved = 0;
     let mut after = 0;
@@ -557,6 +594,7 @@ fn read_part<R: BufRead>(
 /// Validates one candidate completely, then restores its records. With
 /// `key` (#90) root and parts are sealed: each part's size and SHA-256 are
 /// checked on the sealed bytes, then it is opened.
+#[allow(clippy::too_many_arguments)]
 async fn try_checkpoint(
     target: &CatalogHandle,
     seed: &VaultSeed,
@@ -565,6 +603,7 @@ async fn try_checkpoint(
     dir: &Path,
     budget: &CheckpointBudget,
     key: Option<&ArchiveKey>,
+    progress: &RebuildReporter,
 ) -> Result<u64, Rejected> {
     if locator.chat_id.get() != seed.chat_id {
         return Err(Rejected::Reason("foreign_chat"));
@@ -608,6 +647,11 @@ async fn try_checkpoint(
             .open(&records)
             .map_err(|_| Rejected::Reason("io"))?,
     );
+    // Bytes of the parts as the root names them; the bytes of the part being
+    // downloaded come from the transfer progress.
+    let total: u64 = r.parts.iter().map(|part| part.size.get()).sum();
+    let mut fetched = 0;
+    progress.report(RebuildPhase::Checkpoint, fetched, total);
     for part in &r.parts {
         let part_path = dir.join(format!("part-{}.jsonl", part.index.get()));
         fetch(
@@ -634,6 +678,8 @@ async fn try_checkpoint(
             }
         }
         let _ = fs::remove_file(&part_path);
+        fetched += part.size.get();
+        progress.report(RebuildPhase::Checkpoint, fetched, total);
     }
     assembler
         .finish()
@@ -645,5 +691,26 @@ async fn try_checkpoint(
         .restore_checkpoint(seed.clone(), r.seq.get(), r.head_hash.into(), records)
         .await
         .map_err(|_| Rejected::Reason("invalid_tree"))?;
+    // The catalog starts from this checkpoint: it records it, so a later
+    // rebuild can start from it again and the history check finds where the
+    // events begin. A checkpoint of a branch set aside goes with the catalog
+    // the caller throws away.
+    target
+        .record_checkpoint(
+            seed.vault_id,
+            gramvault_catalog::checkpoint::CheckpointRecord {
+                checkpoint_id: gramvault_domain::CheckpointId::from_uuid(
+                    *r.checkpoint_id.as_uuid(),
+                )
+                .map_err(|_| Rejected::Reason("invalid_root"))?,
+                seq: r.seq.get(),
+                head_hash: r.head_hash.into(),
+                root: Some(locator.message_id),
+                state: "complete".to_owned(),
+                created_at: r.created_at.clone(),
+            },
+        )
+        .await
+        .map_err(|_| Rejected::Reason("io"))?;
     Ok(r.seq.get())
 }

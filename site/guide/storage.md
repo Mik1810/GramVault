@@ -28,11 +28,10 @@ Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share
 | What | Space |
 | --- | --- |
 | Catalog: folders, names and states | about 1 MB per 1,000 items |
-| Downloaded and verified files, reopened without downloading again | up to 1 GB; the least recently used go first |
 | Telegram's temporary copies | about 256 MB, trimmed every 10 minutes; **Free up space** in [Settings](./settings#disk-space) empties them |
 | Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; for a file in parts, one part at a time |
-| A file in parts being downloaded | the whole file, rebuilt part by part, plus the part being fetched |
+| A file being downloaded | rebuilt in the folder it goes to, plus the document or part being fetched; nothing is kept afterwards |
 
 Before an upload, GramVault checks that there is enough free space for the working copy: at least as much as the file, or as one part. A file in parts is read from where it is during the whole upload, so leave it unchanged until the upload is done: a file changed meanwhile stops the upload with a clear reason.
 
-Files you download go to your Downloads folder, or the one chosen in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB.
+Files you download go to your Downloads folder, or the one chosen in Settings, and they are yours: GramVault does not touch them and keeps no other copy. **Open** reuses the copy there while it is unchanged; once deleted or changed, the file is downloaded again. The installed app takes about 60 MB.

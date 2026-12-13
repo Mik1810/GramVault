@@ -38,11 +38,17 @@ Gli indici attivi sono riusati; due indici BINARY aggiuntivi coprono anche le vi
 
 ## Ricerca per prefisso
 
-`CatalogHandle::search(SearchQuery, Option<PageCursor>)` cerca in tutto il vault. `SearchPrefix::new` limita l'input a 1024 byte e usa la stessa NFC → lowercase contestuale → NFC dei nomi v1. Non applica i divieti dei nomi completi a una stringa parziale. L'input vuoto cerca tutti i nodi non-root, sempre paginati.
+`CatalogHandle::search(SearchQuery, Option<PageCursor>)` cerca in tutto il vault. `SearchPrefix::new` limita l'input a 1024 byte e lo piega come la chiave di ricerca dei nomi dello schema 17: NFD, case folding Unicode 17 completo, NFC. Non applica i divieti dei nomi completi a una stringa parziale. L'input vuoto cerca tutti i nodi non-root, sempre paginati. Un catalogo con schema precedente al 17, aperto in sola lettura prima della migrazione, usa ancora la chiave v1 dei nomi (NFC → lowercase contestuale → NFC).
 
-Il range è `name_key >= lower AND name_key < upper`, entrambi BINARY. `upper` incrementa l'ultimo scalar Unicode incrementabile, salta i surrogate e tronca il suffisso; se non esiste, il limite superiore viene omesso. Esempi: `a + U+10FFFF → b`, `U+D7FF → U+E000`, solo U+10FFFF → nessun upper bound. `%` e `_` rimangono caratteri letterali: non si usa LIKE.
+Il range è `search_key >= lower AND search_key < upper`, entrambi BINARY. `upper` incrementa l'ultimo scalar Unicode incrementabile, salta i surrogate e tronca il suffisso; se non esiste, il limite superiore viene omesso. Esempi: `a + U+10FFFF → b`, `U+D7FF → U+E000`, solo U+10FFFF → nessun upper bound. `%` e `_` rimangono caratteri letterali: non si usa LIKE.
 
-È un prefisso della chiave normalizzata, non una ricerca per parole, sottostringhe, traslitterazione o equivalenza fonetica. Il lowercase contestuale, per esempio il sigma greco finale, resta quello della policy v1; la ricerca non introduce una diversa equivalenza. Non vengono aggiunti FTS5 o servizi esterni.
+La corrispondenza è sulla chiave piegata: `strasse` trova `Straße`, mentre `cafe` e `café` restano testi diversi. Non è una ricerca per parole, traslitterazione o equivalenza fonetica.
+
+## Ricerca dentro il nome
+
+Con `SearchQuery::inside`, che la finestra usa per ogni ricerca, la lista continua con i nomi che contengono il testo dopo il primo carattere: `instr(search_key, testo) > 1`, letterale come il prefisso. Prima vengono tutti i nomi che iniziano con il testo, poi gli altri, ciascun gruppo in ordine di chiave. `CatalogPage::inside_from` indica la prima voce del secondo gruppo nella pagina, e il cursore ricorda quale dei due intervalli sta percorrendo. Un cursore dell'altra modalità restituisce `InvalidCursor`.
+
+Il secondo gruppo legge l'indice di ricerca in ordine e si ferma a pagina piena: non c'è un indice aggiuntivo. Le misure e il confronto con un indice FTS5 trigram sono in [GV-26](validation/GV-26.md#ricerca-dentro-il-nome-feat-01-11-dicembre): fino a 100.000 nodi la ricerca resta sotto 12 ms. Per evidenziare il testo trovato, `search_key::find` riporta la corrispondenza sui caratteri del nome originale, con i segni combinanti; se la piegatura non si divide carattere per carattere, il nome compare senza evidenziazione.
 
 ## Debounce e cancellazione logica
 

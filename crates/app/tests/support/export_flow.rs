@@ -1,6 +1,6 @@
 use super::*;
 use gramvault_app::{
-    cache::{BlobCache, CacheConfig},
+    cache::DownloadArea,
     folders::{MANIFEST, Manifest, Outcome, export_folder, verify_export},
     transfers::DownloadService,
 };
@@ -67,15 +67,7 @@ async fn put_dir(rig: &Rig, parent: NodeId, name: &str) -> NodeId {
 }
 
 fn downloads(rig: &Rig) -> DownloadService {
-    let cache = BlobCache::open(
-        rig.catalog.handle(),
-        rig.seed.vault_id,
-        CacheConfig {
-            root: rig.path("cache"),
-            budget_bytes: 1 << 20,
-        },
-    )
-    .unwrap();
+    let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache)
 }
 
@@ -259,13 +251,24 @@ impl gramvault_app::transfers::Clock for Halt {
 
 #[tokio::test]
 async fn conserved_versions_are_exported_beside_the_file_without_overwrites() {
+    check_conserved_versions("report.txt", "report (versione 1).txt", false).await;
+}
+
+#[tokio::test]
+async fn long_version_names_keep_the_suffix_and_original_name_in_the_manifest() {
+    let name = format!("{}xyz.pdf", "é".repeat(124));
+    let version = format!("{} (versione 1).pdf", "é".repeat(119));
+    check_conserved_versions(&name, &version, true).await;
+}
+
+async fn check_conserved_versions(name: &str, version_name: &str, mapped: bool) {
     use gramvault_app::{
         folders::{ExportOptions, export_folder_with},
         transfers::{Limits, RetryPolicy, Scheduler, Stager, UploadService},
     };
     let rig = Rig::new().await;
     let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
-    let (report, _) = put_file(&rig, docs, "report.txt", b"first draft\n").await;
+    let (report, _) = put_file(&rig, docs, name, b"first draft\n").await;
     let staging = rig.path("staging-files");
     fs::create_dir_all(&staging).unwrap();
     let uploads = UploadService::new(
@@ -325,12 +328,9 @@ async fn conserved_versions_are_exported_beside_the_file_without_overwrites() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        fs::read(plain.root.join("report.txt")).unwrap(),
-        b"final version\n"
-    );
+    assert_eq!(fs::read(plain.root.join(name)).unwrap(), b"final version\n");
     assert!(
-        !plain.root.join("report (versione 1).txt").exists(),
+        !plain.root.join(version_name).exists(),
         "current only by default"
     );
 
@@ -349,12 +349,9 @@ async fn conserved_versions_are_exported_beside_the_file_without_overwrites() {
     .await
     .unwrap();
     assert!(full.complete);
+    assert_eq!(fs::read(full.root.join(name)).unwrap(), b"final version\n");
     assert_eq!(
-        fs::read(full.root.join("report.txt")).unwrap(),
-        b"final version\n"
-    );
-    assert_eq!(
-        fs::read(full.root.join("report (versione 1).txt")).unwrap(),
+        fs::read(full.root.join(version_name)).unwrap(),
         b"first draft\n"
     );
     let manifest: Manifest =
@@ -365,10 +362,50 @@ async fn conserved_versions_are_exported_beside_the_file_without_overwrites() {
         .find(|e| e.kind == "version")
         .unwrap();
     assert_eq!(version.node_id, report);
-    assert_eq!(version.path, "report (versione 1).txt");
+    assert_eq!(version.path, version_name);
+    assert_eq!(version.original_name.as_deref(), mapped.then_some(name));
     let verified = verify_export(&full.root).unwrap();
     assert!(verified.mismatched.is_empty());
     assert_eq!(verified.verified, 2);
+}
+
+#[tokio::test]
+async fn long_export_roots_and_reserved_components_fit_on_disk() {
+    let rig = Rig::new().await;
+    let root_name = "r".repeat(255);
+    let docs = put_dir(&rig, rig.seed.root_id, &root_name).await;
+    let original = format!("CON.{}.pdf", "x".repeat(247));
+    let mapped = format!("_CON.{}.pdf", "x".repeat(246));
+    put_file(&rig, docs, &original, b"archive file").await;
+    let out = rig.path("long-export");
+    fs::create_dir(&out).unwrap();
+    let existing = out.join(&root_name);
+    fs::create_dir(&existing).unwrap();
+    let report = export_folder(
+        &downloads(&rig),
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(report.complete);
+    assert_eq!(report.root, out.join(format!("{} (1)", "r".repeat(251))));
+    assert_eq!(fs::read_dir(existing).unwrap().count(), 0);
+    assert_eq!(
+        fs::read(report.root.join(&mapped)).unwrap(),
+        b"archive file"
+    );
+    let manifest: Manifest = serde_json::from_slice(&fs::read(report.manifest).unwrap()).unwrap();
+    assert_eq!(manifest.entries[0].path, mapped);
+    assert_eq!(
+        manifest.entries[0].original_name.as_deref(),
+        Some(original.as_str())
+    );
+    assert_eq!(verify_export(&report.root).unwrap().verified, 1);
 }
 
 #[tokio::test]

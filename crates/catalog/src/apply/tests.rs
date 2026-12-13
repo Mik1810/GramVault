@@ -556,6 +556,53 @@ fn rows_raw(conn: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
 }
 
 #[test]
+fn v1_events_with_equal_search_keys_replay_with_distinct_logical_names() {
+    let mut previous = Fixture::at(16);
+    // Applying reads the fork tables of schema 19 (STORAGE-03); the rest of
+    // the old schema is what this test compares.
+    let fork_tables = include_str!("../../migrations/0019_fork_rule.sql")
+        .split("-- Archives blocked")
+        .next()
+        .unwrap();
+    previous.conn.execute_batch(fork_tables).unwrap();
+    let mut current = Fixture::empty();
+    current.seed = previous.seed.clone();
+    transactions::create_vault(&mut current.conn, &current.seed).unwrap();
+    let root = previous.seed.root_id;
+    for (seq, name) in [(1, "Straße"), (2, "Strasse")] {
+        let node = NodeId::new_random();
+        let event = previous.envelope(
+            seq,
+            previous.record().head_hash.into(),
+            Mutation::DirCreate(DirCreate {
+                node_id: node.into(),
+                parent_id: root.into(),
+                name: LogicalName::new(name).unwrap().into(),
+            }),
+        );
+        assert_eq!(
+            previous.apply(&event, seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        assert_eq!(
+            current.apply(&event, seq as i64),
+            ApplyOutcome::Applied { seq }
+        );
+        assert_eq!(previous.node(node), current.node(node));
+    }
+    assert_eq!(previous.record().head_hash, current.record().head_hash);
+    let query = queries::search::SearchQuery::new(current.seed.vault_id, "strasse").unwrap();
+    let page = queries::search::find(
+        &mut current.conn,
+        &mut queries::NavigationState::new(),
+        query,
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 2);
+}
+
+#[test]
 fn every_v1_mutation_replays_with_the_same_semantic_result() {
     let mut f = Fixture::new();
     let root = f.seed.root_id;
@@ -1315,4 +1362,112 @@ fn sealed_files_keep_their_stored_size_through_a_checkpoint() {
         ),
         Err(CatalogError::InvalidEvent)
     ));
+}
+
+/// STORAGE-03: a sibling that reached the channel later is set aside with
+/// its whole branch, even past a gap; the kept branch goes on and the vault
+/// stays writable. Reading an event set aside again changes nothing.
+#[test]
+fn a_later_sibling_and_its_branch_are_set_aside() {
+    let mut f = Fixture::new();
+    let genesis = f.record().head_hash.into();
+    let kept = f.directory(1, genesis);
+    assert_eq!(f.apply(&kept, 10), ApplyOutcome::Applied { seq: 1 });
+    let other = f.directory(1, genesis);
+    assert_eq!(f.apply(&other, 11), ApplyOutcome::SetAside { seq: 1 });
+    let other_next = f.directory(2, other.encode().unwrap().event_hash);
+    assert_eq!(f.apply(&other_next, 12), ApplyOutcome::SetAside { seq: 2 });
+    let other_far = f.directory(3, other_next.encode().unwrap().event_hash);
+    assert_eq!(f.apply(&other_far, 13), ApplyOutcome::SetAside { seq: 3 });
+    let next = f.directory(2, kept.encode().unwrap().event_hash);
+    assert_eq!(f.apply(&next, 14), ApplyOutcome::Applied { seq: 2 });
+    assert_eq!(f.apply(&other, 11), ApplyOutcome::SetAside { seq: 1 });
+    assert_eq!(f.record().read_only, None);
+    assert_eq!(f.record().head_seq, 2);
+    assert!(!fork::lost(&f.conn, f.seed.vault_id).unwrap());
+    assert_eq!(f.count("SELECT COUNT(*) FROM fork_set_aside"), 3);
+    assert_eq!(f.count("SELECT COUNT(*) FROM applied_events"), 2);
+    assert_eq!(f.count("SELECT kept_message_id FROM forks WHERE seq=1"), 10);
+}
+
+/// STORAGE-03: the sibling that arrives now reached the channel before the
+/// event this catalog applied: this catalog is on the losing branch, stays
+/// read-only and records the fork as lost, to realign later.
+#[test]
+fn an_earlier_sibling_means_this_catalog_lost_the_fork() {
+    let mut f = Fixture::new();
+    let genesis = f.record().head_hash.into();
+    let applied = f.directory(1, genesis);
+    assert_eq!(f.apply(&applied, 20), ApplyOutcome::Applied { seq: 1 });
+    let earlier = f.directory(1, genesis);
+    assert_eq!(
+        f.apply(&earlier, 15),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::EventFork
+        }
+    );
+    assert_eq!(f.record().read_only, Some(ReadOnlyReason::EventFork));
+    assert!(fork::lost(&f.conn, f.seed.vault_id).unwrap());
+    assert_eq!(f.count("SELECT kept_message_id FROM forks WHERE seq=1"), 15);
+    assert_eq!(f.count("SELECT COUNT(*) FROM fork_set_aside"), 0);
+}
+
+/// A seq taken again by an event chained elsewhere is not a fork between
+/// siblings: the rule does not decide it and the vault blocks as before.
+#[test]
+fn a_conflict_that_is_not_between_siblings_still_blocks() {
+    let mut f = Fixture::new();
+    let genesis = f.record().head_hash.into();
+    let applied = f.directory(1, genesis);
+    assert_eq!(f.apply(&applied, 10), ApplyOutcome::Applied { seq: 1 });
+    let stranger = f.directory(1, gramvault_protocol::Hash256::from_bytes([7; 32]));
+    assert_eq!(
+        f.apply(&stranger, 11),
+        ApplyOutcome::Blocked {
+            reason: ReadOnlyReason::EventFork
+        }
+    );
+    assert!(!fork::lost(&f.conn, f.seed.vault_id).unwrap());
+    assert_eq!(f.count("SELECT COUNT(*) FROM forks"), 0);
+}
+
+/// Schema 19 examines again the archives a fork blocked under the old rule:
+/// the block goes and the events refused are read again by the next check.
+/// Other archives keep their state.
+#[test]
+fn schema_19_examines_again_the_archives_blocked_by_a_fork() {
+    let mut f = Fixture::at(18);
+    let vault = f.seed.vault_id;
+    f.conn
+        .execute(
+            "UPDATE vaults SET read_only_reason='event_fork' WHERE vault_id=?1",
+            [vault.as_bytes()],
+        )
+        .unwrap();
+    for (message, marker, state) in [
+        (5, "event", "conflict"),
+        (6, "event", "valid"),
+        (7, "data", "conflict"),
+    ] {
+        f.conn
+            .execute(
+                "INSERT INTO observations(vault_id,chat_id,message_id,marker_type,validation_state) VALUES(?1,?2,?3,?4,?5)",
+                params![vault.as_bytes(), f.seed.chat_id, message, marker, state],
+            )
+            .unwrap();
+    }
+    migrations::migrate(&mut f.conn, f._dir.path(), Duration::from_secs(5), 0).unwrap();
+    assert_eq!(f.record().read_only, None);
+    let state = |message: i64| -> String {
+        f.conn
+            .query_row(
+                "SELECT validation_state FROM observations WHERE message_id=?1",
+                [message],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(state(5), "unvalidated");
+    assert_eq!(state(6), "valid");
+    assert_eq!(state(7), "conflict");
 }

@@ -6,6 +6,8 @@
 //!     cargo run --release -p gramvault-catalog-bench -- <nodes> [seed] [dir]
 //!     cargo run --release -p gramvault-catalog-bench -- replay [events] [cadence]
 //!     cargo run --release -p gramvault-catalog-bench -- stage [MiB] [dir]
+//!     cargo run --release -p gramvault-catalog-bench -- contains [nodes] [seed]
+mod contains;
 mod stage;
 use gramvault_catalog::{
     Catalog, CatalogHandle, CatalogOptions, FileMetadata, VaultSeed,
@@ -67,6 +69,17 @@ pub struct Dataset {
 }
 
 async fn generate(handle: &CatalogHandle, nodes: u64, seed: u64) -> Dataset {
+    generate_named(handle, nodes, seed, name).await
+}
+
+/// The tree of [generate], with names chosen by `name`. Every name must be
+/// unique for its counter, as two entries of a folder may get any pair.
+async fn generate_named(
+    handle: &CatalogHandle,
+    nodes: u64,
+    seed: u64,
+    name: fn(&mut Rng, u64) -> LogicalName,
+) -> Dataset {
     let mut rng = Rng(seed);
     let vault = VaultSeed {
         vault_id: VaultId::from_bytes(rng.id()).unwrap(),
@@ -491,6 +504,14 @@ async fn main() {
             report.prepare.as_secs_f64(),
             report.verify.as_secs_f64()
         );
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("contains") {
+        args.next();
+        let nodes: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(100_000);
+        let seed: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(26);
+        let temp = tempfile::tempdir().unwrap();
+        contains::run(nodes, seed, temp.path(), 50).await;
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("replay") {

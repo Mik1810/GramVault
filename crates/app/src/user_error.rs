@@ -89,6 +89,8 @@ codes! {
     ArchiveKeyDocumentMissing = "archive_key_document_missing",
     ArchiveKeyStorage = "archive_key_storage",
     ArchiveRestoreIncomplete = "archive_restore_incomplete",
+    ArchiveNotBehind = "archive_not_behind",
+    QueueChanged = "queue_changed",
     // Edits
     NameInvalid = "name_invalid",
     NameReserved = "name_reserved",
@@ -561,6 +563,9 @@ impl From<RecoveryError> for UserError {
             RecoveryError::Denied => Code::NoPermission,
             RecoveryError::Unavailable => Code::Offline,
             RecoveryError::Io => Code::LocalFiles,
+            // Handled by restoring again without it; left here only if the
+            // caller has no other candidate to try.
+            RecoveryError::LosingCheckpoint(_) => Code::ArchiveRestoreIncomplete,
         };
         Self::of(code, &error)
     }
@@ -574,6 +579,7 @@ impl From<DownloadError> for UserError {
             DownloadError::NoCopy => Code::RemoteMissing,
             DownloadError::Denied => Code::NoPermission,
             DownloadError::Offline => Code::Offline,
+            DownloadError::DestinationUnavailable => Code::DestinationUnusable,
             DownloadError::Corrupt => Code::FileCorrupt,
             DownloadError::Open => Code::NoAppToOpen,
             DownloadError::InProgress => Code::Unexpected,
@@ -603,6 +609,8 @@ impl From<VaultError> for UserError {
             E::Pending => Code::UploadsPending,
             E::KeyStorage => Code::ArchiveKeyStorage,
             E::RecoveryIncomplete => Code::ArchiveRestoreIncomplete,
+            E::NotBehind => Code::ArchiveNotBehind,
+            E::QueueChanged => Code::QueueChanged,
             E::NoCheckpoint => Code::NoCheckpoint,
             E::SourceMissing => Code::SourceMissing,
             E::TooMany => {
