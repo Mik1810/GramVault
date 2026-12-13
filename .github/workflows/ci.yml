@@ -27,8 +27,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Skips the rest when the same content was already checked (#99).
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: bash scripts/ci-already-checked.sh
+
   rust:
     name: Rust (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -40,12 +63,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install pinned components
         shell: bash
         run: rustup show active-toolchain
+      # The Cargo registry and target/ (the default folder: the action
+      # ignores CARGO_TARGET_DIR), keyed by OS, rustc and Cargo.lock. Saved
+      # only by pushes to dev and main, so pull requests do not fill the
+      # repository's cache space with one copy each.
+      - name: Restore the Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
@@ -57,7 +88,7 @@ jobs:
       # The authenticated guest tests download this CLI (verify_ci_bundle.py).
       - name: Preserve tested Windows CLI
         if: runner.os == 'Windows' && github.event_name == 'push'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gramvault-cli-windows-x64
           path: target/debug/gramvault-cli.exe
@@ -66,13 +97,15 @@ jobs:
 
   frontend:
     name: Window (TypeScript)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

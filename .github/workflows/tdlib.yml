@@ -48,25 +48,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Skips the builds on a pull request from dev that brings nothing new
+  # (#99). Pushes to main always build: that run fills main's cache, which
+  # tags and releases read. A schedule or a manual run always builds.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          MERGE_RULE: "false"
+        run: bash scripts/ci-already-checked.sh
+
   windows:
     name: Windows build and smoke
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: ./scripts/Setup-Rust.ps1
       - name: Restore vcpkg binary cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/AppData/Local/vcpkg/archives
           key: vcpkg-${{ runner.os }}-${{ hashFiles('native/tdlib.lock.json') }}
       - name: Restore pinned TDLib
         id: native-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .local/tdlib
@@ -82,7 +108,7 @@ jobs:
       # The authenticated guest tests download this bundle (verify_ci_bundle.py).
       - name: Preserve native bundle and checksums
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tdlib-windows-x64-smoke
           retention-days: 7
@@ -99,17 +125,19 @@ jobs:
 
   linux:
     name: Linux build
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     # The oldest supported system, as for the package.
     runs-on: ubuntu-22.04
     # A build without cache takes most of this.
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Restore pinned TDLib
         id: tdlib
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .local/tdlib-linux
           key: tdlib-linux-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/build-tdlib-linux.sh') }}
@@ -123,7 +151,7 @@ jobs:
         run: JOBS=4 bash scripts/build-tdlib-linux.sh
       - name: Save pinned TDLib
         if: steps.tdlib.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .local/tdlib-linux
           key: ${{ steps.tdlib.outputs.cache-primary-key }}
@@ -137,7 +165,7 @@ jobs:
             echo "::warning::The cached library differs from native/artifacts.linux-x64.json: commit the tdlib-linux-manifest artifact of this run."
           fi
       - name: Preserve the manifest
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tdlib-linux-manifest
           path: .local/tdlib-linux/artifacts.linux-x64.json
@@ -153,7 +181,7 @@ jobs:
       contents: read
       issues: write        # open the reminder issue
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compare the pinned version with TDLib's latest

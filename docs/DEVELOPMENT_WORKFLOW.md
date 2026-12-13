@@ -31,10 +31,10 @@ Per produrre gli EXE Windows da WSL usare scripts/build-windows-from-wsl.sh con 
 
 | File | Nome | Quando | Cosa fa |
 | --- | --- | --- | --- |
-| `ci.yml` | CI | ogni push e PR, tranne le modifiche di sola documentazione | fmt, clippy e test Rust su Linux e Windows, type-check e build della finestra |
+| `ci.yml` | CI | ogni push e PR, tranne le modifiche di sola documentazione; saltata quando il contenuto è già stato controllato (sotto) | fmt, clippy e test Rust su Linux e Windows con la cache di Cargo, type-check e build della finestra |
 | `packages.yml` | Packages | PR verso `main`, a mano (Run workflow), richiamato dalla release | costruisce e verifica MSI, `.deb`, AppImage e Flatpak e li conserva come artefatti per 7 giorni |
 | `release.yml` | Release | tag `v*.*.*` su `main` | controlla tag e versioni, richiama Packages con l'attestazione di provenienza, crea la release in bozza |
-| `tdlib.yml` | TDLib | modifiche al pin, agli script nativi o al codice che parla con TDLib; lunedì e giovedì su `main`; a mano | compila la TDLib fissata nella cache, smoke nativo su Windows, issue quando esce una TDLib più recente |
+| `tdlib.yml` | TDLib | modifiche al pin, agli script nativi o al codice che parla con TDLib, saltata come la CI quando il contenuto è già stato controllato; lunedì e giovedì su `main`; a mano | compila la TDLib fissata nella cache, smoke nativo su Windows, issue quando esce una TDLib più recente |
 | `site.yml` | Site | push su `main` in `site/` | pubblica la guida su GitHub Pages |
 
 Un pacchetto nuovo (macOS, per esempio) è un job in più in `packages.yml`, con il suo file aggiunto all'elenco di `release.yml`, come è stato per AppImage e Flatpak.
@@ -43,11 +43,13 @@ I colori e le descrizioni delle label stanno in `.github/labels.json`; dopo una 
 
 ## CI e merge
 
+CI e TDLib non rifanno controlli già fatti sullo stesso contenuto (#99). Il primo job, `Changes`, esegue `scripts/ci-already-checked.sh` e salta il resto quando il contenuto è quello della testa di `dev`, già controllata dal push su `dev`: una PR da `dev` di questo repository, se `dev` contiene già `main` (il merge di prova della PR ha allora lo stesso albero; con un commit su `main` che `dev` non ha, la PR controlla tutto); e, per la sola CI, un push su `main` il cui merge commit ha lo stesso albero della testa di `dev`. TDLib gira sempre sui push su `main`, perché quel run riempie la cache di `main` che leggono i tag e la release. PR da altri rami o fork, run programmati e run a mano girano sempre. Packages gira comunque sulla PR. I job Rust della CI usano la cache di Cargo (`Swatinem/rust-cache`), salvata solo dai push su `dev` e `main`.
+
 1. Pubblicare il blocco su dev. CI gira a ogni push; TDLib quando cambiano pin, script nativi o codice che parla con TDLib.
 2. Verificare risultati sull'esatto head dev: CI su Linux e Windows, e TDLib quando richiesto dalle modifiche. Attendere gli stessi run/handle; nessuna ripartenza dovuta al solo timeout di lettura.
 3. Aprire o aggiornare una PR dev → main. La PR esegue anche Packages: MSI, `.deb`, AppImage e Flatpak devono costruirsi e superare la verifica prima del merge.
 4. Con autorizzazione al merge, usare expected head e metodo merge. Se main è avanzato in modo incompatibile, prima integrare main in dev e validare il risultato.
-5. Verificare la CI del merge su main. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
+5. Verificare i run del merge su main: con lo stesso albero di dev, la CI risulta saltata dopo `Changes`; TDLib gira se il merge tocca i suoi percorsi. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
 
 Le TDLib compilate per Windows e Linux vivono nella cache di GitHub Actions, una per branch: dev e i tag leggono anche quella di main, main non legge quella di dev. Packages e Release la ripristinano soltanto e si fermano se manca. GitHub elimina le cache non usate da 7 giorni; una TDLib ricompilata non avrebbe gli stessi SHA-256 dei manifest in `native/` e andrebbe fissata di nuovo. Per evitarlo il workflow TDLib gira in automatico su main ogni lunedì e giovedì: ripristinare la cache conta come uso e la mantiene. GitHub disattiva i run programmati dopo 60 giorni senza attività nel repository; in quel caso va riattivato dalla scheda Actions.
 
