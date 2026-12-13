@@ -246,7 +246,7 @@ function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | 
           <EntryIcon entry={entry} />
           <button className="icon-button" aria-label={t('explorer.deselect')} onClick={clear}><X aria-hidden="true" /></button>
         </div>
-        <h2>{entry.name}</h2>
+        <h2 title={entry.name}>{entry.name}</h2>
         <dl>
           <div><dt>{t('explorer.columns.type')}</dt><dd>{kindLabel(entry)}</dd></div>
           {entry.kind === 'file' && <>
