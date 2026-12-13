@@ -43,13 +43,13 @@ I colori e le descrizioni delle label stanno in `.github/labels.json`; dopo una 
 
 ## CI e merge
 
-CI e TDLib non rifanno controlli già fatti sullo stesso contenuto (#99). Il primo job, `Already checked?`, esegue `scripts/ci-already-checked.sh` e salta il resto in due casi: una PR da `dev` di questo repository, perché il push su `dev` ha già controllato la sua testa e la PR mostra quei controlli; un push su `main` il cui merge commit ha lo stesso albero della testa di `dev`, cioè ogni merge di questo flusso. PR da altri rami o fork, run programmati e run a mano girano sempre. Packages gira comunque sulla PR. I job Rust della CI usano la cache di Cargo (`Swatinem/rust-cache`), salvata solo dai push su `dev` e `main`.
+CI e TDLib non rifanno controlli già fatti sullo stesso contenuto (#99). Il primo job, `Changes`, esegue `scripts/ci-already-checked.sh` e salta il resto in due casi: una PR da `dev` di questo repository, perché il push su `dev` ha già controllato la sua testa e la PR mostra quei controlli; un push su `main` il cui merge commit ha lo stesso albero della testa di `dev`, cioè ogni merge di questo flusso. PR da altri rami o fork, run programmati e run a mano girano sempre. Packages gira comunque sulla PR. I job Rust della CI usano la cache di Cargo (`Swatinem/rust-cache`), salvata solo dai push su `dev` e `main`.
 
 1. Pubblicare il blocco su dev. CI gira a ogni push; TDLib quando cambiano pin, script nativi o codice che parla con TDLib.
 2. Verificare risultati sull'esatto head dev: CI su Linux e Windows, e TDLib quando richiesto dalle modifiche. Attendere gli stessi run/handle; nessuna ripartenza dovuta al solo timeout di lettura.
 3. Aprire o aggiornare una PR dev → main. La PR esegue anche Packages: MSI, `.deb`, AppImage e Flatpak devono costruirsi e superare la verifica prima del merge.
 4. Con autorizzazione al merge, usare expected head e metodo merge. Se main è avanzato in modo incompatibile, prima integrare main in dev e validare il risultato.
-5. Verificare i run del merge su main: con lo stesso albero di dev, CI e TDLib risultano saltati dopo `Already checked?`. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
+5. Verificare i run del merge su main: con lo stesso albero di dev, CI e TDLib risultano saltati dopo `Changes`. Fast-forward dev al nuovo main solo se dev non contiene nuovo lavoro. Non cancellare dev.
 
 Le TDLib compilate per Windows e Linux vivono nella cache di GitHub Actions, una per branch: dev e i tag leggono anche quella di main, main non legge quella di dev. Packages e Release la ripristinano soltanto e si fermano se manca. GitHub elimina le cache non usate da 7 giorni; una TDLib ricompilata non avrebbe gli stessi SHA-256 dei manifest in `native/` e andrebbe fissata di nuovo. Per evitarlo il workflow TDLib gira in automatico su main ogni lunedì e giovedì: ripristinare la cache conta come uso e la mantiene. GitHub disattiva i run programmati dopo 60 giorni senza attività nel repository; in quel caso va riattivato dalla scheda Actions.
 

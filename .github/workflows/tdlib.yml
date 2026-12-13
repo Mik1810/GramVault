@@ -51,7 +51,7 @@ jobs:
   # Skips the builds when the same content was already checked (#99); a
   # schedule or a manual run always builds.
   changes:
-    name: Already checked?
+    name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
