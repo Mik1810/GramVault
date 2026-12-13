@@ -25,7 +25,7 @@ const notices = buildNotices({
   root,
   fail,
   rustTarget: 'x86_64-unknown-linux-gnu',
-  native: [[`TDLib (libreria nativa, commit ${built.tdlib_revision})`, join(install, 'licenses/TDLib.txt')]],
+  native: [[`TDLib (native library, commit ${built.tdlib_revision})`, join(install, 'licenses/TDLib.txt')]],
 });
 const target = join(root, 'target/deb');
 mkdirSync(target, { recursive: true });

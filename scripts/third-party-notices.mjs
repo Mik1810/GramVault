@@ -32,7 +32,7 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
       if (!licenseFile.test(name) || !statSync(path).isFile()) continue;
       const text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').trim();
       const key = sha256(text);
-      if (seen.has(key)) { lines.push('', `[${name}: stesso testo di ${seen.get(key)}]`); continue; }
+      if (seen.has(key)) { lines.push('', `[${name}: same text as ${seen.get(key)}]`); continue; }
       seen.set(key, `${owner} (${name})`);
       lines.push('', `--- ${name} ---`, text);
     }
@@ -40,11 +40,11 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
   }
 
   out.push(
-    'GramVault — avvisi di terze parti',
+    'GramVault — third-party notices',
     '',
-    'GramVault è distribuito con la GNU Affero General Public License v3.0 o successiva (file LICENSE).',
-    'Il programma include i componenti elencati qui sotto, ciascuno con la propria licenza.',
-    'Codice sorgente di GramVault: https://github.com/Mik1810/GramVault',
+    'GramVault is distributed under the GNU Affero General Public License v3.0 or later (file LICENSE).',
+    'The program includes the components listed below, each under its own license.',
+    'GramVault source code: https://github.com/Mik1810/GramVault',
   );
 
   // Native libraries shipped with the package.
@@ -58,7 +58,7 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
   section('Unicode Character Database 17.0.0 (case folding)', ['', readFileSync(unicodeLicense, 'utf8').trim()]);
 
   // Icons copied into the frontend.
-  section('Atom Material Icons 2.0.1 e Material Icon Theme (icone dei file)', ['',
+  section('Atom Material Icons 2.0.1 and Material Icon Theme (file icons)', ['',
     'MIT License', '',
     'Copyright (c) 2023 Elior "Mallowigi" Boukhobza and Philipp "PKief" Kief',
     'Copyright (c) 2021 Philipp Kief', '',
@@ -85,7 +85,7 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
     const dir = join(desktop, key);
     if (!existsSync(dir)) fail(`${key} not installed: run npm ci in apps/desktop`);
     const name = key.slice('node_modules/'.length);
-    section(`npm: ${name} ${value.version} — ${value.license ?? 'licenza non dichiarata'}`, texts(dir, name));
+    section(`npm: ${name} ${value.version} — ${value.license ?? 'license not declared'}`, texts(dir, name));
   }
 
   // Rust crates linked into gramvault-desktop for this platform (normal
@@ -117,8 +117,8 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
       const path = join(dirname(pkg.manifest_path), pkg.license_file);
       if (existsSync(path) && !lines.some((line) => line.includes(pkg.license_file))) lines.push('', readFileSync(path, 'utf8').trim());
     }
-    section(`Rust: ${pkg.name} ${pkg.version} — ${pkg.license ?? 'vedi testo'}${pkg.repository ? ` (${pkg.repository})` : ''}`,
-      lines.length ? lines : ['', `Licenza dichiarata: ${pkg.license ?? 'non dichiarata'}. Il pacchetto non include un file di licenza.`]);
+    section(`Rust: ${pkg.name} ${pkg.version} — ${pkg.license ?? 'see text'}${pkg.repository ? ` (${pkg.repository})` : ''}`,
+      lines.length ? lines : ['', `Declared license: ${pkg.license ?? 'not declared'}. The package does not include a license file.`]);
   }
 
   return {

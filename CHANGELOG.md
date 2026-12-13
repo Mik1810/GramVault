@@ -7,6 +7,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 ### Fixed
 
 - The Details pane no longer jumps when you move between files: the name always takes two lines, and a longer one ends with an ellipsis and shows in full in its tooltip.
+- The Windows installer is entirely in English, and the image on its first and last page no longer has a light border.
 
 ## [1.4.0] - 2026-12-13
 

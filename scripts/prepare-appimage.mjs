@@ -95,11 +95,11 @@ function systemSections(dir) {
   const sourceUrl = (source, version) => os.ID === 'debian'
     ? `https://sources.debian.org/src/${source}/${version}/`
     : `https://launchpad.net/ubuntu/+source/${source}/${version}`;
-  const sections = [['Librerie di sistema incluse nell\'AppImage', ['',
-    `L'AppImage contiene, senza modifiche, queste librerie di ${os.PRETTY_NAME ?? 'sistema'}, il sistema su cui è costruito.`,
-    'Sono collegate dinamicamente: si possono sostituire con altre versioni compatibili estraendo l\'AppImage',
-    '(--appimage-extract) e cambiando i file in usr/lib. Il codice sorgente di ogni libreria, nella versione',
-    'inclusa, è all\'indirizzo indicato nella sua sezione.',
+  const sections = [['System libraries included in the AppImage', ['',
+    `The AppImage contains, unmodified, these libraries of ${os.PRETTY_NAME ?? 'the system'}, the system it is built on.`,
+    'They are linked dynamically: they can be replaced with other compatible versions by extracting the AppImage',
+    '(--appimage-extract) and changing the files in usr/lib. The source code of each library, in the included',
+    'version, is at the address given in its section.',
   ]]];
   for (const pkg of [...byPackage.keys()].sort()) {
     const [name] = pkg.split(':');
@@ -107,9 +107,9 @@ function systemSections(dir) {
     const copyright = join('/usr/share/doc', name, 'copyright');
     const text = existsSync(copyright) ? readFileSync(copyright, 'utf8').replace(/\r\n/g, '\n').trim() : null;
     if (!text) fail(`${copyright} is missing`);
-    sections.push([`Libreria di sistema: ${name} ${version}`, ['',
-      `File: ${byPackage.get(pkg).sort().join(', ')}`,
-      `Sorgente: ${source} ${sourceVersion}, ${sourceUrl(source, sourceVersion)}`,
+    sections.push([`System library: ${name} ${version}`, ['',
+      `Files: ${byPackage.get(pkg).sort().join(', ')}`,
+      `Source: ${source} ${sourceVersion}, ${sourceUrl(source, sourceVersion)}`,
       '', text]]);
   }
   return { sections, packages: byPackage.size, files: [...byPackage.values()].reduce((sum, list) => sum + list.length, 0) };
@@ -117,9 +117,9 @@ function systemSections(dir) {
 
 // The launcher at the root of the AppDir and the runtime at the start of the
 // file come from the AppImage project, not from a system package.
-const APPIMAGE_RUNTIME = ['AppRun, AppRun.wrapped e runtime dell\'AppImage (AppImage project, licenza MIT)', ['',
-  'File: AppRun, AppRun.wrapped (avvio, da AppImageKit) e il runtime all\'inizio del file .AppImage (type2-runtime).',
-  'Sorgenti: https://github.com/AppImage/AppImageKit e https://github.com/AppImage/type2-runtime', '',
+const APPIMAGE_RUNTIME = ['AppRun, AppRun.wrapped and AppImage runtime (AppImage project, MIT License)', ['',
+  'Files: AppRun, AppRun.wrapped (launcher, from AppImageKit) and the runtime at the start of the .AppImage file (type2-runtime).',
+  'Sources: https://github.com/AppImage/AppImageKit and https://github.com/AppImage/type2-runtime', '',
   'MIT License', '',
   'Copyright (c) 2004-24 Simon Peter and contributors', '',
   'Permission is hereby granted, free of charge, to any person obtaining a copy of this software and',
@@ -141,7 +141,7 @@ const notices = buildNotices({
   root,
   fail,
   rustTarget: 'x86_64-unknown-linux-gnu',
-  native: [[`TDLib (libreria nativa, commit ${built.tdlib_revision})`, join(install, 'licenses/TDLib.txt')]],
+  native: [[`TDLib (native library, commit ${built.tdlib_revision})`, join(install, 'licenses/TDLib.txt')]],
   nativeExtra: system.sections,
 });
 const target = join(root, 'target/appimage');

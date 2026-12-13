@@ -108,17 +108,17 @@ Il comando esegue due passi:
    Scrive anche `target/msi/LICENSE-installer.txt`: l'AGPL con un paragrafo per riga e nessuna riga vuota, per la pagina della licenza dell'installer. Tauri avvolge il file in un suo RTF e trasforma ogni a capo in un paragrafo spaziato. Con il LICENSE originale, che va a capo a mano e separa i paragrafi con righe vuote, ogni riga si spezzerebbe e gli spazi raddoppierebbero.
 2. `tauri build` costruisce l'MSI con [tauri.msi.conf.json](../apps/desktop/tauri.msi.conf.json). Al primo uso Tauri scarica WiX Toolset 3.14 da GitHub e ne controlla l'hash.
 
-Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_it-IT.msi`. Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` e i tre file del pacchetto di Esplora file (sotto). Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
+Il risultato è `target/release/bundle/msi/GramVault_<versione>_x64_en-US.msi`. L'installer è tutto in inglese, come l'app: `wix.language` è `en-US` (#100). Installa per tutta la macchina in `Program Files\GramVault`, con i permessi di amministratore. La cartella contiene l'eseguibile, le 15 DLL accanto, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt` e i tre file del pacchetto di Esplora file (sotto). Il codice di aggiornamento WiX è fisso in `tauri.msi.conf.json`, perché le versioni successive sostituiscano quella installata. La disinstallazione non tocca la cartella dati dell'utente (archivio, catalogo, sessione, credenziali). Se WebView2 manca, l'installer lo scarica.
 
 Controllo del contenuto, senza installare:
 
 ```powershell
-node scripts/verify-msi.mjs target\release\bundle\msi\GramVault_0.1.0_x64_it-IT.msi --secret-env .env
+node scripts/verify-msi.mjs target\release\bundle\msi\GramVault_1.4.0_x64_en-US.msi --secret-env .env
 ```
 
 Il controllo estrae l'MSI in una cartella temporanea (`msiexec /a`) e accetta solo i file attesi, con le DLL identiche al manifest. Con `--secret-env` cerca anche l'api_hash di sviluppo in ogni byte del pacchetto e stampa soltanto se l'ha trovato. Il workflow Packages costruisce e controlla l'MSI con il bundle TDLib nella cache del workflow TDLib, su ogni PR verso `main` o lanciato a mano, poi lo conserva come artefatto `gramvault-windows-x64-msi`.
 
-Le immagini delle pagine dell'installer sono in `apps/desktop/installer/`. `banner.bmp` (493×58) è l'intestazione delle pagine interne, `dialog.bmp` (493×312) l'immagine delle pagine di benvenuto e di fine. Le disegna [scripts/Make-InstallerArt.ps1](../scripts/Make-InstallerArt.ps1) partendo da `icon/gramvault-master.png`. Contengono solo il nome «GramVault», così non vanno tradotte. Si rigenerano con `powershell -File scripts/Make-InstallerArt.ps1` quando cambia l'icona.
+Le immagini delle pagine dell'installer sono in `apps/desktop/installer/`. `banner.bmp` (493×58) è l'intestazione delle pagine interne, `dialog.bmp` (493×312) l'immagine delle pagine di benvenuto e di fine. Le disegna [scripts/Make-InstallerArt.ps1](../scripts/Make-InstallerArt.ps1) partendo da `icon/gramvault-master.png`. Contengono solo il nome «GramVault», così non vanno tradotte. La fascia blu di `dialog.bmp` è disegnata senza antialiasing, così arriva piena fino ai bordi invece di sfumare in una cornice grigia (#100). Si rigenerano con `powershell -File scripts/Make-InstallerArt.ps1` quando cambia l'icona.
 
 Il pacchetto non è firmato: all'apertura Windows mostra l'avviso di SmartScreen per editore sconosciuto.
 

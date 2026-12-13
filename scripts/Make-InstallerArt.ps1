@@ -32,9 +32,13 @@ function New-Logo([int]$size) {
 
 $dialog = New-Object System.Drawing.Bitmap 493, 312, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
 $g = [System.Drawing.Graphics]::FromImage($dialog)
-$g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
+$g.TextRenderingHint = 'AntiAliasGridFit'
 $g.Clear([System.Drawing.Color]::White)
+# Without antialiasing: with it the band's edges blend into the white and draw
+# a light grey frame on the first row and column and at x = 164 (#100).
+$g.SmoothingMode = 'None'; $g.PixelOffsetMode = 'Half'
 $g.FillRectangle((New-Object System.Drawing.SolidBrush $navy), 0, 0, 164, 312)
+$g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'Default'
 $g.DrawImage((New-Logo 104), 30, 90, 104, 104)
 $format = New-Object System.Drawing.StringFormat; $format.Alignment = 'Center'
 $g.DrawString('GramVault', (New-Object System.Drawing.Font 'Segoe UI Semibold', 13), [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF 0, 208, 164, 30), $format)
