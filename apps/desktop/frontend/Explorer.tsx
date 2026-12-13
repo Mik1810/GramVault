@@ -11,7 +11,7 @@ import { dateFormat, language, numberFormat, t } from './i18n';
 import type { ReadFolderPage } from './sidebarPages';
 import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
-import { SIDEBAR_WIDTH, clampSidebarWidth, keyedSidebarWidth, saveSidebarWidth, storedSidebarWidth } from './sidebarWidth';
+import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
 import { highlightParts, rowLayout } from './searchGroups';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
@@ -237,6 +237,9 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
   );
 }
 
+/** The narrowest the file list gets when the Details pane widens (#102); matches styles.css. */
+const LIST_MIN_WIDTH = 240;
+
 function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void }) {
   return (
     <aside className="details" aria-label={t('explorer.details')}>
@@ -246,7 +249,7 @@ function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | 
           <EntryIcon entry={entry} />
           <button className="icon-button" aria-label={t('explorer.deselect')} onClick={clear}><X aria-hidden="true" /></button>
         </div>
-        <h2>{entry.name}</h2>
+        <h2 title={entry.name}>{entry.name}</h2>
         <dl>
           <div><dt>{t('explorer.columns.type')}</dt><dd>{kindLabel(entry)}</dd></div>
           {entry.kind === 'file' && <>
@@ -414,19 +417,25 @@ type PendingListFocus =
   | { kind: 'folder'; key: string };
 
 /**
- * UI-06: the right edge of the sidebar, dragged to make it wider or
- * narrower; arrows, Home and End when focused; a double click brings back
- * the normal width. The width is kept on this PC once changed.
+ * The inner edge of a side pane, dragged to make it wider or narrower:
+ * the right edge of the sidebar (UI-06), the left edge of Details (#102).
+ * Arrows, Home and End when focused; a double click brings back the normal
+ * width. The width is kept on this PC once changed. `room` gives, when the
+ * drag starts, the pane's shown width and how much wider it can grow before
+ * the file list gets too narrow.
  */
-function SidebarResize({ width, resize }: { width: number; resize: (width: number, keep: boolean) => void }) {
+function PaneResize({ pane, width, resize, label, tip, className, room }: {
+  pane: Pane; width: number; resize: (width: number, keep: boolean) => void; label: string; tip: string; className: string;
+  room?: () => { shown: number; spare: number };
+}) {
   const [dragging, setDragging] = useState(false);
-  return <div className="sidebar-resize" role="separator" aria-orientation="vertical" tabIndex={0}
-    aria-label={t('explorer.sidebarWidth')} title={t('explorer.sidebarWidthTip')}
-    aria-valuemin={SIDEBAR_WIDTH.min} aria-valuemax={SIDEBAR_WIDTH.max} aria-valuenow={width}
+  return <div className={className} role="separator" aria-orientation="vertical" tabIndex={0}
+    aria-label={label} title={tip}
+    aria-valuemin={pane.min} aria-valuemax={pane.max} aria-valuenow={width}
     data-dragging={dragging ? '' : undefined}
-    onDoubleClick={() => resize(SIDEBAR_WIDTH.normal, true)}
+    onDoubleClick={() => resize(pane.normal, true)}
     onKeyDown={(event) => {
-      const next = keyedSidebarWidth(width, event.key);
+      const next = keyedWidth(pane, width, event.key);
       if (next === null) return;
       event.preventDefault();
       resize(next, true);
@@ -438,9 +447,13 @@ function SidebarResize({ width, resize }: { width: number; resize: (width: numbe
       handle.setPointerCapture(event.pointerId);
       setDragging(true);
       const start = event.clientX;
-      const from = width;
+      // A pane shown narrower than its saved width (a narrow window) starts
+      // the drag from what is on screen, and grows only into the spare room.
+      const space = room?.();
+      const from = space ? Math.min(width, space.shown) : width;
+      const limit = space ? space.shown + space.spare : Infinity;
       let last = from;
-      const move = (next: PointerEvent) => { last = clampSidebarWidth(from + next.clientX - start); resize(last, false); };
+      const move = (next: PointerEvent) => { last = Math.min(draggedWidth(pane, from, next.clientX - start), Math.max(from, limit)); resize(last, false); };
       const up = () => {
         setDragging(false);
         handle.removeEventListener('pointermove', move);
@@ -464,10 +477,15 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
-  const [sideWidth, setSideWidth] = useState(storedSidebarWidth);
+  const [sideWidth, setSideWidth] = useState(() => storedWidth(SIDEBAR));
   const resizeSidebar = (width: number, keep: boolean) => {
     setSideWidth(width);
-    if (keep) saveSidebarWidth(width);
+    if (keep) saveWidth(SIDEBAR, width);
+  };
+  const [detailsWidth, setDetailsWidth] = useState(() => storedWidth(DETAILS));
+  const resizeDetails = (width: number, keep: boolean) => {
+    setDetailsWidth(width);
+    if (keep) saveWidth(DETAILS, width);
   };
   const rows = useWindow(layout.rows, listDensity().height, more, !transfers?.active);
   const { rowHeight } = rows;
@@ -493,6 +511,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
   const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
+  /** The Details pane on screen and the room the file list can still give it (#102). */
+  const detailsRoom = () => {
+    const shown = document.querySelector('.details')?.getBoundingClientRect().width ?? detailsWidth;
+    const list = document.querySelector('.file-pane')?.getBoundingClientRect().width ?? 0;
+    return { shown: Math.round(shown), spare: Math.max(0, Math.floor(list - LIST_MIN_WIDTH)) };
+  };
   // The path drops its first folders into a "…" when it does not fit.
   const crumbBox = useRef<HTMLElement>(null);
   const crumbList = useRef<HTMLDivElement>(null);
@@ -696,7 +720,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const searchLabel = live ? t('explorer.searchArchive') : t('explorer.searchIn', { folder: folderName(current) });
   const SortIcon = ascending ? ArrowUp : ArrowDown;
   return (
-    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`} style={{ '--side': `${sideWidth}px` } as CSSProperties}>
+    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`} style={{ '--side': `${sideWidth}px`, '--details': `${detailsWidth}px` } as CSSProperties}>
       <header className="addressbar">
         <Tooltips />
         <button className="icon-button" aria-label={t('explorer.back')} data-tip={t('explorer.backTip')} disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
@@ -733,7 +757,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
       </div>
 
       <aside className="sidebar">
-        <SidebarResize width={sideWidth} resize={resizeSidebar} />
+        <PaneResize pane={SIDEBAR} width={sideWidth} resize={resizeSidebar} className="sidebar-resize" label={t('explorer.sidebarWidth')} tip={t('explorer.sidebarWidthTip')} />
         {archives}
         <nav className="folder-nav" aria-label={t('explorer.folders')}>
           <ul><FolderBranch folder={root} active={trashView || transfers?.active ? '' : current.id} highlight={highlight} {...tree} /></ul>
@@ -817,6 +841,8 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         </div>}
       </main>
 
+      {details && <PaneResize pane={DETAILS} width={detailsWidth} resize={resizeDetails} className="details-resize"
+        label={t('explorer.detailsWidth')} tip={t('explorer.detailsWidthTip')} room={detailsRoom} />}
       {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download}
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 

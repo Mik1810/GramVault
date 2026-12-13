@@ -102,7 +102,7 @@ try {
   const all = files(app);
   const elves = all.filter((name) => isElf(join(app, name)));
   const notices = readFileSync(join(app, 'usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt'), 'utf8');
-  if (!notices.includes('Librerie di sistema incluse nell\'AppImage')) fail('the notices do not list the bundled system libraries');
+  if (!notices.includes('System libraries included in the AppImage')) fail('the notices do not list the bundled system libraries');
   let newest = [0, 0];
   for (const name of elves) {
     const versions = [...run('objdump', ['-T', join(app, name)]).matchAll(/GLIBC_([0-9.]+)/g)].map((match) => match[1]);

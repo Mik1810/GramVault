@@ -46,13 +46,13 @@ const notices = buildNotices({
   fail,
   rustTarget: 'x86_64-pc-windows-msvc',
   native: [
-    [`TDLib (libreria nativa, commit ${manifest.tdlib_revision})`, join(licenses, 'TDLib.txt')],
-    ['OpenSSL (libreria nativa, vcpkg)', join(licenses, 'openssl.txt')],
-    ['zlib (libreria nativa, vcpkg)', join(licenses, 'zlib.txt')],
+    [`TDLib (native library, commit ${manifest.tdlib_revision})`, join(licenses, 'TDLib.txt')],
+    ['OpenSSL (native library, vcpkg)', join(licenses, 'openssl.txt')],
+    ['zlib (native library, vcpkg)', join(licenses, 'zlib.txt')],
   ],
   nativeExtra: [['Microsoft Visual C++ Runtime', ['',
-    'Le DLL vcruntime140*, msvcp140*, concrt140 e vccorlib140 sono file ridistribuibili di Microsoft',
-    'Visual C++, distribuiti accanto al programma secondo le condizioni di licenza di Visual Studio.']]],
+    'The DLLs vcruntime140*, msvcp140*, concrt140 and vccorlib140 are redistributable files of Microsoft',
+    'Visual C++, shipped next to the program under the license terms of Visual Studio.']]],
 });
 const target = join(root, 'target/msi');
 mkdirSync(target, { recursive: true });

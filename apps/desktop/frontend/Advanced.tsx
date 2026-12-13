@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, BookOpen, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
@@ -272,14 +272,80 @@ function SpaceCard({ live }: { live: Live }) {
   </section>;
 }
 
-/** Maintenance tools, each with one line on what it does. */
-const tools: { command: string; extra?: Record<string, unknown>; title: Key; text: Key }[] = [
-  { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
-  { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
-  { command: 'verify_restore', title: 'settings.maintenance.verifyRestore', text: 'settings.maintenance.verifyRestoreText' },
-  { command: 'check_catalog', title: 'settings.maintenance.checkCatalog', text: 'settings.maintenance.checkCatalogText' },
-  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
+/**
+ * The tools of Maintenance (#95). The two checks people need come first, in
+ * plain words; the detailed tools stay for bug reports. The queue of changes
+ * waiting is shown by Transfers.
+ */
+type Tool = { command: string; extra?: Record<string, unknown>; title: Key; text: Key; run?: Key };
+const checkTools: Tool[] = [
+  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.checkArchive', text: 'settings.maintenance.checkArchiveText', run: 'settings.maintenance.check' },
+  { command: 'verify_restore', title: 'settings.maintenance.tryRestore', text: 'settings.maintenance.tryRestoreText', run: 'settings.maintenance.tryRestoreRun' },
 ];
+const technicalTools: Tool[] = [
+  { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
+  { command: 'check_catalog', title: 'settings.maintenance.checkCatalog', text: 'settings.maintenance.checkCatalogText' },
+  { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
+];
+const tools: Tool[] = [...checkTools, ...technicalTools];
+
+/** One tool: what it does, its button, and its outcome in its own row. */
+function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: string | null; open: boolean }) {
+  const { t } = useI18n();
+  const last = live.results.find((item) => tools.some((one) => one.command === item.command));
+  const running = busy === tool.command;
+  // The outcome stays in the tool's own row: a floating notice would
+  // cover the rows below it when the window is low.
+  const outcome = !running && last?.command === tool.command ? last : null;
+  // The two checks explain what they found; the other tools only finish.
+  const checks = tool.command === 'reconcile' || tool.command === 'check_catalog';
+  const problems = !outcome?.ok ? []
+    : tool.command === 'reconcile' ? checkProblems(outcome.result)
+      : tool.command === 'check_catalog' ? catalogProblems(outcome.result) : [];
+  // A catalog check fails on errors only; its warnings are things to know.
+  const failed = !!outcome && (!outcome.ok || (tool.command === 'reconcile' && problems.length > 0)
+    || (tool.command === 'check_catalog' && !readCatalogCheck(outcome.result).ok));
+  return <li>
+    <div className="tool-row">
+      <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
+      <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>
+        {running ? t('settings.maintenance.running') : t(tool.run ?? 'settings.maintenance.run')}
+      </button>
+    </div>
+    {running && tool.command === 'verify_restore' && live.status?.rebuild
+      && <div className="tool-progress" role="status"><RebuildBar rebuild={live.status.rebuild} transfer={live.status.transfer} /></div>}
+    {outcome && <div className={`tool-result${failed ? ' failed' : ''}`} role="status">
+      <span>{!outcome.ok ? errorText(outcome.error)
+        : !checks ? t('settings.maintenance.done')
+          : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
+      {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
+        ? <CheckReport result={outcome.result} />
+        : tool.command === 'check_catalog' ? <CatalogCheckReport result={outcome.result} />
+          : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
+      {!outcome.ok && <ErrorDetails error={outcome.error} />}
+    </div>}
+  </li>;
+}
+
+function MaintenanceCards({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
+  const { t } = useI18n();
+  return <>
+    <section className="settings-card" aria-label={t('settings.maintenance.title')}>
+      <ul className="tool-list">
+        {checkTools.map((tool) => <ToolRow key={tool.command} tool={tool} live={live} busy={busy} open={open} />)}
+      </ul>
+    </section>
+    <details className="settings-card settings-technical">
+      <summary>
+        <span className="settings-technical-text"><strong>{t('settings.maintenance.technical')}</strong><span className="hint">{t('settings.maintenance.technicalText')}</span></span>
+        <ChevronRight aria-hidden="true" className="settings-technical-arrow" />
+      </summary>
+      <ul className="tool-list">
+        {technicalTools.map((tool) => <ToolRow key={tool.command} tool={tool} live={live} busy={busy} open={open} />)}
+      </ul>
+    </details>
+  </>;
+}
 
 function ArchivePasswordCard({ live, vault, busy }: { live: Live; vault: string; busy: string | null }) {
   const { t } = useI18n();
@@ -343,9 +409,22 @@ function ArchivePasswordCard({ live, vault, busy }: { live: Live; vault: string;
   </section>;
 }
 
+/** The sections of Settings (#95), in the order of the navigation. */
+const SECTIONS = [
+  { id: 'general', Icon: SlidersHorizontal },
+  { id: 'files', Icon: HardDrive },
+  { id: 'archive', Icon: Archive },
+  { id: 'account', Icon: UserRound },
+  { id: 'maintenance', Icon: Wrench },
+  { id: 'about', Icon: Info },
+] as const;
+type SectionId = (typeof SECTIONS)[number]['id'];
+
 export function Advanced({ live, back, changeCredentials }: { live: Live; back: () => void; changeCredentials: () => void }) {
   // The whole page redraws when the language changes here.
   const { t } = useI18n();
+  const [section, setSection] = useState<SectionId>('general');
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [confirmCredentials, setConfirmCredentials] = useState(false);
   const [api, setApi] = useState<ApiInfo | null>(null);
@@ -357,7 +436,9 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
   const busy = snapshot?.busy ?? (offline(live) ? 'offline' : null);
   const open = !!snapshot?.vault_open;
   const encryptedVault = snapshot?.vault_encrypted ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id : null;
-  const last = live.results.find((item) => tools.some((tool) => tool.command === item.command));
+  const chat = (snapshot?.selection ?? snapshot?.saved_selection)?.chat_id;
+  const channels = (live.lastOk.list_channels?.result as { channels?: { chat_id: number; title: string }[] } | undefined)?.channels;
+  const archiveName = channels?.find((channel) => channel.chat_id === chat)?.title;
 
   useEffect(() => {
     void invoke<string | null>('default_download_dir').then(setSystemDir, () => setSystemDir(null));
@@ -384,21 +465,39 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
     window.setTimeout(() => setSaved(false), 2500);
   }
 
+  /** Arrows, Home and End move between sections, as in a vertical tab list. */
+  function moveTab(key: string, index: number) {
+    const last = SECTIONS.length - 1;
+    const next = key === 'ArrowDown' ? (index === last ? 0 : index + 1) : key === 'ArrowUp' ? (index === 0 ? last : index - 1)
+      : key === 'Home' ? 0 : key === 'End' ? last : null;
+    if (next === null) return false;
+    setSection(SECTIONS[next].id);
+    tabs.current[next]?.focus();
+    return true;
+  }
+
   const custom = folder.trim();
   const invalid = custom !== '' && !absolutePath(custom);
 
-  return <div className="settings">
-    <header className="settings-header">
-      <button className="icon-button" aria-label={t('settings.back')} onClick={back}><ArrowLeft aria-hidden="true" /></button>
-      <h1>{t('settings.title')}</h1>
-      {/* The same indicator as the sidebar, following the connection. */}
-      <div className="mode-indicator settings-state" data-connection={snapshot?.connection}><span />{connectionLabel(live)}</div>
-    </header>
+  const scope: Record<SectionId, string | null> = {
+    general: t('settings.sections.thisPc'),
+    files: t('settings.sections.thisPc'),
+    archive: !open ? t('settings.sections.archiveClosed')
+      : archiveName ? t('settings.sections.archiveOf', { name: archiveName }) : t('settings.sections.archiveOpen'),
+    account: t('settings.sections.accountHint'),
+    maintenance: open ? t('settings.sections.maintenanceHint') : t('settings.sections.archiveClosed'),
+    about: null,
+  };
 
-    <div className="settings-grid">
-      <div className="settings-column">
+  function content() {
+    switch (section) {
+      case 'general': return <>
+        <LanguageCard />
         <AppearanceCard />
         <ListDensityCard />
+        {explorerAvailable && <ExplorerCard live={live} />}
+      </>;
+      case 'files': return <>
         <section className="settings-card">
           <h2><Download aria-hidden="true" />{t('settings.download.title')}</h2>
           <p className="hint">{systemDir ? t('settings.download.hintWith', { path: systemDir }) : t('settings.download.hint')}</p>
@@ -413,7 +512,6 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
             {custom && <button className="link-button" onClick={() => saveFolder('')}>{t('settings.download.useDefault')}</button>}
           </div>
         </section>
-
         <section className="settings-card">
           <h2><HardDrive aria-hidden="true" />{t('settings.disk.title')}</h2>
           <dl className="usage">
@@ -424,9 +522,11 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
             <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: 'free_space' })}>{t('settings.disk.free')}</button>
           </div>
         </section>
-
+      </>;
+      case 'archive': return <>
         {open && <SpaceCard live={live} />}
-
+        {encryptedVault && <ArchivePasswordCard key={encryptedVault} vault={encryptedVault} live={live} busy={busy} />}
+        <CheckpointCard live={live} busy={busy} open={open} />
         <section className="settings-card">
           <div className="settings-switch-head">
             <h2 id="purge-remote-title"><Trash2 aria-hidden="true" />{t('settings.purge.title')}</h2>
@@ -435,72 +535,68 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
               onClick={() => { setPurgeRemote(!remote); setRemote(!remote); }}><span /></button>
           </div>
           <p className="hint">{t('settings.purge.hint')}</p>
+          <p className="hint">{t('settings.sections.pcPreference')}</p>
         </section>
-
-        <CheckpointCard live={live} busy={busy} open={open} />
-        {encryptedVault && <ArchivePasswordCard key={encryptedVault} vault={encryptedVault} live={live} busy={busy} />}
-
+      </>;
+      case 'account': return <>
         <section className="settings-card">
-          <h2><UserRound aria-hidden="true" />{t('settings.account.title')}</h2>
-          <div className="actions">
-            {confirmLogout
-              ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}><LogOut aria-hidden="true" />{t('settings.account.confirmLogout')}</button>
-              : <button className="action" disabled={!!busy} onClick={() => setConfirmLogout(true)}><LogOut aria-hidden="true" />{t('settings.account.logout')}</button>}
-          </div>
-          <p className="hint">{confirmLogout ? t('settings.account.logoutHint') : t('settings.account.sessionHint')}</p>
+          <h2><UserRound aria-hidden="true" />{t('settings.account.signedIn')}</h2>
+          <p className="hint">{t('settings.account.sessionHint')}</p>
+        </section>
+        <section className="settings-card">
+          <h2><KeyRound aria-hidden="true" />{t('settings.account.apiTitle')}</h2>
           <div className="settings-row">
             {/* The api_id is passed as text: an identifier, not a quantity to group. */}
             <span className="hint">{api?.source === 'development' ? t('settings.account.apiDevelopment')
               : api?.apiId ? t('settings.account.apiSaved', { id: String(api.apiId) }) : t('settings.account.apiSavedPlain')}</span>
             {api?.source === 'saved' && (confirmCredentials
               ? <button className="action danger" disabled={!!busy} onClick={() => { setConfirmCredentials(false); changeCredentials(); }}><LogOut aria-hidden="true" />{t('settings.account.signOutAndChange')}</button>
-              : <button className="action" disabled={!!busy} onClick={() => setConfirmCredentials(true)}><KeyRound aria-hidden="true" />{t('settings.account.changeApi')}</button>)}
+              : <button className="action" disabled={!!busy} onClick={() => setConfirmCredentials(true)}>{t('settings.account.changeApi')}</button>)}
           </div>
           {confirmCredentials && <p className="hint">{t('settings.account.changeApiHint')}</p>}
         </section>
+        {/* Signing out stays last, apart from the rest. */}
+        <section className="settings-card">
+          <h2><LogOut aria-hidden="true" />{t('settings.account.logout')}</h2>
+          <div className="settings-row">
+            <span className="hint">{t('settings.account.signOutText')}</span>
+            {confirmLogout
+              ? <button className="action danger" onClick={() => { setConfirmLogout(false); void live.send({ command: 'logout' }); }}>{t('settings.account.confirmLogout')}</button>
+              : <button className="action primary" disabled={!!busy} onClick={() => setConfirmLogout(true)}>{t('settings.account.signOut')}</button>}
+          </div>
+        </section>
+      </>;
+      case 'maintenance': return open ? <MaintenanceCards live={live} busy={busy} open={open} /> : null;
+      case 'about': return <AboutCard />;
+    }
+  }
 
-        <LanguageCard />
+  return <div className="settings">
+    <header className="settings-header">
+      <button className="icon-button" aria-label={t('settings.back')} onClick={back}><ArrowLeft aria-hidden="true" /></button>
+      <h1>{t('settings.title')}</h1>
+      {/* The same indicator as the sidebar, following the connection. */}
+      <div className="mode-indicator settings-state" data-connection={snapshot?.connection}><span />{connectionLabel(live)}</div>
+    </header>
 
-        {explorerAvailable && <ExplorerCard live={live} />}
-
-        <AboutCard />
+    <div className="settings-body">
+      <nav className="settings-nav" aria-label={t('settings.sections.label')}>
+        <div role="tablist" aria-orientation="vertical" aria-label={t('settings.sections.label')}>
+          {SECTIONS.map(({ id, Icon }, index) => <button key={id} ref={(element) => { tabs.current[index] = element; }}
+            role="tab" id={`settings-tab-${id}`} aria-selected={section === id} aria-controls="settings-panel"
+            tabIndex={section === id ? 0 : -1} onClick={() => setSection(id)}
+            onKeyDown={(event) => { if (moveTab(event.key, index)) event.preventDefault(); }}>
+            <Icon aria-hidden="true" />{t(`settings.sections.${id}`)}
+          </button>)}
+        </div>
+      </nav>
+      <div className="settings-content" role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${section}`} tabIndex={0}>
+        <div className="settings-page" key={section}>
+          <h2 className="settings-section-title">{t(`settings.sections.${section}`)}</h2>
+          {scope[section] && <p className="hint settings-scope">{scope[section]}</p>}
+          {content()}
+        </div>
       </div>
-
-      <section className="settings-card">
-        <h2><Wrench aria-hidden="true" />{t('settings.maintenance.title')}</h2>
-        <ul className="tool-list">{tools.map((tool) => {
-          const running = busy === tool.command;
-          // The outcome stays in the tool's own row: a floating notice would
-          // cover the rows below it when the window is low.
-          const outcome = !running && last?.command === tool.command ? last : null;
-          // The two checks explain what they found; the other tools only finish.
-          const checks = tool.command === 'reconcile' || tool.command === 'check_catalog';
-          const problems = !outcome?.ok ? []
-            : tool.command === 'reconcile' ? checkProblems(outcome.result)
-              : tool.command === 'check_catalog' ? catalogProblems(outcome.result) : [];
-          // A catalog check fails on errors only; its warnings are things to know.
-          const failed = !!outcome && (!outcome.ok || (tool.command === 'reconcile' && problems.length > 0)
-            || (tool.command === 'check_catalog' && !readCatalogCheck(outcome.result).ok));
-          return <li key={tool.command}>
-            <div className="tool-row">
-              <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
-              <button className="action" disabled={!!busy || !open} onClick={() => void live.send({ command: tool.command, ...tool.extra })}>{running ? t('settings.maintenance.running') : t('settings.maintenance.run')}</button>
-            </div>
-            {running && tool.command === 'verify_restore' && live.status?.rebuild
-              && <div className="tool-progress" role="status"><RebuildBar rebuild={live.status.rebuild} transfer={live.status.transfer} /></div>}
-            {outcome && <div className={`tool-result${failed ? ' failed' : ''}`} role="status">
-              <span>{!outcome.ok ? errorText(outcome.error)
-                : !checks ? t('settings.maintenance.done')
-                  : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
-              {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
-                ? <CheckReport result={outcome.result} />
-                : tool.command === 'check_catalog' ? <CatalogCheckReport result={outcome.result} />
-                  : <details><summary>{t('settings.maintenance.details')}</summary><pre>{JSON.stringify(outcome.result, null, 2)}</pre></details>)}
-              {!outcome.ok && <ErrorDetails error={outcome.error} />}
-            </div>}
-          </li>;
-        })}</ul>
-      </section>
     </div>
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}

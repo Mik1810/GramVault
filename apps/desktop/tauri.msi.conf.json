@@ -5,7 +5,7 @@
     "targets": ["msi"],
     "publisher": "GramVault",
     "copyright": "GramVault contributors, AGPL-3.0-or-later",
-    "shortDescription": "Un file explorer per i tuoi file su Telegram",
+    "shortDescription": "A file explorer for your files on Telegram",
     "licenseFile": "../../target/msi/LICENSE-installer.txt",
     "resources": {
       "../../.local/tdlib/bin/tdjson.dll": "tdjson.dll",
@@ -33,7 +33,7 @@
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "wix": {
-        "language": "it-IT",
+        "language": "en-US",
         "bannerPath": "installer/banner.bmp",
         "dialogImagePath": "installer/dialog.bmp",
         "upgradeCode": "6729b2f4-e7d1-46db-8432-eb5da206fdca",

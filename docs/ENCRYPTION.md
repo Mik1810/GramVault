@@ -84,7 +84,7 @@ La cifratura age autentica ogni blocco: un byte cambiato, un blocco tolto o un f
 
 Proposta, valida per archivi cifrati e no:
 
-- Un file oltre il limite diventa **più documenti** ("parti"), ciascuno sotto il limite dell'account: 2000 MB, o 4000 MB con Premium. La dimensione delle parti si può configurare (default proposto: 1900 MB, per stare lontani dal limite).
+- Un file oltre il limite diventa **più documenti** ("parti"), ciascuno sotto il limite di Telegram per un account senza Premium, 2000 MB. Le parti sono da 1900 MB, per stare lontani dal limite. Parti configurabili e più grandi con Premium non si fanno (#88, chiusa il 13 dicembre).
 - **Archivio cifrato**: ogni parte è un pezzo del file in chiaro, cifrato **da solo** in un file age (decisione del 6 dicembre, che corregge la prima idea di un flusso unico tagliato in parti). Lo staging tiene una parte alla volta e un invio interrotto riprende dalla parte successiva. Un flusso unico chiederebbe uno staging grande quanto il file (20 GB per un file da 20 GB), oppure di ricominciare da capo dopo un riavvio: age sceglie a caso la chiave di ogni file, quindi un pezzo del flusso non si ricifra uguale. Il costo è un'intestazione per parte, circa 1,7 KB, e una ricomposizione in due passi senza GramVault: decifrare ogni parte con `age -d`, poi unire i risultati in ordine.
 - **Archivio non cifrato**: parti dei byte originali, con nomi `nome.ext.001`, `.002`… fino a `.999`. Le tre cifre fisse tengono le parti in ordine anche negli elenchi alfabetici, così si ricompongono con gli strumenti di sistema (`copy /b` su Windows, `cat nome.ext.*` su Linux), e la guida spiegherà come.
 - **Negli archivi v1 esistenti** il riferimento a parti è un'estensione del formato v1: le versioni di GramVault precedenti lo vedono come sconosciuto e aprono l'archivio in sola lettura fino a quell'evento. Chi usa l'archivio su più PC li aggiorna tutti.
@@ -145,7 +145,7 @@ Tutte decise: D6 e la numerazione di D7 il 5 dicembre, le altre il 6 dicembre co
 | D4 | Nome dei documenti su Telegram negli archivi cifrati | Opaco (`<id>.age`): il nome originale rivelerebbe il contenuto |
 | D5 | Didascalie | Brevi e tecniche, con il tipo di documento: servono a riconoscere i documenti senza scaricarli |
 | D6 | File oltre 2 GB anche negli archivi **non** cifrati, compresi quelli v1 esistenti? | Sì, con un'estensione del formato v1, e prima della cifratura: uscito con la 1.2.0 (#87) |
-| D7 | Dimensione delle parti | 1900 MB, numerazione `.001`–`.999`; configurabile e più grande con Premium in #88 |
+| D7 | Dimensione delle parti | 1900 MB, numerazione `.001`–`.999`. Il 13 dicembre è stato deciso di non renderla configurabile né più grande con Premium (#88 chiusa): senza Premium il limite resta 2000 MB, quindi l'impostazione servirebbe solo a fare parti più piccole, e la parte Premium non si può provare senza un account Premium |
 | D8 | Nascondere le dimensioni con un riempimento? | No nella prima versione |
 | D9 | Formato: age o STREAM di RustCrypto? | age, con chiavi post-quantum (spike C0) |
 
