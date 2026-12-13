@@ -4,6 +4,35 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-13
+
+### Added
+
+- **Two PCs writing at the same time**. When two PCs change the same archive together, the archive no longer stays read-only for good: the change that reached Telegram first wins. The PC left behind shows **This copy is out of date** and realigns with one button; the operations still in progress there are cancelled.
+- **Changes left out**. After a realignment, **Two PCs wrote at the same time** lists the changes of this PC that did not make it into the archive and puts back the ones you choose, giving a number to a name already taken. The list stays in Transfers for a week.
+- **Search inside names**. A search also lists the names that contain the text further on, below **Containing**, with the matching part highlighted.
+- **Resizable sidebar**. Drag its edge to make it wider or narrower; Transfers and Trash always stay in view, and a deep folder branch scrolls sideways instead of hiding the names.
+- **Check the catalog** and **Archive space** in Settings: a read-only check of the catalog on this PC, and the space taken by the files and by the trash.
+- A progress bar with the time left while an archive is rebuilt.
+- `gramvault.exe --quit` closes a running GramVault from the command line.
+
+### Changed
+
+- An open archive picks up by itself the changes made on another PC, a few seconds after they reach Telegram.
+- Rebuilding an archive starts from its newest checkpoint and downloads only the later changes, so it is much faster. After a realignment GramVault makes a new checkpoint by itself.
+- Downloads are checked and saved straight in the chosen folder; GramVault no longer keeps its own cache of downloaded files.
+- **Open** checks the file again every time, for files up to 1 GB.
+- Settings offer a Light, Dark or System appearance and three row heights; the file list works fully from the keyboard.
+- Archives that changed at the same time on two PCs open read-only in GramVault 1.3.0 and earlier: update every PC that uses them.
+
+### Fixed
+
+- Search ignores upper and lower case in every language.
+- Very long names are shortened correctly when downloading, and copies of the same name get the next free number.
+- The file list no longer mixes pages of two folders, and files dropped while a folder is still loading are not uploaded to the previous one.
+- The download queue resumes after GramVault is opened again.
+- A notice about an archive no longer stays on screen after opening another one.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added
@@ -137,7 +166,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Mik1810/GramVault/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Mik1810/GramVault/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Mik1810/GramVault/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Mik1810/GramVault/compare/v1.0.0...v1.1.0
