@@ -4,6 +4,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-13
+
 ### Added
 
 - **Resizable Details pane**. Drag its left edge to make it wider or narrower, like the sidebar; the width is kept on this PC.
@@ -179,7 +181,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Mik1810/GramVault/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Mik1810/GramVault/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Mik1810/GramVault/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Mik1810/GramVault/compare/v1.1.0...v1.2.0
