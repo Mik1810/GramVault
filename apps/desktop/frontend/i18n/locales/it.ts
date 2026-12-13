@@ -249,6 +249,8 @@ export const it: Messages = {
     readingFolders: 'Caricamento cartelle…',
     sidebarWidth: 'Larghezza della barra laterale',
     sidebarWidthTip: 'Trascina per allargare o stringere; doppio clic per la larghezza normale',
+    detailsWidth: 'Larghezza del riquadro Dettagli',
+    detailsWidthTip: 'Trascina per allargare o stringere; doppio clic per la larghezza normale',
     retryFolders: 'Riprova a caricare le cartelle',
     items: { one: '{count} elemento', other: '{count} elementi' },
     selected: { one: '{count} elemento selezionato', other: '{count} elementi selezionati' },

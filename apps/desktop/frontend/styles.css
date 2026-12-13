@@ -115,7 +115,9 @@ h1, h2, p { margin: 0; }
   grid-template-areas: 'addr addr' 'cmd cmd' 'side main' 'status status';
 }
 .app-shell.with-details {
-  grid-template-columns: var(--side, 220px) minmax(0, 1fr) 260px;
+  /* The Details width chosen (#102), as long as the file list keeps 240 px
+     (LIST_MIN_WIDTH in Explorer.tsx); never narrower than 220 px. */
+  grid-template-columns: var(--side, 220px) minmax(0, 1fr) clamp(220px, calc(100vw - var(--side, 220px) - 240px), var(--details, 260px));
   grid-template-areas: 'addr addr addr' 'cmd cmd cmd' 'side main details' 'status status status';
 }
 .app-shell.dragging, .app-shell.dragging * { cursor: grabbing; user-select: none; }
@@ -270,6 +272,12 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 .confirm-bar .actions { display: flex; gap: 8px; flex: none; }
 .separator { width: 1px; height: 22px; margin: 0 4px; background: var(--stroke-strong); flex: none; }
 .details-toggle { margin-left: auto; }
+/* The left edge of the Details pane: drag it to change the width (#102). It
+   shares the grid area of the pane, so it stays put when the pane scrolls. */
+.details-resize { grid-area: details; justify-self: start; position: relative; z-index: 3; width: 6px; margin-left: -3px; cursor: col-resize; touch-action: none; }
+.details-resize::after { content: ''; position: absolute; top: 0; left: 2px; bottom: 0; width: 2px; background: transparent; transition: background .1s; }
+.details-resize:hover::after, .details-resize:focus-visible::after, .details-resize[data-dragging]::after { background: var(--accent); }
+.details-resize:focus-visible { outline: none; }
 
 .sidebar {
   grid-area: side; position: relative; display: flex; flex-direction: column; min-height: 0; overflow: hidden;

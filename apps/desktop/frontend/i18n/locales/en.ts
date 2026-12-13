@@ -254,6 +254,8 @@ export const en = {
     readingFolders: 'Loading folders…',
     sidebarWidth: 'Sidebar width',
     sidebarWidthTip: 'Drag to widen or narrow it; double-click for the normal width',
+    detailsWidth: 'Details pane width',
+    detailsWidthTip: 'Drag to widen or narrow it; double-click for the normal width',
     retryFolders: 'Try loading folders again',
     items: { one: '{count} item', other: '{count} items' },
     selected: { one: '{count} item selected', other: '{count} items selected' },

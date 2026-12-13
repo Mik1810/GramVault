@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Resizable Details pane**. Drag its left edge to make it wider or narrower, like the sidebar; the width is kept on this PC.
+
 ### Fixed
 
 - The Details pane no longer jumps when you move between files: the name always takes two lines, and a longer one ends with an ellipsis and shows in full in its tooltip.
