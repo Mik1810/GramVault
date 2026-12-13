@@ -48,8 +48,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Skips the builds when the same content was already checked (#99); a
+  # schedule or a manual run always builds.
+  changes:
+    name: Already checked?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: bash scripts/ci-already-checked.sh
+
   windows:
     name: Windows build and smoke
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -99,6 +123,8 @@ jobs:
 
   linux:
     name: Linux build
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     # The oldest supported system, as for the package.
     runs-on: ubuntu-22.04
     # A build without cache takes most of this.
