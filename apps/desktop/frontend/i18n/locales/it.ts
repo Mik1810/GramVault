@@ -483,8 +483,8 @@ export const it: Messages = {
     title: 'Questa copia non è aggiornata',
     text: 'L’archivio su Telegram è cambiato mentre lavoravi qui. Riallinea questa copia per tornare a modificarlo.',
     queued: {
-      one: 'Verrà annullata un’operazione non ancora partita{kinds}.',
-      other: 'Verranno annullate {count} operazioni non ancora partite{kinds}.',
+      one: 'Verrà annullata un’operazione ancora in corso{kinds}.',
+      other: 'Verranno annullate {count} operazioni ancora in corso{kinds}.',
     },
     kinds: {
       upload: { one: '1 caricamento', other: '{count} caricamenti' },

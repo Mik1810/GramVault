@@ -497,8 +497,8 @@ export const en = {
     title: 'This copy is out of date',
     text: 'The archive on Telegram changed while you were working here. Realign this copy to edit it again.',
     queued: {
-      one: 'This cancels an operation that hasn’t started yet{kinds}.',
-      other: 'This cancels {count} operations that haven’t started yet{kinds}.',
+      one: 'This cancels an operation still in progress{kinds}.',
+      other: 'This cancels {count} operations still in progress{kinds}.',
     },
     kinds: {
       upload: { one: '1 upload', other: '{count} uploads' },
