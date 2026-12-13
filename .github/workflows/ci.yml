@@ -46,6 +46,14 @@ jobs:
       - name: Install pinned components
         shell: bash
         run: rustup show active-toolchain
+      # The Cargo registry and target/ (the default folder: the action
+      # ignores CARGO_TARGET_DIR), keyed by OS, rustc and Cargo.lock. Saved
+      # only by pushes to dev and main, so pull requests do not fill the
+      # repository's cache space with one copy each.
+      - name: Restore the Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
