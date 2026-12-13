@@ -48,8 +48,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Skips the builds when the same content was already checked (#99); a
-  # schedule or a manual run always builds.
+  # Skips the builds on a pull request from dev that brings nothing new
+  # (#99). Pushes to main always build: that run fills main's cache, which
+  # tags and releases read. A schedule or a manual run always builds.
   changes:
     name: Changes
     runs-on: ubuntu-24.04
@@ -68,6 +69,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          MERGE_RULE: "false"
         run: bash scripts/ci-already-checked.sh
 
   windows:
