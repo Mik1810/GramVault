@@ -1,35 +1,55 @@
 # Settings
 
-Open **Settings** at the bottom of the folder tree. The connection state is shown at the top right.
+Open **Settings** at the bottom of the folder tree. The connection state is shown at the top right. The sections are listed on the left; the top of each section says what its settings apply to: this PC, the open archive or your account. Move between sections with the mouse, or with the arrow keys once the list has the focus.
 
-## Appearance
+## General
+
+These settings apply to this PC.
+
+### Language
+
+English or Italian. The change applies at once and is kept between launches. This guide and the website are in English.
+
+### Appearance
 
 Choose **Light**, **Dark** or **System**. The change takes effect immediately and is saved on this computer. **System** follows changes to the desktop appearance while GramVault is open. The default is **Dark**.
 
-## List density
+### List density
 
 Choose **Compact** (28 px), **Standard** (32 px) or **Comfortable** (40 px) with the row height slider. Standard is the default. The choice applies to the file list and is saved on this computer.
 
-## Downloads
+### Show in File Explorer
+
+Windows only. Your archives as folders in File Explorer, with files that download when you open them; below it, **Show in the navigation pane** adds GramVault next to OneDrive. See [Archives in File Explorer](./file-explorer).
+
+## Files and space
+
+These settings apply to this PC.
+
+### Downloads
 
 Where downloaded and opened files are saved. Leave it empty to use the system Downloads folder, or type a full path or click **Browse…**, then **Save**. **Use the default** goes back to Downloads.
 
-## Disk space
+### Disk space
 
 How much space Telegram's temporary copies take. GramVault keeps no copies of its own: downloads go straight to their folder. **Free up space** deletes Telegram's temporary copies: the files stay in the channel. See [Storage used](./storage).
 
-## Archive space
+## Archive
 
-With an archive open, this card shows what its files take, worked out from the catalog on your PC:
+These settings apply to the open archive, named at the top of the section. With no archive open, the section asks you to open one.
+
+### Archive space
+
+What the archive's files take, worked out from the catalog on your PC:
 
 - **Files**: how many files are outside the trash and their total size. Two identical files count twice; files deleted from the trash do not count.
 - **In the trash**: the files in the trash and the space that emptying it would free.
 
-## Permanent deletion
+### Archive password
 
-**Permanent deletion from the trash**, off by default. When on, the trash can delete items for good, including their documents in the channel. See [Trash](./trash#deleting-for-good).
+Only in an encrypted archive: **Change password** sets a new password. See [Encrypted archives](./encryption#change-the-password).
 
-## Automatic checkpoints
+### Automatic checkpoints
 
 A checkpoint is a full copy of the catalog saved in the channel. It makes rebuilding the archive on another PC fast, because GramVault reads the latest checkpoint and only the changes after it.
 
@@ -37,33 +57,34 @@ A checkpoint is a full copy of the catalog saved in the channel. It makes rebuil
 - The slider sets how often: every 100, 200, 500, 1,000 or 2,000 changes. More frequent checkpoints make recovery faster and use a little more space in the channel.
 - The card shows when the latest checkpoint was made. **Create now** saves one immediately.
 
-## Show in File Explorer
+### Permanent deletion
 
-Windows only. Your archives as folders in File Explorer, with files that download when you open them; below it, **Show in the navigation pane** adds GramVault next to OneDrive. See [Archives in File Explorer](./file-explorer).
+**Permanent deletion from the trash**, off by default. When on, the trash can delete items for good, including their documents in the channel. See [Trash](./trash#deleting-for-good). It is a preference of this PC and applies to every archive.
 
 ## Account
 
-To open another archive or create a new one, use the menu at the top of the folder tree (see [Files and folders](./files)).
+Your Telegram account on this PC. To open another archive or create a new one, use the menu at the top of the folder tree (see [Files and folders](./files)).
 
-- **Sign out of Telegram** ends the session on this PC, after a confirmation. Your archive and files stay in the channel; you sign in again on the next launch.
-- **Change API credentials** signs out and reopens the credentials page of the setup. The card also shows the `api_id` in use.
-
-## Archive password
-
-In an open encrypted archive, use **Change password** to set a new password. See [Encrypted archives](./encryption#change-the-password).
-
-## Language
-
-English or Italian. The change applies at once and is kept between launches. This guide and the website are in English.
+- **API credentials** shows the `api_id` in use. **Change API credentials** signs out and reopens the credentials page of the setup, after a confirmation.
+- **Sign out of Telegram**: **Sign out** ends the session on this PC, after a confirmation. Your archives and files stay in the channel; you sign in again on the next launch.
 
 ## Maintenance
 
-Tools you rarely need. Each one shows its result in its own row.
+Checks for the open archive. Each one shows its result in its own row.
+
+| Tool | What it does |
+| --- | --- |
+| **Check the archive** | Makes sure every file listed in GramVault is on Telegram and that no upload stopped halfway; it also checks permissions. Problems are reported in plain words. GramVault also runs it after every reconnection. |
+| **Try a restore** | Rebuilds the archive from Telegram in a test copy, as a new PC would, and compares it with the one on your PC. It can take a few minutes. |
+
+**For bug reports** opens three detailed tools, useful when you report a problem:
 
 | Tool | What it does |
 | --- | --- |
 | **Archive status** | Files and pending changes. Sends nothing. |
-| **Complete uploads** | Sends pending changes now. It normally happens by itself. |
-| **Check the restore** | Rebuilds the catalog from the channel as a test and compares it with the one on your PC. Sends nothing. |
 | **Check the catalog** | Checks the catalog on your PC: folders, file contents and their copies, and the history of changes. Problems that may lose data are shown in red. Sends nothing and works offline. |
-| **Check the channel** | Looks for uncertain sends, missing copies and permission problems, and reports them in plain words. GramVault also runs it after every reconnection. |
+| **Complete uploads** | Sends pending changes now. It normally happens by itself; the changes waiting are listed in **Transfers**. |
+
+## About
+
+The version of GramVault, links to this guide, the privacy page and the source code, and the license and third-party notices installed with the app.

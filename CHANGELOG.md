@@ -8,6 +8,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **Resizable Details pane**. Drag its left edge to make it wider or narrower, like the sidebar; the width is kept on this PC.
 
+### Changed
+
+- **Settings** are grouped into sections listed on the left (General, Files and space, Archive, Account, Maintenance, About); each section says whether it applies to this PC, the open archive or your account. Maintenance offers **Check the archive** and **Try a restore**; the detailed tools are under **For bug reports**.
+
 ### Fixed
 
 - The Details pane no longer jumps when you move between files: the name always takes two lines, and a longer one ends with an ellipsis and shows in full in its tooltip.
