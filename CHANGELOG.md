@@ -6,6 +6,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Changed
 
+- **TDLib 1.8.72**, the Telegram library, instead of 1.8.69: it checks the files it receives, handles upload errors better and reads its local database more carefully. Your session and archives carry over, and an older GramVault still opens them.
 - **Try a restore** in Settings says in words whether the archive rebuilt from Telegram matches the one on this PC, and where the rebuild started; if they differ, it says how.
 
 ## [1.4.1] - 2026-12-13
