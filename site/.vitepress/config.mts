@@ -26,6 +26,7 @@ export default defineConfig({
   themeConfig: {
     logo: '/favicon.png',
     nav: [
+      { text: 'Download', link: '/download' },
       { text: 'Guide', link: '/guide/', activeMatch: '/guide/' },
       { text: 'Privacy', link: '/privacy' },
       {
