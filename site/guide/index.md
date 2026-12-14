@@ -6,6 +6,17 @@ GramVault is a desktop app for Windows and Linux that turns a private Telegram c
 GramVault speaks English and Italian. It starts in the language of the system, and you can change it on the Welcome page of the setup or in **Settings**. This guide uses the English names of buttons and menus.
 :::
 
+## At a glance
+
+| | |
+| --- | --- |
+| **Runs on** | Windows 10 and 11, and Linux (`.deb`, AppImage, Flatpak), 64-bit |
+| **Your files** | In a private channel of your own Telegram account |
+| **Folders and search** | In a catalog on your PC: instant, also offline |
+| **Encryption** | Optional, per archive, before upload |
+| **Servers** | None: GramVault talks only to Telegram |
+| **Price** | Free and open source (AGPL-3.0) |
+
 ## Why
 
 Many people already use a private Telegram channel as storage for PDFs, photos, archives and light backups. Telegram keeps them and makes them reachable from any device, but a channel is just a long list of messages in the order they were sent. There are no folders, nothing can be renamed or moved, and after a few hundred files finding something becomes tedious.
@@ -24,6 +35,6 @@ A change counts only once Telegram has confirmed it. Until then it waits on your
 
 - **Not a backup.** If you lose the Telegram account or the channel, you lose the files too. See [Backup and export](./backup).
 - **Not a network drive.** Files open as copies on your PC; editing a copy does not change the archive.
-- **Not for several PCs at once.** One PC at a time edits an archive. See [New PC and recovery](./recovery).
+- **Not a sync service.** Two PCs can use the same archive, but they do not merge their changes: when both write at the same moment, the change that reaches Telegram first wins and the other PC realigns. See [Two PCs at the same time](./recovery#two-pcs-at-the-same-time).
 
 Ready? Go to [Getting started](./getting-started).

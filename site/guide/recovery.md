@@ -11,13 +11,30 @@ GramVault records every change in the channel, so most problems are solved by re
 
 Folders, names and states come back as they were. Files are downloaded only when you open or download them.
 
-::: warning One PC at a time
-An archive must be edited by one PC at a time: GramVault cannot stop two PCs from writing to it together. Rebuild on the new PC only once the old one is no longer used.
-
-While an archive is open, GramVault notices within a few seconds when another PC changes it: the changes show up by themselves. If both PCs changed it at the same moment, the archive becomes read-only with an explanation, and nothing already confirmed is lost.
+::: tip Close the old PC
+Rebuild on the new PC once the old one is no longer used: changes still waiting there would otherwise reach the archive later. If it happens anyway, see [Two PCs at the same time](#two-pcs-at-the-same-time).
 :::
 
 To check that the channel can rebuild your archive without moving PC, use **Try a restore** in [Settings](./settings#maintenance): it rebuilds the archive in a test copy and compares it with yours.
+
+## Two PCs at the same time <Badge type="tip" text="1.4+" /> {#two-pcs-at-the-same-time}
+
+While an archive is open, GramVault notices within a few seconds when another PC changes it: the changes show up by themselves.
+
+If two PCs change the archive at the same moment, the change that reached Telegram first wins. Nothing already confirmed is lost:
+
+1. The PC whose change came second shows **This copy is out of date** above the file list, and the archive is read-only there.
+
+   <img class="shot" src="/images/realign-notice.png" alt="This copy is out of date, with the Realign button">
+
+2. Click **Realign**. If some of this PC's operations are still in progress, the button says how many it cancels, for example **Cancel 2 operations and realign**. GramVault rebuilds the catalog from the channel, with a progress bar.
+3. If changes made on this PC did not make it into the archive, **Two PCs wrote at the same time** lists them. Tick the ones to put back and click **Apply**; a name already taken gets a number. **Leave out** closes the list without putting anything back.
+
+   <img class="shot" src="/images/left-out.png" alt="Two PCs wrote at the same time: the changes left out">
+
+If you close the list, it stays in [Transfers](./transfers#left-out) for a week.
+
+GramVault 1.3.0 and earlier do not know this rule: they open an archive that two PCs changed together as read-only. Update GramVault on every PC that uses the archive.
 
 ## Common situations
 

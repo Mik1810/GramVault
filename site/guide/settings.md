@@ -2,6 +2,8 @@
 
 Open **Settings** at the bottom of the folder tree. The connection state is shown at the top right. The sections are listed on the left; the top of each section says what its settings apply to: this PC, the open archive or your account. Move between sections with the mouse, or with the arrow keys once the list has the focus.
 
+<img class="shot" src="/images/settings-general.png" alt="Settings, General section">
+
 ## General
 
 These settings apply to this PC.
@@ -18,9 +20,9 @@ Choose **Light**, **Dark** or **System**. The change takes effect immediately an
 
 Choose **Compact** (28 px), **Standard** (32 px) or **Comfortable** (40 px) with the row height slider. Standard is the default. The choice applies to the file list and is saved on this computer.
 
-### Show in File Explorer
+### Show in File Explorer <Badge type="info" text="Windows" /> {#show-in-file-explorer}
 
-Windows only. Your archives as folders in File Explorer, with files that download when you open them; below it, **Show in the navigation pane** adds GramVault next to OneDrive. See [Archives in File Explorer](./file-explorer).
+Your archives as folders in File Explorer, with files that download when you open them; below it, **Show in the navigation pane** adds GramVault next to OneDrive. See [Archives in File Explorer](./file-explorer).
 
 ## Files and space
 
@@ -71,6 +73,8 @@ Your Telegram account on this PC. To open another archive or create a new one, u
 ## Maintenance
 
 Checks for the open archive. Each one shows its result in its own row.
+
+<img class="shot" src="/images/settings-maintenance.png" alt="Maintenance, with the result of Try a restore">
 
 | Tool | What it does |
 | --- | --- |

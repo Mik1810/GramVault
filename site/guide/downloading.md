@@ -10,7 +10,7 @@ If adding the number would make the local name too long, GramVault shortens the 
 
 ## Open
 
-Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program the system associates with its type. If a previously saved copy has the same size and timestamps, GramVault opens it immediately. If those details have changed, it verifies the file before reusing it. Use **Download** when you want GramVault to verify the contents of an existing copy as well.
+Select a file and click **Open**, or double-click it. GramVault saves it into the download folder and opens it with the program the system associates with its type. When a copy is already there, GramVault checks it against the fingerprint every time, for files up to 1 GB, and reuses it if it matches. For larger files it reuses an unchanged copy (same size and dates) at once, so opening does not wait for a long check; **Download** always checks the whole file.
 
 ::: warning Copies do not sync back
 The file that opens is a copy on your PC. Editing it does not change the archive. To keep your changes, upload the edited file again. On Windows, files opened from the [archive folders in File Explorer](./file-explorer) are different: your changes are uploaded as a new version.

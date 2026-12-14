@@ -7,8 +7,10 @@ The window works like the file explorer of your PC:
 - **Folder tree** on the left, with **Transfers**, **Trash** and **Settings** below it. The menu at the top of the tree switches between your archives; **New archive…** asks for a name and creates a new private channel for it.
 - **Address bar** at the top: click any folder in the path to go back to it. When the window is narrow, the first folders collapse into a **…** menu.
 - **File list** with **Name**, **Type**, **Size**, **Uploaded** and **Status**, the state of the file in the channel. Folders always come first.
-- **Details** on the right, opened with the button at the top right: type, size, version and dates of the selected item.
+- **Details** on the right, opened with the button at the top right: type, size, version and dates of the selected item. A long name takes two lines and shows in full in its tooltip.
 - **Status bar** at the bottom: how many items the folder holds and how many are selected.
+
+Drag the right edge of the sidebar or the left edge of **Details** to make them wider or narrower; double-click the edge for the normal width. GramVault keeps the widths on this PC. With the edge focused, the arrow keys move it.
 
 ## Moving around
 

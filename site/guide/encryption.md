@@ -8,6 +8,8 @@ When you create an encrypted archive, GramVault encrypts the files, file and fol
 2. Turn on **Encrypt this archive**. Enter and repeat a password with at least 12 characters.
 3. Generate the recovery key, copy it somewhere safe outside the archive and check **I saved the recovery key**. Finish creating the archive.
 
+<img class="shot" src="/images/encryption-create.png" alt="Creating an encrypted archive: password and recovery key">
+
 ::: warning Keep your recovery key
 Either the password or the recovery key can open the archive. If you lose both and no PC still has the saved key, your files cannot be recovered. Store the recovery key separately from the password and the archive itself.
 :::
