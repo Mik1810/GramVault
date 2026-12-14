@@ -2,7 +2,7 @@
   "format_version": 1,
   "tdlib": {
     "repository": "https://github.com/tdlib/td",
-    "revision": "4c6377aa7386c39217878a9a56d581922ad37ca4"
+    "revision": "13dc0eb1222c037858df722cb0141ec436bb23b2"
   },
   "vcpkg": {
     "repository": "https://github.com/microsoft/vcpkg",
