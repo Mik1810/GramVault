@@ -353,7 +353,7 @@ async fn data_and_events_cannot_make_a_vault_writable_before_replay() {
     assert!(!report.write_authorized);
 }
 
-/// PERF-02: «Ricostruisci» and the unlock both start the restore from the
+/// PERF-02: "Rebuild" and the unlock both start the restore from the
 /// checkpoint roots found by the scan, newest first, in the vault's chat.
 #[tokio::test]
 async fn the_scan_offers_its_checkpoints_newest_first() {

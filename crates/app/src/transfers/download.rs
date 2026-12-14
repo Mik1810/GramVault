@@ -117,7 +117,7 @@ impl DownloadService {
         &self.area
     }
 
-    /// «Scarica» and «Apri»: the current version of `node`, under its name,
+    /// "Download" and "Open": the current version of `node`, under its name,
     /// in `destination`.
     pub async fn export_node(
         &self,
@@ -191,7 +191,7 @@ impl DownloadService {
         .map_err(placed)
     }
 
-    /// One job of the «Scarica» queue, rebuilt in its destination under a
+    /// One job of the "Download" queue, rebuilt in its destination under a
     /// name of its own, `.gramvault-<job>.part`, so it resumes after a
     /// restart. A name taken meanwhile leaves the rebuilt file for the
     /// queue to publish under another name.

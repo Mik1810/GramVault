@@ -40,10 +40,10 @@ async fn acceptance_and_commit_are_distinct_events() {
     let (bus, mut queue) = CommandBus::<u8>::new(4);
     let mut events = bus.subscribe();
     let mut model = ViewModel::default();
-    let Submit::Accepted(id) = model.submitted(bus.submit(7), "Rinomina") else {
+    let Submit::Accepted(id) = model.submitted(bus.submit(7), "Rename") else {
         panic!("accepted");
     };
-    assert_eq!(model.pending.get(&id).map(String::as_str), Some("Rinomina"));
+    assert_eq!(model.pending.get(&id).map(String::as_str), Some("Rename"));
     let (received, _) = queue.next().await.unwrap();
     queue.emit(CoreEvent::Accepted { id: received });
     queue.emit(CoreEvent::Committed { id: received });

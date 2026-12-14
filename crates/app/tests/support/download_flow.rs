@@ -125,14 +125,14 @@ async fn availability(rig: &Rig, node: NodeId) -> RemoteAvailability {
         .availability
 }
 
-/// A folder for copies written for the user (Scarica, Apri), empty at first.
+/// A folder for copies written for the user (Download, Open), empty at first.
 fn user_folder(rig: &Rig) -> PathBuf {
     let out = rig.path("user-downloads");
     fs::create_dir_all(&out).unwrap();
     out
 }
 
-/// «Scarica» of `node` into `out`: the path written.
+/// "Download" of `node` into `out`: the path written.
 pub(super) async fn export(
     downloads: &DownloadService,
     node: NodeId,
@@ -286,7 +286,7 @@ async fn missing_copies_are_recorded_and_exports_write_verified_bytes() {
     nothing_kept(&rig);
 }
 
-/// A file in one document queued for «Scarica» goes straight to its folder.
+/// A file in one document queued for "Download" goes straight to its folder.
 #[tokio::test]
 async fn a_queued_file_in_one_document_goes_straight_to_its_folder() {
     let rig = Rig::new().await;

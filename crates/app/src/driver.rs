@@ -1861,7 +1861,7 @@ struct Read<I> {
 }
 
 enum Job {
-    /// Scarica, or Apri when `open`: both save into `destination`.
+    /// Download, or Open when `open`: both save into `destination`.
     Download {
         node: NodeId,
         destination: PathBuf,

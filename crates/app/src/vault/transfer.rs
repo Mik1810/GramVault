@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 /// Upper bound for the items of one drop.
 pub const MAX_DROPPED: usize = 1000;
 
-/// Above this size «Apri» reuses an unchanged copy (same size and dates)
+/// Above this size "Open" reuses an unchanged copy (same size and dates)
 /// without reading it again; up to it, the copy's SHA-256 is checked at every
 /// opening (BUG-01). Rereading a larger file would make each opening wait.
 pub const QUICK_OPEN_ABOVE: u64 = 1_000_000_000;
 
-/// Whether «Apri» may trust the metadata of a copy of size bytes.
+/// Whether "Open" may trust the metadata of a copy of size bytes.
 fn quick_open(open: bool, size: u64) -> bool {
     open && size > QUICK_OPEN_ABOVE
 }
@@ -193,8 +193,8 @@ impl LiveVault {
         }
     }
 
-    /// Writes the current version of a file into `destination` (Scarica) and,
-    /// with `open`, opens it there with the system association (Apri). A copy
+    /// Writes the current version of a file into `destination` (Download) and,
+    /// with `open`, opens it there with the system association (Open). A copy
     /// GramVault wrote earlier and still intact is reused; otherwise the bytes
     /// come from the verified cache, or are downloaded and verified first.
     /// An existing file with the same name is kept: the copy gets a number.
@@ -297,7 +297,7 @@ mod tests {
         assert!(quick_open(true, QUICK_OPEN_ABOVE + 1));
         assert!(
             !quick_open(false, QUICK_OPEN_ABOVE + 1),
-            "«Scarica» always checks"
+            "Download always checks"
         );
     }
 }

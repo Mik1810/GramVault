@@ -34,7 +34,7 @@ use std::{
 
 /// The list stays a week after the realignment, then goes.
 const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// Numbered names tried for a name taken in the meantime: «foto (2).png».
+/// Numbered names tried for a name taken in the meantime: "photo (2).png".
 const MAX_NUMBER: u32 = 99;
 
 /// One change left out, read again from its intention.

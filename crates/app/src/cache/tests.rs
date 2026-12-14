@@ -176,7 +176,7 @@ fn a_numbered_name_is_shortened_without_overwriting_either_copy() {
 }
 
 /// Real Windows: a file another program holds open without sharing it (as
-/// an editor does) is never replaced or lost; «Scarica» (Rename) and Skip
+/// an editor does) is never replaced or lost; "Download" (Rename) and Skip
 /// never touch it. On Linux this is only simulated with a directory.
 #[cfg(windows)]
 #[test]
