@@ -80,12 +80,6 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
 }
 
-/* Italian label of the current app interface, next to the English one. */
-.vp-doc .ui-it {
-  color: var(--vp-c-text-2);
-  font-style: italic;
-}
-
 /* The screenshot under the features on the home page. */
 .home-shot {
   max-width: 1152px;

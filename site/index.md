@@ -11,7 +11,7 @@ hero:
   actions:
     - theme: brand
       text: Download
-      link: https://github.com/Mik1810/GramVault/releases
+      link: /download
     - theme: alt
       text: Get started
       link: /guide/getting-started

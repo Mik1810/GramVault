@@ -1,6 +1,6 @@
-# Archives in File Explorer
+# Archives in File Explorer <Badge type="info" text="Windows" />
 
-Windows only. Your archives can also appear as folders in Windows File Explorer, like OneDrive: every file is listed, and it downloads from Telegram the moment you open it.
+Your archives can also appear as folders in Windows File Explorer, like OneDrive: every file is listed, and it downloads from Telegram the moment you open it.
 
 ## Turn it on
 

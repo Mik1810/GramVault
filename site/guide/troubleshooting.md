@@ -2,7 +2,7 @@
 
 Installing, starting and the system around GramVault. For problems with the archive itself (an interrupted upload, a missing file, a read-only archive) see [New PC and recovery](./recovery#common-situations).
 
-## Windows
+## Windows <Badge type="info" text="Windows" /> {#windows}
 
 ### SmartScreen says the publisher is unknown
 
@@ -12,7 +12,7 @@ The installer is not signed yet. Click **More info**, then **Run anyway**. To ch
 
 On Windows 10 WebView2, the component that draws the window, may be missing: the installer downloads it from Microsoft. Windows 11 already has it.
 
-## Linux
+## Linux <Badge type="info" text="Linux" /> {#linux}
 
 ### "No system keyring is available"
 

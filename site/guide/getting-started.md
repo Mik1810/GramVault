@@ -11,7 +11,7 @@
 
 1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `gramvault-<version>-x64.msi`.
 2. Open the file. GramVault installs for every user of the PC, in `Program Files\GramVault`, and Windows asks once for administrator rights.
-3. At the end, leave **Launch GramVault** ticked and click **Finish**. The installer follows the language of Windows.
+3. At the end, leave **Launch GramVault** ticked and click **Finish**. The installer is in English; the app follows the language of Windows.
 
 ::: warning Windows SmartScreen
 The installer is not signed yet, so SmartScreen may say the publisher is unknown. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, see [Verify the installer](#verify-the-installer).
@@ -54,9 +54,13 @@ On first launch GramVault opens a setup with five sections on the left and **Bac
 
 ### 1. Welcome
 
+<img class="shot" src="/images/setup-welcome.png" alt="The Welcome page of the setup">
+
 Choose English or Italian at the top of the page. The welcome page explains that GramVault uses the Telegram API, that you can turn on encryption when creating a new archive and that Telegram deletes accounts that stay inactive.
 
 ### 2. API credentials
+
+<img class="shot" src="/images/setup-credentials.png" alt="The API credentials page of the setup">
 
 Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and belong to you. GramVault does not ship any of its own.
 
@@ -76,6 +80,8 @@ GramVault checks the format straight away. Telegram checks the pair itself when 
 
 ### 3. Sign in
 
+<img class="shot" src="/images/setup-signin.png" alt="Signing in: the code Telegram sends">
+
 Enter your phone number, then the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
 
 ### 4. Archive
@@ -87,9 +93,13 @@ Enter your phone number, then the code Telegram sends to your app and, if you us
 
 ### 5. Ready
 
+<img class="shot" src="/images/setup-ready.png" alt="The archive is ready">
+
 The archive is open. Click **Open GramVault**. On later launches GramVault reopens this archive by itself.
 
 ## Your first upload
+
+<GuideVideo src="/media/upload.mp4" poster="/images/upload-poster.png" label="Dragging a file into the window uploads it" />
 
 Drag a file or a folder from File Explorer, or your Linux file manager, into the GramVault window, or use **Upload files**. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
 

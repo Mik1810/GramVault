@@ -1,4 +1,4 @@
-//! Copies of vault files written into the user's folders (Scarica, Apri).
+//! Copies of vault files written into the user's folders (Download, Open).
 //!
 //! Download verifies remembered copies against the catalog. Open does too for
 //! files up to 1 GB; above, it uses a fast metadata check for an apparently

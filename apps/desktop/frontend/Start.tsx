@@ -143,7 +143,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   if (signedIn) lastPrompt.current = null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
   const lastAnswer = results.find((item) => item.command === 'answer');
-  // `Scegli un altro canale` sets aside the question of this result.
+  // `Choose another channel` sets aside the question of this result.
   const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
   const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
   const adopt = asking ? (lastStart.result as { needs_adopt?: Adopt }).needs_adopt ?? null : null;

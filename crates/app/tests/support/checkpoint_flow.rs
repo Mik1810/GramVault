@@ -766,14 +766,14 @@ async fn measure_restore_in_difficult_cases() {
         report
     }
     println!(
-        "| Caso | Partenza | Head | Eventi non risolti | Download | Letture | Totale s | Attese simulate s | Resto s |"
+        "| Case | Start | Head | Unresolved events | Downloads | Reads | Total s | Simulated waits s | Rest s |"
     );
     println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 
     let (rig, checkpoint) = after_checkpoint(EVENTS).await;
     let full = head(&rig).await;
     let report = run(
-        "normale",
+        "normal",
         &rig,
         &Slow::new(&rig.fake, 0, 0, 0),
         &[checkpoint.root],
@@ -782,7 +782,7 @@ async fn measure_restore_in_difficult_cases() {
     assert_eq!(report.head_seq, full);
     // 20 ms per read and a 1 s wait every 100 downloads.
     let report = run(
-        "server lento: 20 ms a lettura, 1 s ogni 100 download",
+        "slow server: 20 ms per read, 1 s every 100 downloads",
         &rig,
         &Slow::new(&rig.fake, 20, 100, 1000),
         &[checkpoint.root],
@@ -804,7 +804,7 @@ async fn measure_restore_in_difficult_cases() {
         message_id: gramvault_protocol::scalars::MessageId::new(lost).unwrap(),
     });
     let report = run(
-        "evento mancante a metà",
+        "event missing halfway",
         &rig,
         &Slow::new(&rig.fake, 0, 0, 0),
         &[checkpoint.root],
@@ -820,7 +820,7 @@ async fn measure_restore_in_difficult_cases() {
     .unwrap();
     rig.fake.delete(root.root.parts[0].remote);
     let report = run(
-        "parte del checkpoint mancante",
+        "checkpoint part missing",
         &rig,
         &Slow::new(&rig.fake, 0, 0, 0),
         &[checkpoint.root],

@@ -23,6 +23,12 @@ On a row that failed or is still waiting you can:
 
 Downloads in progress and waiting are listed too; a waiting download can be removed from the queue.
 
+## Left out <Badge type="tip" text="1.4+" /> {#left-out}
+
+After a [realignment](./recovery#two-pcs-at-the-same-time), a **Left out** row lists the changes made on this PC that did not make it into the archive. Click it to reopen **Two PCs wrote at the same time** and put back the ones you want. The row stays for a week.
+
+<img class="shot" src="/images/transfers-left-out.png" alt="Transfers with the Left out row">
+
 ## Recent
 
 The latest completed changes and downloads, with their time. When nothing is pending, the page says that everything is confirmed in the channel.
