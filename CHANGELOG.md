@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- **Try a restore** in Settings says in words whether the archive rebuilt from Telegram matches the one on this PC, and where the rebuild started; if they differ, it says how.
+
 ## [1.4.1] - 2026-12-13
 
 ### Added

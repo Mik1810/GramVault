@@ -7,6 +7,7 @@ import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type Pa
 import { useEffect, useRef, useState } from 'react';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
 import { readCatalogCheck } from './catalogCheck';
+import { readRestoreCheck, type RestoreCheck } from './restoreCheck';
 import { RebuildBar } from './RebuildBar';
 import { loadApiInfo, type ApiInfo } from './Setup';
 import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
@@ -289,6 +290,17 @@ const technicalTools: Tool[] = [
 ];
 const tools: Tool[] = [...checkTools, ...technicalTools];
 
+/** Try a restore in words: what differs from this PC, or that it matches and where it started. */
+function restoreSummary(check: RestoreCheck, t: ReturnType<typeof useI18n>['t']): string {
+  if (check.problems.length) {
+    const problems = check.problems.map(({ code, count }) => t(`settings.maintenance.restoreProblems.${code}`, { count }));
+    return t('settings.maintenance.restoreDiffers', { problems: problems.join(' · ') });
+  }
+  return check.checkpoint === null
+    ? t('settings.maintenance.restoreSameFromStart', { count: check.replayed })
+    : t('settings.maintenance.restoreSameFromCheckpoint', { count: check.replayed });
+}
+
 /** One tool: what it does, its button, and its outcome in its own row. */
 function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: string | null; open: boolean }) {
   const { t } = useI18n();
@@ -297,14 +309,15 @@ function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: str
   // The outcome stays in the tool's own row: a floating notice would
   // cover the rows below it when the window is low.
   const outcome = !running && last?.command === tool.command ? last : null;
-  // The two checks explain what they found; the other tools only finish.
+  // The checks explain what they found; the other tools only finish.
   const checks = tool.command === 'reconcile' || tool.command === 'check_catalog';
+  const restore = tool.command === 'verify_restore' && outcome?.ok ? readRestoreCheck(outcome.result) : null;
   const problems = !outcome?.ok ? []
     : tool.command === 'reconcile' ? checkProblems(outcome.result)
       : tool.command === 'check_catalog' ? catalogProblems(outcome.result) : [];
   // A catalog check fails on errors only; its warnings are things to know.
   const failed = !!outcome && (!outcome.ok || (tool.command === 'reconcile' && problems.length > 0)
-    || (tool.command === 'check_catalog' && !readCatalogCheck(outcome.result).ok));
+    || (tool.command === 'check_catalog' && !readCatalogCheck(outcome.result).ok) || !!restore?.problems.length);
   return <li>
     <div className="tool-row">
       <div><strong>{t(tool.title)}</strong><p className="hint">{t(tool.text)}</p></div>
@@ -316,6 +329,7 @@ function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: str
       && <div className="tool-progress" role="status"><RebuildBar rebuild={live.status.rebuild} transfer={live.status.transfer} /></div>}
     {outcome && <div className={`tool-result${failed ? ' failed' : ''}`} role="status">
       <span>{!outcome.ok ? errorText(outcome.error)
+        : restore ? restoreSummary(restore, t)
         : !checks ? t('settings.maintenance.done')
           : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
       {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'

@@ -75,7 +75,7 @@ Checks for the open archive. Each one shows its result in its own row.
 | Tool | What it does |
 | --- | --- |
 | **Check the archive** | Makes sure every file listed in GramVault is on Telegram and that no upload stopped halfway; it also checks permissions. Problems are reported in plain words. GramVault also runs it after every reconnection. |
-| **Try a restore** | Rebuilds the archive from Telegram in a test copy, as a new PC would, and compares it with the one on your PC. It can take a few minutes. |
+| **Try a restore** | Rebuilds the archive from Telegram in a test copy, as a new PC would, and compares it with the one on your PC. It says whether the two match and where the rebuild started (the latest checkpoint or the start); if they differ, it says how, in red. It can take a few minutes. |
 
 **For bug reports** opens three detailed tools, useful when you report a problem:
 
