@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tdlib_revision": "4c6377aa7386c39217878a9a56d581922ad37ca4",
+  "tdlib_revision": "13dc0eb1222c037858df722cb0141ec436bb23b2",
   "configuration": "Release",
   "architecture": "x86_64",
   "built_on": "Ubuntu 22.04.5 LTS",
@@ -14,12 +14,12 @@
     "libstdc++.so.6",
     "libz.so.1"
   ],
-  "schema_sha256": "d8c530565eb7b908ee7f40580ccc468670ac87b0f6f4a8c141f84e25dcb6a2e9",
+  "schema_sha256": "501957e20ef55681d9eee475d531fab05d4ad54b974d5e6187f26aa82e02e06c",
   "files": [
     {
       "name": "libtdjson.so",
-      "sha256": "65fbc7219f6d6df4fdbc159a79691bdc6e7f944c98b2b12d3f386b918ad62711",
-      "bytes": 37642056
+      "sha256": "7d0c6c02025b94e8c1f91170452393e28e3a9a9d3c47b853ee269847dc90a214",
+      "bytes": 39088360
     }
   ]
 }

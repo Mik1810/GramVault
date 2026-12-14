@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Decides whether a CI or TDLib run would only repeat checks already made on
+# Decides whether a CI run would only repeat checks already made on
 # the same content (#99), and writes run=true or run=false to $GITHUB_OUTPUT.
 #
 # Both rules need a merge commit whose tree is the tree of its second parent,
@@ -10,9 +10,10 @@
 #   already contains main. A commit on main that dev lacks makes the trees
 #   differ, and the pull request checks everything.
 # - A push to main of such a merge (dev → main with dev containing main, as
-#   in DEVELOPMENT_WORKFLOW.md). MERGE_RULE=false turns this rule off: the
-#   TDLib workflow keeps running on main, because its run fills main's cache,
-#   which tags and releases read and which cannot come from dev's.
+#   in DEVELOPMENT_WORKFLOW.md).
+#
+# The TDLib workflow does not use it: its runs also fill the cache of their
+# branch or pull request, which Packages reads when the pin changes.
 #
 # Anything else runs: other branches, forks, schedules, manual runs, and a
 # merge whose result differs from the head of dev.
@@ -33,7 +34,7 @@ if [ "${EVENT:-}" = pull_request ] && [ "${HEAD_REF:-}" = dev ] && [ "${HEAD_REP
   else
     reason="pull request from dev, but main has changes dev lacks: checking the merge"
   fi
-elif [ "${EVENT:-}" = push ] && [ "${REF:-}" = refs/heads/main ] && [ "${MERGE_RULE:-true}" = true ] && same_tree_as_dev; then
+elif [ "${EVENT:-}" = push ] && [ "${REF:-}" = refs/heads/main ] && same_tree_as_dev; then
   run=false
   reason="merge into main with the tree of $(git rev-parse --short 'HEAD^2'), already checked on dev"
 fi
