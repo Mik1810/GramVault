@@ -1,10 +1,10 @@
 {
   "format_version": 1,
-  "tdlib_revision": "4c6377aa7386c39217878a9a56d581922ad37ca4",
+  "tdlib_revision": "13dc0eb1222c037858df722cb0141ec436bb23b2",
   "vcpkg_revision": "c3867e714dd3a51c272826eea77267876517ed99",
   "configuration": "Release",
   "architecture": "x64",
-  "schema_sha256": "d8c530565eb7b908ee7f40580ccc468670ac87b0f6f4a8c141f84e25dcb6a2e9",
+  "schema_sha256": "501957e20ef55681d9eee475d531fab05d4ad54b974d5e6187f26aa82e02e06c",
   "files": [
     {
       "name": "concrt140.dll",
@@ -13,17 +13,17 @@
     },
     {
       "name": "legacy.dll",
-      "sha256": "0b948f04f05bd8497a8c218af77725cbfcc2f93ec6cc2ef202da30159db999aa",
+      "sha256": "00f1e00184235c3aaf89f37430abc99a08487acd2bb2ed864f0b67f62bacba55",
       "bytes": 109056
     },
     {
       "name": "libcrypto-3-x64.dll",
-      "sha256": "8a4e316e2356e82c2c4b157b8ef5ecc747e46bd765648742106453a04358bad2",
-      "bytes": 5328896
+      "sha256": "bb60eb6159c794e109e4c691a8f40751b7ac06e6b85d34dbd4cb83fe97b2500a",
+      "bytes": 5328384
     },
     {
       "name": "libssl-3-x64.dll",
-      "sha256": "d0bd83a9ac6b271ad5908b30e4cfa201ed4b083b9ab6c580d5b4f311b651a628",
+      "sha256": "3a4f4b0d931798b946ac1ef86635e9d7af843330a1072ba3539c29162aaf56ce",
       "bytes": 871936
     },
     {
@@ -53,8 +53,8 @@
     },
     {
       "name": "tdjson.dll",
-      "sha256": "9f6de56257245aa9b036ffe9dbc06dfca4ae5a7c921315394e7b4fdc4135952a",
-      "bytes": 28536320
+      "sha256": "b2b5f9816a0aaa416f4a68490f15f0d3ef0dc25aee42336d088a76fd37e10965",
+      "bytes": 29642752
     },
     {
       "name": "vccorlib140.dll",
@@ -78,7 +78,7 @@
     },
     {
       "name": "zlib1.dll",
-      "sha256": "062b1aa299fac9d1f5c1d6bab3466076361efd0c1b4525232b9dafb9e01264c0",
+      "sha256": "4ed75b1aaaf7fe6773ddf18c2c2053e32db0a0a06c0d486210ea0ec7c158e7bb",
       "bytes": 90112
     }
   ]
