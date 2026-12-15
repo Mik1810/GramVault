@@ -207,6 +207,23 @@ impl LiveSession {
             .map(|_| ())
     }
 
+    /// Bytes TDLib has sent and received since it started, over every kind
+    /// of traffic (#65). A pair read before and after a step gives the real
+    /// network cost of that step. None when TDLib cannot tell.
+    pub(crate) async fn network_totals(&mut self) -> Option<(u64, u64)> {
+        let request =
+            Request::new(json!({"@type": "getNetworkStatistics", "only_current": true})).ok()?;
+        let response = self.perform(request).await.ok()?;
+        let entries = response.payload()["entries"].as_array()?;
+        let count = |entry: &serde_json::Value, field: &str| entry[field].as_u64().unwrap_or(0);
+        Some(entries.iter().fold((0, 0), |(sent, received), entry| {
+            (
+                sent.saturating_add(count(entry, "sent_bytes")),
+                received.saturating_add(count(entry, "received_bytes")),
+            )
+        }))
+    }
+
     pub(crate) async fn perform(&mut self, request: Request) -> Result<Response, LiveError> {
         self.perform_observing(request, |_| {}).await
     }

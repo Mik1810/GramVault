@@ -1734,6 +1734,8 @@ impl LiveVault {
             .and_then(|c| c.root)
             .and_then(|message| locator(self.seed.chat_id, message.get()))
             .ok_or(VaultError::NoCheckpoint)?;
+        // The real traffic of the check (#65), from TDLib's own counters.
+        let network_before = live.network_totals().await;
         let started = Instant::now();
         let mut restored_in = None;
         let result = match restore_scratch(
@@ -1775,6 +1777,12 @@ impl LiveVault {
         };
         detail["elapsed_ms"] = json!(started.elapsed().as_millis());
         detail["restore_ms"] = json!(restored_in.map(|d| d.as_millis()));
+        if let (Some((sent, received)), Some((sent_after, received_after))) =
+            (network_before, live.network_totals().await)
+        {
+            detail["sent_bytes"] = json!(sent_after.saturating_sub(sent));
+            detail["received_bytes"] = json!(received_after.saturating_sub(received));
+        }
         self.trace(live, "restore_check", detail);
         result
     }
