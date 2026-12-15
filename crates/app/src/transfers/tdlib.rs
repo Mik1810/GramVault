@@ -668,6 +668,152 @@ impl TdDocuments<'_> {
     }
 }
 
+/// A download of `TdDocuments::download_batch` that TDLib is running.
+struct Running {
+    index: usize,
+    file: i32,
+    size: u64,
+    staging: PathBuf,
+    held: Option<HeldCopy>,
+    downloaded: u64,
+    deadline: Instant,
+}
+
+impl TdDocuments<'_> {
+    /// Checks a document of this vault and asks TDLib to download it,
+    /// without waiting: its file id, its size and our own copy moved aside.
+    async fn start_download(
+        &self,
+        live: &mut LiveSession,
+        locator: RemoteLocator,
+        max_bytes: u64,
+    ) -> Result<(i32, u64, Option<HeldCopy>), RemoteError> {
+        self.ours(locator.chat_id)?;
+        let data = self.message(live, locator).await?;
+        let file = &data["content"]["document"]["document"];
+        if data["@type"] != "message"
+            || data["id"].as_i64() != Some(locator.message_id.get())
+            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
+            || data["content"]["@type"] != "messageDocument"
+            || file["@type"] != "file"
+        {
+            return Err(RemoteError::Missing);
+        }
+        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
+        if size > max_bytes {
+            return Err(RemoteError::Budget);
+        }
+        let file_id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(RemoteError::Unavailable)?;
+        let held = hold_upload_copy(live, file_id, &self.staging).await?;
+        let started = query(live, json!({"@type":"downloadFile","file_id":file_id,"priority":1,"offset":0,"limit":0,"synchronous":false})).await;
+        if let Err(error) = started {
+            settle_hold(held, &self.staging, &Err::<(), _>(error));
+            return Err(error);
+        }
+        Ok((file_id, size, held))
+    }
+
+    /// Copies a finished TDLib file to the caller's exclusive staging path.
+    async fn copy_out(
+        &self,
+        live: &mut LiveSession,
+        source: PathBuf,
+        staging: PathBuf,
+    ) -> Result<(), RemoteError> {
+        self.authority(live)?;
+        let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
+        live.wait_for_input(copy)
+            .await
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)
+    }
+
+    /// Several documents under one hold of the session (#65): every
+    /// download starts first, then all of them are checked on each round,
+    /// so TDLib fetches them together. One result per item, in order; each
+    /// is the same as `download_document` would give.
+    async fn download_batch(
+        &self,
+        items: Vec<(RemoteLocator, PathBuf)>,
+        max_bytes: u64,
+    ) -> Vec<Result<(), RemoteError>> {
+        let mut results = vec![Err(RemoteError::Unavailable); items.len()];
+        let mut state = self.state.lock().await;
+        if let Err(error) = self.authority(state.live) {
+            return vec![Err(error); items.len()];
+        }
+        let mut running = Vec::new();
+        for (index, (locator, staging)) in items.into_iter().enumerate() {
+            match self.start_download(state.live, locator, max_bytes).await {
+                Ok((file, size, held)) => running.push(Running {
+                    index,
+                    file,
+                    size,
+                    staging,
+                    held,
+                    downloaded: 0,
+                    deadline: Instant::now() + DOWNLOAD_STALL,
+                }),
+                Err(error) => results[index] = Err(error),
+            }
+        }
+        while !running.is_empty() {
+            let mut waiting = Vec::new();
+            for mut item in running {
+                let outcome = match fetch_state(state.live, item.file, item.size).await {
+                    Ok(Fetch::Done(source)) => Some(
+                        self.copy_out(state.live, source, item.staging.clone())
+                            .await,
+                    ),
+                    Ok(Fetch::Running(downloaded)) => {
+                        // Give up only when nothing arrives for a while.
+                        if downloaded > item.downloaded {
+                            item.downloaded = downloaded;
+                            item.deadline = Instant::now() + DOWNLOAD_STALL;
+                        }
+                        (Instant::now() >= item.deadline).then_some(Err(RemoteError::Unavailable))
+                    }
+                    Err(error) => Some(Err(error)),
+                };
+                match outcome {
+                    Some(result) => {
+                        settle_hold(item.held, &self.staging, &result);
+                        // The verified bytes now live with the caller: drop TDLib's copy.
+                        if result.is_ok() {
+                            release_tdlib_copy(state.live, item.file).await;
+                        }
+                        results[item.index] = result;
+                    }
+                    None => waiting.push(item),
+                }
+            }
+            running = waiting;
+            if running.is_empty() {
+                break;
+            }
+            // Control documents are a few hundred bytes: check often, the
+            // checks are local to TDLib and do not touch the network.
+            let paused = state
+                .live
+                .wait_for_input(tokio::time::sleep(BATCH_CHECK))
+                .await;
+            if paused.is_err() {
+                for item in running.drain(..) {
+                    let result = Err(RemoteError::Unavailable);
+                    settle_hold(item.held, &self.staging, &result);
+                    results[item.index] = result;
+                }
+            }
+        }
+        results
+    }
+}
+
 impl RemoteBackend for TdDocuments<'_> {
     async fn send_document(&self, document: Document) -> SendOutcome {
         self.send(document).await
@@ -764,6 +910,22 @@ impl RemoteBackend for TdDocuments<'_> {
             release_tdlib_copy(state.live, file_id).await;
         }
         result
+    }
+
+    async fn download_documents(
+        &self,
+        items: Vec<(RemoteLocator, PathBuf)>,
+        max_bytes: u64,
+    ) -> Vec<Result<(), RemoteError>> {
+        if self.wait {
+            return self.download_batch(items, max_bytes).await;
+        }
+        // Without waiting each call only starts or checks one download.
+        let mut results = Vec::with_capacity(items.len());
+        for (locator, staging) in items {
+            results.push(self.download_document(locator, staging, max_bytes).await);
+        }
+        results
     }
 
     /// TDLib pushes updates to the LiveSession; there is no replayable log
@@ -1147,6 +1309,9 @@ async fn await_send(
 /// A download is abandoned after this long without new bytes.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
 
+/// How often `download_batch` asks TDLib about its downloads.
+const BATCH_CHECK: Duration = Duration::from_millis(50);
+
 /// Last progress seen per file for downloads checked without waiting.
 static PROGRESS: std::sync::Mutex<BTreeMap<i32, (u64, Instant)>> =
     std::sync::Mutex::new(BTreeMap::new());
@@ -1174,6 +1339,44 @@ fn forget_stall(file: i32) {
     }
 }
 
+/// What TDLib reports about a download it is running.
+enum Fetch {
+    /// The whole file, inside TDLib's own files directory.
+    Done(PathBuf),
+    /// Still downloading: the bytes it has so far.
+    Running(u64),
+}
+
+/// Reads the state of TDLib's download of `file`, which must have `bytes`.
+async fn fetch_state(live: &mut LiveSession, file: i32, bytes: u64) -> Result<Fetch, RemoteError> {
+    let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
+    let data = response.payload();
+    if data["@type"] != "file"
+        || data["id"].as_i64() != Some(i64::from(file))
+        || data["size"].as_u64() != Some(bytes)
+    {
+        return Err(RemoteError::Unavailable);
+    }
+    if data["local"]["is_downloading_completed"] == true {
+        let path = data["local"]["path"]
+            .as_str()
+            .ok_or(RemoteError::Unavailable)?;
+        let path = fs::canonicalize(path).map_err(|_| RemoteError::Unavailable)?;
+        let root = live
+            .files_directory()
+            .canonicalize()
+            .map_err(|_| RemoteError::Unavailable)?;
+        forget_stall(file);
+        if !path.starts_with(root) {
+            return Err(RemoteError::Unavailable);
+        }
+        return Ok(Fetch::Done(path));
+    }
+    Ok(Fetch::Running(
+        data["local"]["downloaded_size"].as_u64().unwrap_or(0),
+    ))
+}
+
 pub(crate) async fn download_cached(
     live: &mut LiveSession,
     file: i32,
@@ -1186,30 +1389,10 @@ pub(crate) async fn download_cached(
     let mut deadline = Instant::now() + DOWNLOAD_STALL;
     let mut downloaded = 0_u64;
     loop {
-        let response = query(live, json!({"@type":"getFile","file_id":file})).await?;
-        let data = response.payload();
-        if data["@type"] != "file"
-            || data["id"].as_i64() != Some(i64::from(file))
-            || data["size"].as_u64() != Some(bytes)
-        {
-            return Err(RemoteError::Unavailable);
-        }
-        if data["local"]["is_downloading_completed"] == true {
-            let path = data["local"]["path"]
-                .as_str()
-                .ok_or(RemoteError::Unavailable)?;
-            let path = fs::canonicalize(path).map_err(|_| RemoteError::Unavailable)?;
-            let root = live
-                .files_directory()
-                .canonicalize()
-                .map_err(|_| RemoteError::Unavailable)?;
-            forget_stall(file);
-            if !path.starts_with(root) {
-                return Err(RemoteError::Unavailable);
-            }
-            return Ok(path);
-        }
-        let now_downloaded = data["local"]["downloaded_size"].as_u64().unwrap_or(0);
+        let now_downloaded = match fetch_state(live, file, bytes).await? {
+            Fetch::Done(path) => return Ok(path),
+            Fetch::Running(now_downloaded) => now_downloaded,
+        };
         // Non-waiting mode: TDLib keeps downloading, the caller asks again.
         if !wait {
             return if stalled(file, now_downloaded, Instant::now()) {

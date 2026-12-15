@@ -2,7 +2,7 @@
 use crate::committer::{EventDocument, EventTransport, SendOutcome};
 use gramvault_protocol::scalars::{ChatId, MessageId, RemoteLocator};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, pin::Pin, task::Poll};
 
 pub struct Document {
     pub chat: ChatId,
@@ -71,6 +71,20 @@ pub trait RemoteBackend: Send + Sync {
         staging: PathBuf,
         max_bytes: u64,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+    /// Several documents, each into its own staging path, with one result
+    /// per item in the order given (#65). By default they download
+    /// together; a backend that holds one session overrides it.
+    fn download_documents(
+        &self,
+        items: Vec<(RemoteLocator, PathBuf)>,
+        max_bytes: u64,
+    ) -> impl Future<Output = Vec<Result<(), RemoteError>>> + Send {
+        join_all(
+            items
+                .into_iter()
+                .map(move |(locator, staging)| self.download_document(locator, staging, max_bytes)),
+        )
+    }
     /// Reads a bounded batch of observations starting at a durable caller offset.
     /// The offset advances by the number of returned entries.
     fn observe_updates(
@@ -94,6 +108,35 @@ pub trait RemoteBackend: Send + Sync {
     }
 }
 
+/// A future of `join_all` and its output once it is ready.
+type Slot<F> = (Pin<Box<F>>, Option<<F as Future>::Output>);
+
+/// Runs the futures together and returns their outputs in their order.
+pub(crate) async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut slots: Vec<Slot<F>> = futures
+        .into_iter()
+        .map(|future| (Box::pin(future), None))
+        .collect();
+    std::future::poll_fn(|context| {
+        let mut waiting = false;
+        for (future, output) in &mut slots {
+            if output.is_none() {
+                match future.as_mut().poll(context) {
+                    Poll::Ready(value) => *output = Some(value),
+                    Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    slots.into_iter().filter_map(|(_, output)| output).collect()
+}
+
 impl<T: RemoteBackend> EventTransport for T {
     fn send_event(&self, event: EventDocument) -> impl Future<Output = SendOutcome> + Send {
         self.send_document(Document {
@@ -102,5 +145,25 @@ impl<T: RemoteBackend> EventTransport for T {
             source: DocumentSource::Control(event.bytes),
             name: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_all;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn join_all_runs_together_and_keeps_the_order() {
+        let started = Instant::now();
+        let outputs = join_all([120_u64, 40, 80].map(|ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            ms
+        }))
+        .await;
+        // They finish 40, 80, 120 and come back in the order given; together
+        // they take about the longest, far less than the 240 ms of the sum.
+        assert_eq!(outputs, vec![120, 40, 80]);
+        assert!(started.elapsed() < Duration::from_millis(220));
     }
 }
