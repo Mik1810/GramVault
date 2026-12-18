@@ -13,7 +13,7 @@ import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
 import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
 import { highlightParts, rowLayout } from './searchGroups';
-import { uploadingStrip, type Uploading } from './uploadingStrip';
+import { isUploading } from './uploadRows';
 import { ContextMenu } from './ContextMenu';
 import { selectionForMenu, type MenuItem, type MenuKind } from './listMenu';
 import { BAND_START, bandEntries, bandRows, bandSelection, edgeScroll } from './rubberBand';
@@ -79,11 +79,12 @@ function infoTip(entry: Entry): string {
   return lines.join('\n');
 }
 
-const statuses: FileEntry['status'][] = ['verified', 'pending', 'available', 'unknown', 'inaccessible', 'missing'];
+const statuses: FileEntry['status'][] = ['verified', 'pending', 'available', 'unknown', 'inaccessible', 'missing', 'uploading'];
 const statusLabel = (status: FileEntry['status']) => t(`explorer.status.${status}`);
 
 function FileStatus({ status }: { status: FileEntry['status'] }) {
   const positive = status === 'verified' || status === 'available';
+  if (status === 'uploading') return <span className="state pending"><Loader2 className="spinning" aria-hidden="true" />{statusLabel(status)}</span>;
   const Icon = positive ? CheckCircle2 : Clock3;
   return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabel(status)}</span>;
 }
@@ -331,8 +332,6 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   renaming?: string | null;
   /** Ends the edit: the new name, or null when cancelled or unchanged. */
   rename?: (id: string, name: string | null) => void;
-  /** New files still uploading into this folder, shown above the list. */
-  uploading?: readonly Uploading[];
   /** The right-click menu's items, for the selection or the empty list. */
   contextMenu?: (kind: MenuKind) => MenuItem[];
 };
@@ -481,8 +480,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, uploading, contextMenu, ...tree }: ExplorerProps) {
-  const uploads = uploadingStrip(uploading ?? []);
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, contextMenu, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -543,6 +541,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
    * selects the range from the focused entry, as in Windows Explorer.
    */
   function choose(entry: Entry, event: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }) {
+    if (isUploading(entry)) return;
     rangeStart.current = null;
     if (!selectMany || !selectedIds) { select(entry.id); return; }
     if (event.shiftKey) {
@@ -593,7 +592,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     const head = frame.querySelector('thead')?.offsetHeight ?? 0;
     const touched = bandRows(state.startY, point.y, head, rowHeight, layout.rows);
     const range = touched && bandEntries(touched, layout.entryAt, shown.length);
-    const ids = range ? shown.slice(range[0], range[1] + 1).map(({ id }) => id) : [];
+    const ids = range ? shown.slice(range[0], range[1] + 1).filter((entry) => !isUploading(entry)).map(({ id }) => id) : [];
     selectMany(bandSelection(ids, state.base), ids.at(-1) ?? (state.base ? selectedId ?? null : null));
     // The keys go on from the last entry the band reached.
     const last = ids.at(-1);
@@ -787,7 +786,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   }, []);
 
   function open(entry: Entry) {
-    if (trashView) return;
+    if (trashView || isUploading(entry)) return;
     if (entry.kind === 'folder') navigate(entry.id);
     else activate?.(entry.id);
   }
@@ -856,18 +855,6 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           <div className="drop-card"><Upload aria-hidden="true" /><span>{t('explorer.dropHere', { folder: folderName(current) })}</span></div>
         </div>}
         {notice}
-        {!transfers?.active && uploads.shown.length > 0 && <section className="uploading-strip" aria-label={t('explorer.uploadingHere')}>
-          <h2>{t('explorer.uploadingHere')}</h2>
-          <ul>
-            {uploads.shown.map((upload) => <li key={upload.id}>
-              <Loader2 className="spinning" aria-hidden="true" />
-              <span className="uploading-name" title={upload.name}>{upload.name}</span>
-              {upload.bytes !== null && <span className="muted">{size(upload.bytes)}</span>}
-            </li>)}
-            {uploads.more > 0 && <li className="muted">{t('explorer.uploadingMore', { count: uploads.more })}</li>}
-          </ul>
-          {transfers && <button className="action" onClick={transfers.open}>{t('explorer.transfers')}</button>}
-        </section>}
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
           tabIndex={entryStart < entryEnd ? -1 : 0}
@@ -978,13 +965,13 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
                 {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr> : <tr key={entry.id} data-selected={isSelected(entry.id)} data-drop={entry.kind === 'folder' && highlight === entry.id}
-                data-dragging={drag?.ids.includes(entry.id)}>
+                data-dragging={drag?.ids.includes(entry.id)} data-uploading={isUploading(entry) || undefined}>
                 <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
                   data-row-index={index} tabIndex={index === tabIndex ? 0 : -1}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
                   title={infoTip(entry)}
                   onFocus={() => setRoving({ key: listKey, id: entry.id })}
-                  onPointerDown={(event) => start(event, entry)}
+                  onPointerDown={(event) => { if (!isUploading(entry)) start(event, entry); }}
                   onClick={(event) => { pendingFocus.current = null; if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}>
                   <EntryIcon entry={entry} /><span><MarkedName name={entry.name} range={matches?.get(entry.id)} /></span>
                 </button></td>
@@ -1001,7 +988,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
             </tbody>
           </table>
           {bandBox && <div className="rubber-band" aria-hidden="true" style={bandBox} />}
-          {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && uploads.shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
+          {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
         </div>}
       </main>
 

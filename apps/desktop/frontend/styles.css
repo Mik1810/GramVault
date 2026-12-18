@@ -419,14 +419,8 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 .drop-card svg { flex: none; width: 20px; height: 20px; color: var(--accent); }
 /* The scrollbar's room is always kept, so a folder long enough to scroll has
    exactly the same columns as a short one. */
-/* New files still on their way to the channel, above the list until confirmed. */
-.uploading-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin: 8px 8px 0; padding: 8px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
-.uploading-strip h2 { font-size: 1rem; font-weight: 600; }
-.uploading-strip ul { display: flex; flex: 1; flex-wrap: wrap; gap: 4px 14px; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.uploading-strip li { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.uploading-strip li svg { flex: none; width: 14px; height: 14px; color: var(--accent); }
-.uploading-name { overflow: hidden; max-width: 260px; text-overflow: ellipsis; white-space: nowrap; }
-.uploading-strip .action { min-height: 28px; padding: 0 10px; }
+/* A new file still on its way to the channel: listed, not yet usable. */
+tbody tr[data-uploading] td { color: var(--subtle); }
 .table-frame { position: relative; user-select: none; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
 /* The rectangle dragged to select rows, under the sticky column header. */
 .rubber-band { position: absolute; z-index: 0; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }

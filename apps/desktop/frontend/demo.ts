@@ -26,7 +26,8 @@ export type CatalogFile = {
   bytes: string | null;
   revision: string;
   versionId: string | null;
-  status: 'available' | 'unknown' | 'inaccessible' | 'missing';
+  /** `uploading`: a new file not confirmed on the channel yet. */
+  status: 'available' | 'unknown' | 'inaccessible' | 'missing' | 'uploading';
   /** When the current version was uploaded to the channel. */
   uploadedAt?: string | null;
 };

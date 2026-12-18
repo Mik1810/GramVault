@@ -17,7 +17,7 @@ import { t } from './i18n';
 import type { FolderPage } from './sidebarPages';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
-import type { Uploading } from './uploadingStrip';
+import { isUploading, withUploads, type Uploading } from './uploadRows';
 import { pastesFiles } from './pasteFiles';
 import { errorText, toUserError } from './i18n/errors';
 
@@ -277,12 +277,15 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     </div>
   </section></main>;
 
-  const shown = loading || error ? [] : view.entries;
+  // New files still uploading show as rows of their own until confirmed.
+  const shown = loading || error ? [] : request.trash ? view.entries
+    : withUploads(view.entries, view.uploading, view.path.at(-1)!.id);
   const expanded = new Set([...treePath.map(({ id }) => id), ...opened].filter((id) => !collapsed.has(id)));
 
-  const selectedEntry = shown.find((entry) => entry.id === selectedId);
+  // A file still uploading is shown, never acted on.
+  const selectedEntry = shown.find((entry) => entry.id === selectedId && !isUploading(entry));
   // Only entries on this page count: a selection never acts on rows unseen.
-  const selectedEntries = shown.filter((entry) => selection.ids.has(entry.id));
+  const selectedEntries = shown.filter((entry) => selection.ids.has(entry.id) && !isUploading(entry));
   const hover = live?.hover;
   const dropTarget = hover && dropFolder ? folderAt(hover.x, hover.y) ?? dropFolder : null;
   // The Transfers page shows the commands of the folder, never the trash ones.
@@ -358,7 +361,6 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     insideAt={view.insideAt} matches={view.highlights}
-    uploading={loading || error || request.trash ? undefined : view.uploading}
     contextMenu={live && canEdit ? menuItems : undefined}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
