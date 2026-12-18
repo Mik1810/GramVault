@@ -1373,6 +1373,15 @@ fn the_reader_lists_new_files_still_uploading_into_a_folder() {
             size: None,
         }]
     );
+    // Not staged yet: the size of the file it comes from.
+    std::fs::write(f.dir.path().join("source.bin"), [0u8; 42]).unwrap();
+    assert_eq!(
+        reader
+            .pending_uploads(f.seed.vault_id, f.seed.root_id, 10)
+            .unwrap()[0]
+            .size,
+        Some(42)
+    );
     assert!(
         reader
             .pending_uploads(f.seed.vault_id, NodeId::new_random(), 10)

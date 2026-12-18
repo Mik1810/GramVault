@@ -332,6 +332,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   renaming?: string | null;
   /** Ends the edit: the new name, or null when cancelled or unchanged. */
   rename?: (id: string, name: string | null) => void;
+  /** The open archive's name, for its top folder in messages. */
+  archiveName?: string | null;
   /** The right-click menu's items, for the selection or the empty list. */
   contextMenu?: (kind: MenuKind) => MenuItem[];
 };
@@ -480,7 +482,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, contextMenu, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -858,7 +860,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         {/* Files from the system over the open folder: drawn above the list,
             so no column header or row hides any part of it. */}
         {!trashView && !drag && dropTarget === current.id && <div className="drop-overlay" aria-hidden="true">
-          <div className="drop-card"><Upload aria-hidden="true" /><span>{t('explorer.dropHere', { folder: folderName(current) })}</span></div>
+          <div className="drop-card"><Upload aria-hidden="true" /><span>{t('explorer.dropHere', { folder: current.parentId === null && archiveName ? archiveName : folderName(current) })}</span></div>
         </div>}
         {notice}
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}

@@ -15,7 +15,7 @@ use std::{path::Path, time::Duration};
 pub struct PendingUpload {
     pub node_id: NodeId,
     pub name: String,
-    /// The staged size, once the file has been copied for the upload.
+    /// The staged size, or the source file's while it is not staged yet.
     pub size: Option<u64>,
 }
 
@@ -138,10 +138,19 @@ impl CatalogReader {
             if parent_id != parent {
                 continue;
             }
-            let size = row
+            let staged = row
                 .get::<_, Option<i64>>(1)?
                 .map(|size| u64::try_from(size).map_err(|_| CatalogError::Corrupt))
                 .transpose()?;
+            // Before the transfer row exists, the file it comes from: the
+            // window orders by size from the start.
+            let size = staged.or_else(|| match &intention.data {
+                crate::outbox::DataPlan::Upload { source } => std::fs::metadata(source)
+                    .ok()
+                    .filter(|meta| meta.is_file())
+                    .map(|meta| meta.len()),
+                crate::outbox::DataPlan::None => None,
+            });
             uploads.push(PendingUpload {
                 node_id,
                 name: name.as_str().to_owned(),

@@ -19,6 +19,7 @@ import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
 import { isUploading, withUploads, type Uploading } from './uploadRows';
 import { pastesFiles } from './pasteFiles';
+import { archiveTitle } from './Archives';
 import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
@@ -363,6 +364,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     insideAt={view.insideAt} matches={view.highlights}
     contextMenu={live && canEdit ? menuItems : undefined}
+    archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />{leftOutDialog}</>;
