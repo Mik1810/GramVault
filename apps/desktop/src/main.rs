@@ -22,6 +22,9 @@ mod appearance;
 #[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 mod clipboard;
 
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
+mod window_state;
+
 #[cfg(all(windows, feature = "desktop-ui"))]
 mod explorer;
 
@@ -96,6 +99,11 @@ fn main() -> tauri::Result<()> {
     let live = ipc::LiveState::new(&catalog);
     let app = tauri::Builder::default()
         .setup(|app| {
+            // Size, place and maximized state of the last session, before
+            // the window is shown.
+            if let Some(window) = app.get_webview_window("main") {
+                window_state::restore(&window, ipc::data_root().as_deref());
+            }
             // The icon in the notification area, and later launches bringing
             // this window forward (#52).
             #[cfg(windows)]
@@ -115,24 +123,37 @@ fn main() -> tauri::Result<()> {
         // saved appearance and mounted the first screen.
         .manage(live)
         .manage(catalog)
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::DragDrop(drag) => {
-                window.state::<ipc::LiveState>().drag(drag);
-            }
-            // With the archives as folders in File Explorer, files open only
-            // while GramVault runs: the X hides the window, the icon in the
-            // notification area brings it back or quits.
-            #[cfg(windows)]
-            tauri::WindowEvent::CloseRequested { api, .. }
-                if window.state::<ipc::LiveState>().explorer.is_on() =>
+        .manage(window_state::WindowState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Moved(_)
+            | tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::CloseRequested { .. } = event
+                && let Some(main) = window.app_handle().get_webview_window(window.label())
             {
-                api.prevent_close();
-                let _ = window.hide();
+                window_state::follow(&main);
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    window_state::save(window.app_handle(), ipc::data_root().as_deref());
+                }
             }
-            // Linux: the X closes GramVault; a launch from now on waits.
-            #[cfg(target_os = "linux")]
-            tauri::WindowEvent::CloseRequested { .. } => instance::closing(),
-            _ => {}
+            match event {
+                tauri::WindowEvent::DragDrop(drag) => {
+                    window.state::<ipc::LiveState>().drag(drag);
+                }
+                // With the archives as folders in File Explorer, files open only
+                // while GramVault runs: the X hides the window, the icon in the
+                // notification area brings it back or quits.
+                #[cfg(windows)]
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if window.state::<ipc::LiveState>().explorer.is_on() =>
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // Linux: the X closes GramVault; a launch from now on waits.
+                #[cfg(target_os = "linux")]
+                tauri::WindowEvent::CloseRequested { .. } => instance::closing(),
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             appearance::set_appearance,
@@ -172,6 +193,7 @@ fn main() -> tauri::Result<()> {
         if let tauri::RunEvent::Exit = event {
             #[cfg(target_os = "linux")]
             instance::closing();
+            window_state::save(handle, ipc::data_root().as_deref());
             let live = handle.state::<ipc::LiveState>();
             // The folders stay registered: files already downloaded keep
             // opening while the app is closed.
