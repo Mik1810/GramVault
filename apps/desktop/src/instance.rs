@@ -57,15 +57,28 @@ fn this_socket(data_root: Option<&Path>) -> Option<PathBuf> {
     socket_path(runtime.as_deref(), data_root)
 }
 
-/// What the running GramVault said, or None when none answers.
-fn ask(socket: &Path, request: Request) -> Option<String> {
+/// What the running GramVault said: its word and its process id, or None
+/// when none answers.
+fn ask(socket: &Path, request: Request) -> Option<(String, Option<u32>)> {
     let mut stream = UnixStream::connect(socket).ok()?;
     stream.set_read_timeout(Some(ANSWER)).ok()?;
     stream.set_write_timeout(Some(ANSWER)).ok()?;
     writeln!(stream, "{}", request.word()).ok()?;
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer).ok()?;
-    Some(answer.trim().to_owned())
+    Some(parse_answer(&answer))
+}
+
+/// "ok 1234" or "closing 1234": the word, then the answering process.
+fn parse_answer(answer: &str) -> (String, Option<u32>) {
+    let mut parts = answer.split_whitespace();
+    let word = parts.next().unwrap_or_default().to_owned();
+    (word, parts.next().and_then(|pid| pid.parse().ok()))
+}
+
+/// Whether the process `pid` still exists.
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// True when another GramVault on this data folder now shows its window and
@@ -74,9 +87,11 @@ fn ask(socket: &Path, request: Request) -> Option<String> {
 pub fn hand_over_at(socket: &Path, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
     loop {
-        match ask(socket, Request::Show).as_deref() {
-            Some(OK) => return true,
-            Some(CLOSING_WORD) if Instant::now() < deadline => std::thread::sleep(POLL),
+        match ask(socket, Request::Show) {
+            Some((word, _)) if word == OK => return true,
+            Some((word, _)) if word == CLOSING_WORD && Instant::now() < deadline => {
+                std::thread::sleep(POLL)
+            }
             _ => return false,
         }
     }
@@ -95,13 +110,18 @@ pub enum Quit {
 }
 
 pub fn quit_at(socket: &Path, wait: Duration) -> Quit {
-    if ask(socket, Request::Quit).is_none() {
+    let Some((_, pid)) = ask(socket, Request::Quit) else {
         return Quit::NotRunning;
-    }
+    };
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
-        // The socket answers until the process has ended.
-        if UnixStream::connect(socket).is_err() {
+        // The process that answered, not the socket: a GramVault started
+        // meanwhile may already answer on the same socket.
+        let gone = match pid {
+            Some(pid) => !alive(pid),
+            None => UnixStream::connect(socket).is_err(),
+        };
+        if gone {
             return Quit::Closed;
         }
         std::thread::sleep(POLL);
@@ -147,7 +167,8 @@ pub fn serve_at(
                     _ => continue,
                 };
                 let closing = closing.load(Ordering::SeqCst);
-                let _ = writeln!(&stream, "{}", if closing { CLOSING_WORD } else { OK });
+                let word = if closing { CLOSING_WORD } else { OK };
+                let _ = writeln!(&stream, "{word} {}", std::process::id());
                 if !closing {
                     act(request);
                 }
@@ -256,6 +277,15 @@ mod tests {
         assert_eq!(quit_at(&socket, Duration::ZERO), Quit::NotRunning);
         serve_at(&socket, leak(false), |_| {}).unwrap();
         assert!(hand_over_at(&socket, Duration::ZERO));
+    }
+
+    #[test]
+    fn answers_carry_the_process_that_gave_them() {
+        assert_eq!(parse_answer("ok 4321\n"), ("ok".into(), Some(4321)));
+        assert_eq!(parse_answer("closing 7"), ("closing".into(), Some(7)));
+        assert_eq!(parse_answer("ok"), ("ok".into(), None));
+        assert!(alive(std::process::id()));
+        assert!(!alive(u32::MAX));
     }
 
     #[test]
