@@ -557,7 +557,8 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .settings-nav [role='tab'][aria-selected='true']::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
 .settings-content { min-height: 0; overflow-y: auto; padding: 16px 20px 24px; }
 .settings-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.settings-page { display: grid; align-content: start; gap: 12px; max-width: 760px; }
+/* Centred in a wide window (a maximized one), so no empty band on one side. */
+.settings-page { display: grid; align-content: start; gap: 12px; width: 100%; max-width: 920px; margin-inline: auto; }
 .settings-section-title { font-size: 1.38462rem; font-weight: 600; }
 .settings-scope { margin-top: -6px; }
 /* A row that opens downwards: the arrow on the right points east, then south. */
