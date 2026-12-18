@@ -10,6 +10,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
 
+- **Right-click menu in the file list**: open, download, rename, delete and details on the selected items; new folder, upload, paste and refresh on an empty spot; restore and delete forever in the trash. The menu key and Shift+F10 open it from the keyboard.
 - **The window remembers its size and place**: GramVault opens as you left it, maximized if it was. A window left on a screen that is no longer there opens centred on the main one. On Linux with Wayland only the size and the maximized state come back, because Wayland places windows itself.
 - **Show the password**: every password box (the API hash, your Telegram password, the archive password and its recovery key) has an eye button that shows what you typed.
 - **Paste files to upload them**: copy files or folders in File Explorer or in your Linux file manager, then press Ctrl+V in GramVault; they upload into the open folder, as if you had dropped them there. In a text field Ctrl+V still pastes text.

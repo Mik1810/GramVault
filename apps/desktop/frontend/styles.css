@@ -178,6 +178,17 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .more-menu button svg { color: var(--accent); }
 .more-menu button:disabled svg { color: var(--disabled-icon); }
 .more-menu button.danger, .more-menu button.danger svg { color: var(--danger); }
+/* The right-click menu of the file list, drawn like the "more" menu. */
+.context-menu {
+  position: fixed; z-index: 30; display: grid; min-width: 220px; max-width: min(320px, calc(100vw - 8px)); padding: 4px;
+  background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 6px; box-shadow: 0 8px 24px #00000080;
+}
+.context-menu .context-separated { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--stroke); }
+.context-menu button { display: flex; align-items: center; justify-content: space-between; gap: 24px; width: 100%; height: 30px; padding: 0 10px; border-radius: 4px; text-align: left; white-space: nowrap; }
+.context-menu button:hover:not(:disabled), .context-menu button:focus { outline: none; background: var(--hover); }
+.context-menu button:disabled { color: var(--disabled); }
+.context-menu button.danger { color: var(--danger); }
+.context-menu kbd { font: inherit; color: var(--subtle); }
 .more-menu button.danger:disabled { color: var(--disabled); }
 .more-menu .folder-icon { color: var(--folder); }
 /* Tooltip of icon-only buttons (Tooltips in Overflow.tsx), as in Windows 11. */

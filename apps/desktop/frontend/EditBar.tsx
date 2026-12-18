@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
@@ -298,7 +298,12 @@ function Status({ live }: { live: Live }) {
  * when the command is sent, so navigating afterwards never changes it. Edits
  * are queued and confirmed on the channel in the background.
  */
-export function EditBar({ live, folder, selected, many = [], rename }: { live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void }) {
+/** What the right-click menu asks the command bar to do. */
+export type EditActions = { newFolder: () => void; upload: (folders: boolean) => void };
+/** What the right-click menu asks the trash bar to do (each asks first). */
+export type TrashActions = { purging: boolean; purge: (entries: Entry[]) => void; empty: () => void };
+
+export function EditBar({ live, folder, selected, many = [], rename, actions }: { live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
   // Commands act on the whole selection; rename and open need exactly one.
   const targets = many.length ? many : selected ? [selected] : [];
   const single = targets.length === 1 ? targets[0] : undefined;
@@ -312,6 +317,15 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
     setKind((current) => current === next ? null : next);
     setValue('');
   }
+
+  useLayoutEffect(() => {
+    if (!actions) return;
+    actions.current = {
+      newFolder: () => { setKind('folder'); setValue(''); },
+      upload: (folders) => void upload(folders),
+    };
+    return () => { actions.current = null; };
+  });
 
   /** Like Explorer: the name becomes editable in its row. */
   function startRename() {
@@ -410,7 +424,7 @@ export function EditBar({ live, folder, selected, many = [], rename }: { live: L
 }
 
 /** Trash view: restores the selected entry to its original folder and name. */
-export function TrashBar({ live, selected, many = [], empty }: { live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean }) {
+export function TrashBar({ live, selected, many = [], empty, actions }: { live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
   const busy = blocking(live);
   const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
@@ -428,6 +442,11 @@ export function TrashBar({ live, selected, many = [], empty }: { live: Live; sel
   // Permanent deletion exists only to free space on Telegram: without the
   // setting the trash keeps everything restorable and offers only Ripristina.
   const purging = purgeRemote();
+  useLayoutEffect(() => {
+    if (!actions) return;
+    actions.current = { purging, purge: (entries) => ask(entries), empty: () => ask(null) };
+    return () => { actions.current = null; };
+  });
   function dismiss() {
     focusOnClose.current = confirm?.nodes ? 'selected' : 'all';
     setConfirm(null);

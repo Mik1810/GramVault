@@ -14,6 +14,8 @@ import { listDensity } from './listDensity';
 import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
 import { highlightParts, rowLayout } from './searchGroups';
 import { uploadingStrip, type Uploading } from './uploadingStrip';
+import { ContextMenu } from './ContextMenu';
+import { selectionForMenu, type MenuItem, type MenuKind } from './listMenu';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -330,6 +332,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   rename?: (id: string, name: string | null) => void;
   /** New files still uploading into this folder, shown above the list. */
   uploading?: readonly Uploading[];
+  /** The right-click menu's items, for the selection or the empty list. */
+  contextMenu?: (kind: MenuKind) => MenuItem[];
 };
 
 /**
@@ -476,7 +480,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, uploading, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, uploading, contextMenu, ...tree }: ExplorerProps) {
   const uploads = uploadingStrip(uploading ?? []);
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
@@ -515,6 +519,10 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
   const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; kind: MenuKind } | null>(null);
+  const menuItems = menu && contextMenu ? (menu.kind === 'entries'
+    ? [...contextMenu('entries'), { label: t('explorer.details'), separator: true, run: () => setDetails(true) }]
+    : contextMenu('empty')) : null;
   /** The Details pane on screen and the room the file list can still give it (#102). */
   const detailsRoom = () => {
     const shown = document.querySelector('.details')?.getBoundingClientRect().width ?? detailsWidth;
@@ -627,6 +635,15 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     const entry = shown[index];
     if (!entry) return;
     const shortcut = event.ctrlKey || event.metaKey;
+    // The menu key or Shift+F10 opens the menu at the focused entry.
+    if (contextMenu && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      event.preventDefault();
+      if (!isSelected(entry.id)) select(entry.id);
+      const box = (target.dataset.rowIndex === undefined ? null : target)?.getBoundingClientRect()
+        ?? event.currentTarget.getBoundingClientRect();
+      setMenu({ x: box.left + 24, y: box.bottom, kind: 'entries' });
+      return;
+    }
     if (shortcut && event.key.toLowerCase() === 'a' && selectMany) {
       event.preventDefault();
       pendingFocus.current = null;
@@ -794,6 +811,20 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
           tabIndex={entryStart < entryEnd ? -1 : 0} onKeyDown={listKeys}
+          onContextMenu={(event) => {
+            if (!contextMenu) return;
+            event.preventDefault();
+            const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-row-index]') : null;
+            const entry = row ? shown[Number(row.dataset.rowIndex)] : undefined;
+            if (entry) {
+              const only = selectionForMenu(selectedIds ?? new Set(selectedId ? [selectedId] : []), entry.id);
+              if (only) { if (selectMany) selectMany(only, entry.id); else select(entry.id); }
+              row?.focus({ preventScroll: true });
+            } else {
+              select(null);
+            }
+            setMenu({ x: event.clientX, y: event.clientY, kind: entry ? 'entries' : 'empty' });
+          }}
           onBlur={(event) => {
             if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) pendingFocus.current = null;
           }}>
@@ -867,6 +898,11 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         {loadingMore && <span role="status">{t('explorer.readingMore')}</span>}
       </footer>
 
+      {menuItems && menuItems.length > 0 && <ContextMenu x={menu!.x} y={menu!.y} label={t('explorer.menu')} items={menuItems}
+        close={(restoreFocus) => {
+          setMenu(null);
+          if (restoreFocus) rows.frame.current?.querySelector<HTMLElement>('[data-row-index][tabindex="0"]')?.focus({ preventScroll: true });
+        }} />}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
         {drag.over && !drag.ids.includes(drag.over) ? t('explorer.moveTo') : t('explorer.move')} · {drag.name}
       </div>}
