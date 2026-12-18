@@ -25,6 +25,9 @@ mod explorer;
 #[cfg(all(windows, feature = "desktop-ui"))]
 mod background;
 
+#[cfg(any(all(target_os = "linux", feature = "desktop-ui"), all(test, unix)))]
+mod instance;
+
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
@@ -64,10 +67,24 @@ fn main() -> tauri::Result<()> {
         let wait = ipc::LIVE_SHUTDOWN + std::time::Duration::from_secs(5);
         std::process::exit(background::quit_running(ipc::data_root().as_deref(), wait) as i32);
     }
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--quit") {
+        let wait = ipc::LIVE_SHUTDOWN + std::time::Duration::from_secs(5);
+        std::process::exit(instance::quit_running(ipc::data_root().as_deref(), wait) as i32);
+    }
     // GramVault already runs on this data folder: it shows its window, and
     // this launch ends.
     #[cfg(windows)]
     if background::hand_over(ipc::data_root().as_deref()) {
+        return Ok(());
+    }
+    // On Linux one that is closing is waited for first (up to its TDLib
+    // shutdown), then this launch runs.
+    #[cfg(target_os = "linux")]
+    if instance::hand_over(
+        ipc::data_root().as_deref(),
+        ipc::LIVE_SHUTDOWN + std::time::Duration::from_secs(5),
+    ) {
         return Ok(());
     }
     // The session tells the window when a realignment replaces a catalog
@@ -87,6 +104,8 @@ fn main() -> tauri::Result<()> {
             }
             #[cfg(target_os = "linux")]
             appearance::track_system(app.handle().clone());
+            #[cfg(target_os = "linux")]
+            instance::listen(app.handle().clone(), ipc::data_root().as_deref());
             Ok(())
         })
         // The hidden window is shown once the frontend has applied the
@@ -107,6 +126,9 @@ fn main() -> tauri::Result<()> {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            // Linux: the X closes GramVault; a launch from now on waits.
+            #[cfg(target_os = "linux")]
+            tauri::WindowEvent::CloseRequested { .. } => instance::closing(),
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -139,13 +161,21 @@ fn main() -> tauri::Result<()> {
         // Close the vault and TDLib (keeping the session) before the process
         // ends; a command still running at the deadline is reconciled on the
         // next start.
+        #[cfg(target_os = "linux")]
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            instance::closing();
+        }
         if let tauri::RunEvent::Exit = event {
+            #[cfg(target_os = "linux")]
+            instance::closing();
             let live = handle.state::<ipc::LiveState>();
             // The folders stay registered: files already downloaded keep
             // opening while the app is closed.
             #[cfg(windows)]
             live.explorer.stop(false);
             live.core.stop(ipc::LIVE_SHUTDOWN);
+            #[cfg(target_os = "linux")]
+            instance::finished(ipc::data_root().as_deref());
         }
     });
     Ok(())

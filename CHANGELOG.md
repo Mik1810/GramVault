@@ -8,6 +8,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **Delete superseded checkpoints**, a new switch in Settings, off by default. After each new checkpoint it deletes the older copies of the catalog from the Telegram channel and always keeps the two newest complete ones; if one of those is not whole, nothing is deleted.
 
+- **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
+
 ### Changed
 
 - **Rebuilding an archive is faster**: the changes after the latest checkpoint download several at a time. On a test archive, 62 changes went from 25 to 8 seconds.
