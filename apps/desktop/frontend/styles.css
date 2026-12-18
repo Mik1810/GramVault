@@ -178,6 +178,17 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .more-menu button svg { color: var(--accent); }
 .more-menu button:disabled svg { color: var(--disabled-icon); }
 .more-menu button.danger, .more-menu button.danger svg { color: var(--danger); }
+/* The right-click menu of the file list, drawn like the "more" menu. */
+.context-menu {
+  position: fixed; z-index: 30; display: grid; min-width: 220px; max-width: min(320px, calc(100vw - 8px)); padding: 4px;
+  background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 6px; box-shadow: 0 8px 24px #00000080;
+}
+.context-menu .context-separated { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--stroke); }
+.context-menu button { display: flex; align-items: center; justify-content: space-between; gap: 24px; width: 100%; height: 30px; padding: 0 10px; border-radius: 4px; text-align: left; white-space: nowrap; }
+.context-menu button:hover:not(:disabled), .context-menu button:focus { outline: none; background: var(--hover); }
+.context-menu button:disabled { color: var(--disabled); }
+.context-menu button.danger { color: var(--danger); }
+.context-menu kbd { font: inherit; color: var(--subtle); }
 .more-menu button.danger:disabled { color: var(--disabled); }
 .more-menu .folder-icon { color: var(--folder); }
 /* Tooltip of icon-only buttons (Tooltips in Overflow.tsx), as in Windows 11. */
@@ -396,12 +407,25 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 .mode-indicator[data-connection="Connecting"] span, .mode-indicator[data-connection="Updating"] span { background: #e5a50a; }
 .mode-indicator[data-connection="WaitingForNetwork"] span { background: var(--danger); }
 
-.file-pane { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--file-surface); }
-.file-pane[data-drop='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
+.file-pane { position: relative; grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--file-surface); }
+/* Files from the system over the open folder (drop-overlay in Explorer):
+   a veil above every part of the list, so its dashed edge is never cut,
+   with the folder they go to in the middle. */
+.drop-overlay {
+  position: absolute; inset: 4px; z-index: 8; display: grid; place-items: center; pointer-events: none; border-radius: 6px;
+  border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.drop-card { display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); padding: 12px 18px; overflow-wrap: anywhere; border-radius: 8px; background: var(--layer); border: 1px solid var(--accent); box-shadow: 0 8px 24px #00000066; color: var(--text); font-weight: 600; }
+.drop-card svg { flex: none; width: 20px; height: 20px; color: var(--accent); }
 /* The scrollbar's room is always kept, so a folder long enough to scroll has
    exactly the same columns as a short one. */
-.table-frame { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
+/* A new file still on its way to the channel: listed, not yet usable. */
+tbody tr[data-uploading] td { color: var(--subtle); }
+.table-frame { position: relative; user-select: none; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
+/* The rectangle dragged to select rows, under the sticky column header. */
+.rubber-band { position: absolute; z-index: 0; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .table-frame[data-file-list]:focus-visible { outline-offset: -2px; }
+.table-frame[data-pointer]:focus-visible, .table-frame[data-pointer] :focus-visible { outline: none; }
 /* Columns keep their width, as in File Explorer: Nome takes what is left down
    to its minimum, then the list (never the window) scrolls sideways. */
 /* Widths measured on the longest value of each column (columnWidths in
@@ -430,7 +454,10 @@ tbody tr td:first-child { border-radius: 4px 0 0 4px; }
 tbody tr td:last-child { border-radius: 0 4px 4px 0; }
 tbody tr:hover td { background: var(--hover); }
 tbody tr[data-selected='true'] td { background: var(--selected); }
-tbody tr[data-drop='true'] td { background: var(--selected-strong); box-shadow: inset 0 1px var(--accent), inset 0 -1px var(--accent); }
+/* The folder files would go into: one frame around the whole row, drawn
+   inside it so the rows above and below never cover an edge. */
+tbody tr[data-drop='true'] td { background: var(--selected-strong); }
+tbody tr[data-drop='true'] { outline: 1px solid var(--accent); outline-offset: -1px; border-radius: 4px; }
 tbody tr[data-dragging='true'] { opacity: .5; }
 /* Room for the rows not drawn (virtualized list). */
 tbody tr.spacer td, tbody tr.spacer:hover td { height: auto; padding: 0; background: none; }
@@ -557,7 +584,8 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .settings-nav [role='tab'][aria-selected='true']::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
 .settings-content { min-height: 0; overflow-y: auto; padding: 16px 20px 24px; }
 .settings-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.settings-page { display: grid; align-content: start; gap: 12px; max-width: 760px; }
+/* Centred in a wide window (a maximized one), so no empty band on one side. */
+.settings-page { display: grid; align-content: start; gap: 12px; width: 100%; max-width: 920px; margin-inline: auto; }
 .settings-section-title { font-size: 1.38462rem; font-weight: 600; }
 .settings-scope { margin-top: -6px; }
 /* A row that opens downwards: the arrow on the right points east, then south. */
@@ -612,6 +640,16 @@ label input {
   border-radius: 4px; color: var(--text);
 }
 label input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }
+/* A password box with its eye button inside the right edge. */
+.password-field { position: relative; display: grid; min-width: 0; }
+.password-field input { width: 100%; min-width: 0; padding-right: 38px; }
+.password-eye {
+  position: absolute; top: 3px; right: 3px; bottom: 3px; display: grid; place-items: center; width: 30px;
+  border-radius: 3px; color: var(--muted);
+}
+.password-eye:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.password-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.password-eye svg { width: 16px; height: 16px; }
 
 /* ---------- Start, settings and offline screens ---------- */
 .catalog-launcher { display: grid; height: 100dvh; overflow: auto; place-items: safe center; padding: 24px; background: var(--window); }

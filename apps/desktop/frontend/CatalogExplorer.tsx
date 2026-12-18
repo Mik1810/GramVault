@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { catalogDropFolder } from './catalogDrop';
 import { canAppendCatalogPage, sameCatalogList, type CatalogQuery, type SortKey } from './catalogPaging';
 import type { CatalogFile, Entry, Folder } from './demo';
-import { EditBar, TrashBar } from './EditBar';
+import { EditBar, TrashBar, type EditActions, type TrashActions } from './EditBar';
 import { Transfers } from './Transfers';
 import { Explorer, folderAt } from './Explorer';
 import { ForkNotice, queuedTotal } from './ForkNotice';
@@ -11,11 +11,15 @@ import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
 import { downloadItem } from './EditBar';
-import { connectionLabel, editable, openCommand, type Live } from './live';
+import { blocking, connectionLabel, editable, openCommand, type Live } from './live';
+import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import type { FolderPage } from './sidebarPages';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
+import { isUploading, withUploads, type Uploading } from './uploadRows';
+import { pastesFiles } from './pasteFiles';
+import { archiveTitle } from './Archives';
 import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
@@ -27,12 +31,15 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = {
   path: Folder[]; entries: ((Folder | WireFile) & { highlight?: Highlight | null })[];
   next: string | null; total: number | null; insideFrom?: number | null;
+  uploading?: Uploading[];
 };
 type View = {
   path: Folder[]; entries: Entry[]; next: string | null; total: number | null; query: CatalogQuery;
   /** Search results: the entry that starts the names containing the text further on. */
   insideAt: number | null;
   highlights: ReadonlyMap<string, Highlight>;
+  /** New files still uploading into this folder (first page). */
+  uploading: Uploading[];
 };
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives, notice }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode; notice?: React.ReactNode }) {
@@ -86,7 +93,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   // Read by the drop handler, which outlives a single render.
-  const target = useRef<{ folder: string | null; pending: boolean }>({ folder: null, pending: false });
+  const target = useRef<{ folder: string | null; pending: boolean; elsewhere: boolean }>({ folder: null, pending: false, elsewhere: false });
   const send = live?.send;
   const onDrop = live?.onDrop;
   const folderView = !request.prefix.trim() && !request.trash;
@@ -105,17 +112,18 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const dropPending = canEdit && folderView && !error && dropFolder === null;
 
   useLayoutEffect(() => {
-    target.current = { folder: dropFolder, pending: dropPending };
-  }, [dropFolder, dropPending]);
+    // In search results or the trash there is no folder to upload into.
+    target.current = { folder: dropFolder, pending: dropPending, elsewhere: canEdit && !folderView };
+  }, [dropFolder, dropPending, canEdit, folderView]);
 
   // Files dropped from Windows go to the folder under the pointer, or to the
   // folder shown; the target is fixed at the moment of the drop.
   useEffect(() => {
     if (!onDrop || !send) return;
     onDrop((drop) => {
-      const { folder, pending } = target.current;
+      const { folder, pending, elsewhere } = target.current;
       if (!folder) {
-        setDropNotice(t(pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
+        setDropNotice(t(elsewhere ? 'explorer.dropNeedsFolder' : pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
         window.setTimeout(() => setDropNotice(null), 5000);
         return;
       }
@@ -123,6 +131,34 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     });
     return () => onDrop(null);
   }, [onDrop, send]);
+
+  // Ctrl+V outside a text field uploads the files copied in the system's
+  // file manager into the open folder, as a drop there would.
+  const pasteClipboard = useCallback(() => {
+    if (!send) return;
+      void invoke<string[]>('clipboard_paths').then((paths) => {
+        if (paths.length === 0) return;
+        const { folder, pending, elsewhere } = target.current;
+        if (!folder) {
+          setDropNotice(t(elsewhere ? 'explorer.dropNeedsFolder' : pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
+          window.setTimeout(() => setDropNotice(null), 5000);
+          return;
+        }
+        void send({ command: 'import_paths', paths, parent: folder });
+      }, () => undefined);
+  }, [send]);
+  useEffect(() => {
+    function paste(event: KeyboardEvent) {
+      const focused = event.target instanceof HTMLElement ? event.target : null;
+      if (!pastesFiles({ ...pick(event), target: focused })) return;
+      event.preventDefault();
+      pasteClipboard();
+    }
+    window.addEventListener('keydown', paste);
+    return () => window.removeEventListener('keydown', paste);
+  }, [pasteClipboard]);
+  const editActions = useRef<EditActions | null>(null);
+  const trashActions = useRef<TrashActions | null>(null);
 
   // A confirmed edit changed the catalog: reload the current folder.
   useLayoutEffect(() => {
@@ -143,6 +179,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         const page = {
           path: result.path, entries, next: result.next, total: result.total, query: request,
           insideAt: insideStart(null, result.insideFrom), highlights: new Map(marked),
+          uploading: result.uploading ?? [],
         };
         setView((previous) => {
           if (cursor === null) return page;
@@ -152,6 +189,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
             ...page, entries: [...previous.entries, ...entries], total: previous.total,
             insideAt: insideStart({ count: previous.entries.length, at: previous.insideAt }, result.insideFrom),
             highlights: new Map([...previous.highlights, ...marked]),
+            // Each page brings the uploads that belong among its rows.
+            uploading: [...previous.uploading, ...page.uploading],
           };
         });
         setError(null);
@@ -240,18 +279,55 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     </div>
   </section></main>;
 
-  const shown = loading || error ? [] : view.entries;
+  // New files still uploading show as rows of their own until confirmed.
+  const shown = loading || error ? [] : request.trash ? view.entries
+    : withUploads(view.entries, view.uploading, view.path.at(-1)!.id);
   const expanded = new Set([...treePath.map(({ id }) => id), ...opened].filter((id) => !collapsed.has(id)));
 
-  const selectedEntry = shown.find((entry) => entry.id === selectedId);
+  // A file still uploading is shown, never acted on.
+  const selectedEntry = shown.find((entry) => entry.id === selectedId && !isUploading(entry));
   // Only entries on this page count: a selection never acts on rows unseen.
-  const selectedEntries = shown.filter((entry) => selection.ids.has(entry.id));
+  const selectedEntries = shown.filter((entry) => selection.ids.has(entry.id) && !isUploading(entry));
   const hover = live?.hover;
   const dropTarget = hover && dropFolder ? folderAt(hover.x, hover.y) ?? dropFolder : null;
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
-    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} />;
+    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} />;
+
+  /** The right-click menu: the same commands as the bar above the list. */
+  function menuItems(kind: MenuKind): MenuItem[] {
+    if (!live || !canEdit) return [];
+    const busy = !!blocking(live);
+    const targets = selectedEntries.length ? selectedEntries : selectedEntry ? [selectedEntry] : [];
+    const single = targets.length === 1 ? targets[0] : undefined;
+    const files = targets.filter((entry) => entry.kind === 'file');
+    const purging = trashActions.current?.purging ?? false;
+    if (request.trash) {
+      if (kind === 'empty') return [
+        ...(purging ? [{ label: t('trash.empty'), danger: true, disabled: busy || shown.length === 0, run: () => trashActions.current?.empty() }] : []),
+        { label: t('explorer.refresh'), separator: purging, run: first },
+      ];
+      return [
+        { label: t('trash.restore'), disabled: busy || !targets.length, run: () => void live.send({ command: 'restore', nodes: targets.map((entry) => entry.id) }) },
+        ...(purging ? [{ label: t('trash.purge'), danger: true, disabled: busy || !targets.length, run: () => trashActions.current?.purge(targets) }] : []),
+      ];
+    }
+    if (kind === 'empty') return [
+      { label: t('commands.newFolder'), disabled: busy || !folderView, run: () => editActions.current?.newFolder() },
+      { label: t('commands.uploadFiles'), disabled: busy || !folderView, run: () => editActions.current?.upload(false) },
+      { label: t('commands.uploadFolder'), disabled: busy || !folderView, run: () => editActions.current?.upload(true) },
+      { label: t('commands.paste'), keys: 'Ctrl+V', separator: true, disabled: busy || !folderView, run: pasteClipboard },
+      { label: t('explorer.refresh'), separator: true, run: first },
+    ];
+    return [
+      { label: t('commands.open'), disabled: !single || (single.kind === 'file' && busy),
+        run: () => { if (single?.kind === 'folder') navigate(single.id); else if (single) void live.send(openCommand(single.id)); } },
+      { label: t('commands.download'), disabled: busy || !files.length, run: () => void startDownloads(live, files.map(downloadItem)) },
+      { label: t('commands.rename'), keys: 'F2', separator: true, disabled: busy || !single, run: () => single && setRenaming(single.id) },
+      { label: t('commands.delete'), keys: t('commands.deleteKey'), disabled: busy || !targets.length, run: () => void live.send({ command: 'trash', nodes: targets.map((entry) => entry.id) }) },
+    ];
+  }
   // STORAGE-03: this copy lost a fork. The card stays until the user
   // realigns; while it runs, it shows the rebuild bar (the session reports
   // the first phase a moment after the command starts).
@@ -287,7 +363,15 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     insideAt={view.insideAt} matches={view.highlights}
+    contextMenu={live && canEdit ? menuItems : undefined}
+    archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />{leftOutDialog}</>;
+}
+
+/** The key fields `pastesFiles` reads. */
+function pick(event: KeyboardEvent) {
+  const { key, ctrlKey, metaKey, altKey, shiftKey, repeat, defaultPrevented, isComposing } = event;
+  return { key, ctrlKey, metaKey, altKey, shiftKey, repeat, defaultPrevented, isComposing };
 }

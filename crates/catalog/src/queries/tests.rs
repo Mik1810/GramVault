@@ -1027,3 +1027,65 @@ fn migration_v2_to_v3_preserves_nodes_and_generation_changes_transactionally() {
     assert!(conn.execute("UPDATE vaults SET head_seq=1", []).is_err());
     assert_eq!(super::vault(&conn, seed.vault_id).unwrap().head_seq, 0);
 }
+
+#[test]
+fn the_order_of_a_file_outside_sqlite_matches_the_listing() {
+    use super::order::FileOrder;
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let files = [
+        ("b.txt", 30, 3),
+        ("A.pdf", 10, 5),
+        ("c.pdf", 20, 1),
+        ("d.zip", 40, 4),
+        ("e", 5, 2),
+        ("Èlan.txt", 30, 6),
+    ];
+    for (index, (name, size, second)) in files.into_iter().enumerate() {
+        let mut file = crate::tests::metadata(&f.seed, name);
+        file.sha256 = Hash256::from_bytes([index as u8 + 40; 32]);
+        file.size = size;
+        file.created_at =
+            gramvault_protocol::scalars::Timestamp::parse(&format!("2026-11-06T00:00:0{second}Z"))
+                .unwrap();
+        transactions::file(&mut f.conn, &file).unwrap();
+    }
+    add(&mut f, root, "Z");
+    let vault = f.seed.vault_id;
+    for sort in [
+        SortKey::Name,
+        SortKey::Type,
+        SortKey::Size,
+        SortKey::Uploaded,
+    ] {
+        for descending in [false, true] {
+            let mut query = children::ChildrenQuery::new(vault, root);
+            query.sort = sort;
+            query.descending = descending;
+            let page = children(&mut f, query, None).unwrap();
+            let orders: Vec<FileOrder> = page
+                .items
+                .iter()
+                .filter_map(|item| FileOrder::of_entry(sort, item))
+                .collect();
+            assert_eq!(orders.len(), files.len(), "{sort:?}");
+            for pair in orders.windows(2) {
+                assert!(
+                    pair[1].comes_after(&pair[0], descending),
+                    "{sort:?} descending={descending}"
+                );
+            }
+        }
+    }
+    // A file still uploading is newer than every confirmed one.
+    let name = LogicalName::new("new.txt").unwrap();
+    let upload = FileOrder::of_upload(SortKey::Uploaded, &name, Some(1), NodeId::new_random());
+    let mut query = children::ChildrenQuery::new(vault, root);
+    query.sort = SortKey::Uploaded;
+    let page = children(&mut f, query, None).unwrap();
+    for item in &page.items {
+        if let Some(order) = FileOrder::of_entry(SortKey::Uploaded, item) {
+            assert!(upload.comes_after(&order, false));
+        }
+    }
+}

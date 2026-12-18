@@ -2,7 +2,7 @@ use gramvault_catalog::{
     CatalogError, CatalogReader,
     queries::{
         KindFilter, NodeEntry, PageCursor, RemoteAvailability, SortKey, Visibility,
-        children::ChildrenQuery, search::SearchQuery,
+        children::ChildrenQuery, order::FileOrder, search::SearchQuery,
     },
 };
 use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId, search_key};
@@ -122,7 +122,72 @@ pub struct View {
     /// In search results, the first entry of this page whose name contains
     /// the text after its start; the entries before it start with the text.
     pub inside_from: Option<usize>,
+    /// New files still uploading into this folder, shown above the list
+    /// until the channel confirms them (first page of a folder only).
+    pub uploading: Vec<Uploading>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Uploading {
+    pub id: NodeId,
+    pub name: String,
+    pub bytes: Option<String>,
+    /// The row of this page it goes before; None: at the end of the page.
+    pub before: Option<NodeId>,
+}
+
+/// The uploads that belong on this page of a folder, and where: after the
+/// files of the pages before (`after`), and before the end of this page's
+/// files unless it is the last page.
+fn place_uploads(
+    uploads: Vec<gramvault_catalog::PendingUpload>,
+    sort: SortKey,
+    descending: bool,
+    after: Option<&FileOrder>,
+    files: &[(NodeId, FileOrder)],
+    more: bool,
+) -> Vec<Uploading> {
+    let mut placed = Vec::new();
+    for upload in uploads {
+        let Ok(name) = gramvault_domain::LogicalName::new(&upload.name) else {
+            continue;
+        };
+        let order = FileOrder::of_upload(sort, &name, upload.size, upload.node_id);
+        if after.is_some_and(|end| !order.comes_after(end, descending)) {
+            continue;
+        }
+        let before = files
+            .iter()
+            .find(|(_, file)| file.comes_after(&order, descending))
+            .map(|(id, _)| *id);
+        // Past the last file of a page with more after it: a later page.
+        if before.is_none() && more {
+            continue;
+        }
+        placed.push((
+            order,
+            Uploading {
+                id: upload.node_id,
+                name: upload.name,
+                bytes: upload.size.map(|size| size.to_string()),
+                before,
+            },
+        ));
+    }
+    // Several before the same row keep the listing's order among them.
+    placed.sort_by(|(left, _), (right, _)| {
+        if descending {
+            right.cmp(left)
+        } else {
+            left.cmp(right)
+        }
+    });
+    placed.into_iter().map(|(_, upload)| upload).collect()
+}
+
+/// At most this many uploads are listed with their names.
+const UPLOADING_SHOWN: usize = 50;
 
 #[derive(Debug, Serialize)]
 pub struct FolderPage {
@@ -145,6 +210,9 @@ struct OpenVault {
     reader: CatalogReader,
     root: NodeId,
     cursors: Cursors,
+    /// For each next-page token of a folder: where the files of the pages
+    /// before it end, so an upload is placed on one page only.
+    page_ends: VecDeque<(OperationId, Option<FileOrder>)>,
 }
 
 #[derive(Default)]
@@ -288,6 +356,7 @@ impl Browser {
                 reader,
                 root: vault.root_id,
                 cursors: Cursors::default(),
+                page_ends: VecDeque::new(),
             });
         }
         slot.as_mut().ok_or(CatalogError::NotFound)
@@ -332,6 +401,13 @@ impl Browser {
             .filter(|prefix| !prefix.is_empty());
         // Searches list the names that start with the text, then the names
         // that contain it further on.
+        let sort = match request.sort.as_deref() {
+            None | Some("name") => SortKey::Name,
+            Some("type") => SortKey::Type,
+            Some("size") => SortKey::Size,
+            Some("uploaded") => SortKey::Uploaded,
+            Some(_) => return Err(CatalogError::InvalidOptions),
+        };
         let page = match prefix {
             // An empty prefix matches every name: the whole trash, paged.
             _ if request.trash => open.reader.search(
@@ -351,13 +427,7 @@ impl Browser {
             )?,
             None => open.reader.children(
                 ChildrenQuery {
-                    sort: match request.sort.as_deref() {
-                        None | Some("name") => SortKey::Name,
-                        Some("type") => SortKey::Type,
-                        Some("size") => SortKey::Size,
-                        Some("uploaded") => SortKey::Uploaded,
-                        Some(_) => return Err(CatalogError::InvalidOptions),
-                    },
+                    sort,
                     descending: request.descending,
                     ..ChildrenQuery::new(open.source.vault, folder)
                 },
@@ -367,7 +437,48 @@ impl Browser {
         if path.snapshot != page.snapshot {
             return Err(CatalogError::StaleCursor);
         }
+        // New files still uploading, each on the page and before the row
+        // where the confirmed file will be: it never moves when confirmed.
+        let listing = !request.trash && prefix.is_none();
+        let uploading = if listing {
+            let after = match request.cursor {
+                None => None,
+                Some(token) => open
+                    .page_ends
+                    .iter()
+                    .find(|(id, _)| *id == token)
+                    .and_then(|(_, end)| end.clone()),
+            };
+            let files: Vec<(NodeId, FileOrder)> = page
+                .items
+                .iter()
+                .filter_map(|item| {
+                    FileOrder::of_entry(sort, item).map(|order| (item.node.id, order))
+                })
+                .collect();
+            let page_end = files.last().map(|(_, order)| order.clone());
+            let uploads =
+                open.reader
+                    .pending_uploads(open.source.vault, folder, UPLOADING_SHOWN)?;
+            let placed = place_uploads(
+                uploads,
+                sort,
+                request.descending,
+                after.as_ref(),
+                &files,
+                page.next.is_some(),
+            );
+            Some((placed, page_end.or(after)))
+        } else {
+            None
+        };
         let next = open.cursors.remember(page.next, 16);
+        if let (Some(token), Some((_, end))) = (next, uploading.as_ref()) {
+            if open.page_ends.len() == 16 {
+                open.page_ends.pop_front();
+            }
+            open.page_ends.push_back((token, end.clone()));
+        }
         // The first page of a folder longer than one page says how many
         // entries the folder holds, so the status bar never counts only
         // the rows loaded so far.
@@ -389,12 +500,14 @@ impl Browser {
                 entry
             })
             .collect();
+        let uploading = uploading.map(|(placed, _)| placed).unwrap_or_default();
         Ok(View {
             path: path.nodes.into_iter().map(Entry::node).collect(),
             entries,
             next,
             total,
             inside_from: page.inside_from,
+            uploading,
         })
     }
 }

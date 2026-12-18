@@ -9,6 +9,7 @@ import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/er
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { commandLabel, type Finished, type Live } from './live';
 import { isWindows } from './platform';
+import { PasswordField } from './PasswordField';
 import { RebuildBar } from './RebuildBar';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
@@ -378,8 +379,11 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
       {snapshot.state === 'Phone'
         ? <div className="phone-label"><span>{question.label}</span><PhoneField change={phoneChange} disabled={!!busy} /></div>
         : <label>{question.label}
-          <input type={question.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-            onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />
+          {question.type === 'password'
+            ? <PasswordField value={answer} autoComplete="off" spellCheck={false} maxLength={256}
+              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />
+            : <input type={question.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
+              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />}
         </label>}
       <p className="hint">{question.hint}</p>
     </form>
@@ -442,7 +446,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
       }}>
       <p>{t(unlock.rebuild ? 'archive.unlockRebuild' : 'archive.unlockLocal')}</p>
       <label>{t(recoveryKey ? 'archiveEncryption.recovery' : 'archiveEncryption.password')}
-        <input type="password" autoComplete={recoveryKey ? 'off' : 'current-password'} maxLength={1024}
+        <PasswordField autoComplete={recoveryKey ? 'off' : 'current-password'} maxLength={1024}
           value={unlockValue} disabled={!!busy} onChange={(event) => {
             setUnlockValue(event.target.value);
             setUnlockErrorDismissed(true);

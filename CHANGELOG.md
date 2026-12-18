@@ -4,9 +4,21 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-19
+
 ### Added
 
 - **Delete superseded checkpoints**, a new switch in Settings, off by default. After each new checkpoint it deletes the older copies of the catalog from the Telegram channel and always keeps the two newest complete ones; if one of those is not whole, nothing is deleted.
+
+- **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
+
+- **Text size** in Settings, General: Small, Standard, Large or Larger. It applies to the whole window at once and is kept on this PC.
+- **Select by dragging a rectangle**, as in File Explorer: drag from an empty spot of the list, or from a row outside its name and icon (the empty part of the Name column too), over the items to select; hold Ctrl to add them to the selection. The list scrolls by itself at its top and bottom edges. A click on an empty spot clears the selection.
+- **Right-click menu in the file list**: open, download, rename, delete and details on the selected items; new folder, upload, paste and refresh on an empty spot; restore and delete forever in the trash. The menu key and Shift+F10 open it from the keyboard.
+- **The window remembers its size and place**: GramVault opens as you left it, maximized if it was. A window left on a screen that is no longer there opens centred on the main one. On Linux with Wayland only the size and the maximized state come back, because Wayland places windows itself.
+- **Show the password**: every password box (the API hash, your Telegram password, the archive password and its recovery key) has an eye button that shows what you typed.
+- **Paste files to upload them**: copy files or folders in File Explorer or in your Linux file manager, then press Ctrl+V in GramVault; they upload into the open folder, as if you had dropped them there. In a text field Ctrl+V still pastes text.
+- **Uploads show up at once**: a file you upload appears straight away in its folder, already in the place the chosen order gives it, with the status “Uploading”, and stays there when Telegram confirms it. Until then it cannot be opened, moved or deleted. Before, nothing showed until the whole upload was done.
 
 ### Changed
 
@@ -14,6 +26,13 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - **Automatic checkpoints follow the size of large archives**: the frequency in Settings is now the minimum. For a large archive a checkpoint comes after more changes, so big copies of the catalog are not uploaded every few hundred changes; Settings says when this happens. Archives up to tens of thousands of files see no difference.
 - **TDLib 1.8.72**, the Telegram library, instead of 1.8.69: it checks the files it receives, handles upload errors better and reads its local database more carefully. Your session and archives carry over, and an older GramVault still opens them.
 - **Try a restore** in Settings says in words whether the archive rebuilt from Telegram matches the one on this PC, and where the rebuild started; if they differ, it says how.
+
+### Fixed
+
+- **Opening a file on Linux** starts only its default application. From the AppImage, a PDF could open in two programs at once; files and web pages now open with the desktop's own association, without the AppImage's own settings.
+- **Dropping files on the list** shows a whole frame around it with “Drop to upload to …” in the middle; the top edge used to be hidden under the column headers. Selecting with the mouse no longer leaves a white frame around the list, and in search results or the trash a drop or Ctrl+V says to open a folder.
+- **The list density slider can be dragged on Linux**; before, only clicking an option moved it.
+- **Settings in a maximized window** stay centred instead of sitting against the section list with an empty band on the right.
 
 ## [1.4.1] - 2026-12-13
 
@@ -192,7 +211,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/Mik1810/GramVault/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Mik1810/GramVault/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Mik1810/GramVault/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Mik1810/GramVault/compare/v1.2.0...v1.3.0

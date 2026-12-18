@@ -456,3 +456,78 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     drop(browser);
     writer.close().unwrap();
 }
+
+#[test]
+fn an_upload_is_placed_where_its_confirmed_row_will_be() {
+    use gramvault_catalog::{PendingUpload, queries::order::FileOrder};
+
+    let file = |name: &str| {
+        let id = NodeId::new_random();
+        let order = FileOrder::of_upload(SortKey::Name, &LogicalName::new(name).unwrap(), None, id);
+        (id, order)
+    };
+    let upload = |name: &str| PendingUpload {
+        node_id: NodeId::new_random(),
+        name: name.into(),
+        size: Some(7),
+    };
+    let page = [file("b.txt"), file("d.txt")];
+    // Between two rows of the page: before the later one.
+    let placed = super::place_uploads(
+        vec![upload("c.txt")],
+        SortKey::Name,
+        false,
+        None,
+        &page,
+        true,
+    );
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].before, Some(page[1].0));
+    assert_eq!(placed[0].bytes.as_deref(), Some("7"));
+    // Past this page's last file while more pages follow: not on this page.
+    assert!(
+        super::place_uploads(
+            vec![upload("x.txt")],
+            SortKey::Name,
+            false,
+            None,
+            &page,
+            true
+        )
+        .is_empty()
+    );
+    // On the last page it goes at the end.
+    let last = super::place_uploads(
+        vec![upload("x.txt")],
+        SortKey::Name,
+        false,
+        None,
+        &page,
+        false,
+    );
+    assert_eq!(last[0].before, None);
+    // Before the end of the pages already shown: it belongs to one of those.
+    let end = file("a.txt").1;
+    assert!(
+        super::place_uploads(
+            vec![upload("0.txt")],
+            SortKey::Name,
+            false,
+            Some(&end),
+            &page,
+            false
+        )
+        .is_empty()
+    );
+    // Descending: "c" comes before "b".
+    let down = [file("d.txt"), file("b.txt")];
+    let placed = super::place_uploads(
+        vec![upload("c.txt")],
+        SortKey::Name,
+        true,
+        None,
+        &down,
+        false,
+    );
+    assert_eq!(placed[0].before, Some(down[1].0));
+}

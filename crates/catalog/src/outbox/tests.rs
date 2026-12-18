@@ -1352,3 +1352,53 @@ fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
     );
     assert_eq!(op.parts[2].phase, PartState::Pending);
 }
+
+#[test]
+fn the_reader_lists_new_files_still_uploading_into_a_folder() {
+    let mut f = Fixture::new();
+    f.directory("A");
+    let upload = f.upload();
+    let reader = crate::CatalogReader::open(&f.dir.path().join("db.sqlite3")).unwrap();
+    let Action::CreateFile { node_id, .. } = upload.intention.command.action else {
+        unreachable!()
+    };
+    let pending = reader
+        .pending_uploads(f.seed.vault_id, f.seed.root_id, 10)
+        .unwrap();
+    assert_eq!(
+        pending,
+        vec![crate::PendingUpload {
+            node_id,
+            name: "example.bin".into(),
+            size: None,
+        }]
+    );
+    // Not staged yet: the size of the file it comes from.
+    std::fs::write(f.dir.path().join("source.bin"), [0u8; 42]).unwrap();
+    assert_eq!(
+        reader
+            .pending_uploads(f.seed.vault_id, f.seed.root_id, 10)
+            .unwrap()[0]
+            .size,
+        Some(42)
+    );
+    assert!(
+        reader
+            .pending_uploads(f.seed.vault_id, NodeId::new_random(), 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reader
+            .pending_uploads(f.seed.vault_id, f.seed.root_id, 0)
+            .unwrap()
+            .is_empty()
+    );
+    f.step(&upload, OperationChange::Cancel);
+    assert!(
+        reader
+            .pending_uploads(f.seed.vault_id, f.seed.root_id, 10)
+            .unwrap()
+            .is_empty()
+    );
+}

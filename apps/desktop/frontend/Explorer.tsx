@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
+  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, Loader2, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -13,6 +13,10 @@ import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
 import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
 import { highlightParts, rowLayout } from './searchGroups';
+import { isUploading } from './uploadRows';
+import { ContextMenu } from './ContextMenu';
+import { selectionForMenu, type MenuItem, type MenuKind } from './listMenu';
+import { BAND_START, bandEntries, bandRows, bandSelection, edgeScroll } from './rubberBand';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -75,11 +79,12 @@ function infoTip(entry: Entry): string {
   return lines.join('\n');
 }
 
-const statuses: FileEntry['status'][] = ['verified', 'pending', 'available', 'unknown', 'inaccessible', 'missing'];
+const statuses: FileEntry['status'][] = ['verified', 'pending', 'available', 'unknown', 'inaccessible', 'missing', 'uploading'];
 const statusLabel = (status: FileEntry['status']) => t(`explorer.status.${status}`);
 
 function FileStatus({ status }: { status: FileEntry['status'] }) {
   const positive = status === 'verified' || status === 'available';
+  if (status === 'uploading') return <span className="state pending"><Loader2 className="spinning" aria-hidden="true" />{statusLabel(status)}</span>;
   const Icon = positive ? CheckCircle2 : Clock3;
   return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabel(status)}</span>;
 }
@@ -327,6 +332,10 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   renaming?: string | null;
   /** Ends the edit: the new name, or null when cancelled or unchanged. */
   rename?: (id: string, name: string | null) => void;
+  /** The open archive's name, for its top folder in messages. */
+  archiveName?: string | null;
+  /** The right-click menu's items, for the selection or the empty list. */
+  contextMenu?: (kind: MenuKind) => MenuItem[];
 };
 
 /**
@@ -473,7 +482,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -511,6 +520,10 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
   const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; kind: MenuKind } | null>(null);
+  const menuItems = menu && contextMenu ? (menu.kind === 'entries'
+    ? [...contextMenu('entries'), { label: t('explorer.details'), separator: true, run: () => setDetails(true) }]
+    : contextMenu('empty')) : null;
   /** The Details pane on screen and the room the file list can still give it (#102). */
   const detailsRoom = () => {
     const shown = document.querySelector('.details')?.getBoundingClientRect().width ?? detailsWidth;
@@ -530,6 +543,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
    * selects the range from the focused entry, as in Windows Explorer.
    */
   function choose(entry: Entry, event: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }) {
+    if (isUploading(entry)) return;
     rangeStart.current = null;
     if (!selectMany || !selectedIds) { select(entry.id); return; }
     if (event.shiftKey) {
@@ -551,6 +565,65 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     }
     selectMany([entry.id], entry.id);
   }
+
+  // Selection by dragging a rectangle from an empty spot or a cell other
+  // than the name, as in File Explorer; dragging a name moves the entries.
+  type Band = {
+    startX: number; startY: number; pointerX: number; pointerY: number; moved: boolean;
+    base: ReadonlySet<string> | null; entry: Entry | null;
+    keys: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }; timer: number | null;
+    /** The last entry the band reached, focused when it ends. */
+    last?: string | null;
+  };
+  const band = useRef<Band | null>(null);
+  /** The row a band press started on, for a double click there. */
+  const pressed = useRef<Entry | null>(null);
+  /** The band already handled this click: the row's own click skips it. */
+  const bandClick = useRef(false);
+  const [bandBox, setBandBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const contentPoint = (frame: HTMLElement, x: number, y: number) => {
+    const box = frame.getBoundingClientRect();
+    return { x: x - box.left + frame.scrollLeft, y: y - box.top + frame.scrollTop };
+  };
+  const drawBand = useRef<() => void>(() => undefined);
+  drawBand.current = () => {
+    const state = band.current;
+    const frame = rows.frame.current;
+    if (!state || !frame || !selectMany) return;
+    const point = contentPoint(frame, state.pointerX, state.pointerY);
+    setBandBox({
+      left: Math.min(point.x, state.startX), top: Math.min(point.y, state.startY),
+      width: Math.abs(point.x - state.startX), height: Math.abs(point.y - state.startY),
+    });
+    const head = frame.querySelector('thead')?.offsetHeight ?? 0;
+    const touched = bandRows(state.startY, point.y, head, rowHeight, layout.rows);
+    const range = touched && bandEntries(touched, layout.entryAt, shown.length);
+    const ids = range ? shown.slice(range[0], range[1] + 1).filter((entry) => !isUploading(entry)).map(({ id }) => id) : [];
+    selectMany(bandSelection(ids, state.base), ids.at(-1) ?? (state.base ? selectedId ?? null : null));
+    // The keys go on from the last entry the band reached.
+    const last = ids.at(-1);
+    if (last) setRoving({ key: listKey, id: last });
+    state.last = last ?? null;
+  };
+  function endBand(frame: HTMLElement, pointer: number, click: boolean) {
+    const state = band.current;
+    band.current = null;
+    if (!state) return;
+    if (state.timer !== null) window.clearInterval(state.timer);
+    if (frame.hasPointerCapture(pointer)) frame.releasePointerCapture(pointer);
+    setBandBox(null);
+    if (state.moved && state.last) {
+      const index = shown.findIndex(({ id }) => id === state.last);
+      frame.querySelector<HTMLElement>(`[data-row-index="${index}"]`)?.focus({ preventScroll: true });
+    }
+    if (!click || state.moved) return;
+    rangeStart.current = null;
+    bandClick.current = true;
+    window.setTimeout(() => { bandClick.current = false; }, 0);
+    if (state.entry) choose(state.entry, state.keys);
+    else if (!state.keys.ctrlKey && !state.keys.metaKey) select(null);
+  }
+  useEffect(() => () => { if (band.current?.timer != null) window.clearInterval(band.current.timer); }, []);
 
   function focusRow(index: number) {
     const frame = rows.frame.current;
@@ -623,6 +696,15 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     const entry = shown[index];
     if (!entry) return;
     const shortcut = event.ctrlKey || event.metaKey;
+    // The menu key or Shift+F10 opens the menu at the focused entry.
+    if (contextMenu && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      event.preventDefault();
+      if (!isSelected(entry.id)) select(entry.id);
+      const box = (target.dataset.rowIndex === undefined ? null : target)?.getBoundingClientRect()
+        ?? event.currentTarget.getBoundingClientRect();
+      setMenu({ x: box.left + 24, y: box.bottom, kind: 'entries' });
+      return;
+    }
     if (shortcut && event.key.toLowerCase() === 'a' && selectMany) {
       event.preventDefault();
       pendingFocus.current = null;
@@ -712,7 +794,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   }, []);
 
   function open(entry: Entry) {
-    if (trashView) return;
+    if (trashView || isUploading(entry)) return;
     if (entry.kind === 'folder') navigate(entry.id);
     else activate?.(entry.id);
   }
@@ -773,13 +855,99 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         </div>
       </aside>
 
-      <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
+      <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id}
+        data-drop={!trashView && !drag && dropTarget === current.id}>
+        {/* Files from the system over the open folder: drawn above the list,
+            so no column header or row hides any part of it. */}
+        {!trashView && !drag && dropTarget === current.id && <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-card"><Upload aria-hidden="true" /><span>{t('explorer.dropHere', { folder: current.parentId === null && archiveName ? archiveName : folderName(current) })}</span></div>
+        </div>}
         {notice}
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
-          tabIndex={entryStart < entryEnd ? -1 : 0} onKeyDown={listKeys}
+          tabIndex={entryStart < entryEnd ? -1 : 0}
+          // Focus rings in the list only after keys, never after the mouse:
+          // a click or a drag focuses rows and the list itself by code.
+          onKeyDown={(event) => { delete event.currentTarget.dataset.pointer; listKeys(event); }}
+          onPointerDown={(event) => {
+            const frame = event.currentTarget;
+            frame.dataset.pointer = '';
+            if (!selectMany || event.button !== 0 || !(event.target instanceof Element)) return;
+            // The empty part of a name cell starts the band too; the name
+            // and its icon drag the entries, as in File Explorer.
+            const name = event.target.closest('.entry-name');
+            if (event.target !== name && event.target.closest('button, input, a, thead, .table-empty')) return;
+            // The scrollbars belong to the list, not to its content.
+            const box = frame.getBoundingClientRect();
+            if (event.clientX >= box.left + frame.clientLeft + frame.clientWidth
+              || event.clientY >= box.top + frame.clientTop + frame.clientHeight) return;
+            const button = event.target.closest('tr')?.querySelector<HTMLElement>('[data-row-index]');
+            pressed.current = button ? shown[Number(button.dataset.rowIndex)] ?? null : null;
+            const start = contentPoint(frame, event.clientX, event.clientY);
+            band.current = {
+              startX: start.x, startY: start.y, pointerX: event.clientX, pointerY: event.clientY, moved: false,
+              base: event.ctrlKey || event.metaKey ? new Set(selectedIds ?? []) : null,
+              entry: button ? shown[Number(button.dataset.rowIndex)] ?? null : null,
+              keys: { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, metaKey: event.metaKey }, timer: null,
+            };
+            event.preventDefault();
+            try { frame.setPointerCapture(event.pointerId); } catch { /* a pointer already gone: no capture */ }
+            (button ?? frame).focus({ preventScroll: true });
+          }}
+          onPointerMove={(event) => {
+            const state = band.current;
+            if (!state) return;
+            // The release went elsewhere (a click that activated the window,
+            // a menu): the band ends where it is.
+            if ((event.buttons & 1) === 0) { endBand(event.currentTarget, event.pointerId, false); return; }
+            state.pointerX = event.clientX;
+            state.pointerY = event.clientY;
+            if (!state.moved) {
+              const frame = event.currentTarget;
+              const now = contentPoint(frame, event.clientX, event.clientY);
+              if (Math.hypot(now.x - state.startX, now.y - state.startY) < BAND_START) return;
+              state.moved = true;
+              rangeStart.current = null;
+              // Past the top or bottom edge the list scrolls by itself.
+              state.timer = window.setInterval(() => {
+                const current = band.current;
+                if (!current) return;
+                const edges = frame.getBoundingClientRect();
+                const step = edgeScroll(current.pointerY, edges.top, edges.bottom);
+                if (step === 0) return;
+                frame.scrollTop += step;
+                drawBand.current();
+              }, 16);
+            }
+            drawBand.current();
+          }}
+          onPointerUp={(event) => endBand(event.currentTarget, event.pointerId, true)}
+          // A double click on a row outside its name text opens it as well.
+          onDoubleClick={(event) => {
+            const name = event.target instanceof Element ? event.target.closest('.entry-name') : null;
+            if (name && event.target !== name) return;
+            if (pressed.current) open(pressed.current);
+          }}
+          onPointerCancel={(event) => endBand(event.currentTarget, event.pointerId, false)}
+          onLostPointerCapture={(event) => { if (band.current?.moved) endBand(event.currentTarget, event.pointerId, false); }}
+          onContextMenu={(event) => {
+            if (!contextMenu) return;
+            event.preventDefault();
+            const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-row-index]') : null;
+            const entry = row ? shown[Number(row.dataset.rowIndex)] : undefined;
+            if (entry) {
+              const only = selectionForMenu(selectedIds ?? new Set(selectedId ? [selectedId] : []), entry.id);
+              if (only) { if (selectMany) selectMany(only, entry.id); else select(entry.id); }
+              row?.focus({ preventScroll: true });
+            } else {
+              select(null);
+            }
+            setMenu({ x: event.clientX, y: event.clientY, kind: entry ? 'entries' : 'empty' });
+          }}
           onBlur={(event) => {
             if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) pendingFocus.current = null;
+            // Leaving the list: coming back with Tab shows the ring again.
+            if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) delete event.currentTarget.dataset.pointer;
           }}>
           <table style={{ ...columnWidths(!!live, rows.textSize), '--file-row-height': `${rowHeight}px` } as CSSProperties}>
             <thead><tr>
@@ -815,14 +983,15 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
                 {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr> : <tr key={entry.id} data-selected={isSelected(entry.id)} data-drop={entry.kind === 'folder' && highlight === entry.id}
-                data-dragging={drag?.ids.includes(entry.id)}>
+                data-dragging={drag?.ids.includes(entry.id)} data-uploading={isUploading(entry) || undefined}>
                 <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
                   data-row-index={index} tabIndex={index === tabIndex ? 0 : -1}
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
                   title={infoTip(entry)}
                   onFocus={() => setRoving({ key: listKey, id: entry.id })}
-                  onPointerDown={(event) => start(event, entry)}
-                  onClick={(event) => { pendingFocus.current = null; if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}>
+                  onPointerDown={(event) => { if (!isUploading(entry) && event.target !== event.currentTarget) start(event, entry); }}
+                  onClick={(event) => { pendingFocus.current = null; if (!consumeClick() && !bandClick.current) choose(entry, event); }}
+                  onDoubleClick={(event) => { if (event.target !== event.currentTarget) open(entry); }}>
                   <EntryIcon entry={entry} /><span><MarkedName name={entry.name} range={matches?.get(entry.id)} /></span>
                 </button></td>
                 {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}
@@ -837,6 +1006,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
               {rows.end < layout.rows && <tr className="spacer" aria-hidden="true" style={{ height: (layout.rows - rows.end) * rowHeight }}><td colSpan={5} /></tr>}
             </tbody>
           </table>
+          {bandBox && <div className="rubber-band" aria-hidden="true" style={bandBox} />}
           {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
         </div>}
       </main>
@@ -851,6 +1021,11 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         {loadingMore && <span role="status">{t('explorer.readingMore')}</span>}
       </footer>
 
+      {menuItems && menuItems.length > 0 && <ContextMenu x={menu!.x} y={menu!.y} label={t('explorer.menu')} items={menuItems}
+        close={(restoreFocus) => {
+          setMenu(null);
+          if (restoreFocus) rows.frame.current?.querySelector<HTMLElement>('[data-row-index][tabindex="0"]')?.focus({ preventScroll: true });
+        }} />}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
         {drag.over && !drag.ids.includes(drag.over) ? t('explorer.moveTo') : t('explorer.move')} · {drag.name}
       </div>}

@@ -11,6 +11,14 @@ type ChannelRow = { chat_id: number; title: string };
  * The open archive at the top of the navigation pane, with the other
  * archives of the account (one per channel) and a way to create a new one.
  */
+/** The open archive's name, from the channel list; null until it is read. */
+export function archiveTitle(live: Live | undefined): string | null {
+  const snapshot = live?.status?.snapshot ?? null;
+  const current = (snapshot?.selection ?? snapshot?.saved_selection)?.chat_id ?? null;
+  const channels = (live?.lastOk.list_channels?.result as { channels?: ChannelRow[] } | undefined)?.channels ?? null;
+  return channels?.find((channel) => channel.chat_id === current)?.title ?? null;
+}
+
 export function ArchiveSwitcher({ live, open, create }: { live: Live; open: (chat: number) => void; create: (archive: NewArchive) => void }) {
   const snapshot = live.status?.snapshot ?? null;
   const current = (snapshot?.selection ?? snapshot?.saved_selection)?.chat_id ?? null;

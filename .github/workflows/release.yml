@@ -94,27 +94,6 @@ jobs:
 
           $changes
 
-          ## Install
-
-          **Windows:** download \`$msi\` and open it. It installs for every user in \`Program Files\\GramVault\` and asks for administrator rights. The package is not signed: Windows SmartScreen may warn about an unknown publisher.
-
-          **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): download \`$deb\` and install it with \`sudo apt install ./$deb\`. A system keyring, such as GNOME Keyring or KWallet, is needed to protect your session and credentials.
-
-          **Other Linux distributions** (glibc 2.35 or newer, such as Fedora, Arch or openSUSE): download \`$appimage\`, make it executable with \`chmod +x $appimage\` and run it. It needs FUSE (\`fusermount3\`, present on most desktops) and a system keyring.
-
-          **Flatpak** (any distribution with Flatpak): download \`$flatpak\` and install it with \`flatpak install --user ./$flatpak\`; Flatpak fetches the GNOME runtime from Flathub. Start it from the applications menu. A system keyring is needed here too.
-
-          On first launch the setup asks for your Telegram API credentials (api_id and api_hash from my.telegram.org) and for sign-in.
-
-          Before installing, you can check that the packages were built from this repository:
-
-          \`\`\`
-          gh attestation verify $msi -R $REPOSITORY
-          gh attestation verify $deb -R $REPOSITORY
-          gh attestation verify $appimage -R $REPOSITORY
-          gh attestation verify $flatpak -R $REPOSITORY
-          \`\`\`
-
           GramVault uses the Telegram API, is free and open source (AGPL-3.0-or-later) and is not affiliated with Telegram.
           EOF
           # Before 1.0.0 every version is a pre-release, as the app's About says.

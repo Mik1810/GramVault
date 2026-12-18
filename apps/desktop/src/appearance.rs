@@ -57,5 +57,7 @@ pub async fn set_appearance(window: WebviewWindow, appearance: Appearance) -> Re
 
 #[tauri::command]
 pub fn show_main_window(window: WebviewWindow) -> Result<(), String> {
-    window.show().map_err(|error| error.to_string())
+    window.show().map_err(|error| error.to_string())?;
+    crate::window_state::shown(&window);
+    Ok(())
 }

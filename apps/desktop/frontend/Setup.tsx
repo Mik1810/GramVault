@@ -3,6 +3,7 @@ import { Check, Clock, ExternalLink, Info, KeyRound, Languages, Loader2, LockOpe
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { rich, useI18n } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
+import { PasswordField } from './PasswordField';
 import { LanguagePicker } from './i18n/LanguagePicker';
 
 /** The sections of the first configuration, in order (their names are in the dictionary). */
@@ -171,7 +172,7 @@ export function CredentialsPage({ info, refused, saved }: { info: ApiInfo | null
           onChange={(event) => setApiId(event.target.value)} disabled={saving} autoFocus />
       </label>
       <label>api_hash
-        <input type="password" value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder={t('setup.credentials.hashPlaceholder')}
+        <PasswordField value={apiHash} autoComplete="off" spellCheck={false} maxLength={64} placeholder={t('setup.credentials.hashPlaceholder')}
           onChange={(event) => setApiHash(event.target.value)} disabled={saving} />
       </label>
       <p className="hint">{t('setup.credentials.protected')}</p>
