@@ -9,6 +9,16 @@ use gramvault_domain::{NodeId, VaultId};
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
+/// A new file still on its way to the channel (#3 of the Linux trial): the
+/// window shows it in its folder before the upload is confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingUpload {
+    pub node_id: NodeId,
+    pub name: String,
+    /// The staged size, once the file has been copied for the upload.
+    pub size: Option<u64>,
+}
+
 /// Read model for an existing catalog. Opening it never migrates, seeds or
 /// acquires the writer lock. Keep it alive while paging so cursor epochs match.
 pub struct CatalogReader {
@@ -88,6 +98,57 @@ impl CatalogReader {
         top: u16,
     ) -> Result<crate::fsck::SpaceReport, CatalogError> {
         crate::fsck::space(&self.connection, vault, top)
+    }
+
+    /// New files queued for upload into `parent` and not yet confirmed,
+    /// oldest first, at most `limit`. Failed and cancelled uploads are left
+    /// to the Transfers page.
+    pub fn pending_uploads(
+        &self,
+        vault: VaultId,
+        parent: NodeId,
+        limit: usize,
+    ) -> Result<Vec<PendingUpload>, CatalogError> {
+        use crate::outbox::Intention;
+        use gramvault_domain::commands::Action;
+        // ix_operations_pending holds only the unfinished operations.
+        let mut statement = self.connection.prepare(
+            "SELECT o.payload_json, t.bytes_total FROM operations o INDEXED BY ix_operations_pending \
+             LEFT JOIN transfers t ON t.operation_id=o.operation_id AND t.direction='upload' \
+             WHERE o.vault_id=?1 AND o.kind='file_create' AND o.state NOT IN ('complete','failed','cancelled') \
+             ORDER BY o.created_at, o.operation_id",
+        )?;
+        let mut rows = statement.query([vault.as_bytes()])?;
+        let mut uploads = Vec::new();
+        while uploads.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let payload: String = row.get(0)?;
+            let intention: Intention =
+                serde_json::from_str(&payload).map_err(|_| CatalogError::Corrupt)?;
+            let Action::CreateFile {
+                node_id,
+                parent_id,
+                name,
+                ..
+            } = intention.command.action
+            else {
+                continue;
+            };
+            if parent_id != parent {
+                continue;
+            }
+            let size = row
+                .get::<_, Option<i64>>(1)?
+                .map(|size| u64::try_from(size).map_err(|_| CatalogError::Corrupt))
+                .transpose()?;
+            uploads.push(PendingUpload {
+                node_id,
+                name: name.as_str().to_owned(),
+                size,
+            });
+        }
+        Ok(uploads)
     }
 
     /// How many active entries a folder holds, for the status bar while the

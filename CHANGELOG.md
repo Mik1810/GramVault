@@ -10,6 +10,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
 
+- **Uploads show up at once**: a file you upload appears straight away above the list of its folder, marked as uploading, and takes its place in the list as soon as Telegram confirms it. Before, nothing showed until the whole upload was done.
+
 ### Changed
 
 - **Rebuilding an archive is faster**: the changes after the latest checkpoint download several at a time. On a test archive, 62 changes went from 25 to 8 seconds.

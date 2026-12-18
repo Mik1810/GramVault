@@ -23,7 +23,7 @@ pub mod transactions;
 pub use actor::{Catalog, CatalogHandle, CatalogOptions};
 pub use error::CatalogError;
 pub use queries::{CatalogInfo, CheckpointInfo, SqlTreeView, VaultRecord};
-pub use reader::CatalogReader;
+pub use reader::{CatalogReader, PendingUpload};
 pub use transactions::{FileMetadata, VaultSeed};
 
 #[cfg(test)]

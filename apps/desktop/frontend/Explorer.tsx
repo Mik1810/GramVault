@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, PanelRight, RotateCw,
+  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, Loader2, PanelRight, RotateCw,
   Search, Settings, Share2, Trash2, Upload, X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -13,6 +13,7 @@ import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
 import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
 import { highlightParts, rowLayout } from './searchGroups';
+import { uploadingStrip, type Uploading } from './uploadingStrip';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -327,6 +328,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   renaming?: string | null;
   /** Ends the edit: the new name, or null when cancelled or unchanged. */
   rename?: (id: string, name: string | null) => void;
+  /** New files still uploading into this folder, shown above the list. */
+  uploading?: readonly Uploading[];
 };
 
 /**
@@ -473,7 +476,8 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, uploading, ...tree }: ExplorerProps) {
+  const uploads = uploadingStrip(uploading ?? []);
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -775,6 +779,18 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
 
       <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
         {notice}
+        {!transfers?.active && uploads.shown.length > 0 && <section className="uploading-strip" aria-label={t('explorer.uploadingHere')}>
+          <h2>{t('explorer.uploadingHere')}</h2>
+          <ul>
+            {uploads.shown.map((upload) => <li key={upload.id}>
+              <Loader2 className="spinning" aria-hidden="true" />
+              <span className="uploading-name" title={upload.name}>{upload.name}</span>
+              {upload.bytes !== null && <span className="muted">{size(upload.bytes)}</span>}
+            </li>)}
+            {uploads.more > 0 && <li className="muted">{t('explorer.uploadingMore', { count: uploads.more })}</li>}
+          </ul>
+          {transfers && <button className="action" onClick={transfers.open}>{t('explorer.transfers')}</button>}
+        </section>}
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
           tabIndex={entryStart < entryEnd ? -1 : 0} onKeyDown={listKeys}
@@ -837,7 +853,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
               {rows.end < layout.rows && <tr className="spacer" aria-hidden="true" style={{ height: (layout.rows - rows.end) * rowHeight }}><td colSpan={5} /></tr>}
             </tbody>
           </table>
-          {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
+          {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && uploads.shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
         </div>}
       </main>
 

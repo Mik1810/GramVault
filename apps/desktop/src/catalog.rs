@@ -122,7 +122,21 @@ pub struct View {
     /// In search results, the first entry of this page whose name contains
     /// the text after its start; the entries before it start with the text.
     pub inside_from: Option<usize>,
+    /// New files still uploading into this folder, shown above the list
+    /// until the channel confirms them (first page of a folder only).
+    pub uploading: Vec<Uploading>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Uploading {
+    pub id: NodeId,
+    pub name: String,
+    pub bytes: Option<String>,
+}
+
+/// At most this many uploads are listed with their names.
+const UPLOADING_SHOWN: usize = 50;
 
 #[derive(Debug, Serialize)]
 pub struct FolderPage {
@@ -389,12 +403,26 @@ impl Browser {
                 entry
             })
             .collect();
+        let uploading = if !request.trash && prefix.is_none() && request.cursor.is_none() {
+            open.reader
+                .pending_uploads(open.source.vault, folder, UPLOADING_SHOWN)?
+                .into_iter()
+                .map(|upload| Uploading {
+                    id: upload.node_id,
+                    name: upload.name,
+                    bytes: upload.size.map(|size| size.to_string()),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(View {
             path: path.nodes.into_iter().map(Entry::node).collect(),
             entries,
             next,
             total,
             inside_from: page.inside_from,
+            uploading,
         })
     }
 }

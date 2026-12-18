@@ -16,6 +16,7 @@ import { t } from './i18n';
 import type { FolderPage } from './sidebarPages';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
+import type { Uploading } from './uploadingStrip';
 import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
@@ -27,12 +28,15 @@ type WireFile = Omit<CatalogFile, 'status'> & { availability: CatalogFile['statu
 type WireView = {
   path: Folder[]; entries: ((Folder | WireFile) & { highlight?: Highlight | null })[];
   next: string | null; total: number | null; insideFrom?: number | null;
+  uploading?: Uploading[];
 };
 type View = {
   path: Folder[]; entries: Entry[]; next: string | null; total: number | null; query: CatalogQuery;
   /** Search results: the entry that starts the names containing the text further on. */
   insideAt: number | null;
   highlights: ReadonlyMap<string, Highlight>;
+  /** New files still uploading into this folder (first page). */
+  uploading: Uploading[];
 };
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives, notice }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode; notice?: React.ReactNode }) {
@@ -143,6 +147,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         const page = {
           path: result.path, entries, next: result.next, total: result.total, query: request,
           insideAt: insideStart(null, result.insideFrom), highlights: new Map(marked),
+          uploading: result.uploading ?? [],
         };
         setView((previous) => {
           if (cursor === null) return page;
@@ -152,6 +157,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
             ...page, entries: [...previous.entries, ...entries], total: previous.total,
             insideAt: insideStart({ count: previous.entries.length, at: previous.insideAt }, result.insideFrom),
             highlights: new Map([...previous.highlights, ...marked]),
+            uploading: previous.uploading,
           };
         });
         setError(null);
@@ -287,6 +293,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
     insideAt={view.insideAt} matches={view.highlights}
+    uploading={loading || error || request.trash ? undefined : view.uploading}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />{leftOutDialog}</>;

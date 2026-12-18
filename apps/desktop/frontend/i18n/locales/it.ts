@@ -269,6 +269,8 @@ export const it: Messages = {
     trashEmpty: 'Il cestino è vuoto',
     folderEmpty: 'Questa cartella è vuota',
     dropHint: 'Trascina qui file o cartelle per caricarli sul canale.',
+    uploadingHere: 'In caricamento qui',
+    uploadingMore: { one: 'e un altro', other: 'e altri {count}' },
     readingMore: 'Lettura degli altri elementi…',
     move: 'Sposta',
     moveTo: 'Sposta in',
