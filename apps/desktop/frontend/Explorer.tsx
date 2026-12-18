@@ -571,6 +571,8 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     startX: number; startY: number; pointerX: number; pointerY: number; moved: boolean;
     base: ReadonlySet<string> | null; entry: Entry | null;
     keys: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }; timer: number | null;
+    /** The last entry the band reached, focused when it ends. */
+    last?: string | null;
   };
   const band = useRef<Band | null>(null);
   const [bandBox, setBandBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
@@ -593,6 +595,10 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     const range = touched && bandEntries(touched, layout.entryAt, shown.length);
     const ids = range ? shown.slice(range[0], range[1] + 1).map(({ id }) => id) : [];
     selectMany(bandSelection(ids, state.base), ids.at(-1) ?? (state.base ? selectedId ?? null : null));
+    // The keys go on from the last entry the band reached.
+    const last = ids.at(-1);
+    if (last) setRoving({ key: listKey, id: last });
+    state.last = last ?? null;
   };
   function endBand(frame: HTMLElement, pointer: number, click: boolean) {
     const state = band.current;
@@ -601,6 +607,10 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     if (state.timer !== null) window.clearInterval(state.timer);
     if (frame.hasPointerCapture(pointer)) frame.releasePointerCapture(pointer);
     setBandBox(null);
+    if (state.moved && state.last) {
+      const index = shown.findIndex(({ id }) => id === state.last);
+      frame.querySelector<HTMLElement>(`[data-row-index="${index}"]`)?.focus({ preventScroll: true });
+    }
     if (!click || state.moved) return;
     rangeStart.current = null;
     if (state.entry) choose(state.entry, state.keys);
@@ -838,7 +848,13 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         </div>
       </aside>
 
-      <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id} data-drop={!trashView && highlight === current.id}>
+      <main className="file-pane" aria-label={t('explorer.content')} data-folder-id={trashView ? undefined : current.id}
+        data-drop={!trashView && !drag && dropTarget === current.id}>
+        {/* Files from the system over the open folder: drawn above the list,
+            so no column header or row hides any part of it. */}
+        {!trashView && !drag && dropTarget === current.id && <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-card"><Upload aria-hidden="true" /><span>{t('explorer.dropHere', { folder: folderName(current) })}</span></div>
+        </div>}
         {notice}
         {!transfers?.active && uploads.shown.length > 0 && <section className="uploading-strip" aria-label={t('explorer.uploadingHere')}>
           <h2>{t('explorer.uploadingHere')}</h2>
@@ -854,9 +870,13 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         </section>}
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
-          tabIndex={entryStart < entryEnd ? -1 : 0} onKeyDown={listKeys}
+          tabIndex={entryStart < entryEnd ? -1 : 0}
+          // Focus rings in the list only after keys, never after the mouse:
+          // a click or a drag focuses rows and the list itself by code.
+          onKeyDown={(event) => { delete event.currentTarget.dataset.pointer; listKeys(event); }}
           onPointerDown={(event) => {
             const frame = event.currentTarget;
+            frame.dataset.pointer = '';
             if (!selectMany || event.button !== 0 || !(event.target instanceof Element)) return;
             if (event.target.closest('button, input, a, thead, .table-empty')) return;
             // The scrollbars belong to the list, not to its content.
@@ -921,6 +941,8 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           }}
           onBlur={(event) => {
             if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) pendingFocus.current = null;
+            // Leaving the list: coming back with Tab shows the ring again.
+            if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) delete event.currentTarget.dataset.pointer;
           }}>
           <table style={{ ...columnWidths(!!live, rows.textSize), '--file-row-height': `${rowHeight}px` } as CSSProperties}>
             <thead><tr>

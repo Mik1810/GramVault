@@ -407,8 +407,20 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 .mode-indicator[data-connection="Connecting"] span, .mode-indicator[data-connection="Updating"] span { background: #e5a50a; }
 .mode-indicator[data-connection="WaitingForNetwork"] span { background: var(--danger); }
 
-.file-pane { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--file-surface); }
-.file-pane[data-drop='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
+.file-pane { position: relative; grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--file-surface); }
+/* Files from the system over the open folder (drop-overlay in Explorer):
+   above every part of the list, so its border is never cut. Three looks
+   to choose from; data-drop-style on the root picks one (B by default). */
+.drop-overlay { position: absolute; inset: 4px; z-index: 8; display: grid; pointer-events: none; border-radius: 6px; }
+.drop-card { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-radius: 8px; background: var(--layer); border: 1px solid var(--accent); box-shadow: 0 8px 24px #00000066; color: var(--text); font-weight: 600; }
+.drop-card svg { width: 20px; height: 20px; color: var(--accent); }
+/* B: a veil over the list, a dashed edge and the message in the middle. */
+.drop-overlay { place-items: center; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+/* A: only a full border, as before but whole. */
+:root[data-drop-style='a'] .drop-overlay { border: 2px solid var(--accent); background: none; }
+:root[data-drop-style='a'] .drop-card { display: none; }
+/* C: a full border and the message at the bottom, the list left clear. */
+:root[data-drop-style='c'] .drop-overlay { place-items: end center; padding-bottom: 20px; border: 2px solid var(--accent); background: none; }
 /* The scrollbar's room is always kept, so a folder long enough to scroll has
    exactly the same columns as a short one. */
 /* New files still on their way to the channel, above the list until confirmed. */
@@ -419,10 +431,11 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 .uploading-strip li svg { flex: none; width: 14px; height: 14px; color: var(--accent); }
 .uploading-name { overflow: hidden; max-width: 260px; text-overflow: ellipsis; white-space: nowrap; }
 .uploading-strip .action { min-height: 28px; padding: 0 10px; }
-.table-frame { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
+.table-frame { position: relative; user-select: none; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
 /* The rectangle dragged to select rows, under the sticky column header. */
 .rubber-band { position: absolute; z-index: 0; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .table-frame[data-file-list]:focus-visible { outline-offset: -2px; }
+.table-frame[data-pointer]:focus-visible, .table-frame[data-pointer] :focus-visible { outline: none; }
 /* Columns keep their width, as in File Explorer: Nome takes what is left down
    to its minimum, then the list (never the window) scrolls sideways. */
 /* Widths measured on the longest value of each column (columnWidths in

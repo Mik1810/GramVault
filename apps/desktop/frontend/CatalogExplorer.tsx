@@ -92,7 +92,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   // Read by the drop handler, which outlives a single render.
-  const target = useRef<{ folder: string | null; pending: boolean }>({ folder: null, pending: false });
+  const target = useRef<{ folder: string | null; pending: boolean; elsewhere: boolean }>({ folder: null, pending: false, elsewhere: false });
   const send = live?.send;
   const onDrop = live?.onDrop;
   const folderView = !request.prefix.trim() && !request.trash;
@@ -111,17 +111,18 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const dropPending = canEdit && folderView && !error && dropFolder === null;
 
   useLayoutEffect(() => {
-    target.current = { folder: dropFolder, pending: dropPending };
-  }, [dropFolder, dropPending]);
+    // In search results or the trash there is no folder to upload into.
+    target.current = { folder: dropFolder, pending: dropPending, elsewhere: canEdit && !folderView };
+  }, [dropFolder, dropPending, canEdit, folderView]);
 
   // Files dropped from Windows go to the folder under the pointer, or to the
   // folder shown; the target is fixed at the moment of the drop.
   useEffect(() => {
     if (!onDrop || !send) return;
     onDrop((drop) => {
-      const { folder, pending } = target.current;
+      const { folder, pending, elsewhere } = target.current;
       if (!folder) {
-        setDropNotice(t(pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
+        setDropNotice(t(elsewhere ? 'explorer.dropNeedsFolder' : pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
         window.setTimeout(() => setDropNotice(null), 5000);
         return;
       }
@@ -136,9 +137,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     if (!send) return;
       void invoke<string[]>('clipboard_paths').then((paths) => {
         if (paths.length === 0) return;
-        const { folder, pending } = target.current;
+        const { folder, pending, elsewhere } = target.current;
         if (!folder) {
-          setDropNotice(t(pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
+          setDropNotice(t(elsewhere ? 'explorer.dropNeedsFolder' : pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
           window.setTimeout(() => setDropNotice(null), 5000);
           return;
         }
