@@ -106,21 +106,28 @@ mod imp {
     }
 }
 
-/// Linux: the desktop's OpenURI portal opens the file or page, outside this
-/// process and its environment. Inside an AppImage, xdg-open would inherit
-/// the bundle's variables: the default application could fail to start and
-/// xdg-open then tries a browser too, so one file opened in two programs.
-/// Without a portal, xdg-open runs with the AppImage's variables removed.
+/// Linux: xdg-open, the desktop's own association, run with the AppImage's
+/// variables removed. With them the default application could fail to start
+/// and xdg-open then tried a browser too, so one file opened in two programs.
+/// The OpenURI portal only stands in when xdg-open is missing: it answers
+/// before any application starts, so it cannot report a file nothing opens,
+/// and some desktops then show an empty "Open with" chooser (seen in WSLg).
 #[cfg(target_os = "linux")]
 mod imp {
     use std::{collections::HashMap, io, path::Path, process::Command, sync::mpsc, time::Duration};
     use zbus::{OwnedObjectPath, Variant};
 
-    /// A portal that has not answered by then is treated as a failure, never
-    /// followed by xdg-open: the file could otherwise open twice.
+    /// A portal that has not answered by then is treated as a failure.
     const PORTAL_WAIT: Duration = Duration::from_secs(10);
 
     pub(super) fn open(target: &Path) -> io::Result<()> {
+        match xdg_open(target) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => portal_open(target),
+            other => other,
+        }
+    }
+
+    fn portal_open(target: &Path) -> io::Result<()> {
         let web = target
             .to_str()
             .is_some_and(|text| text.starts_with("https://"));
@@ -136,8 +143,7 @@ mod imp {
         });
         match receiver.recv_timeout(PORTAL_WAIT) {
             Ok(Ok(())) => Ok(()),
-            // No portal, or it refused: the desktop's xdg-open instead.
-            Ok(Err(_)) => xdg_open(target),
+            Ok(Err(error)) => Err(io::Error::other(error)),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the desktop portal did not answer",
