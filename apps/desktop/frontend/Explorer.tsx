@@ -878,6 +878,9 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           onPointerMove={(event) => {
             const state = band.current;
             if (!state) return;
+            // The release went elsewhere (a click that activated the window,
+            // a menu): the band ends where it is.
+            if ((event.buttons & 1) === 0) { endBand(event.currentTarget, event.pointerId, false); return; }
             state.pointerX = event.clientX;
             state.pointerY = event.clientY;
             if (!state.moved) {
@@ -901,6 +904,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           }}
           onPointerUp={(event) => endBand(event.currentTarget, event.pointerId, true)}
           onPointerCancel={(event) => endBand(event.currentTarget, event.pointerId, false)}
+          onLostPointerCapture={(event) => { if (band.current?.moved) endBand(event.currentTarget, event.pointerId, false); }}
           onContextMenu={(event) => {
             if (!contextMenu) return;
             event.preventDefault();

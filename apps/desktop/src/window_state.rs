@@ -88,6 +88,66 @@ pub fn placed(saved: Rect, screens: &[Rect]) -> Option<Rect> {
     })
 }
 
+/// Changes closer together than this are one move: maximizing reports the
+/// window's new place and size a moment before it reports being maximized.
+const SETTLE_MS: u64 = 500;
+
+/// Follows the window: its normal rectangle, the last one that stayed put,
+/// and whether it is maximized.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Tracker {
+    normal: Option<Rect>,
+    /// The rectangle before the latest burst of changes.
+    settled: Option<Rect>,
+    changed_ms: Option<u64>,
+    maximized: bool,
+}
+
+impl Tracker {
+    pub fn from_saved(saved: Saved) -> Self {
+        Self {
+            normal: Some(saved.normal),
+            settled: Some(saved.normal),
+            changed_ms: None,
+            maximized: saved.maximized,
+        }
+    }
+
+    /// What the window reports at `now_ms`: its rectangle when not
+    /// maximized, and whether it is.
+    pub fn observe(&mut self, rect: Option<Rect>, maximized: bool, now_ms: u64) {
+        let recent = self
+            .changed_ms
+            .is_some_and(|changed| now_ms.saturating_sub(changed) < SETTLE_MS);
+        if maximized {
+            // The rectangles reported on the way belong to the maximized
+            // window, not to the normal one.
+            if !self.maximized && recent {
+                self.normal = self.settled;
+            }
+            self.maximized = true;
+            return;
+        }
+        self.maximized = false;
+        if let Some(rect) = rect
+            && self.normal != Some(rect)
+        {
+            if !recent {
+                self.settled = self.normal;
+            }
+            self.normal = Some(rect);
+            self.changed_ms = Some(now_ms);
+        }
+    }
+
+    pub fn saved(&self) -> Option<Saved> {
+        self.normal.map(|normal| Saved {
+            normal,
+            maximized: self.maximized,
+        })
+    }
+}
+
 #[cfg(feature = "desktop-ui")]
 pub use ui::*;
 
@@ -101,7 +161,7 @@ mod ui {
     /// maximized when it is first shown.
     #[derive(Default)]
     pub struct WindowState {
-        current: Mutex<Option<Saved>>,
+        current: Mutex<Tracker>,
         maximize_on_show: Mutex<bool>,
     }
 
@@ -130,34 +190,31 @@ mod ui {
             let _ = window.set_size(PhysicalSize::new(rect.width, rect.height));
             let _ = window.set_position(PhysicalPosition::new(rect.x, rect.y));
         }
-        *state.current.lock().unwrap() = Some(saved);
+        *state.current.lock().unwrap() = Tracker::from_saved(saved);
         *state.maximize_on_show.lock().unwrap() = saved.maximized;
     }
 
     /// Records the window's rectangle as it is now.
     pub fn follow(window: &WebviewWindow) {
         let state = window.state::<WindowState>();
-        let maximized = window.is_maximized().unwrap_or(false);
-        if window.is_minimized().unwrap_or(false) {
+        // A hidden or minimized window reports no rectangle of its own.
+        if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
             return;
         }
-        let mut current = state.current.lock().unwrap();
-        let normal = if maximized {
-            current.map(|saved| saved.normal)
-        } else {
-            match (window.outer_position(), window.inner_size()) {
-                (Ok(position), Ok(size)) if size.width > 0 && size.height > 0 => Some(Rect {
-                    x: position.x,
-                    y: position.y,
-                    width: size.width,
-                    height: size.height,
-                }),
-                _ => current.map(|saved| saved.normal),
-            }
+        let maximized = window.is_maximized().unwrap_or(false);
+        let rect = match (window.outer_position(), window.inner_size()) {
+            (Ok(position), Ok(size)) if size.width > 0 && size.height > 0 => Some(Rect {
+                x: position.x,
+                y: position.y,
+                width: size.width,
+                height: size.height,
+            }),
+            _ => None,
         };
-        if let Some(normal) = normal {
-            *current = Some(Saved { normal, maximized });
-        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        state.current.lock().unwrap().observe(rect, maximized, now);
     }
 
     /// Maximizes the window the first time it is shown, if it was closed
@@ -167,6 +224,8 @@ mod ui {
         if std::mem::take(&mut *state.maximize_on_show.lock().unwrap()) {
             let _ = window.maximize();
         }
+        // The first rectangle, so a later maximize has one to go back to.
+        follow(window);
     }
 
     /// Writes the last state followed, when the window closes.
@@ -175,7 +234,8 @@ mod ui {
         let Some(state) = app.try_state::<WindowState>() else {
             return;
         };
-        if let Some(saved) = *state.current.lock().unwrap()
+        let saved = state.current.lock().unwrap().saved();
+        if let Some(saved) = saved
             && let Err(error) = store(root, &saved)
         {
             eprintln!("gramvault: window state: {error}");
@@ -242,6 +302,75 @@ mod tests {
         let above = Rect { y: -500, ..saved };
         assert_eq!(placed(above, &[SCREEN, RIGHT]).unwrap().y, 120);
         assert_eq!(placed(saved, &[]), None);
+    }
+
+    const SMALL: Rect = Rect {
+        x: 200,
+        y: 150,
+        width: 900,
+        height: 600,
+    };
+    const FULL: Rect = Rect {
+        x: -9,
+        y: -9,
+        width: 1920,
+        height: 991,
+    };
+
+    #[test]
+    fn maximizing_keeps_the_normal_rectangle_of_before() {
+        let mut tracker = Tracker::default();
+        tracker.observe(Some(SMALL), false, 1_000);
+        // Maximizing: first the new place and size, then the flag.
+        tracker.observe(
+            Some(Rect {
+                x: -9,
+                y: -9,
+                ..SMALL
+            }),
+            false,
+            5_000,
+        );
+        tracker.observe(Some(FULL), false, 5_010);
+        tracker.observe(None, true, 5_020);
+        assert_eq!(
+            tracker.saved(),
+            Some(Saved {
+                normal: SMALL,
+                maximized: true
+            })
+        );
+        // Back to normal: the window system puts it where it was.
+        tracker.observe(Some(SMALL), false, 9_000);
+        assert_eq!(
+            tracker.saved(),
+            Some(Saved {
+                normal: SMALL,
+                maximized: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_resize_that_stayed_is_kept_when_maximizing_later() {
+        let mut tracker = Tracker::from_saved(Saved {
+            normal: SMALL,
+            maximized: false,
+        });
+        let wider = Rect {
+            width: 1200,
+            ..SMALL
+        };
+        tracker.observe(Some(wider), false, 1_000);
+        tracker.observe(Some(FULL), false, 4_000);
+        tracker.observe(None, true, 4_005);
+        assert_eq!(tracker.saved().unwrap().normal, wider);
+        // A window restored maximized keeps its saved normal rectangle.
+        let restored = Tracker::from_saved(Saved {
+            normal: SMALL,
+            maximized: true,
+        });
+        assert_eq!(restored.saved().unwrap().normal, SMALL);
     }
 
     #[test]
