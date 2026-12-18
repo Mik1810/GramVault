@@ -228,13 +228,25 @@ pub async fn run(nodes: u64, seed: u64, dir: &Path, runs: usize) {
     let started = Instant::now();
     let data = generate(&handle, nodes, seed).await;
     let generated = started.elapsed();
+    // Closed and opened again, as the app does between sessions: the
+    // queries run on a catalog as it is reopened (#65, PRAGMA optimize).
+    drop(handle);
+    let closing = Instant::now();
+    catalog.close().unwrap();
+    let closed = closing.elapsed();
+    let opening = Instant::now();
+    let catalog = open(&dir.join("source"));
+    let opened = opening.elapsed();
+    let handle = catalog.handle();
     let db = dir.join("source/catalog.sqlite3");
     println!("## Catalogo: {} nodi (seed {seed})\n", data.nodes);
     println!(
-        "Generazione {:.1} s. DB {} KiB, WAL {} KiB.\n",
+        "Generazione {:.1} s. DB {} KiB, WAL {} KiB. Chiusura {} ms, riapertura {} ms.\n",
         generated.as_secs_f64(),
         size(&db) / 1024,
-        size(&db.with_extension("sqlite3-wal")) / 1024
+        size(&db.with_extension("sqlite3-wal")) / 1024,
+        closed.as_millis(),
+        opened.as_millis()
     );
     println!("| Misura | Righe | Fredda ms | Min ms | p50 ms | p95 ms | p99 ms |");
     println!("| --- | --- | --- | --- | --- | --- | --- |");
