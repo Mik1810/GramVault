@@ -19,6 +19,9 @@ mod ipc;
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod appearance;
 
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
+mod clipboard;
+
 #[cfg(all(windows, feature = "desktop-ui"))]
 mod explorer;
 
@@ -150,6 +153,7 @@ fn main() -> tauri::Result<()> {
             ipc::default_download_dir,
             ipc::pick_upload,
             ipc::pick_folder,
+            clipboard::clipboard_paths,
             ipc::explorer_status,
             ipc::explorer_set,
             ipc::explorer_pane_status,

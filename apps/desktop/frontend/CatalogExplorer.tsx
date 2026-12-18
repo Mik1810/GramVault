@@ -17,6 +17,7 @@ import type { FolderPage } from './sidebarPages';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
 import type { Uploading } from './uploadingStrip';
+import { pastesFiles } from './pasteFiles';
 import { errorText, toUserError } from './i18n/errors';
 
 export type Source = { account: string; vault: string };
@@ -127,6 +128,29 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     });
     return () => onDrop(null);
   }, [onDrop, send]);
+
+  // Ctrl+V outside a text field uploads the files copied in the system's
+  // file manager into the open folder, as a drop there would.
+  useEffect(() => {
+    if (!send) return;
+    function paste(event: KeyboardEvent) {
+      const focused = event.target instanceof HTMLElement ? event.target : null;
+      if (!pastesFiles({ ...pick(event), target: focused })) return;
+      event.preventDefault();
+      void invoke<string[]>('clipboard_paths').then((paths) => {
+        if (paths.length === 0) return;
+        const { folder, pending } = target.current;
+        if (!folder) {
+          setDropNotice(t(pending ? 'explorer.dropWaitingForFolder' : 'explorer.dropNeedsArchive'));
+          window.setTimeout(() => setDropNotice(null), 5000);
+          return;
+        }
+        void send?.({ command: 'import_paths', paths, parent: folder });
+      }, () => undefined);
+    }
+    window.addEventListener('keydown', paste);
+    return () => window.removeEventListener('keydown', paste);
+  }, [send]);
 
   // A confirmed edit changed the catalog: reload the current folder.
   useLayoutEffect(() => {
@@ -297,4 +321,10 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />{leftOutDialog}</>;
+}
+
+/** The key fields `pastesFiles` reads. */
+function pick(event: KeyboardEvent) {
+  const { key, ctrlKey, metaKey, altKey, shiftKey, repeat, defaultPrevented, isComposing } = event;
+  return { key, ctrlKey, metaKey, altKey, shiftKey, repeat, defaultPrevented, isComposing };
 }

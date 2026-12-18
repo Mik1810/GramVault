@@ -273,7 +273,7 @@ export const en = {
     containing: 'Containing “{text}”',
     trashEmpty: 'The trash is empty',
     folderEmpty: 'This folder is empty',
-    dropHint: 'Drag files or folders here to upload them to the channel.',
+    dropHint: 'Drag files or folders here, or paste them with Ctrl+V, to upload them to the channel.',
     uploadingHere: 'Uploading here',
     uploadingMore: { one: 'and one more', other: 'and {count} more' },
     readingMore: 'Reading more items…',
