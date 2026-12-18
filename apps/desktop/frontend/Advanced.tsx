@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
@@ -248,7 +248,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   </section>
   <section className="settings-card">
     <div className="settings-switch-head">
-      <h2 id="prune-checkpoints-title"><Trash2 aria-hidden="true" />{t('settings.checkpoint.pruneTitle')}</h2>
+      <h2 id="prune-checkpoints-title"><BrushCleaning aria-hidden="true" />{t('settings.checkpoint.pruneTitle')}</h2>
       <span className="settings-switch-state">{setting.prune ? t('settings.on') : t('settings.off')}</span>
       <button type="button" role="switch" className="switch" aria-checked={setting.prune === true} aria-labelledby="prune-checkpoints-title"
         onClick={() => change({ ...setting, prune: !setting.prune })}><span /></button>
