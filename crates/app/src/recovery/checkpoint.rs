@@ -591,33 +591,29 @@ fn read_part<R: BufRead>(
         .map_err(|_| Rejected::Reason("part_hash_mismatch"))
 }
 
-/// Validates one candidate completely, then restores its records. With
-/// `key` (#90) root and parts are sealed: each part's size and SHA-256 are
-/// checked on the sealed bytes, then it is opened.
-#[allow(clippy::too_many_arguments)]
-async fn try_checkpoint(
-    target: &CatalogHandle,
+/// Downloads a checkpoint root to `path` and validates it against the
+/// vault: format, identity and chat of every part. With `key` (#90) the
+/// root is sealed and opened here.
+async fn read_root(
     seed: &VaultSeed,
     backend: &impl RemoteBackend,
     locator: RemoteLocator,
-    dir: &Path,
-    budget: &CheckpointBudget,
+    path: &Path,
     key: Option<&ArchiveKey>,
-    progress: &RebuildReporter,
-) -> Result<u64, Rejected> {
+) -> Result<ValidatedCheckpointRoot, Rejected> {
     if locator.chat_id.get() != seed.chat_id {
         return Err(Rejected::Reason("foreign_chat"));
     }
     let overhead = if key.is_some() { SEAL_OVERHEAD } else { 0 };
-    let root_path = dir.join("root.json");
     fetch(
         backend,
         locator,
-        &root_path,
+        path,
         MAX_CONTROL_DOCUMENT_BYTES + overhead,
     )
     .await?;
-    let bytes = fs::read(&root_path).map_err(download(&root_path))?;
+    let bytes = fs::read(path).map_err(download(path))?;
+    let _ = fs::remove_file(path);
     let root = match key {
         Some(key) => ValidatedCheckpointRoot::open(&bytes, key),
         None => ValidatedCheckpointRoot::parse(&bytes),
@@ -637,6 +633,170 @@ async fn try_checkpoint(
     {
         return Err(Rejected::Reason("foreign_chat"));
     }
+    Ok(root)
+}
+
+/// Whether a root is the one of the checkpoint recorded locally.
+fn same_checkpoint(root: &ValidatedCheckpointRoot, record: &CheckpointRecord) -> bool {
+    root.root.checkpoint_id.as_uuid().as_bytes() == record.checkpoint_id.as_bytes()
+}
+
+/// Complete checkpoints the cleanup keeps on the channel (#65): the newest
+/// and one in reserve, so a broken newest one still falls back to a
+/// checkpoint and not to the whole history.
+pub const KEEP_CHECKPOINTS: usize = 2;
+
+/// What [`prune_checkpoints`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PruneReport {
+    /// Heads of the checkpoints kept, newest first.
+    pub kept: Vec<u64>,
+    /// Heads of the checkpoints deleted from the channel and forgotten.
+    pub pruned: Vec<u64>,
+    /// Documents deleted (roots and parts).
+    pub documents: u64,
+    /// Bytes of the parts deleted, as their roots give them.
+    pub bytes: u64,
+    /// Heads of superseded checkpoints left alone: root not valid for this
+    /// vault, or a document that was not the one expected.
+    pub left: Vec<u64>,
+    /// Why nothing was deleted, when a checkpoint to keep is not whole on
+    /// the channel.
+    pub blocked: Option<&'static str>,
+}
+
+/// Deletes superseded checkpoints from the channel (#65). The
+/// [`KEEP_CHECKPOINTS`] newest complete ones are checked first: root valid
+/// and every part present with its size. If one is not, nothing is
+/// deleted. Each older checkpoint loses its parts first and its root last,
+/// so an interrupted cleanup leaves the root and can be repeated; a
+/// document is deleted only when its marker is the expected one. A
+/// checkpoint whose root is already gone is only forgotten. Transient
+/// errors stop the cleanup and leave the rest for the next one.
+pub async fn prune_checkpoints(
+    catalog: &CatalogHandle,
+    seed: &VaultSeed,
+    backend: &impl RemoteBackend,
+    dir: &Path,
+    key: Option<&ArchiveKey>,
+) -> Result<PruneReport, RecoveryError> {
+    fs::create_dir_all(dir).map_err(|_| RecoveryError::Io)?;
+    let chat = ChatId::new(seed.chat_id).ok_or(RecoveryError::Io)?;
+    let mut complete: Vec<CheckpointRecord> = catalog
+        .checkpoints(seed.vault_id)
+        .await?
+        .into_iter()
+        .filter(|c| c.state == "complete" && c.root.is_some())
+        .collect();
+    complete.sort_by(|a, b| (b.seq, b.created_at.as_str()).cmp(&(a.seq, a.created_at.as_str())));
+    let mut report = PruneReport::default();
+    let older = complete.split_off(complete.len().min(KEEP_CHECKPOINTS));
+    let path = dir.join("prune-root.json");
+    let locate = |record: &CheckpointRecord| RemoteLocator {
+        chat_id: chat,
+        message_id: record.root.expect("filtered"),
+    };
+    for record in &complete {
+        report.kept.push(record.seq);
+        let root = match read_root(seed, backend, locate(record), &path, key).await {
+            Ok(root) => root,
+            Err(Rejected::Denied) => return Err(RecoveryError::Denied),
+            Err(Rejected::Reason("unavailable")) => return Err(RecoveryError::Unavailable),
+            Err(Rejected::Reason(reason)) => {
+                report.blocked = Some(reason);
+                return Ok(report);
+            }
+        };
+        if !same_checkpoint(&root, record) {
+            report.blocked = Some("identity_mismatch");
+            return Ok(report);
+        }
+        for part in &root.root.parts {
+            match backend.fetch_message(part.remote).await {
+                Ok(message) if message.size == part.size.get() => {}
+                Ok(_) => {
+                    report.blocked = Some("part_size_mismatch");
+                    return Ok(report);
+                }
+                Err(crate::remote::RemoteError::Missing) => {
+                    report.blocked = Some("missing_document");
+                    return Ok(report);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    for record in &older {
+        let root = match read_root(seed, backend, locate(record), &path, key).await {
+            Ok(root) if same_checkpoint(&root, record) => root,
+            Ok(_) => {
+                report.left.push(record.seq);
+                continue;
+            }
+            Err(Rejected::Denied) => return Err(RecoveryError::Denied),
+            Err(Rejected::Reason("unavailable")) => return Err(RecoveryError::Unavailable),
+            // Already deleted: its parts cannot be found any more.
+            Err(Rejected::Reason("missing_document")) => {
+                catalog
+                    .forget_checkpoint(seed.vault_id, record.checkpoint_id)
+                    .await?;
+                report.pruned.push(record.seq);
+                continue;
+            }
+            Err(Rejected::Reason(_)) => {
+                report.left.push(record.seq);
+                continue;
+            }
+        };
+        let id = root.root.checkpoint_id;
+        let mut whole = true;
+        for part in &root.root.parts {
+            let deleted = backend
+                .delete_checkpoint_document(part.remote, id, Some(part.index.get()))
+                .await?;
+            if deleted {
+                report.documents += 1;
+                report.bytes += part.size.get();
+            } else if backend.fetch_message(part.remote).await.is_ok() {
+                // Still there but not the expected part: leave it all.
+                whole = false;
+            }
+        }
+        if !whole {
+            report.left.push(record.seq);
+            continue;
+        }
+        if backend
+            .delete_checkpoint_document(locate(record), id, None)
+            .await?
+        {
+            report.documents += 1;
+        }
+        catalog
+            .forget_checkpoint(seed.vault_id, record.checkpoint_id)
+            .await?;
+        report.pruned.push(record.seq);
+    }
+    Ok(report)
+}
+
+/// Validates one candidate completely, then restores its records. With
+/// `key` (#90) root and parts are sealed: each part's size and SHA-256 are
+/// checked on the sealed bytes, then it is opened.
+#[allow(clippy::too_many_arguments)]
+async fn try_checkpoint(
+    target: &CatalogHandle,
+    seed: &VaultSeed,
+    backend: &impl RemoteBackend,
+    locator: RemoteLocator,
+    dir: &Path,
+    budget: &CheckpointBudget,
+    key: Option<&ArchiveKey>,
+    progress: &RebuildReporter,
+) -> Result<u64, Rejected> {
+    let overhead = if key.is_some() { SEAL_OVERHEAD } else { 0 };
+    let root = read_root(seed, backend, locator, &dir.join("root.json"), key).await?;
+    let r = &root.root;
     let mut assembler =
         CheckpointAssembler::new(&root, budget).map_err(|_| Rejected::Reason("over_budget"))?;
     let records = dir.join("records.jsonl");

@@ -1693,31 +1693,69 @@ impl LiveVault {
         }))
     }
 
+    /// Deletes superseded checkpoints from the channel, keeping the two
+    /// newest complete ones (#65). Asked only when the user turned the
+    /// cleanup on in Settings; the trace records what was deleted.
+    pub async fn prune_checkpoints(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let work = self
+            .paths
+            .staging
+            .join(format!("checkpoint-prune-{}", uuid::Uuid::new_v4()));
+        let report = {
+            let docs = self.documents(live).await?;
+            crate::recovery::prune_checkpoints(
+                &self.handle(),
+                &self.seed,
+                &docs,
+                &work,
+                self.archive_key.as_deref(),
+            )
+            .await
+        };
+        let _ = std::fs::remove_dir_all(&work);
+        let report = json!(report?);
+        self.trace(live, "checkpoints_pruned", report.clone());
+        Ok(report)
+    }
+
     /// The confirmed head and the newest complete checkpoint (seq and date),
     /// for Settings and for automatic checkpoints. Local read only.
     pub async fn checkpoint_status(&self) -> Result<Value, VaultError> {
         let head = self.handle().vault(self.vault()).await?.head_seq;
-        let last = self
+        let complete: Vec<_> = self
             .handle()
             .checkpoints(self.vault())
             .await?
             .into_iter()
             .filter(|c| c.state == "complete")
-            .max_by_key(|c| c.seq);
+            .collect();
+        // #65: complete checkpoints beyond the two the cleanup keeps.
+        let superseded = complete
+            .len()
+            .saturating_sub(crate::recovery::KEEP_CHECKPOINTS);
+        let last = complete.into_iter().max_by_key(|c| c.seq);
         let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
+        // #65: how large a checkpoint made now would be, and the frequency
+        // that size calls for; Settings shows it when above the slider.
+        let estimated = self.handle().checkpoint_estimate(self.vault()).await?;
         Ok(json!({
             "head_seq": head,
             "last_seq": last.as_ref().map(|c| c.seq),
             "last_at": last.as_ref().map(|c| c.created_at.as_str().to_owned()),
             "since": since,
+            "estimated_bytes": estimated,
+            "balanced_every": crate::driver::balanced_checkpoint_every(estimated),
+            "superseded": superseded,
         }))
     }
 
     /// Confirmed changes since the newest complete checkpoint (since the
-    /// bootstrap when there is none).
-    pub async fn changes_since_checkpoint(&self) -> Result<u64, VaultError> {
+    /// bootstrap when there is none), and the balanced frequency for the
+    /// size of this archive (#65).
+    pub async fn changes_since_checkpoint(&self) -> Result<(u64, u64), VaultError> {
         let status = self.checkpoint_status().await?;
-        Ok(status["since"].as_u64().unwrap_or(0))
+        let read = |key: &str| status[key].as_u64().unwrap_or(0);
+        Ok((read("since"), read("balanced_every")))
     }
 
     /// Restores the newest complete checkpoint into a scratch catalog and
@@ -1734,6 +1772,8 @@ impl LiveVault {
             .and_then(|c| c.root)
             .and_then(|message| locator(self.seed.chat_id, message.get()))
             .ok_or(VaultError::NoCheckpoint)?;
+        // The real traffic of the check (#65), from TDLib's own counters.
+        let network_before = live.network_totals().await;
         let started = Instant::now();
         let mut restored_in = None;
         let result = match restore_scratch(
@@ -1775,6 +1815,12 @@ impl LiveVault {
         };
         detail["elapsed_ms"] = json!(started.elapsed().as_millis());
         detail["restore_ms"] = json!(restored_in.map(|d| d.as_millis()));
+        if let (Some((sent, received)), Some((sent_after, received_after))) =
+            (network_before, live.network_totals().await)
+        {
+            detail["sent_bytes"] = json!(sent_after.saturating_sub(sent));
+            detail["received_bytes"] = json!(received_after.saturating_sub(received));
+        }
         self.trace(live, "restore_check", detail);
         result
     }

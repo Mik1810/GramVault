@@ -20,6 +20,12 @@ use gramvault_protocol::{
 };
 use std::{fs, path::Path};
 
+/// Event documents downloaded together during a replay (#65). Each costs
+/// a round trip of about 0.4 s on a real channel (GV-26) and only a few
+/// hundred bytes: a handful at once uses the round trips, not the line, and
+/// stays far from what Telegram asks to slow down.
+const EVENT_DOWNLOADS: usize = 6;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RecoveryError {
     #[error(transparent)]
@@ -259,7 +265,8 @@ impl HistoryScanner {
             already_applied: self.catalog.settle_registered_events(self.vault).await?,
             ..ReplayReport::default()
         };
-        // What is left is read one document at a time: «X of N».
+        // What is left is downloaded a few documents at a time and applied
+        // one by one, in the order read (#65): «X of N».
         let total = self
             .catalog
             .count_observations(self.vault, MarkerType::Event, Some(Validation::Unvalidated))
@@ -282,88 +289,111 @@ impl HistoryScanner {
                 break;
             };
             after = last.locator.message_id.get();
-            for observation in batch {
-                let path = work.join(format!(
-                    "event-{}-{}.part",
-                    observation.locator.message_id.get(),
-                    uuid::Uuid::new_v4()
-                ));
+            for window in batch.chunks(EVENT_DOWNLOADS) {
+                let paths: Vec<_> = window
+                    .iter()
+                    .map(|observation| {
+                        work.join(format!(
+                            "event-{}-{}.part",
+                            observation.locator.message_id.get(),
+                            uuid::Uuid::new_v4()
+                        ))
+                    })
+                    .collect();
                 let fetched = backend
-                    .download_document(observation.locator, path.clone(), limit)
-                    .await;
-                let bytes = match fetched {
-                    Ok(()) => fs::read(&path).map_err(|_| RecoveryError::Io),
-                    Err(error) => Err(error.into()),
-                };
-                let _ = fs::remove_file(&path);
-                done += 1;
-                self.progress.report(RebuildPhase::Events, done, total);
-                let bytes = match bytes {
-                    Ok(bytes) => bytes,
-                    Err(RecoveryError::Denied) => return Err(RecoveryError::Denied),
-                    Err(_) => {
-                        report.unavailable += 1;
-                        continue;
-                    }
-                };
-                let outcome = self
-                    .catalog
-                    .apply_confirmed(
-                        self.vault,
-                        ConfirmedEvent {
-                            remote: observation.locator,
-                            bytes,
-                        },
+                    .download_documents(
+                        window
+                            .iter()
+                            .zip(&paths)
+                            .map(|(observation, path)| (observation.locator, path.clone()))
+                            .collect(),
+                        limit,
                     )
                     .await;
-                let validation = match outcome {
-                    Ok(ApplyOutcome::Applied { .. }) => {
+                // Read every file of the window before applying any, so an
+                // early return leaves none of them behind.
+                let read: Vec<Result<Vec<u8>, RecoveryError>> = paths
+                    .iter()
+                    .zip(fetched)
+                    .map(|(path, fetched)| {
+                        let bytes = match fetched {
+                            Ok(()) => fs::read(path).map_err(|_| RecoveryError::Io),
+                            Err(error) => Err(error.into()),
+                        };
+                        let _ = fs::remove_file(path);
+                        bytes
+                    })
+                    .collect();
+                for (observation, bytes) in window.iter().zip(read) {
+                    done += 1;
+                    self.progress.report(RebuildPhase::Events, done, total);
+                    let bytes = match bytes {
+                        Ok(bytes) => bytes,
+                        Err(RecoveryError::Denied) => return Err(RecoveryError::Denied),
+                        Err(_) => {
+                            report.unavailable += 1;
+                            continue;
+                        }
+                    };
+                    let outcome = self
+                        .catalog
+                        .apply_confirmed(
+                            self.vault,
+                            ConfirmedEvent {
+                                remote: observation.locator,
+                                bytes,
+                            },
+                        )
+                        .await;
+                    let validation = match outcome {
+                        Ok(ApplyOutcome::Applied { .. }) => {
+                            report.applied += 1;
+                            Some(Validation::Valid)
+                        }
+                        Ok(ApplyOutcome::AlreadyApplied { .. }) => {
+                            report.already_applied += 1;
+                            Some(Validation::Valid)
+                        }
+                        Ok(ApplyOutcome::WaitingForGap { buffered: true, .. }) => {
+                            report.waiting += 1;
+                            Some(Validation::Valid)
+                        }
+                        Ok(ApplyOutcome::WaitingForGap {
+                            buffered: false, ..
+                        }) => {
+                            report.deferred += 1;
+                            None
+                        }
+                        // Not downloaded again: it stays aside on every reading.
+                        Ok(ApplyOutcome::SetAside { .. }) => {
+                            report.set_aside += 1;
+                            Some(Validation::Conflict)
+                        }
+                        Ok(ApplyOutcome::Blocked { reason }) => {
+                            report.blocked = Some(reason);
+                            Some(if reason == ReadOnlyReason::UnknownProtocol {
+                                Validation::UnknownProtocol
+                            } else {
+                                Validation::Conflict
+                            })
+                        }
+                        Err(CatalogError::InvalidEvent) => {
+                            report.invalid += 1;
+                            Some(Validation::Invalid)
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                    if let Some(validation) = validation {
+                        self.catalog
+                            .set_observation(self.vault, observation.locator, validation)
+                            .await?;
+                    }
+                    // Buffered successors become applicable as soon as a gap closes.
+                    while let Some(ApplyOutcome::Applied { .. }) =
+                        self.catalog.resume_replay(self.vault).await?
+                    {
                         report.applied += 1;
-                        Some(Validation::Valid)
                     }
-                    Ok(ApplyOutcome::AlreadyApplied { .. }) => {
-                        report.already_applied += 1;
-                        Some(Validation::Valid)
-                    }
-                    Ok(ApplyOutcome::WaitingForGap { buffered: true, .. }) => {
-                        report.waiting += 1;
-                        Some(Validation::Valid)
-                    }
-                    Ok(ApplyOutcome::WaitingForGap {
-                        buffered: false, ..
-                    }) => {
-                        report.deferred += 1;
-                        None
-                    }
-                    // Not downloaded again: it stays aside on every reading.
-                    Ok(ApplyOutcome::SetAside { .. }) => {
-                        report.set_aside += 1;
-                        Some(Validation::Conflict)
-                    }
-                    Ok(ApplyOutcome::Blocked { reason }) => {
-                        report.blocked = Some(reason);
-                        Some(if reason == ReadOnlyReason::UnknownProtocol {
-                            Validation::UnknownProtocol
-                        } else {
-                            Validation::Conflict
-                        })
-                    }
-                    Err(CatalogError::InvalidEvent) => {
-                        report.invalid += 1;
-                        Some(Validation::Invalid)
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                if let Some(validation) = validation {
-                    self.catalog
-                        .set_observation(self.vault, observation.locator, validation)
-                        .await?;
-                }
-                // Buffered successors become applicable as soon as a gap closes.
-                while let Some(ApplyOutcome::Applied { .. }) =
-                    self.catalog.resume_replay(self.vault).await?
-                {
-                    report.applied += 1;
                 }
             }
         }

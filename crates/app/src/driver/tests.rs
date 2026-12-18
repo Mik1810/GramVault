@@ -775,6 +775,57 @@ fn left_out_changes_are_read_offline_and_made_again_by_name() {
     assert_eq!(none.validate(), Err(CommandError::NoSelection));
 }
 
+/// #65: the balanced frequency follows the size of the checkpoint and only
+/// raises the setting for large archives.
+#[test]
+fn the_balanced_checkpoint_frequency_follows_the_checkpoint_size() {
+    // A small archive keeps the slider: 13 MiB call for about 350.
+    assert_eq!(balanced_checkpoint_every(0), 0);
+    assert!(balanced_checkpoint_every(13 << 20).max(500) == 500);
+    // 100,000 nodes and 200,000 changes, about 134 MiB: about 3,500.
+    assert_eq!(balanced_checkpoint_every(134 << 20), 3_513);
+    // Never above what the command accepts.
+    assert_eq!(balanced_checkpoint_every(u64::MAX), MAX_CHECKPOINT_EVERY);
+}
+
+/// #65: the cleanup of superseded checkpoints runs only while it is on in
+/// Settings, after a new checkpoint or when it is turned on, and waits
+/// after a failure.
+#[test]
+fn the_checkpoint_cleanup_follows_the_setting() {
+    let start = Instant::now();
+    let mut auto = AutoCheckpoint::default();
+    // Off by default: a checkpoint asks for nothing.
+    auto.created();
+    assert!(!auto.prune_wanted(start));
+    // Turning it on asks for one at once.
+    auto.set_prune(true);
+    assert!(auto.prune_wanted(start));
+    auto.pruned(true, start);
+    assert!(!auto.prune_wanted(start));
+    // Sent again unchanged with the frequency: no new cleanup.
+    auto.set_prune(true);
+    assert!(!auto.prune_wanted(start));
+    // A new checkpoint asks for one; a failure waits CHECKPOINT_RETRY.
+    auto.created();
+    assert!(auto.prune_wanted(start));
+    auto.pruned(false, start);
+    assert!(!auto.prune_wanted(start + CHECKPOINT_RETRY / 2));
+    assert!(auto.prune_wanted(start + CHECKPOINT_RETRY));
+    // Turned off: nothing waits.
+    auto.set_prune(false);
+    assert!(!auto.prune_wanted(start + CHECKPOINT_RETRY));
+    // The setting arrives with the frequency; older windows omit it.
+    assert!(matches!(
+        parse(r#"{"command":"auto_checkpoint","every":500}"#),
+        Command::AutoCheckpoint { prune: false, .. }
+    ));
+    assert!(matches!(
+        parse(r#"{"command":"auto_checkpoint","every":500,"prune":true}"#),
+        Command::AutoCheckpoint { prune: true, .. }
+    ));
+}
+
 /// STORAGE-03: after a realignment that read many changes again, the next
 /// quiet moment makes a checkpoint, even below the usual frequency; only
 /// while automatic checkpoints are on.
