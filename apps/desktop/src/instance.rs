@@ -192,6 +192,12 @@ pub fn listen(app: tauri::AppHandle, data_root: Option<&Path>) {
                     let _ = window.show();
                     let _ = window.unminimize();
                     let _ = window.set_focus();
+                    // Wayland lets no application take the focus by itself:
+                    // the taskbar then marks the window instead.
+                    if !window.is_focused().unwrap_or(false) {
+                        let _ = window
+                            .request_user_attention(Some(tauri::UserAttentionType::Informational));
+                    }
                 }
             }
             // The same clean exit as closing the window.
