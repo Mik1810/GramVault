@@ -409,18 +409,14 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 
 .file-pane { position: relative; grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--file-surface); }
 /* Files from the system over the open folder (drop-overlay in Explorer):
-   above every part of the list, so its border is never cut. Three looks
-   to choose from; data-drop-style on the root picks one (B by default). */
-.drop-overlay { position: absolute; inset: 4px; z-index: 8; display: grid; pointer-events: none; border-radius: 6px; }
-.drop-card { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-radius: 8px; background: var(--layer); border: 1px solid var(--accent); box-shadow: 0 8px 24px #00000066; color: var(--text); font-weight: 600; }
-.drop-card svg { width: 20px; height: 20px; color: var(--accent); }
-/* B: a veil over the list, a dashed edge and the message in the middle. */
-.drop-overlay { place-items: center; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-/* A: only a full border, as before but whole. */
-:root[data-drop-style='a'] .drop-overlay { border: 2px solid var(--accent); background: none; }
-:root[data-drop-style='a'] .drop-card { display: none; }
-/* C: a full border and the message at the bottom, the list left clear. */
-:root[data-drop-style='c'] .drop-overlay { place-items: end center; padding-bottom: 20px; border: 2px solid var(--accent); background: none; }
+   a veil above every part of the list, so its dashed edge is never cut,
+   with the folder they go to in the middle. */
+.drop-overlay {
+  position: absolute; inset: 4px; z-index: 8; display: grid; place-items: center; pointer-events: none; border-radius: 6px;
+  border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.drop-card { display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); padding: 12px 18px; overflow-wrap: anywhere; border-radius: 8px; background: var(--layer); border: 1px solid var(--accent); box-shadow: 0 8px 24px #00000066; color: var(--text); font-weight: 600; }
+.drop-card svg { flex: none; width: 20px; height: 20px; color: var(--accent); }
 /* The scrollbar's room is always kept, so a folder long enough to scroll has
    exactly the same columns as a short one. */
 /* New files still on their way to the channel, above the list until confirmed. */
