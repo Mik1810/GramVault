@@ -419,7 +419,9 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 .uploading-strip li svg { flex: none; width: 14px; height: 14px; color: var(--accent); }
 .uploading-name { overflow: hidden; max-width: 260px; text-overflow: ellipsis; white-space: nowrap; }
 .uploading-strip .action { min-height: 28px; padding: 0 10px; }
-.table-frame { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
+.table-frame { position: relative; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 0 4px; }
+/* The rectangle dragged to select rows, under the sticky column header. */
+.rubber-band { position: absolute; z-index: 0; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .table-frame[data-file-list]:focus-visible { outline-offset: -2px; }
 /* Columns keep their width, as in File Explorer: Nome takes what is left down
    to its minimum, then the list (never the window) scrolls sideways. */

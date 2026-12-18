@@ -16,6 +16,7 @@ import { highlightParts, rowLayout } from './searchGroups';
 import { uploadingStrip, type Uploading } from './uploadingStrip';
 import { ContextMenu } from './ContextMenu';
 import { selectionForMenu, type MenuItem, type MenuKind } from './listMenu';
+import { BAND_START, bandEntries, bandRows, bandSelection, edgeScroll } from './rubberBand';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -564,6 +565,49 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     selectMany([entry.id], entry.id);
   }
 
+  // Selection by dragging a rectangle from an empty spot or a cell other
+  // than the name, as in File Explorer; dragging a name moves the entries.
+  type Band = {
+    startX: number; startY: number; pointerX: number; pointerY: number; moved: boolean;
+    base: ReadonlySet<string> | null; entry: Entry | null;
+    keys: { ctrlKey: boolean; shiftKey: boolean; metaKey: boolean }; timer: number | null;
+  };
+  const band = useRef<Band | null>(null);
+  const [bandBox, setBandBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const contentPoint = (frame: HTMLElement, x: number, y: number) => {
+    const box = frame.getBoundingClientRect();
+    return { x: x - box.left + frame.scrollLeft, y: y - box.top + frame.scrollTop };
+  };
+  const drawBand = useRef<() => void>(() => undefined);
+  drawBand.current = () => {
+    const state = band.current;
+    const frame = rows.frame.current;
+    if (!state || !frame || !selectMany) return;
+    const point = contentPoint(frame, state.pointerX, state.pointerY);
+    setBandBox({
+      left: Math.min(point.x, state.startX), top: Math.min(point.y, state.startY),
+      width: Math.abs(point.x - state.startX), height: Math.abs(point.y - state.startY),
+    });
+    const head = frame.querySelector('thead')?.offsetHeight ?? 0;
+    const touched = bandRows(state.startY, point.y, head, rowHeight, layout.rows);
+    const range = touched && bandEntries(touched, layout.entryAt, shown.length);
+    const ids = range ? shown.slice(range[0], range[1] + 1).map(({ id }) => id) : [];
+    selectMany(bandSelection(ids, state.base), ids.at(-1) ?? (state.base ? selectedId ?? null : null));
+  };
+  function endBand(frame: HTMLElement, pointer: number, click: boolean) {
+    const state = band.current;
+    band.current = null;
+    if (!state) return;
+    if (state.timer !== null) window.clearInterval(state.timer);
+    if (frame.hasPointerCapture(pointer)) frame.releasePointerCapture(pointer);
+    setBandBox(null);
+    if (!click || state.moved) return;
+    rangeStart.current = null;
+    if (state.entry) choose(state.entry, state.keys);
+    else if (!state.keys.ctrlKey && !state.keys.metaKey) select(null);
+  }
+  useEffect(() => () => { if (band.current?.timer != null) window.clearInterval(band.current.timer); }, []);
+
   function focusRow(index: number) {
     const frame = rows.frame.current;
     const entry = shown[index];
@@ -811,6 +855,52 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         {transfers?.active ? <div className="table-frame">{transfers.view}</div> : <div className="table-frame" data-file-list ref={rows.frame}
           role="region" aria-busy={loading || loadingMore || undefined} aria-label={t('explorer.content')}
           tabIndex={entryStart < entryEnd ? -1 : 0} onKeyDown={listKeys}
+          onPointerDown={(event) => {
+            const frame = event.currentTarget;
+            if (!selectMany || event.button !== 0 || !(event.target instanceof Element)) return;
+            if (event.target.closest('button, input, a, thead, .table-empty')) return;
+            // The scrollbars belong to the list, not to its content.
+            const box = frame.getBoundingClientRect();
+            if (event.clientX >= box.left + frame.clientLeft + frame.clientWidth
+              || event.clientY >= box.top + frame.clientTop + frame.clientHeight) return;
+            const button = event.target.closest('tr')?.querySelector<HTMLElement>('[data-row-index]');
+            const start = contentPoint(frame, event.clientX, event.clientY);
+            band.current = {
+              startX: start.x, startY: start.y, pointerX: event.clientX, pointerY: event.clientY, moved: false,
+              base: event.ctrlKey || event.metaKey ? new Set(selectedIds ?? []) : null,
+              entry: button ? shown[Number(button.dataset.rowIndex)] ?? null : null,
+              keys: { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, metaKey: event.metaKey }, timer: null,
+            };
+            event.preventDefault();
+            frame.setPointerCapture(event.pointerId);
+            (button ?? frame).focus({ preventScroll: true });
+          }}
+          onPointerMove={(event) => {
+            const state = band.current;
+            if (!state) return;
+            state.pointerX = event.clientX;
+            state.pointerY = event.clientY;
+            if (!state.moved) {
+              const frame = event.currentTarget;
+              const now = contentPoint(frame, event.clientX, event.clientY);
+              if (Math.hypot(now.x - state.startX, now.y - state.startY) < BAND_START) return;
+              state.moved = true;
+              rangeStart.current = null;
+              // Past the top or bottom edge the list scrolls by itself.
+              state.timer = window.setInterval(() => {
+                const current = band.current;
+                if (!current) return;
+                const edges = frame.getBoundingClientRect();
+                const step = edgeScroll(current.pointerY, edges.top, edges.bottom);
+                if (step === 0) return;
+                frame.scrollTop += step;
+                drawBand.current();
+              }, 16);
+            }
+            drawBand.current();
+          }}
+          onPointerUp={(event) => endBand(event.currentTarget, event.pointerId, true)}
+          onPointerCancel={(event) => endBand(event.currentTarget, event.pointerId, false)}
           onContextMenu={(event) => {
             if (!contextMenu) return;
             event.preventDefault();
@@ -884,6 +974,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
               {rows.end < layout.rows && <tr className="spacer" aria-hidden="true" style={{ height: (layout.rows - rows.end) * rowHeight }}><td colSpan={5} /></tr>}
             </tbody>
           </table>
+          {bandBox && <div className="rubber-band" aria-hidden="true" style={bandBox} />}
           {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && uploads.shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
         </div>}
       </main>
