@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { App } from './App';
 import { initializeAppearance } from './appearance';
+import { applyTextSize } from './textSize';
 import { LanguageProvider } from './i18n';
 import './styles.css';
 
@@ -19,6 +20,8 @@ async function mount() {
     });
   }
   await initializeAppearance();
+  // The saved text size before the first screen, so nothing jumps.
+  applyTextSize();
   const root = createRoot(document.getElementById('root')!);
   flushSync(() => root.render(
     <StrictMode>

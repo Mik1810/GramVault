@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
+import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
@@ -73,6 +74,25 @@ function ListDensityCard() {
         const next = LIST_DENSITIES[index];
         setDensity(next);
         setListDensity(next);
+      }} />
+  </section>;
+}
+
+/** The size of the window's text, on this PC. */
+function TextSizeCard() {
+  const { t } = useI18n();
+  const [size, setSize] = useState(textSize);
+  const options = TEXT_SIZES.map(({ id, px }) => {
+    const label = t(`settings.textSize.${id}`);
+    return { label, valueText: t('settings.textSize.value', { label, size: px }) };
+  });
+  return <section className="settings-card density-card">
+    <h2><Type aria-hidden="true" />{t('settings.textSize.title')}</h2>
+    <DiscreteSlider id="text-size" label={t('settings.textSize.size')}
+      options={options} selected={TEXT_SIZES.indexOf(size)} onSelect={(index) => {
+        const next = TEXT_SIZES[index];
+        setSize(next);
+        setTextSize(next);
       }} />
   </section>;
 }
@@ -530,6 +550,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
       case 'general': return <>
         <LanguageCard />
         <AppearanceCard />
+        <TextSizeCard />
         <ListDensityCard />
         {explorerAvailable && <ExplorerCard live={live} />}
       </>;

@@ -731,6 +731,7 @@ export const en = {
     },
     appearance: { title: 'Appearance', light: 'Light', dark: 'Dark', system: 'System' },
     density: { title: 'List density', height: 'Row height', compact: 'Compact', standard: 'Standard', comfortable: 'Comfortable', value: '{label} ({height} px)' },
+    textSize: { title: 'Text size', size: 'Window text', small: 'Small', standard: 'Standard', large: 'Large', larger: 'Larger', value: '{label} ({size} px)' },
     archivePassword: {
       title: 'Archive password',
       hint: 'Use the new password the next time you unlock this archive. Your recovery key still works.',

@@ -710,6 +710,7 @@ export const it: Messages = {
     },
     appearance: { title: 'Aspetto', light: 'Chiaro', dark: 'Scuro', system: 'Sistema' },
     density: { title: 'Densità dell’elenco', height: 'Altezza delle righe', compact: 'Compatta', standard: 'Standard', comfortable: 'Comoda', value: '{label} ({height} px)' },
+    textSize: { title: 'Dimensione del testo', size: 'Testo della finestra', small: 'Piccolo', standard: 'Standard', large: 'Grande', larger: 'Molto grande', value: '{label} ({size} px)' },
     archivePassword: {
       title: 'Password dell’archivio',
       hint: 'Usa la nuova password al prossimo sblocco. La chiave di recupero resta valida.',
