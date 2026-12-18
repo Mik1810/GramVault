@@ -12,6 +12,7 @@ use std::{collections::VecDeque, path::Path};
 pub mod ancestors;
 pub mod children;
 mod navigation;
+pub mod order;
 pub mod search;
 #[cfg(test)]
 mod tests;

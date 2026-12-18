@@ -188,7 +188,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
             ...page, entries: [...previous.entries, ...entries], total: previous.total,
             insideAt: insideStart({ count: previous.entries.length, at: previous.insideAt }, result.insideFrom),
             highlights: new Map([...previous.highlights, ...marked]),
-            uploading: previous.uploading,
+            // Each page brings the uploads that belong among its rows.
+            uploading: [...previous.uploading, ...page.uploading],
           };
         });
         setError(null);
