@@ -574,6 +574,10 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     last?: string | null;
   };
   const band = useRef<Band | null>(null);
+  /** The row a band press started on, for a double click there. */
+  const pressed = useRef<Entry | null>(null);
+  /** The band already handled this click: the row's own click skips it. */
+  const bandClick = useRef(false);
   const [bandBox, setBandBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const contentPoint = (frame: HTMLElement, x: number, y: number) => {
     const box = frame.getBoundingClientRect();
@@ -612,6 +616,8 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     }
     if (!click || state.moved) return;
     rangeStart.current = null;
+    bandClick.current = true;
+    window.setTimeout(() => { bandClick.current = false; }, 0);
     if (state.entry) choose(state.entry, state.keys);
     else if (!state.keys.ctrlKey && !state.keys.metaKey) select(null);
   }
@@ -865,12 +871,16 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
             const frame = event.currentTarget;
             frame.dataset.pointer = '';
             if (!selectMany || event.button !== 0 || !(event.target instanceof Element)) return;
-            if (event.target.closest('button, input, a, thead, .table-empty')) return;
+            // The empty part of a name cell starts the band too; the name
+            // and its icon drag the entries, as in File Explorer.
+            const name = event.target.closest('.entry-name');
+            if (event.target !== name && event.target.closest('button, input, a, thead, .table-empty')) return;
             // The scrollbars belong to the list, not to its content.
             const box = frame.getBoundingClientRect();
             if (event.clientX >= box.left + frame.clientLeft + frame.clientWidth
               || event.clientY >= box.top + frame.clientTop + frame.clientHeight) return;
             const button = event.target.closest('tr')?.querySelector<HTMLElement>('[data-row-index]');
+            pressed.current = button ? shown[Number(button.dataset.rowIndex)] ?? null : null;
             const start = contentPoint(frame, event.clientX, event.clientY);
             band.current = {
               startX: start.x, startY: start.y, pointerX: event.clientX, pointerY: event.clientY, moved: false,
@@ -879,7 +889,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
               keys: { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, metaKey: event.metaKey }, timer: null,
             };
             event.preventDefault();
-            frame.setPointerCapture(event.pointerId);
+            try { frame.setPointerCapture(event.pointerId); } catch { /* a pointer already gone: no capture */ }
             (button ?? frame).focus({ preventScroll: true });
           }}
           onPointerMove={(event) => {
@@ -910,6 +920,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
             drawBand.current();
           }}
           onPointerUp={(event) => endBand(event.currentTarget, event.pointerId, true)}
+          // A double click on a row outside its name text opens it as well.
+          onDoubleClick={(event) => {
+            const name = event.target instanceof Element ? event.target.closest('.entry-name') : null;
+            if (name && event.target !== name) return;
+            if (pressed.current) open(pressed.current);
+          }}
           onPointerCancel={(event) => endBand(event.currentTarget, event.pointerId, false)}
           onLostPointerCapture={(event) => { if (band.current?.moved) endBand(event.currentTarget, event.pointerId, false); }}
           onContextMenu={(event) => {
@@ -971,8 +987,9 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
                   data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
                   title={infoTip(entry)}
                   onFocus={() => setRoving({ key: listKey, id: entry.id })}
-                  onPointerDown={(event) => { if (!isUploading(entry)) start(event, entry); }}
-                  onClick={(event) => { pendingFocus.current = null; if (!consumeClick()) choose(entry, event); }} onDoubleClick={() => open(entry)}>
+                  onPointerDown={(event) => { if (!isUploading(entry) && event.target !== event.currentTarget) start(event, entry); }}
+                  onClick={(event) => { pendingFocus.current = null; if (!consumeClick() && !bandClick.current) choose(entry, event); }}
+                  onDoubleClick={(event) => { if (event.target !== event.currentTarget) open(entry); }}>
                   <EntryIcon entry={entry} /><span><MarkedName name={entry.name} range={matches?.get(entry.id)} /></span>
                 </button></td>
                 {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}

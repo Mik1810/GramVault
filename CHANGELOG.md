@@ -10,12 +10,12 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
 
-- **Select by dragging a rectangle**, as in File Explorer: drag from an empty spot of the list, or from a row outside its name, over the items to select; hold Ctrl to add them to the selection. The list scrolls by itself at its top and bottom edges. A click on an empty spot clears the selection.
+- **Select by dragging a rectangle**, as in File Explorer: drag from an empty spot of the list, or from a row outside its name and icon (the empty part of the Name column too), over the items to select; hold Ctrl to add them to the selection. The list scrolls by itself at its top and bottom edges. A click on an empty spot clears the selection.
 - **Right-click menu in the file list**: open, download, rename, delete and details on the selected items; new folder, upload, paste and refresh on an empty spot; restore and delete forever in the trash. The menu key and Shift+F10 open it from the keyboard.
 - **The window remembers its size and place**: GramVault opens as you left it, maximized if it was. A window left on a screen that is no longer there opens centred on the main one. On Linux with Wayland only the size and the maximized state come back, because Wayland places windows itself.
 - **Show the password**: every password box (the API hash, your Telegram password, the archive password and its recovery key) has an eye button that shows what you typed.
 - **Paste files to upload them**: copy files or folders in File Explorer or in your Linux file manager, then press Ctrl+V in GramVault; they upload into the open folder, as if you had dropped them there. In a text field Ctrl+V still pastes text.
-- **Uploads show up at once**: a file you upload appears straight away in its folder, after the subfolders, with the status “Uploading”, and moves to its place in the list as soon as Telegram confirms it. Until then it cannot be opened, moved or deleted. Before, nothing showed until the whole upload was done.
+- **Uploads show up at once**: a file you upload appears straight away in its folder, already in the place the chosen order gives it, with the status “Uploading”, and stays there when Telegram confirms it. Until then it cannot be opened, moved or deleted. Before, nothing showed until the whole upload was done.
 
 ### Changed
 
