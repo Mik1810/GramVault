@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { thumbPosition } from './sliderPosition';
 
 type Props = {
   id: string;
@@ -8,6 +9,12 @@ type Props = {
   onSelect: (index: number) => void;
   children?: ReactNode;
 };
+
+/** The slider position under the pointer, from 0 to `last`. */
+function sliderPosition(input: HTMLElement, clientX: number, last: number): number {
+  const box = input.getBoundingClientRect();
+  return thumbPosition(clientX - box.left, box.width, last);
+}
 
 /** Free pointer movement with a snap on release. Keys move a full step. */
 export function DiscreteSlider({ id, label, options, selected, onSelect, children }: Props) {
@@ -28,16 +35,24 @@ export function DiscreteSlider({ id, label, options, selected, onSelect, childre
     <span className="discrete-value" id={`${id}-value`} aria-live="polite">{value}</span>
     <div className="discrete-slider">
       <div className="discrete-track" aria-hidden="true"><i style={{ width: `${position / last * 100}%` }} /></div>
+      {/* The pointer is followed here, not by the browser's own range
+          dragging: WebKitGTK (Linux) stops moving the thumb once the
+          pointer is captured. Keys still use the native control. */}
       <input id={id} type="range" min={0} max={last} step={drag === null ? 1 : 'any'} value={position}
         aria-valuetext={value} aria-describedby={`${id}-value`}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          setDrag(selected);
+          event.preventDefault();
+          event.currentTarget.focus();
+          try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+          setDrag(sliderPosition(event.currentTarget, event.clientX, last));
         }}
-        onChange={(event) => drag === null ? commit(event.currentTarget.valueAsNumber) : setDrag(event.currentTarget.valueAsNumber)}
-        onPointerUp={(event) => { if (event.isPrimary && drag !== null) commit(event.currentTarget.valueAsNumber); }}
-        onLostPointerCapture={() => setDrag(null)}
+        onPointerMove={(event) => {
+          if (drag !== null && event.isPrimary) setDrag(sliderPosition(event.currentTarget, event.clientX, last));
+        }}
+        onChange={(event) => { if (drag === null) commit(event.currentTarget.valueAsNumber); }}
+        onPointerUp={(event) => { if (event.isPrimary && drag !== null) commit(sliderPosition(event.currentTarget, event.clientX, last)); }}
+        onLostPointerCapture={() => { if (drag !== null) commit(drag); }}
         onPointerCancel={() => setDrag(null)} />
       <div className="discrete-ticks" aria-hidden="true">{options.map(({ label }, index) =>
         <span key={index} className={index === nearest ? 'selected' : undefined}

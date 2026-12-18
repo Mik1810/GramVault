@@ -28,6 +28,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **Opening a file on Linux** starts only its default application. From the AppImage, a PDF could open in two programs at once; files and web pages now open with the desktop's own association, without the AppImage's own settings.
 - **Dropping files on the list** shows a whole frame around it with “Drop to upload to …” in the middle; the top edge used to be hidden under the column headers. Selecting with the mouse no longer leaves a white frame around the list, and in search results or the trash a drop or Ctrl+V says to open a folder.
+- **The list density slider can be dragged on Linux**; before, only clicking an option moved it.
 - **Settings in a maximized window** stay centred instead of sitting against the section list with an empty band on the right.
 
 ## [1.4.1] - 2026-12-13
