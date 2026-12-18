@@ -10,6 +10,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
 
+- **Show the password**: every password box (the API hash, your Telegram password, the archive password and its recovery key) has an eye button that shows what you typed.
 - **Paste files to upload them**: copy files or folders in File Explorer or in your Linux file manager, then press Ctrl+V in GramVault; they upload into the open folder, as if you had dropped them there. In a text field Ctrl+V still pastes text.
 - **Uploads show up at once**: a file you upload appears straight away above the list of its folder, marked as uploading, and takes its place in the list as soon as Telegram confirms it. Before, nothing showed until the whole upload was done.
 

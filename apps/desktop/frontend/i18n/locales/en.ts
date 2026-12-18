@@ -196,6 +196,8 @@ export const en = {
   },
   /** Words shared by several screens. */
   common: {
+    showPassword: 'Show password',
+    hidePassword: 'Hide password',
     quoted: '“{name}”',
     cancel: 'Cancel',
     reload: 'Reload',

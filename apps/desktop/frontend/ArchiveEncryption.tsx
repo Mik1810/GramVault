@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Copy } from 'lucide-react';
 import { useState } from 'react';
+import { PasswordField } from './PasswordField';
 import { t } from './i18n';
 
 export type Encryption = { password: string; recovery_key: string; recovery_saved: true };
@@ -56,11 +57,11 @@ export function useArchiveEncryption(generate = generateRecovery) {
     </div>
     {enabled && <div className="archive-encryption-details">
       <label>{t('archiveEncryption.password')}
-        <input type="password" autoComplete="new-password" maxLength={1024} value={password}
+        <PasswordField autoComplete="new-password" maxLength={1024} value={password}
           aria-describedby="archive-password-hint" onChange={(event) => setPassword(event.target.value)} />
       </label>
       <label>{t('archiveEncryption.repeat')}
-        <input type="password" autoComplete="new-password" maxLength={1024} value={repeat}
+        <PasswordField autoComplete="new-password" maxLength={1024} value={repeat}
           aria-describedby="archive-password-hint" onChange={(event) => setRepeat(event.target.value)} />
       </label>
       <p className="hint" id="archive-password-hint">{repeat && password !== repeat

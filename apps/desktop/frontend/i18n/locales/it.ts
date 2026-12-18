@@ -192,6 +192,8 @@ export const it: Messages = {
     channelDescription: 'Archivio GramVault: i messaggi di questo canale sono gestiti dall’app.',
   },
   common: {
+    showPassword: 'Mostra la password',
+    hidePassword: 'Nascondi la password',
     quoted: '«{name}»',
     cancel: 'Annulla',
     reload: 'Ricarica',

@@ -621,6 +621,16 @@ label input {
   border-radius: 4px; color: var(--text);
 }
 label input:focus { outline: none; border-bottom: 2px solid var(--accent); background: var(--window); }
+/* A password box with its eye button inside the right edge. */
+.password-field { position: relative; display: grid; min-width: 0; }
+.password-field input { width: 100%; min-width: 0; padding-right: 38px; }
+.password-eye {
+  position: absolute; top: 3px; right: 3px; bottom: 3px; display: grid; place-items: center; width: 30px;
+  border-radius: 3px; color: var(--muted);
+}
+.password-eye:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.password-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.password-eye svg { width: 16px; height: 16px; }
 
 /* ---------- Start, settings and offline screens ---------- */
 .catalog-launcher { display: grid; height: 100dvh; overflow: auto; place-items: safe center; padding: 24px; background: var(--window); }

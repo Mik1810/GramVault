@@ -14,6 +14,7 @@ import { dateFormat, numberFormat, useI18n, type Key } from './i18n';
 import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
+import { PasswordField } from './PasswordField';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
@@ -414,11 +415,11 @@ function ArchivePasswordCard({ live, vault, busy }: { live: Live; vault: string;
           .finally(() => setSubmitting(false));
       }}>
         <label>{t('settings.archivePassword.newPassword')}
-          <input type="password" autoComplete="new-password" value={password} required disabled={running}
+          <PasswordField autoComplete="new-password" value={password} required disabled={running}
             onChange={(event) => setPassword(event.target.value)} />
         </label>
         <label>{t('archiveEncryption.repeat')}
-          <input type="password" autoComplete="new-password" value={repeat} required disabled={running}
+          <PasswordField autoComplete="new-password" value={repeat} required disabled={running}
             onChange={(event) => setRepeat(event.target.value)} />
         </label>
         <p className="hint">{t(repeat && password !== repeat ? 'archiveEncryption.mismatch' : 'settings.archivePassword.requirements')}</p>
