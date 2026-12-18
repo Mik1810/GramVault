@@ -17,6 +17,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Fixed
 
+- **Opening a file on Linux** starts only its default application. From the AppImage, a PDF could open in two programs at once; files and web pages now open through the desktop's portal, or without the AppImage's own settings when there is none.
 - **Settings in a maximized window** stay centred instead of sitting against the section list with an empty band on the right.
 
 ## [1.4.1] - 2026-12-13
