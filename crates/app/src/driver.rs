@@ -987,6 +987,22 @@ pub(crate) struct AutoCheckpoint {
 /// checkpoint at once.
 pub(crate) const CHECKPOINT_AFTER_REALIGN: u64 = 100;
 
+/// Checkpoint bytes worth one change of replay (#65): about 0.4 MB/s of
+/// download times 0.1 s to fetch and apply one change after the parallel
+/// replay (GV-26).
+pub const CHECKPOINT_BYTES_PER_CHANGE: u64 = 40_000;
+
+/// The balanced frequency for a checkpoint of `estimated_bytes` (#65): a new
+/// checkpoint once replaying the changes since the last one would cost
+/// about as much as downloading it, so a restore stays within about twice
+/// the checkpoint download. The setting in Settings is the minimum; this
+/// only raises it for large archives.
+pub fn balanced_checkpoint_every(estimated_bytes: u64) -> u64 {
+    estimated_bytes
+        .div_ceil(CHECKPOINT_BYTES_PER_CHANGE)
+        .min(MAX_CHECKPOINT_EVERY)
+}
+
 impl AutoCheckpoint {
     pub(crate) fn set(&mut self, every: u64) {
         self.every = (every > 0).then_some(every);
@@ -1395,14 +1411,15 @@ async fn drive<I>(
                 && live.session().destination().is_ok()
             {
                 // With nothing queued: a checkpoint once `every` changes have
-                // been confirmed since the newest complete one.
+                // been confirmed since the newest complete one, or more for a
+                // large archive (#65).
                 auto_checkpoint.looked(now);
                 match open.changes_since_checkpoint().await {
-                    Ok(since) if auto_checkpoint.wanted(since, every) => {
+                    Ok((since, balanced)) if auto_checkpoint.wanted(since, every.max(balanced)) => {
                         match open.checkpoint(live).await {
                             Ok(report) => {
                                 auto_checkpoint.created();
-                                tracing::info!(event = "auto_checkpoint", since, every);
+                                tracing::info!(event = "auto_checkpoint", since, every, balanced);
                                 sink.background(AUTO_CHECKPOINT, Ok(report));
                             }
                             Err(error) => {

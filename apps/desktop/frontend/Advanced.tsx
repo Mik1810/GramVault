@@ -181,7 +181,11 @@ function AboutCard() {
 const when = dateFormat({ dateStyle: 'short', timeStyle: 'short' });
 const count = numberFormat({ useGrouping: true });
 
-type CheckpointStatus = { head_seq: number; last_seq: number | null; last_at: string | null; since: number };
+type CheckpointStatus = {
+  head_seq: number; last_seq: number | null; last_at: string | null; since: number;
+  /** #65: the frequency the size of this archive calls for; it wins over the slider when larger. */
+  balanced_every?: number;
+};
 
 /**
  * Automatic checkpoints: a switch, the frequency on a slider (shown only when
@@ -223,6 +227,8 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
     {setting.on && <DiscreteSlider id="checkpoint-every" label={t('settings.checkpoint.frequency')}
       options={options} selected={step} onSelect={(index) => change({ ...setting, every: CHECKPOINT_STEPS[index] })}>
       <p className="hint">{t('settings.checkpoint.restoreHint')}</p>
+      {status?.balanced_every !== undefined && status.balanced_every > setting.every
+        && <p className="hint">{t('settings.checkpoint.balanced', { count: count.format(status.balanced_every) })}</p>}
     </DiscreteSlider>}
     <div className="settings-row">
       <span className={failed && !making ? 'error' : 'hint'}>

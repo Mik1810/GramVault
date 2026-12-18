@@ -31,6 +31,37 @@ fn rows(conn: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
         .unwrap()
 }
 
+/// #65: the estimate used for the cadence of automatic checkpoints stays
+/// close to the records a snapshot really writes.
+#[test]
+fn the_size_estimate_is_close_to_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = open(dir.path());
+    let seed = seed();
+    transactions::create_vault(&mut conn, &seed).unwrap();
+    assert!(estimated_size(&conn, seed.vault_id).unwrap() < 1_000);
+    for f in 0..20 {
+        let folder = NodeId::new_random();
+        let name = LogicalName::new(format!("folder {f}")).unwrap();
+        transactions::directory(&mut conn, seed.vault_id, folder, seed.root_id, &name).unwrap();
+        for i in 0..10 {
+            let mut file = metadata(&seed, &format!("file {f}-{i}.txt"));
+            file.parent_id = folder;
+            file.sha256 = Hash256::from_bytes([u8::try_from(f * 10 + i).unwrap(); 32]);
+            transactions::file(&mut conn, &file).unwrap();
+        }
+    }
+    let estimate = estimated_size(&conn, seed.vault_id).unwrap();
+    let records = dir.path().join("records.jsonl");
+    snapshot_records(&mut conn, seed.vault_id, &records).unwrap();
+    let real = std::fs::metadata(&records).unwrap().len();
+    let ratio = estimate as f64 / real as f64;
+    assert!(
+        (0.8..1.25).contains(&ratio),
+        "estimate {estimate}, real {real}"
+    );
+}
+
 #[test]
 fn records_restore_into_an_empty_catalog_and_orphans_are_refused() {
     let source_dir = tempfile::tempdir().unwrap();

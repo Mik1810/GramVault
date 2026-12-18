@@ -1705,19 +1705,26 @@ impl LiveVault {
             .filter(|c| c.state == "complete")
             .max_by_key(|c| c.seq);
         let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
+        // #65: how large a checkpoint made now would be, and the frequency
+        // that size calls for; Settings shows it when above the slider.
+        let estimated = self.handle().checkpoint_estimate(self.vault()).await?;
         Ok(json!({
             "head_seq": head,
             "last_seq": last.as_ref().map(|c| c.seq),
             "last_at": last.as_ref().map(|c| c.created_at.as_str().to_owned()),
             "since": since,
+            "estimated_bytes": estimated,
+            "balanced_every": crate::driver::balanced_checkpoint_every(estimated),
         }))
     }
 
     /// Confirmed changes since the newest complete checkpoint (since the
-    /// bootstrap when there is none).
-    pub async fn changes_since_checkpoint(&self) -> Result<u64, VaultError> {
+    /// bootstrap when there is none), and the balanced frequency for the
+    /// size of this archive (#65).
+    pub async fn changes_since_checkpoint(&self) -> Result<(u64, u64), VaultError> {
         let status = self.checkpoint_status().await?;
-        Ok(status["since"].as_u64().unwrap_or(0))
+        let read = |key: &str| status[key].as_u64().unwrap_or(0);
+        Ok((read("since"), read("balanced_every")))
     }
 
     /// Restores the newest complete checkpoint into a scratch catalog and

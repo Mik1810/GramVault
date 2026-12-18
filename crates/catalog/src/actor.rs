@@ -162,6 +162,7 @@ enum Request {
     RecordCheckpoint(VaultId, CheckpointRecord, Reply<()>),
     KeepCheckpoints(VaultId, Vec<CheckpointRecord>, u64, Reply<u64>),
     Checkpoints(VaultId, Reply<Vec<CheckpointRecord>>),
+    CheckpointEstimate(VaultId, Reply<u64>),
     Wake,
     #[cfg(test)]
     Barrier(
@@ -537,6 +538,10 @@ impl CatalogHandle {
     }
     pub async fn checkpoints(&self, vault: VaultId) -> Result<Vec<CheckpointRecord>, CatalogError> {
         self.call(|r| Request::Checkpoints(vault, r)).await
+    }
+    /// Estimated bytes of a checkpoint made now (#65), from row counts.
+    pub async fn checkpoint_estimate(&self, vault: VaultId) -> Result<u64, CatalogError> {
+        self.call(|r| Request::CheckpointEstimate(vault, r)).await
     }
     /// Writes a consistent snapshot of the active subtree to a new JSONL file.
     pub async fn export_snapshot(
@@ -922,6 +927,9 @@ impl Catalog {
                         }
                         Request::Checkpoints(v, r) => {
                             let _ = r.send(checkpoint::checkpoints(&conn, v));
+                        }
+                        Request::CheckpointEstimate(v, r) => {
+                            let _ = r.send(checkpoint::estimated_size(&conn, v));
                         }
                         #[cfg(test)]
                         Request::Barrier(entered, release) => {

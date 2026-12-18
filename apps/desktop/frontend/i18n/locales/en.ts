@@ -775,6 +775,7 @@ export const en = {
       frequency: 'Frequency',
       changes: { one: '{count} change', other: '{count} changes' },
       restoreHint: 'Restoring on a new PC can take a few minutes.',
+      balanced: 'For the size of this archive a checkpoint is made every {count} changes, so large copies are not uploaded too often.',
       failed: 'Checkpoint failed: {error}',
       reading: 'Reading the latest checkpoint…',
       none: { zero: 'No checkpoint yet.', one: 'No checkpoint yet: a restore would download the only change again.', other: 'No checkpoint yet: a restore would download all {count} changes again.' },

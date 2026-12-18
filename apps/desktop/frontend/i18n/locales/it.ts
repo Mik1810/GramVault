@@ -754,6 +754,7 @@ export const it: Messages = {
       frequency: 'Frequenza',
       changes: { one: '{count} modifica', other: '{count} modifiche' },
       restoreHint: 'Il ripristino su un nuovo PC può richiedere qualche minuto.',
+      balanced: 'Per le dimensioni di questo archivio un checkpoint parte ogni {count} modifiche, per non ricaricare spesso copie grandi.',
       failed: 'Checkpoint non riuscito: {error}',
       reading: 'Lettura dell’ultimo checkpoint…',
       none: { zero: 'Nessun checkpoint ancora.', one: 'Nessun checkpoint ancora: un ripristino riscaricherebbe l’unica modifica.', other: 'Nessun checkpoint ancora: un ripristino riscaricherebbe tutte le {count} modifiche.' },

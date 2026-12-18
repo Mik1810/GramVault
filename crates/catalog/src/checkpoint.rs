@@ -614,6 +614,42 @@ pub(crate) fn keep_checkpoints(
 #[cfg(test)]
 mod tests;
 
+/// Average size in bytes of one JSONL line of each record type, from the
+/// format fixtures (v1, v1 parts and v2): node, blob, version, remote
+/// object, blob part, applied event (#65).
+const RECORD_BYTES: [u64; 6] = [210, 170, 200, 130, 280, 360];
+
+/// Bytes the records of a checkpoint of this vault would take now,
+/// estimated from the row counts without writing a snapshot. Every applied
+/// event since the genesis has its line, so the size grows with the whole
+/// history, not only with the nodes (#65).
+pub(crate) fn estimated_size(conn: &Connection, vault: VaultId) -> Result<u64, CatalogError> {
+    let counts: [i64; 6] = conn.query_row(
+        "SELECT (SELECT count(*) FROM nodes WHERE vault_id=?1),
+                (SELECT count(*) FROM blobs WHERE vault_id=?1),
+                (SELECT count(*) FROM versions WHERE vault_id=?1),
+                (SELECT count(*) FROM remote_objects WHERE vault_id=?1),
+                (SELECT count(*) FROM blob_parts WHERE vault_id=?1),
+                (SELECT count(*) FROM applied_events WHERE vault_id=?1)",
+        [vault.as_bytes()],
+        |r| {
+            Ok([
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ])
+        },
+    )?;
+    Ok(counts
+        .iter()
+        .zip(RECORD_BYTES)
+        .map(|(&n, bytes)| u64::try_from(n).unwrap_or(0).saturating_mul(bytes))
+        .fold(0, u64::saturating_add))
+}
+
 pub(crate) fn checkpoints(
     conn: &Connection,
     vault: VaultId,

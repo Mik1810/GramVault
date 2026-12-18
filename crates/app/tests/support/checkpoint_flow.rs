@@ -719,6 +719,38 @@ async fn after_checkpoint(events: usize) -> (Rig, gramvault_app::recovery::Check
     (rig, checkpoint)
 }
 
+/// #65: the estimate behind the balanced frequency of automatic checkpoints
+/// matches what a checkpoint really sends, also when the registry of applied
+/// events is most of it (a small archive renamed many times).
+#[tokio::test]
+async fn the_checkpoint_estimate_matches_the_bytes_sent() {
+    let (rig, first) = after_checkpoint(100).await;
+    let catalog = rig.catalog.handle();
+    let estimate = catalog
+        .checkpoint_estimate(rig.seed.vault_id)
+        .await
+        .unwrap();
+    let second = create_checkpoint(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.fake,
+        &rig.path("checkpoint-work-2"),
+        &CheckpointOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        second.bytes > first.bytes,
+        "the registry grew with the renames"
+    );
+    let ratio = estimate as f64 / second.bytes as f64;
+    assert!(
+        (0.8..1.25).contains(&ratio),
+        "estimate {estimate}, sent {}",
+        second.bytes
+    );
+}
+
 /// Measurement for #27, not a check: restores in the difficult cases (a gap
 /// in the events, a missing checkpoint part, a slow server), on the fake
 /// backend with simulated latency and waits.
