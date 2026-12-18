@@ -227,7 +227,8 @@ export function setPurgeRemote(on: boolean) {
 const AUTO_CHECKPOINT = 'gramvault.autoCheckpoint';
 /** The frequencies offered by the slider in Settings, in changes. */
 export const CHECKPOINT_STEPS = [100, 200, 500, 1000, 2000] as const;
-export type AutoCheckpointSetting = { on: boolean; every: number };
+/** `prune` (#65): delete superseded checkpoints from the channel; off by default. */
+export type AutoCheckpointSetting = { on: boolean; every: number; prune?: boolean };
 
 /**
  * Automatic checkpoints: on, every 500 changes by default. The frequency is
@@ -236,9 +237,11 @@ export type AutoCheckpointSetting = { on: boolean; every: number };
 export function autoCheckpoint(): AutoCheckpointSetting {
   try {
     const saved = JSON.parse(window.localStorage.getItem(AUTO_CHECKPOINT) ?? 'null') as AutoCheckpointSetting | null;
-    if (saved && typeof saved.on === 'boolean' && (CHECKPOINT_STEPS as readonly number[]).includes(saved.every)) return saved;
+    if (saved && typeof saved.on === 'boolean' && (CHECKPOINT_STEPS as readonly number[]).includes(saved.every)) {
+      return { on: saved.on, every: saved.every, prune: saved.prune === true };
+    }
   } catch { /* the default below */ }
-  return { on: true, every: 500 };
+  return { on: true, every: 500, prune: false };
 }
 
 export function setAutoCheckpoint(setting: AutoCheckpointSetting) {
@@ -247,7 +250,7 @@ export function setAutoCheckpoint(setting: AutoCheckpointSetting) {
 
 /** The command telling the driver the setting (0 turns checkpoints off). */
 export function autoCheckpointCommand(setting: AutoCheckpointSetting = autoCheckpoint()): Command {
-  return { command: 'auto_checkpoint', every: setting.on ? setting.every : 0 };
+  return { command: 'auto_checkpoint', every: setting.on ? setting.every : 0, prune: setting.prune === true };
 }
 
 /**

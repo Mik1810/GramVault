@@ -948,6 +948,51 @@ impl RemoteBackend for TdDocuments<'_> {
         state.live.set_download_frame(frame);
     }
 
+    async fn delete_checkpoint_document(
+        &self,
+        locator: RemoteLocator,
+        checkpoint: gramvault_protocol::scalars::WireId,
+        part: Option<u64>,
+    ) -> Result<bool, RemoteError> {
+        self.ours(locator.chat_id)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let value = match self.message(state.live, locator).await {
+            Ok(value) => value,
+            Err(RemoteError::Missing) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let expected = remote_message(&value, locator.chat_id).is_some_and(|message| {
+            message.locator == locator
+                && match (self.marker(locator.chat_id, &message.caption), part) {
+                    (Some(Marker::Checkpoint { checkpoint_id, .. }), None) => {
+                        checkpoint_id == checkpoint
+                    }
+                    (
+                        Some(Marker::CheckpointPart {
+                            checkpoint_id,
+                            part: index,
+                            ..
+                        }),
+                        Some(part),
+                    ) => checkpoint_id == checkpoint && index.get() == part,
+                    _ => false,
+                }
+        });
+        if !expected {
+            return Ok(false);
+        }
+        let id = locator.message_id.get();
+        state.live.expect_deletion(&[id]);
+        query(
+            state.live,
+            json!({"@type":"deleteMessages","chat_id":locator.chat_id.get(),"message_ids":[id],"revoke":true}),
+        )
+        .await?;
+        crate::debug_marks::mark("checkpoint_document_deleted", id);
+        Ok(true)
+    }
+
     async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
         self.ours(chat)?;
         let mut state = self.state.lock().await;

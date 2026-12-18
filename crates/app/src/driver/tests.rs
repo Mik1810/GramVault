@@ -788,6 +788,44 @@ fn the_balanced_checkpoint_frequency_follows_the_checkpoint_size() {
     assert_eq!(balanced_checkpoint_every(u64::MAX), MAX_CHECKPOINT_EVERY);
 }
 
+/// #65: the cleanup of superseded checkpoints runs only while it is on in
+/// Settings, after a new checkpoint or when it is turned on, and waits
+/// after a failure.
+#[test]
+fn the_checkpoint_cleanup_follows_the_setting() {
+    let start = Instant::now();
+    let mut auto = AutoCheckpoint::default();
+    // Off by default: a checkpoint asks for nothing.
+    auto.created();
+    assert!(!auto.prune_wanted(start));
+    // Turning it on asks for one at once.
+    auto.set_prune(true);
+    assert!(auto.prune_wanted(start));
+    auto.pruned(true, start);
+    assert!(!auto.prune_wanted(start));
+    // Sent again unchanged with the frequency: no new cleanup.
+    auto.set_prune(true);
+    assert!(!auto.prune_wanted(start));
+    // A new checkpoint asks for one; a failure waits CHECKPOINT_RETRY.
+    auto.created();
+    assert!(auto.prune_wanted(start));
+    auto.pruned(false, start);
+    assert!(!auto.prune_wanted(start + CHECKPOINT_RETRY / 2));
+    assert!(auto.prune_wanted(start + CHECKPOINT_RETRY));
+    // Turned off: nothing waits.
+    auto.set_prune(false);
+    assert!(!auto.prune_wanted(start + CHECKPOINT_RETRY));
+    // The setting arrives with the frequency; older windows omit it.
+    assert!(matches!(
+        parse(r#"{"command":"auto_checkpoint","every":500}"#),
+        Command::AutoCheckpoint { prune: false, .. }
+    ));
+    assert!(matches!(
+        parse(r#"{"command":"auto_checkpoint","every":500,"prune":true}"#),
+        Command::AutoCheckpoint { prune: true, .. }
+    ));
+}
+
 /// STORAGE-03: after a realignment that read many changes again, the next
 /// quiet moment makes a checkpoint, even below the usual frequency; only
 /// while automatic checkpoints are on.

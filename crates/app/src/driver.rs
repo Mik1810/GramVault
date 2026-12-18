@@ -261,9 +261,13 @@ pub enum Command {
     },
     CreateCheckpoint,
     /// Automatic checkpoints every `every` confirmed changes since the newest
-    /// complete one; 0 turns them off. Set by the window from Settings.
+    /// complete one; 0 turns them off. With `prune`, superseded checkpoints
+    /// are deleted from the channel after each new one (#65). Set by the
+    /// window from Settings.
     AutoCheckpoint {
         every: u64,
+        #[serde(default)]
+        prune: bool,
     },
     /// Head, newest complete checkpoint and changes since; local read.
     CheckpointStatus,
@@ -486,7 +490,7 @@ impl Command {
             Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
                 Err(CommandError::CopyChecks)
             }
-            Self::AutoCheckpoint { every } if *every > MAX_CHECKPOINT_EVERY => {
+            Self::AutoCheckpoint { every, .. } if *every > MAX_CHECKPOINT_EVERY => {
                 Err(CommandError::CheckpointEvery)
             }
             Self::Move {
@@ -964,6 +968,8 @@ pub(crate) fn recheck_worth_showing(report: &Value, known: &Value) -> bool {
 
 /// Label of a checkpoint the driver created by itself.
 pub const AUTO_CHECKPOINT: &str = "auto_checkpoint_done";
+/// Label of a cleanup of superseded checkpoints the driver ran (#65).
+pub const CHECKPOINTS_PRUNED: &str = "checkpoints_pruned";
 /// How often the driver looks whether a checkpoint is due.
 const CHECKPOINT_LOOK_EVERY: Duration = Duration::from_secs(60);
 /// Wait after a failed automatic checkpoint.
@@ -981,6 +987,11 @@ pub(crate) struct AutoCheckpoint {
     /// checkpoint comes sooner than `every`, so the next rebuild starts
     /// from it.
     soon: bool,
+    /// #65: delete superseded checkpoints after each new one (Settings).
+    prune: bool,
+    /// A cleanup is waiting for a quiet moment.
+    prune_due: bool,
+    prune_retry_after: Option<Instant>,
 }
 
 /// Changes since the newest checkpoint after which a realignment asks for a
@@ -1029,6 +1040,31 @@ impl AutoCheckpoint {
 
     pub(crate) fn created(&mut self) {
         self.soon = false;
+        self.prune_due = self.prune;
+    }
+
+    /// Turning the cleanup on asks for one at once, for the checkpoints
+    /// already superseded; turning it off drops a waiting one.
+    pub(crate) fn set_prune(&mut self, on: bool) {
+        self.prune_due = on && (self.prune_due || !self.prune);
+        self.prune = on;
+        self.prune_retry_after = None;
+    }
+
+    /// Whether a cleanup should run now: on, asked for, not waiting after a
+    /// failure.
+    pub(crate) fn prune_wanted(&self, now: Instant) -> bool {
+        self.prune && self.prune_due && self.prune_retry_after.is_none_or(|at| now >= at)
+    }
+
+    /// A cleanup ran: done, or tried again after `CHECKPOINT_RETRY`.
+    pub(crate) fn pruned(&mut self, ok: bool, now: Instant) {
+        if ok {
+            self.prune_due = false;
+            self.prune_retry_after = None;
+        } else {
+            self.prune_retry_after = Some(now + CHECKPOINT_RETRY);
+        }
     }
 
     /// The frequency to check against now, if it is time to look: on, not
@@ -1434,6 +1470,29 @@ async fn drive<I>(
                     }
                 }
             } else if let Some(open) = vault.as_ref()
+                && auto_checkpoint.prune_wanted(now)
+                && work.total() == Some(0)
+                && reads.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                // #65: after a new checkpoint, with the cleanup on in Settings,
+                // superseded checkpoints leave the channel at a quiet moment.
+                match open.prune_checkpoints(live).await {
+                    Ok(report) => {
+                        auto_checkpoint.pruned(true, Instant::now());
+                        let pruned = report["pruned"].as_array().is_some_and(|p| !p.is_empty());
+                        tracing::info!(event = "checkpoints_pruned", report = %report);
+                        if pruned {
+                            sink.background(CHECKPOINTS_PRUNED, Ok(report));
+                        }
+                    }
+                    Err(error) => {
+                        auto_checkpoint.pruned(false, Instant::now());
+                        tracing::warn!(event = "checkpoint_prune_failed", error = %error);
+                    }
+                }
+            } else if let Some(open) = vault.as_ref()
                 && checks.due(open.vault(), now).is_none()
                 && sweep.due(now)
                 && work.total() == Some(0)
@@ -1493,9 +1552,10 @@ async fn drive<I>(
                 sink.finished(id, label, Ok(Value::Null));
                 return Ok(Exit::Logout);
             }
-            Command::AutoCheckpoint { every } => {
+            Command::AutoCheckpoint { every, prune } => {
                 auto_checkpoint.set(every);
-                sink.finished(id, label, Ok(json!({ "every": every })));
+                auto_checkpoint.set_prune(prune);
+                sink.finished(id, label, Ok(json!({ "every": every, "prune": prune })));
             }
             Command::DownloadFile { node, destination }
             | Command::OpenFile { node, destination } => {
@@ -1564,7 +1624,11 @@ async fn drive<I>(
                 if realigning.is_some() {
                     sink.rebuilding(realigning);
                 }
+                let checkpointing = matches!(command, Command::CreateCheckpoint);
                 let outcome = execute(live, data_root, vault, challenge, command).await;
+                if checkpointing && outcome.is_ok() {
+                    auto_checkpoint.created();
+                }
                 if realigning.is_some() {
                     sink.rebuilding(None);
                     if outcome.is_ok() {

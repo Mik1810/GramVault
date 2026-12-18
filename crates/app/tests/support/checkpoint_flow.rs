@@ -751,6 +751,167 @@ async fn the_checkpoint_estimate_matches_the_bytes_sent() {
     );
 }
 
+/// Captions of every message on the fake channel, oldest first.
+async fn channel(rig: &Rig) -> Vec<(RemoteLocator, String)> {
+    let mut all = rig
+        .fake
+        .history_page(ChatId::new(rig.seed.chat_id).unwrap(), None, 1000)
+        .await
+        .unwrap();
+    all.reverse();
+    all.into_iter().map(|m| (m.locator, m.caption)).collect()
+}
+
+/// An archive with four checkpoints in small parts, a rename between each.
+async fn four_checkpoints(rig: &Rig) -> Vec<gramvault_app::recovery::CheckpointReport> {
+    let folder = archive(rig).await;
+    let mut made = Vec::new();
+    for index in 0..4 {
+        made.push(
+            create_checkpoint(
+                &rig.catalog.handle(),
+                rig.seed.vault_id,
+                &rig.fake,
+                &rig.path(&format!("checkpoint-work-{index}")),
+                &small_parts(),
+            )
+            .await
+            .unwrap(),
+        );
+        FileOps::new(rig.catalog.handle(), rig.seed.vault_id)
+            .rename(folder, LogicalName::new(format!("Photos {index}")).unwrap())
+            .await
+            .unwrap();
+        settle(rig).await;
+    }
+    made
+}
+
+/// #65: the cleanup keeps the two newest checkpoints, deletes every root
+/// and part of the older ones and nothing else, and the archive still
+/// restores from what is left; a second cleanup has nothing to do.
+#[tokio::test]
+async fn the_cleanup_keeps_two_checkpoints_and_deletes_only_the_older_ones() {
+    let rig = Rig::new().await;
+    let made = four_checkpoints(&rig).await;
+    assert!(made.iter().all(|c| c.parts > 1));
+    let before = channel(&rig).await;
+    let report = gramvault_app::recovery::prune_checkpoints(
+        &rig.catalog.handle(),
+        &rig.seed,
+        &rig.fake,
+        &rig.path("prune"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.kept, vec![made[3].seq, made[2].seq]);
+    assert_eq!(report.pruned, vec![made[1].seq, made[0].seq]);
+    assert_eq!(report.blocked, None);
+    assert!(report.left.is_empty());
+    let deleted = (made[0].parts + 1 + made[1].parts + 1) as u64;
+    assert_eq!(report.documents, deleted);
+    assert_eq!(report.bytes, made[0].bytes + made[1].bytes);
+    // Exactly the roots and parts of the two older checkpoints are gone.
+    let after = channel(&rig).await;
+    assert_eq!(after.len() as u64, before.len() as u64 - deleted);
+    let gone: Vec<_> = before.iter().filter(|m| !after.contains(m)).collect();
+    assert!(
+        gone.iter()
+            .all(|(_, caption)| caption.contains("CHECKPOINT"))
+    );
+    for old in &made[..2] {
+        assert!(gone.iter().any(|(locator, _)| *locator == old.root));
+    }
+    // The catalog forgets them; the restore still starts from the newest.
+    let recorded = rig
+        .catalog
+        .handle()
+        .checkpoints(rig.seed.vault_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded.iter().map(|c| c.seq).collect::<Vec<_>>(),
+        vec![made[3].seq, made[2].seq]
+    );
+    let restored = target();
+    let restore = restored
+        .restore_from(&rig, &[made[3].root, made[1].root])
+        .await;
+    assert_eq!(
+        restore.source,
+        RestoreSource::Checkpoint {
+            root: made[3].root,
+            seq: made[3].seq
+        }
+    );
+    assert_eq!(restore.head_seq, head(&rig).await);
+    // Nothing more to delete.
+    let again = gramvault_app::recovery::prune_checkpoints(
+        &rig.catalog.handle(),
+        &rig.seed,
+        &rig.fake,
+        &rig.path("prune"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(again.pruned.is_empty() && again.documents == 0);
+    assert_eq!(channel(&rig).await, after);
+}
+
+/// #65: when a checkpoint to keep is not whole on the channel nothing is
+/// deleted, and a document that is not the expected one is never touched.
+#[tokio::test]
+async fn the_cleanup_deletes_nothing_when_a_kept_checkpoint_is_broken() {
+    let rig = Rig::new().await;
+    let made = four_checkpoints(&rig).await;
+    // A part of the reserve checkpoint disappears.
+    let part = channel(&rig)
+        .await
+        .into_iter()
+        .find(|(locator, caption)| {
+            caption.contains("CHECKPOINT_PART")
+                && locator.message_id < made[2].root.message_id
+                && locator.message_id > made[1].root.message_id
+        })
+        .unwrap()
+        .0;
+    rig.fake.delete(part);
+    let before = channel(&rig).await;
+    let report = gramvault_app::recovery::prune_checkpoints(
+        &rig.catalog.handle(),
+        &rig.seed,
+        &rig.fake,
+        &rig.path("prune"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.blocked, Some("missing_document"));
+    assert!(report.pruned.is_empty() && report.documents == 0);
+    assert_eq!(channel(&rig).await, before);
+    // The backend refuses a document of another checkpoint or another kind.
+    let id = WireId::from_uuid(uuid::Uuid::new_v4()).unwrap();
+    assert!(
+        !rig.fake
+            .delete_checkpoint_document(made[0].root, id, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !rig.fake
+            .delete_checkpoint_document(
+                made[0].root,
+                WireId::from_uuid(made[0].checkpoint_id.as_uuid()).unwrap(),
+                Some(1),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(channel(&rig).await, before);
+}
+
 /// Measurement for #27, not a check: restores in the difficult cases (a gap
 /// in the events, a missing checkpoint part, a slow server), on the fake
 /// backend with simulated latency and waits.

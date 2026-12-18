@@ -343,6 +343,51 @@ impl RemoteBackend for Fake {
             .collect())
     }
 
+    async fn delete_checkpoint_document(
+        &self,
+        locator: RemoteLocator,
+        checkpoint: gramvault_protocol::scalars::WireId,
+        part: Option<u64>,
+    ) -> Result<bool, RemoteError> {
+        use gramvault_protocol::caption::{ArchiveCaption, Caption, Marker};
+        self.write(|state| {
+            let index = match state.message(locator) {
+                Ok(_) => state
+                    .stored
+                    .iter()
+                    .position(|entry| entry.message.locator == locator)
+                    .unwrap(),
+                Err(RemoteError::Missing) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            let caption = &state.stored[index].message.caption;
+            let marker = match Caption::for_archive(caption, caption.starts_with("GV2 ")) {
+                ArchiveCaption::Caption(Caption::Marker(marker)) => Some(marker),
+                _ => None,
+            };
+            let expected = match (marker, part) {
+                (Some(Marker::Checkpoint { checkpoint_id, .. }), None) => {
+                    checkpoint_id == checkpoint
+                }
+                (
+                    Some(Marker::CheckpointPart {
+                        checkpoint_id,
+                        part: index,
+                        ..
+                    }),
+                    Some(part),
+                ) => checkpoint_id == checkpoint && index.get() == part,
+                _ => false,
+            };
+            if !expected {
+                return Ok(false);
+            }
+            state.stored.remove(index);
+            state.updates.push(RemoteUpdate::Deleted(locator));
+            Ok(true)
+        })
+    }
+
     async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
         self.write(|state| {
             state.check_access()?;

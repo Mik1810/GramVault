@@ -98,6 +98,20 @@ pub trait RemoteBackend: Send + Sync {
         chat: ChatId,
         temporary_message_id: i64,
     ) -> impl Future<Output = Result<bool, RemoteError>> + Send;
+    /// Deletes one document of a superseded checkpoint from the channel, for
+    /// everyone (#65). The message is read first and deleted only when its
+    /// marker is the expected one of this vault: the root of `checkpoint`
+    /// when `part` is `None`, else that part. True when deleted, false when
+    /// it is gone or not the expected document (left alone). A backend that
+    /// cannot delete refuses.
+    fn delete_checkpoint_document(
+        &self,
+        _locator: RemoteLocator,
+        _checkpoint: gramvault_protocol::scalars::WireId,
+        _part: Option<u64>,
+    ) -> impl Future<Output = Result<bool, RemoteError>> + Send {
+        async { Err(RemoteError::Denied) }
+    }
     /// For the progress bar only: the part of a file in parts (#87) about to
     /// be downloaded, or `None` once the file is done. Ignored by default.
     fn download_frame(

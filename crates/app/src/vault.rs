@@ -1693,17 +1693,47 @@ impl LiveVault {
         }))
     }
 
+    /// Deletes superseded checkpoints from the channel, keeping the two
+    /// newest complete ones (#65). Asked only when the user turned the
+    /// cleanup on in Settings; the trace records what was deleted.
+    pub async fn prune_checkpoints(&self, live: &mut LiveSession) -> Result<Value, VaultError> {
+        let work = self
+            .paths
+            .staging
+            .join(format!("checkpoint-prune-{}", uuid::Uuid::new_v4()));
+        let report = {
+            let docs = self.documents(live).await?;
+            crate::recovery::prune_checkpoints(
+                &self.handle(),
+                &self.seed,
+                &docs,
+                &work,
+                self.archive_key.as_deref(),
+            )
+            .await
+        };
+        let _ = std::fs::remove_dir_all(&work);
+        let report = json!(report?);
+        self.trace(live, "checkpoints_pruned", report.clone());
+        Ok(report)
+    }
+
     /// The confirmed head and the newest complete checkpoint (seq and date),
     /// for Settings and for automatic checkpoints. Local read only.
     pub async fn checkpoint_status(&self) -> Result<Value, VaultError> {
         let head = self.handle().vault(self.vault()).await?.head_seq;
-        let last = self
+        let complete: Vec<_> = self
             .handle()
             .checkpoints(self.vault())
             .await?
             .into_iter()
             .filter(|c| c.state == "complete")
-            .max_by_key(|c| c.seq);
+            .collect();
+        // #65: complete checkpoints beyond the two the cleanup keeps.
+        let superseded = complete
+            .len()
+            .saturating_sub(crate::recovery::KEEP_CHECKPOINTS);
+        let last = complete.into_iter().max_by_key(|c| c.seq);
         let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
         // #65: how large a checkpoint made now would be, and the frequency
         // that size calls for; Settings shows it when above the slider.
@@ -1715,6 +1745,7 @@ impl LiveVault {
             "since": since,
             "estimated_bytes": estimated,
             "balanced_every": crate::driver::balanced_checkpoint_every(estimated),
+            "superseded": superseded,
         }))
     }
 

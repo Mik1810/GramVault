@@ -650,6 +650,20 @@ pub(crate) fn estimated_size(conn: &Connection, vault: VaultId) -> Result<u64, C
         .fold(0, u64::saturating_add))
 }
 
+/// Forgets a complete checkpoint whose documents were deleted from the
+/// channel (#65). True when a row was removed.
+pub(crate) fn forget_checkpoint(
+    conn: &Connection,
+    vault: VaultId,
+    checkpoint: CheckpointId,
+) -> Result<bool, CatalogError> {
+    let removed = conn.execute(
+        "DELETE FROM checkpoints WHERE vault_id=?1 AND checkpoint_id=?2 AND state='complete'",
+        params![vault.as_bytes(), checkpoint.as_bytes()],
+    )?;
+    Ok(removed > 0)
+}
+
 pub(crate) fn checkpoints(
     conn: &Connection,
     vault: VaultId,

@@ -185,6 +185,8 @@ type CheckpointStatus = {
   head_seq: number; last_seq: number | null; last_at: string | null; since: number;
   /** #65: the frequency the size of this archive calls for; it wins over the slider when larger. */
   balanced_every?: number;
+  /** #65: complete checkpoints beyond the two the cleanup keeps. */
+  superseded?: number;
 };
 
 /**
@@ -200,7 +202,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   const failed = live.results.find((item) => item.command === 'create_checkpoint' && !item.ok);
 
   // Read the status when the page opens, and again after a checkpoint.
-  const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done'].includes(item.command));
+  const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done', 'checkpoints_pruned'].includes(item.command));
   useEffect(() => {
     if (open) void send({ command: 'checkpoint_status' });
   }, [open, send, latest]);
@@ -216,7 +218,8 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
     label: count.format(value), valueText: t('settings.checkpoint.changes', { count: value }),
   }));
   const age = status && (status.since === 0 ? t('settings.checkpoint.upToDate') : t('settings.checkpoint.ago', { count: status.since }));
-  return <section className="settings-card checkpoint-card">
+  return <>
+  <section className="settings-card checkpoint-card">
     <div className="settings-switch-head">
       <h2 id="auto-checkpoint-title"><DatabaseBackup aria-hidden="true" />{t('settings.checkpoint.title')}</h2>
       <span className="settings-switch-state">{setting.on ? t('settings.on') : t('settings.off')}</span>
@@ -242,7 +245,19 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
         {making ? t('settings.checkpoint.running') : t('settings.checkpoint.now')}
       </button>
     </div>
-  </section>;
+  </section>
+  <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="prune-checkpoints-title"><Trash2 aria-hidden="true" />{t('settings.checkpoint.pruneTitle')}</h2>
+      <span className="settings-switch-state">{setting.prune ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={setting.prune === true} aria-labelledby="prune-checkpoints-title"
+        onClick={() => change({ ...setting, prune: !setting.prune })}><span /></button>
+    </div>
+    <p className="hint">{t('settings.checkpoint.pruneHint')}</p>
+    {status?.superseded !== undefined && status.superseded > 0
+      && <p className="hint">{t('settings.checkpoint.superseded', { count: status.superseded })}</p>}
+  </section>
+  </>;
 }
 
 const bytes = numberFormat({ maximumFractionDigits: 1 });
