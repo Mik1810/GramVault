@@ -113,6 +113,10 @@ enum LocalCommand {
         destination: PathBuf,
     },
     CreateCheckpoint,
+    /// Newest complete checkpoint, changes since and superseded ones; local.
+    CheckpointStatus,
+    /// Deletes superseded checkpoints from the channel, keeping two (#65).
+    PruneCheckpoints,
     VerifyRestore,
     Reconcile {
         #[serde(default = "default_copy_checks")]
@@ -266,6 +270,8 @@ async fn vault_command(
         | LocalCommand::ImportFolder { .. }
         | LocalCommand::ExportVault { .. }
         | LocalCommand::CreateCheckpoint
+        | LocalCommand::CheckpointStatus
+        | LocalCommand::PruneCheckpoints
         | LocalCommand::VerifyRestore
         | LocalCommand::Reconcile { .. } => {
             let Some(open) = vault.as_ref() else {
@@ -281,6 +287,8 @@ async fn vault_command(
                 }
                 LocalCommand::ExportVault { destination } => open.export(live, destination).await,
                 LocalCommand::CreateCheckpoint => open.checkpoint(live).await,
+                LocalCommand::CheckpointStatus => open.checkpoint_status().await,
+                LocalCommand::PruneCheckpoints => open.prune_checkpoints(live).await,
                 LocalCommand::VerifyRestore => open.verify_restore(live).await,
                 LocalCommand::Reconcile { copy_checks } => {
                     open.reconcile(live, *copy_checks, "cli").await
