@@ -4,6 +4,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-19
+
 ### Added
 
 - **Delete superseded checkpoints**, a new switch in Settings, off by default. After each new checkpoint it deletes the older copies of the catalog from the Telegram channel and always keeps the two newest complete ones; if one of those is not whole, nothing is deleted.
@@ -209,7 +211,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/Mik1810/GramVault/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Mik1810/GramVault/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Mik1810/GramVault/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Mik1810/GramVault/compare/v1.2.0...v1.3.0
