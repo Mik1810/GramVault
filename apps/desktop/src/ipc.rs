@@ -377,8 +377,9 @@ pub fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// What the About card opens: one of the fixed web pages, or one of the two
-/// license files the installer puts beside the executable.
+/// What the About card and the new-version notice open: one of the fixed
+/// web pages, or one of the two license files the installer puts beside the
+/// executable.
 #[tauri::command]
 pub fn open_about(item: String) -> Result<(), UserError> {
     use gramvault_platform::open::{WebPage, open_web_page, open_with_default_app};
@@ -386,6 +387,7 @@ pub fn open_about(item: String) -> Result<(), UserError> {
         "guide" => Some(WebPage::Guide),
         "privacy" => Some(WebPage::Privacy),
         "source" => Some(WebPage::Source),
+        "download" => Some(WebPage::Download),
         _ => None,
     };
     if let Some(page) = page {

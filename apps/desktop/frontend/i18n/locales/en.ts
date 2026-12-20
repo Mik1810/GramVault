@@ -414,6 +414,16 @@ export const en = {
     logout: 'Signing out',
   },
   /** The notices at the bottom right of the explorer. */
+  updates: {
+    askTitle: 'Check for updates?',
+    askText: 'You can change your mind in Settings.',
+    no: 'No',
+    turnOn: 'Turn on',
+    available: 'GramVault {version} is out',
+    openDownload: 'Open the download page',
+    switchTitle: 'Check for new versions',
+    switchHint: 'Tells you when a new version is out. Nothing is downloaded or installed.',
+  },
   toast: {
     realigned: {
       zero: 'Copy realigned.',
