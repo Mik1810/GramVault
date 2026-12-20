@@ -4,6 +4,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-20
+
 ### Added
 
 - **New versions**: GramVault asks once whether to check for updates. When the check is on, it looks on GitHub for a newer version at each launch and shows a notice that opens the download page. Nothing is downloaded or installed by itself; the switch is in Settings, About.
@@ -219,7 +221,8 @@ First pre-release.
 - One PC at a time can edit an archive.
 - The interface is in Italian; an English version is planned.
 
-[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/Mik1810/GramVault/compare/v1.4.3...HEAD
+[1.4.3]: https://github.com/Mik1810/GramVault/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/Mik1810/GramVault/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Mik1810/GramVault/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Mik1810/GramVault/compare/v1.3.0...v1.4.0

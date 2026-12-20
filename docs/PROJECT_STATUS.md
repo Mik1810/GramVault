@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 20 dicembre 2026 per la versione 1.4.2, su `main` dal 19 dicembre. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 20 dicembre 2026 per la versione 1.4.3, preparata lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -27,9 +27,9 @@ Issue #1–4, #6–9 e #11 chiuse; #5 è rimasta aperta per i requisiti elencati
 
 Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLOW.md), con tre skill locali per sviluppo, attese e merge.
 
-## In sviluppo su `dev`
+## Versione 1.4.3
 
-Oltre la 1.4.2, insieme alla GIF del README registrata di nuovo a 30 fotogrammi al secondo:
+Insieme alla GIF del README registrata di nuovo a 30 fotogrammi al secondo:
 
 - **Nuove versioni** (#82, 20 dicembre). Al primo avvio dopo l'aggiornamento, in cima agli avvisi in basso a destra, GramVault chiede una volta «Controllare gli aggiornamenti?» con No e Attiva; la X rimanda la domanda all'avvio dopo. Con il controllo attivo, una volta per avvio la finestra legge l'elenco pubblico delle release su `api.github.com`, senza dati dell'utente né dell'archivio; contano solo le versioni stabili. Se ce n'è una più nuova, un avviso tutto cliccabile («È uscita GramVault X.Y.Z», «Apri la pagina di download») apre la pagina Download del sito, un indirizzo fisso (`WebPage::Download`); chiuso, non torna per quella versione. Nessun download né installazione. L'interruttore «Controlla le nuove versioni» sta in un riquadro suo in Impostazioni → Informazioni. Gli avvisi della pila ora hanno tutti la stessa larghezza. Logica in `updates.ts` con test; provato nell'anteprima di sviluppo con un elenco di release finto. Visto dall'utente nella build di rilascio compilata in locale (domanda e riquadro; l'avviso non compare perché la 1.4.2 è la più recente su GitHub). README, pagina Privacy (nuova sezione «New versions»), home e tabella del sito, guida alle Impostazioni e CHANGELOG dicono che GramVault contatta GitHub solo con il controllo attivo.
 
