@@ -404,6 +404,16 @@ export const it: Messages = {
     close: 'Chiusura',
     logout: 'Uscita',
   },
+  updates: {
+    askTitle: 'Controllare gli aggiornamenti?',
+    askText: 'Puoi cambiare idea nelle Impostazioni.',
+    no: 'No',
+    turnOn: 'Attiva',
+    available: 'È uscita GramVault {version}',
+    openDownload: 'Apri la pagina di download',
+    switchTitle: 'Controlla le nuove versioni',
+    switchHint: 'Ti avvisa quando esce una nuova versione. Non scarica né installa nulla.',
+  },
   toast: {
     realigned: {
       zero: 'Copia riallineata.',

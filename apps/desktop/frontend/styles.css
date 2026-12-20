@@ -526,10 +526,27 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 @keyframes toast-out { to { opacity: 0; transform: translateY(16px); } }
 @media (prefers-reduced-motion: reduce) { .toast.fading { animation-name: toast-fade; } }
 @keyframes toast-fade { to { opacity: 0; } }
-.toasts { position: fixed; right: 16px; bottom: 36px; z-index: 6; display: grid; justify-items: end; gap: 8px; }
+/* Every notice in the stack as wide as the widest one. */
+.toasts { position: fixed; right: 16px; bottom: 36px; z-index: 6; display: grid; justify-items: stretch; gap: 8px; }
 .toasts:empty { display: none; }
 .results-gap { top: 16px; bottom: auto; }
 .toasts .toast { position: static; }
+/* New versions (#82): the question asked once and the notice that opens the Download page. */
+.toast.update-toast { align-items: flex-start; max-width: 420px; }
+.update-icon { flex: none; width: 18px; height: 18px; margin-top: 2px; color: var(--accent); }
+.update-ask { display: grid; gap: 4px; }
+.update-ask span, .update-lines span { color: var(--muted); }
+.update-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.toast.update-available { padding: 0 40px 0 0; }
+.update-open {
+  display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 10px 0 10px 14px;
+  color: inherit; font: inherit; text-align: left; background: none; border: 0; border-radius: 6px; cursor: pointer;
+}
+.update-open .update-icon { margin-top: 0; }
+.update-open:hover strong { text-decoration: underline; }
+.update-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.update-lines { display: grid; flex: 1; gap: 2px; }
+.update-end { flex: none; width: 15px; height: 15px; color: var(--muted); }
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }

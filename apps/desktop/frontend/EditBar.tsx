@@ -12,6 +12,7 @@ import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 import { nextScope, shownOutcome, type Scope } from './toastScope';
 import { reasonText } from './LeftOutDialog';
+import { UpdateNotice } from './UpdateNotice';
 
 /** What the download queue keeps of a file entry. */
 export function downloadItem(entry: Entry) {
@@ -281,10 +282,11 @@ function MainToast({ live }: { live: Live }) {
   </div>;
 }
 
-/** Notices stacked at the bottom right: failures above, progress below. */
+/** Notices stacked at the bottom right: new versions on top, failures, progress below. */
 function Status({ live }: { live: Live }) {
   const downloadNotice = live.downloadNotice;
   return <div className="toasts">
+    <UpdateNotice />
     <Failures live={live} />
     {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
       <span>{downloadNotice.message}</span>

@@ -22,6 +22,8 @@ pub enum WebPage {
     Guide,
     Privacy,
     Source,
+    /// The site's Download page, opened by the new-version notice (#82).
+    Download,
 }
 
 impl WebPage {
@@ -31,6 +33,7 @@ impl WebPage {
             Self::Guide => "https://mik1810.github.io/GramVault/guide/",
             Self::Privacy => "https://mik1810.github.io/GramVault/privacy",
             Self::Source => "https://github.com/Mik1810/GramVault",
+            Self::Download => "https://mik1810.github.io/GramVault/download",
         }
     }
 }

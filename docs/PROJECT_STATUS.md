@@ -27,9 +27,15 @@ Issue #1–4, #6–9 e #11 chiuse; #5 è rimasta aperta per i requisiti elencati
 
 Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLOW.md), con tre skill locali per sviluppo, attese e merge.
 
+## In sviluppo su `dev`
+
+Oltre la 1.4.2, insieme alla GIF del README registrata di nuovo a 30 fotogrammi al secondo:
+
+- **Nuove versioni** (#82, 20 dicembre). Al primo avvio dopo l'aggiornamento, in cima agli avvisi in basso a destra, GramVault chiede una volta «Controllare gli aggiornamenti?» con No e Attiva; la X rimanda la domanda all'avvio dopo. Con il controllo attivo, una volta per avvio la finestra legge l'elenco pubblico delle release su `api.github.com`, senza dati dell'utente né dell'archivio; contano solo le versioni stabili. Se ce n'è una più nuova, un avviso tutto cliccabile («È uscita GramVault X.Y.Z», «Apri la pagina di download») apre la pagina Download del sito, un indirizzo fisso (`WebPage::Download`); chiuso, non torna per quella versione. Nessun download né installazione. L'interruttore «Controlla le nuove versioni» sta in un riquadro suo in Impostazioni → Informazioni. Gli avvisi della pila ora hanno tutti la stessa larghezza. Logica in `updates.ts` con test; provato nell'anteprima di sviluppo con un elenco di release finto. Restano la prova nella build Tauri e i testi di README, guida e pagina Privacy, che oggi dicono che GramVault parla solo con Telegram.
+
 ## Lavoro rilasciato dopo la cifratura
 
-Le voci vanno dalla più recente alla più vecchia e sono tutte su `main`. La cifratura (#90) è uscita con la 1.3.0, descritta sotto in «Requisiti ancora aperti». Le voci fino al 12 dicembre, comprese quelle senza data, sono uscite con la 1.4.0; quelle del 13 dicembre con la 1.4.1; quelle dal 14 al 18 dicembre con la 1.4.2. Su `dev`, oltre la 1.4.2, c'è solo la GIF del README registrata di nuovo a 30 fotogrammi al secondo.
+Le voci vanno dalla più recente alla più vecchia e sono tutte su `main`. La cifratura (#90) è uscita con la 1.3.0, descritta sotto in «Requisiti ancora aperti». Le voci fino al 12 dicembre, comprese quelle senza data, sono uscite con la 1.4.0; quelle del 13 dicembre con la 1.4.1; quelle dal 14 al 18 dicembre con la 1.4.2.
 
 - **Correzioni dalla prova su Linux** (18 dicembre). Punti emersi da una prova dell'AppImage con un altro utente.
   - Prova reale su Windows (build di sviluppo, archivio di prova, 18 dicembre): un file sintetico di 8 MB copiato con Esplora file e incollato con CTRL+V è comparso subito nella striscia «In caricamento qui», è stato caricato a circa 0,1 MB/s ed è passato nell'elenco alla conferma; menu con il tasto destro e rettangolo provati sull'elenco; finestra spostata, massimizzata, chiusa con `--quit` e riaperta massimizzata, poi ripristinata nella posizione di prima. La prova ha trovato due difetti, corretti: massimizzando, la finestra segnalava il nuovo rettangolo prima di risultare massimizzata e il rettangolo normale salvato era quello a schermo intero (ora i cambi entro mezzo secondo dalla massimizzazione non contano); e un rettangolo poteva restare disegnato quando il rilascio del mouse non arrivava alla finestra (ora finisce se il pulsante non risulta più premuto).

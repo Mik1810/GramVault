@@ -16,6 +16,7 @@ import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import { PasswordField } from './PasswordField';
+import { UpdatesCard } from './UpdateNotice';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
@@ -624,7 +625,10 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         </section>
       </>;
       case 'maintenance': return open ? <MaintenanceCards live={live} busy={busy} open={open} /> : null;
-      case 'about': return <AboutCard />;
+      case 'about': return <>
+        <UpdatesCard />
+        <AboutCard />
+      </>;
     }
   }
 
