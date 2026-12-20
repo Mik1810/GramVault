@@ -27,6 +27,10 @@ Issue #1–4, #6–9 e #11 chiuse; #5 è rimasta aperta per i requisiti elencati
 
 Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLOW.md), con tre skill locali per sviluppo, attese e merge.
 
+## In sviluppo su `dev`
+
+- **Microsoft Store** (#70, 20 dicembre). Senza certificato a pagamento, GramVault va sullo Store come MSIX completo, firmato da Microsoft: prodotto «GramVault for Desktop» (Store ID `9NC03WTJRTQM`), perché «GramVault» risulta bloccato da una prenotazione fallita, chiesto a Microsoft. Manifest in `packaging/windows/store`, pacchetto da `scripts/build-store-package.ps1`, costruito da Packages come artefatto separato dalla release. Dallo Store la finestra nasconde l'interruttore del riquadro di navigazione e il controllo delle nuove versioni (`store_install`). Prova locale con un certificato usa e getta: pacchetto installato e avviato, l'eseguibile esterno parte ancora (con l'identità di prova `GramVault.FileExplorer` invece no). Prova precedente con un MSIX completo: sessione, archivi e preferenze dell'MSI ritrovati senza redirezione, voce nel riquadro di Esplora file dall'identità del pacchetto, senza certificato né UAC. Resta l'invio al Partner Center. [Pacchetto per lo Store](BUILD_WINDOWS.md#il-pacchetto-per-il-microsoft-store).
+
 ## Versione 1.4.3
 
 Insieme alla GIF del README registrata di nuovo a 30 fotogrammi al secondo:

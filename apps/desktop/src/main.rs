@@ -167,6 +167,7 @@ fn main() -> tauri::Result<()> {
             ipc::save_api_credentials,
             ipc::open_my_telegram,
             ipc::app_version,
+            ipc::store_install,
             ipc::open_about,
             ipc::live_submit,
             ipc::live_queue_download_batch,

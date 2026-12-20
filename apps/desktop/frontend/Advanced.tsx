@@ -16,6 +16,7 @@ import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import { PasswordField } from './PasswordField';
+import { useFromStore } from './storeInstall';
 import { UpdatesCard } from './UpdateNotice';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
@@ -137,6 +138,7 @@ function PaneSetting() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<UserError | null>(null);
   useEffect(() => { void paneState().then(setState, () => setState(null)); }, []);
+  const store = useFromStore();
   const on = !!state?.installed;
   const toggle = () => {
     if (!state || busy) return;
@@ -144,6 +146,8 @@ function PaneSetting() {
     setProblem(null);
     void setPane(!on).then(setState, (reason: unknown) => setProblem(toUserError(reason))).finally(() => setBusy(false));
   };
+  // From the Store the package already gives the entry (#70).
+  if (store !== false) return null;
   return <div className="settings-subsetting">
     <div className="settings-switch-head">
       <h3 id="pane-title">{t('shellFolders.pane.title')}</h3>

@@ -127,6 +127,17 @@ pub fn tray_labels(app: tauri::AppHandle, open: String, quit: String) {
     let _ = (app, open, quit);
 }
 
+/// GramVault runs from its Microsoft Store package (#70): the Store updates
+/// it, and its package gives the entry in File Explorer's navigation pane.
+/// Always false outside Windows.
+#[tauri::command]
+pub fn store_install() -> bool {
+    #[cfg(windows)]
+    return crate::explorer::pane::from_store();
+    #[cfg(not(windows))]
+    false
+}
+
 /// The GramVault entry in File Explorer's navigation pane (#52): whether it
 /// can be turned on, is installed, and shows in this run.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
