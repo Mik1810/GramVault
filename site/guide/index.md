@@ -14,7 +14,7 @@ GramVault speaks English and Italian. It starts in the language of the system, a
 | **Your files** | In a private channel of your own Telegram account |
 | **Folders and search** | In a catalog on your PC: instant, also offline |
 | **Encryption** | Optional, per archive, before upload |
-| **Servers** | None: GramVault talks only to Telegram |
+| **Servers** | None: GramVault talks to Telegram, and to GitHub only for new versions if you turn it on |
 | **Price** | Free and open source (AGPL-3.0) |
 
 ## Why

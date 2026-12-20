@@ -1,6 +1,6 @@
 # Privacy
 
-GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it only talks to Telegram, from your PC. There is no GramVault account.
+GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it talks to Telegram, from your PC, and to GitHub only if you turn on the [check for new versions](#new-versions). There is no GramVault account.
 
 ## What goes to Telegram
 
@@ -27,6 +27,12 @@ In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux
 | Technical log | Steps of the archive (counts, timings, states), without file names or contents |
 
 Another user, or the same files copied to another PC, cannot decrypt the session or the credentials. On Linux, without a system keyring GramVault saves nothing rather than saving it unprotected.
+
+## New versions
+
+The first time it opens, GramVault asks whether to check for updates. The check stays off until you choose **Turn on**, and you can change it at any time in Settings, under About.
+
+When it is on, at each launch GramVault reads the public list of releases from GitHub (`api.github.com`). The request carries nothing about you or your archive; GitHub sees it like any visit to its website, with your IP address. If a newer version is out, a notice opens the [Download](./download) page of this site. Nothing is downloaded or installed by itself.
 
 ## Archive encryption
 

@@ -92,3 +92,7 @@ Checks for the open archive. Each one shows its result in its own row.
 ## About
 
 The version of GramVault, links to this guide, the privacy page and the source code, and the license and third-party notices installed with the app.
+
+### Check for new versions
+
+Off until you answer the question GramVault asks once, the first time it opens. When it is on, GramVault looks for a newer version at each launch and shows a notice in the bottom right corner that opens the [Download](../download) page; closing the notice hides it until the next version. Nothing is downloaded or installed by itself: you install the new package as the first time. See [Privacy](../privacy#new-versions).
