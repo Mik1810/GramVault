@@ -4,6 +4,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
 ### Added
 
 - **Updates from the app**: with the Windows installer and the AppImage, the new-version notice downloads the new version and installs it when you choose **Restart and update**, once the transfers in progress have finished. Each package has two signatures, one post-quantum (SLH-DSA) and one Ed25519, and GramVault installs it only if both are valid. The .deb and the Flatpak keep opening the download page. Version 1.4.3 and earlier must be updated by hand one last time.
