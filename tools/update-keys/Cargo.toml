@@ -1,0 +1,12 @@
+[package]
+name = "gramvault-update-keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clap.workspace = true
+rpassword.workspace = true
+gramvault-update-signature.workspace = true
