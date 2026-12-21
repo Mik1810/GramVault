@@ -87,7 +87,7 @@ function Waiting({ text }: { text: string }) {
  * single cards. `chat` opens an archive picked in the navigation pane;
  * `create` creates one named in the New archive dialog.
  */
-export function Start({ live, ready, offline, pick = false, chat, create, takeEncryption, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean }) {
+export function Start({ live, ready, offline, demo, pick = false, chat, create, takeEncryption, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; demo?: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean }) {
   const { status, results, notice } = live;
   const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
@@ -342,7 +342,7 @@ export function Start({ live, ready, offline, pick = false, chat, create, takeEn
   // has none, so the setup does not offer it.
   const offlineLink = setup ? null : <button className="link-button" onClick={offline}>{t('signIn.offline')}</button>;
 
-  if (setup && current === 'welcome') return show(STEP.welcome, t('setup.welcome.title'), <Welcome />,
+  if (setup && current === 'welcome') return show(STEP.welcome, t('setup.welcome.title'), <Welcome demo={demo} />,
     { label: t('setup.next'), run: () => setPage('credentials') });
 
   if (setup && current === 'credentials') return show(STEP.credentials, t('setup.credentials.title'),

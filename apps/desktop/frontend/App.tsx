@@ -148,7 +148,7 @@ function CatalogLauncher() {
         takeEncryption={takeEncryption} credentialsFirst={screen.credentials} offline={() => {
           pendingEncryption.current = undefined;
           setScreen({ kind: 'offline' });
-        }} />;
+        }} demo={() => setScreen({ kind: 'demo' })} />;
     }
   }
 

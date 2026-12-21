@@ -42,6 +42,8 @@ export const it: Messages = {
       telegram: 'GramVault usa l’API di Telegram. È un client non ufficiale, gratuito e open source, e non è affiliato a Telegram.',
       encryption: 'Attiva la cifratura quando crei un archivio per proteggere i file e i loro nomi prima di inviarli a Telegram. Tieni una copia separata dei file importanti.',
       inactive: 'Telegram cancella gli account inattivi con tutti i loro dati, di default dopo 18 mesi. Il periodo si cambia nelle impostazioni di privacy di Telegram: è una regola di Telegram, non di GramVault.',
+      demo: 'Vuoi solo dare un’occhiata? {link}: non serve un account Telegram.',
+      demoLink: 'Apri l’archivio dimostrativo',
     },
     credentials: {
       title: 'Credenziali API di Telegram',

@@ -42,6 +42,8 @@ export const en = {
       telegram: 'GramVault uses the Telegram API. It is an unofficial, free and open source client, and it is not affiliated with Telegram.',
       encryption: 'Turn on encryption when you create an archive to protect your files and their names before they reach Telegram. Keep a separate copy of important files.',
       inactive: 'Telegram deletes inactive accounts with all their data, after 18 months by default. You can change the period in Telegram’s privacy settings: it is Telegram’s rule, not GramVault’s.',
+      demo: 'Just looking? {link}: no Telegram account needed.',
+      demoLink: 'Open the demo archive',
     },
     credentials: {
       title: 'Telegram API credentials',

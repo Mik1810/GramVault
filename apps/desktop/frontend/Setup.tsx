@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { rich, useI18n } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
 import { PasswordField } from './PasswordField';
+import { useFromStore } from './storeInstall';
 import { LanguagePicker } from './i18n/LanguagePicker';
 
 /** The sections of the first configuration, in order (their names are in the dictionary). */
@@ -103,8 +104,11 @@ function FooterButton({ button, primary = false }: { button: StepButton; primary
 }
 
 /** What to know before giving anything to GramVault (Telegram API terms §2.2). */
-export function Welcome() {
+export function Welcome({ demo }: { demo?: () => void }) {
   const { t } = useI18n();
+  // The Microsoft Store version only (#70): the demo archive, so that GramVault
+  // can be seen without a Telegram account, by Store certification too.
+  const store = useFromStore();
   return <>
     <div className="setup-language"><Languages aria-hidden="true" /><span>{t('language.label')}</span><LanguagePicker /></div>
     <p>{t('setup.welcome.intro')}</p>
@@ -114,6 +118,9 @@ export function Welcome() {
       <li><LockOpen aria-hidden="true" /><span>{t('setup.welcome.encryption')}</span></li>
       <li><Clock aria-hidden="true" /><span>{t('setup.welcome.inactive')}</span></li>
     </ul>
+    {demo && store && <p className="hint setup-demo">
+      {rich('setup.welcome.demo', { link: <button type="button" className="link-button" onClick={demo}>{t('setup.welcome.demoLink')}</button> })}
+    </p>}
   </>;
 }
 
