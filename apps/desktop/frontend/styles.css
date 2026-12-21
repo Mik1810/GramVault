@@ -547,6 +547,10 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .update-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .update-lines { display: grid; flex: 1; gap: 2px; }
 .update-end { flex: none; width: 15px; height: 15px; color: var(--muted); }
+/* The update from the app: download progress and the failed state. */
+.update-progress { display: grid; gap: 6px; min-width: 260px; margin-top: 6px; }
+.update-progress span { color: var(--muted); }
+.update-danger { color: var(--danger); }
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }
@@ -719,6 +723,8 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 .setup-notes { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .setup-notes li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; color: var(--muted); line-height: 1.45; }
 .setup-notes svg { width: 18px; height: 18px; color: var(--accent); }
+/* The Microsoft Store version only (#70): the demo archive, under the notes. */
+.setup-demo { margin: 4px 0 0; }
 .setup-howto { display: grid; gap: 6px; margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.45; }
 .setup-form-guide { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0 2px; padding: 10px 12px; background: var(--layer); border: 1px solid var(--stroke); border-radius: 6px; }
 .setup-form-guide dt { color: var(--text); font-weight: 600; }

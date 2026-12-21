@@ -86,6 +86,39 @@ fn has_identity() -> bool {
     result.0 != 15700
 }
 
+/// GramVault runs from its Microsoft Store package (#70): an identity other
+/// than this sparse package's. The Store updates it, and its own package
+/// already gives the entry in the navigation pane.
+pub fn from_store() -> bool {
+    current_package().is_some_and(|name| !is_sparse_package(&name))
+}
+
+/// The full name of the package this process runs in, if any.
+fn current_package() -> Option<String> {
+    let mut length = 0u32;
+    let _ = unsafe { GetCurrentPackageFullName(&mut length, None) };
+    if length == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; length as usize];
+    let result = unsafe {
+        GetCurrentPackageFullName(&mut length, Some(windows::core::PWSTR(buffer.as_mut_ptr())))
+    };
+    if result.0 != 0 {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// A full name is `<name>_<version>_<architecture>_<resource>_<publisher id>`.
+fn is_sparse_package(full_name: &str) -> bool {
+    full_name.split('_').next() == Some(PACKAGE)
+}
+
 /// The full name of the package installed for this user.
 fn installed() -> Option<HSTRING> {
     let manager = PackageManager::new().ok()?;
@@ -333,4 +366,22 @@ fn certutil_as_admin(arguments: &str) -> Result<Outcome, String> {
         return Err(format!("administrator step: certutil exit code {code}"));
     }
     Ok(Outcome::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_sparse_package;
+
+    #[test]
+    fn only_the_sparse_package_is_told_apart_from_the_store_one() {
+        assert!(is_sparse_package(
+            "GramVault.FileExplorer_1.4.3.0_x64__91ch9jeq4nbmg"
+        ));
+        assert!(!is_sparse_package(
+            "GramVault.GramVaultforDesktop_1.4.3.0_x64__fh35j8kaycsw0"
+        ));
+        assert!(!is_sparse_package(
+            "GramVault.FileExplorerTest_1.0.0.0_x64__abc"
+        ));
+    }
 }

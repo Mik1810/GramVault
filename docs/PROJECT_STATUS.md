@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 20 dicembre 2026 per la versione 1.4.3, preparata lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 21 dicembre 2026 per la versione 1.5.0, preparata lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -26,6 +26,16 @@ Le PR precedenti #34, #35 e #37 erano state unite in branch intermedi: il merge 
 Issue #1–4, #6–9 e #11 chiuse; #5 è rimasta aperta per i requisiti elencati sotto, poi è stata chiusa anche lei. I dieci branch remoti superati e i relativi branch locali sono stati rimossi dopo verifica di inclusione o equivalenza del merge. Dopo il consolidamento è stato creato dev: i branch persistenti sono main e dev. Un bundle Git di recupero e le copie di lavoro sono conservati localmente sotto .local/consolidation-20261106; i worktree storici sono detached, con i file preservati.
 
 Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLOW.md), con tre skill locali per sviluppo, attese e merge.
+
+## In corso
+
+- **Microsoft Store** (#70, 20 dicembre). Senza certificato a pagamento, GramVault va sullo Store come MSIX completo, firmato da Microsoft: prodotto «GramVault for Desktop» (Store ID `9NC03WTJRTQM`), perché «GramVault» risulta bloccato da una prenotazione fallita, chiesto a Microsoft. Il 21 dicembre si è deciso di pubblicare intanto con questo prodotto, senza aspettare la risposta; se il nome si libera, si aggiunge «GramVault» a questo stesso prodotto (l'identità del pacchetto resta). Il pacchetto è incluso nella 1.5.0. Manifest in `packaging/windows/store`, pacchetto da `scripts/build-store-package.ps1`, costruito da Packages come artefatto separato dalla release. Dallo Store la finestra nasconde l'interruttore del riquadro di navigazione e il controllo delle nuove versioni (`store_install`), e mostra nel Benvenuto della configurazione il link all'archivio dimostrativo, per provarla senza un account Telegram (anche la certificazione); le versioni di GitHub non lo hanno. Testi e screenshot della scheda dello Store sono pronti in locale. Prova locale con un certificato usa e getta: pacchetto installato e avviato, l'eseguibile esterno parte ancora (con l'identità di prova `GramVault.FileExplorer` invece no). L'alias di esecuzione `gramvault.exe` del pacchetto fa funzionare `gramvault --quit` anche con la copia dello Store (provato il 21 dicembre). Prova precedente con un MSIX completo: sessione, archivi e preferenze dell'MSI ritrovati senza redirezione, voce nel riquadro di Esplora file dall'identità del pacchetto, senza certificato né UAC. Resta l'invio al Partner Center. [Pacchetto per lo Store](BUILD_WINDOWS.md#il-pacchetto-per-il-microsoft-store).
+
+## Versione 1.5.0
+
+Prima versione che si aggiorna dall'app; chi ha la 1.4.3 o una precedente la installa a mano. Contiene anche il pacchetto per il Microsoft Store (sopra).
+
+- **Aggiornamenti dall'app** (#82, 21 dicembre). MSI e AppImage scaricano e installano la nuova versione dall'avviso, quando l'utente sceglie «Riavvia e aggiorna» e nessun trasferimento è in corso; `.deb` e Flatpak aprono la pagina Download, lo Store resta fuori. Ogni pacchetto ha due firme, SLH-DSA (post-quantum) ed Ed25519, entrambe obbligatorie e legate alla versione (`crates/update-signature`, `tools/update-keys`); il job *Update signatures* di `release.yml` firma e scrive `latest.json`. Chiavi create, segreti `GRAMVAULT_UPDATE_KEYS` e `GRAMVAULT_UPDATE_KEYS_PASSWORD` su GitHub. Prima di un aggiornamento GramVault si chiude come all'uscita. Prova completa del 21 dicembre su Windows: un MSI 1.4.1 di prova ha scaricato da un server locale una 1.4.2 firmata con le chiavi vere, ne ha verificato le due firme e si è aggiornato con Windows Installer in modalità passiva, ripartendo da solo in 1.4.2 con sessione e archivio intatti. Stessa prova con l'AppImage in WSL (Ubuntu 26.04, WSLg): da 1.4.1 a 1.4.2 firmata, file sostituito e GramVault ripartito in 1.4.2; la prova ha portato a riavviare l'AppImage con l'ambiente della sessione e senza i file aperti della vecchia immagine, che altrimenti restava montata. README, Privacy, guida e CHANGELOG aggiornati. [Aggiornamenti dall'app](BUILD_WINDOWS.md#aggiornamenti-dallapp).
 
 ## Versione 1.4.3
 

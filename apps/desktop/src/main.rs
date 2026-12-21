@@ -35,6 +35,28 @@ mod background;
 mod instance;
 
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
+mod updater;
+
+/// Closes the vault and TDLib (keeping the session) before the process ends;
+/// a command still running at the deadline is reconciled on the next start.
+/// On exit, and before an update replaces GramVault (#82).
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
+fn shutdown(handle: &tauri::AppHandle) {
+    use tauri::Manager;
+    #[cfg(target_os = "linux")]
+    instance::closing();
+    window_state::save(handle, ipc::data_root().as_deref());
+    let live = handle.state::<ipc::LiveState>();
+    // The folders stay registered: files already downloaded keep opening
+    // while the app is closed.
+    #[cfg(windows)]
+    live.explorer.stop(false);
+    live.core.stop(ipc::LIVE_SHUTDOWN);
+    #[cfg(target_os = "linux")]
+    instance::finished(ipc::data_root().as_deref());
+}
+
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
     // WSLg has no GPU path for WebKitGTK's DMA-BUF renderer: without this the
@@ -108,6 +130,8 @@ fn main() -> tauri::Result<()> {
             // this window forward (#52).
             #[cfg(windows)]
             {
+                // What an update left in %TEMP% (#82), away from the start.
+                std::thread::spawn(updater::remove_leftovers);
                 if let Err(error) = background::create_tray(app.handle()) {
                     eprintln!("gramvault: notification area icon: {error}");
                 }
@@ -121,6 +145,15 @@ fn main() -> tauri::Result<()> {
         })
         // The hidden window is shown once the frontend has applied the
         // saved appearance and mounted the first screen.
+        // Updates (#82): the key Tauri checks while downloading is the
+        // SLH-DSA one of packaging/update/public-keys.json; the address is
+        // in tauri.conf.json.
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .pubkey(gramvault_update_signature::PublicKeys::release().slh_dsa)
+                .build(),
+        )
+        .manage(updater::UpdateState::default())
         .manage(live)
         .manage(catalog)
         .manage(window_state::WindowState::default())
@@ -167,6 +200,10 @@ fn main() -> tauri::Result<()> {
             ipc::save_api_credentials,
             ipc::open_my_telegram,
             ipc::app_version,
+            ipc::store_install,
+            updater::update_supported,
+            updater::update_download,
+            updater::update_install,
             ipc::open_about,
             ipc::live_submit,
             ipc::live_queue_download_batch,
@@ -183,25 +220,12 @@ fn main() -> tauri::Result<()> {
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {
-        // Close the vault and TDLib (keeping the session) before the process
-        // ends; a command still running at the deadline is reconciled on the
-        // next start.
         #[cfg(target_os = "linux")]
         if let tauri::RunEvent::ExitRequested { .. } = event {
             instance::closing();
         }
         if let tauri::RunEvent::Exit = event {
-            #[cfg(target_os = "linux")]
-            instance::closing();
-            window_state::save(handle, ipc::data_root().as_deref());
-            let live = handle.state::<ipc::LiveState>();
-            // The folders stay registered: files already downloaded keep
-            // opening while the app is closed.
-            #[cfg(windows)]
-            live.explorer.stop(false);
-            live.core.stop(ipc::LIVE_SHUTDOWN);
-            #[cfg(target_os = "linux")]
-            instance::finished(ipc::data_root().as_deref());
+            shutdown(handle);
         }
     });
     Ok(())

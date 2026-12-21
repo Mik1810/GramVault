@@ -127,6 +127,17 @@ pub fn tray_labels(app: tauri::AppHandle, open: String, quit: String) {
     let _ = (app, open, quit);
 }
 
+/// GramVault runs from its Microsoft Store package (#70): the Store updates
+/// it, and its package gives the entry in File Explorer's navigation pane.
+/// Always false outside Windows.
+#[tauri::command]
+pub fn store_install() -> bool {
+    #[cfg(windows)]
+    return crate::explorer::pane::from_store();
+    #[cfg(not(windows))]
+    false
+}
+
 /// The GramVault entry in File Explorer's navigation pane (#52): whether it
 /// can be turned on, is installed, and shows in this run.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -371,10 +382,12 @@ pub fn open_my_telegram() -> Result<(), UserError> {
     })
 }
 
-/// The app version, for the About card in Settings.
+/// The app version, for the About card in Settings and the new-version
+/// check: the one in tauri.conf.json, as for the updater (#82). The release
+/// workflow checks that it matches Cargo.toml's.
 #[tauri::command]
-pub fn app_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+pub fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 /// What the About card and the new-version notice open: one of the fixed

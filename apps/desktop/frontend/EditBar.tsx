@@ -286,7 +286,7 @@ function MainToast({ live }: { live: Live }) {
 function Status({ live }: { live: Live }) {
   const downloadNotice = live.downloadNotice;
   return <div className="toasts">
-    <UpdateNotice />
+    <UpdateNotice status={live.status} />
     <Failures live={live} />
     {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
       <span>{downloadNotice.message}</span>

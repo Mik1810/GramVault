@@ -32,7 +32,7 @@ Another user, or the same files copied to another PC, cannot decrypt the session
 
 The first time it opens, GramVault asks whether to check for updates. The check stays off until you choose **Turn on**, and you can change it at any time in Settings, under About.
 
-When it is on, at each launch GramVault reads the public list of releases from GitHub (`api.github.com`). The request carries nothing about you or your archive; GitHub sees it like any visit to its website, with your IP address. If a newer version is out, a notice opens the [Download](./download) page of this site. Nothing is downloaded or installed by itself.
+When it is on, at each launch GramVault reads the public list of releases from GitHub (`api.github.com`). The request carries nothing about you or your archive; GitHub sees it like any visit to its website, with your IP address. If a newer version is out, a notice says so. With the Windows installer and the AppImage, **Download and install** downloads the new package from the release on GitHub, checks its two signatures and installs it only when you choose **Restart and update**. With the .deb and the Flatpak, the notice opens the [Download](./download) page of this site. Nothing is downloaded or installed without your click.
 
 ## Archive encryption
 

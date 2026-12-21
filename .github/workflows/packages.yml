@@ -108,6 +108,20 @@ jobs:
           path: dist/*.msi
           if-no-files-found: error
           retention-days: 7
+      # The Microsoft Store package (#70), from the executable and DLLs the
+      # installer was built with. Unsigned: the Store signs it after
+      # certification. Uploaded to Partner Center by hand, never to a release:
+      # its artifact name does not start with gramvault-, which release.yml
+      # downloads and attaches.
+      - name: Build the Microsoft Store package
+        shell: pwsh
+        run: ./scripts/build-store-package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-windows-x64-msix
+          path: target/store/*.msix
+          if-no-files-found: error
+          retention-days: 7
 
   linux-deb:
     name: Linux deb

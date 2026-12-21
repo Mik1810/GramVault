@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GramVault for the Microsoft Store (#70): a full MSIX with gramvault.exe,
+     TDLib and its DLLs. The Store signs it after certification, so no
+     certificate of ours is needed. Identity Name and Publisher are the ones
+     Partner Center assigned to the product "GramVault for Desktop" (Store ID
+     9NC03WTJRTQM); scripts/build-store-package.ps1 fills in the version.
+     File system virtualization stays on: folders that existed before the
+     install (an MSI's data) are read and written in place, new ones go to the
+     package's own folder. The package identity also gives the archive folders
+     their entry in File Explorer's navigation pane, as the sparse package of
+     packaging/windows/explorer does for the MSI. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop3="http://schemas.microsoft.com/appx/manifest/desktop/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 uap10 desktop3 rescap">
+  <Identity Name="GramVault.GramVaultforDesktop" Publisher="CN=E30199EF-F88B-491F-94C7-ED1D57F0BA26" Version="@VERSION@" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>GramVault for Desktop</DisplayName>
+    <PublisherDisplayName>GramVault</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26200.0" />
+  </Dependencies>
+  <Capabilities>
+    <!-- A Win32 app: TDLib, the window and File Explorer's cloud files. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+  <Applications>
+    <Application Id="GramVault" Executable="gramvault.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements DisplayName="GramVault" Description="A file explorer for your files on Telegram"
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <desktop3:Extension Category="windows.cloudFiles">
+          <desktop3:CloudFiles />
+        </desktop3:Extension>
+        <!-- `gramvault` on the command line starts the packaged exe inside
+             the package, where the quit switch reaches the running copy: a
+             path into WindowsApps cannot be started from outside. -->
+        <uap5:Extension Category="windows.appExecutionAlias">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="gramvault.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

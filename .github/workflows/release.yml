@@ -52,9 +52,65 @@ jobs:
       id-token: write      # sign the build provenance
       attestations: write  # store the build provenance
 
+  # Updates from the app (#82): the MSI and the AppImage signed with SLH-DSA
+  # and Ed25519 (tools/update-keys), and latest.json, which GramVault reads
+  # from the latest published release. Only this job sees the key file.
+  updates:
+    name: Update signatures
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gramvault-{windows-x64-msi,linux-x86_64-appimage}
+          path: dist
+          merge-multiple: true
+      - name: Build the signing tool
+        run: cargo build --locked --release -p gramvault-update-keys
+      - name: Sign the packages and write latest.json
+        env:
+          GRAMVAULT_UPDATE_KEYS: ${{ secrets.GRAMVAULT_UPDATE_KEYS }}
+          GRAMVAULT_UPDATE_KEYS_PASSWORD: ${{ secrets.GRAMVAULT_UPDATE_KEYS_PASSWORD }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          version="${TAG#v}"
+          msi="dist/gramvault-$version-x64.msi"
+          appimage="dist/gramvault-$version-x86_64.AppImage"
+          for file in "$msi" "$appimage"; do [ -f "$file" ] || { ls -la dist; exit 1; }; done
+          if [ -z "$GRAMVAULT_UPDATE_KEYS" ] || [ -z "$GRAMVAULT_UPDATE_KEYS_PASSWORD" ]; then
+            echo "a release needs the GRAMVAULT_UPDATE_KEYS and GRAMVAULT_UPDATE_KEYS_PASSWORD secrets"
+            exit 1
+          fi
+          keys="$RUNNER_TEMP/update-keys.json"
+          trap 'rm -f "$keys"' EXIT
+          (umask 077 && printf '%s' "$GRAMVAULT_UPDATE_KEYS" > "$keys")
+          tool=target/release/gramvault-update-keys
+          # Refuses a key file other than packaging/update/public-keys.json's,
+          # and checks both signatures it makes.
+          "$tool" sign --keys "$keys" --version "$version" "$msi" "$appimage"
+          "$tool" manifest --version "$version" --base-url "https://github.com/$REPOSITORY/releases/download/$TAG" \
+            --msi "$msi" --appimage "$appimage" --out dist/latest.json
+          mkdir -p updates
+          mv dist/*.sig dist/latest.json updates/
+          ls -la updates
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gramvault-updates
+          path: updates/*
+          if-no-files-found: error
+          retention-days: 7
+
   draft:
     name: Draft release
-    needs: packages
+    needs: [packages, updates]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -82,7 +138,10 @@ jobs:
           deb="gramvault-$version-amd64.deb"
           appimage="gramvault-$version-x86_64.AppImage"
           flatpak="gramvault-$version-x86_64.flatpak"
-          for file in "$msi" "$deb" "$appimage" "$flatpak"; do [ -f "dist/$file" ] || { ls -la dist; exit 1; }; done
+          for file in "$msi" "$deb" "$appimage" "$flatpak" "$msi.sig" "$msi.ed25519.sig" \
+            "$appimage.sig" "$appimage.ed25519.sig" latest.json; do
+            [ -f "dist/$file" ] || { ls -la dist; exit 1; }
+          done
           # What changed: this version's section of CHANGELOG.md, without its heading.
           changes=$(awk -v head="## [$version]" 'index($0, head) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md \
             | sed '/./,$!d')
@@ -99,5 +158,5 @@ jobs:
           # Before 1.0.0 every version is a pre-release, as the app's About says.
           prerelease=()
           case "$version" in 0.*) prerelease=(--prerelease) ;; esac
-          gh release create "$TAG" dist/gramvault-* --repo "$REPOSITORY" --draft --verify-tag "${prerelease[@]}" \
+          gh release create "$TAG" dist/gramvault-* dist/latest.json --repo "$REPOSITORY" --draft --verify-tag "${prerelease[@]}" \
             --title "GramVault $version" --notes-file notes.md

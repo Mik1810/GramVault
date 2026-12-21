@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { newestRelease, parseChoice, parseVersion, updatesView } from '../frontend/updates.ts';
+import { downloadPercent, newestRelease, parseChoice, parseVersion, updatesView, workRunning } from '../frontend/updates.ts';
 
 test('versions are read with or without the v, nothing else is a version', () => {
   assert.deepEqual(parseVersion('1.4.2'), [1, 4, 2]);
@@ -51,13 +51,47 @@ test('the question comes first, until it is answered or put off for this launch'
 });
 
 test('with the check on, a new version shows until it is closed', () => {
-  assert.deepEqual(updatesView({ choice: 'on', askLater: false, latest: '1.5.0', dismissed: null }), { kind: 'available', version: '1.5.0' });
+  assert.deepEqual(updatesView({ choice: 'on', askLater: false, latest: '1.5.0', dismissed: null }), { kind: 'available', version: '1.5.0', install: false });
   assert.deepEqual(updatesView({ choice: 'on', askLater: false, latest: '1.5.0', dismissed: '1.5.0' }), { kind: 'none' });
   // Closing one version does not hide the next.
-  assert.deepEqual(updatesView({ choice: 'on', askLater: false, latest: '1.6.0', dismissed: '1.5.0' }), { kind: 'available', version: '1.6.0' });
+  assert.deepEqual(updatesView({ choice: 'on', askLater: false, latest: '1.6.0', dismissed: '1.5.0' }), { kind: 'available', version: '1.6.0', install: false });
   assert.deepEqual(updatesView({ choice: 'on', askLater: false, latest: null, dismissed: null }), { kind: 'none' });
 });
 
 test('with the check off nothing shows', () => {
   assert.deepEqual(updatesView({ choice: 'off', askLater: false, latest: '1.5.0', dismissed: null }), { kind: 'none' });
+  assert.deepEqual(updatesView({ choice: 'off', askLater: false, latest: '1.5.0', dismissed: null, selfUpdate: true, flow: { phase: 'ready' } }), { kind: 'none' });
+});
+
+const on = { choice: 'on', askLater: false, latest: '1.5.0', dismissed: null };
+
+test('a copy that updates itself offers to install; the others open the download page', () => {
+  assert.deepEqual(updatesView({ ...on, selfUpdate: true }), { kind: 'available', version: '1.5.0', install: true });
+  assert.deepEqual(updatesView({ ...on, selfUpdate: false }), { kind: 'available', version: '1.5.0', install: false });
+  assert.deepEqual(updatesView(on), { kind: 'available', version: '1.5.0', install: false });
+});
+
+test('the update shows each step, and later hides it until the next launch', () => {
+  const view = (flow) => updatesView({ ...on, selfUpdate: true, flow });
+  assert.deepEqual(view({ phase: 'downloading', done: 10, total: 40 }), { kind: 'downloading', version: '1.5.0', done: 10, total: 40 });
+  assert.deepEqual(view({ phase: 'ready' }), { kind: 'ready', version: '1.5.0' });
+  assert.deepEqual(view({ phase: 'waiting' }), { kind: 'waiting', version: '1.5.0' });
+  assert.deepEqual(view({ phase: 'failed', unverified: true }), { kind: 'failed', version: '1.5.0', unverified: true });
+  assert.deepEqual(view({ phase: 'later' }), { kind: 'none' });
+});
+
+test('transfers, rebuilds and running commands hold the install back', () => {
+  assert.equal(workRunning(null), false);
+  assert.equal(workRunning({ transfer: null, snapshot: { busy: null, task: null } }), false);
+  assert.equal(workRunning({ transfer: { direction: 'upload' } }), true);
+  assert.equal(workRunning({ rebuild: { phase: 'scan' } }), true);
+  assert.equal(workRunning({ snapshot: { busy: 'upload', task: null } }), true);
+  assert.equal(workRunning({ snapshot: { busy: null, task: 'download' } }), true);
+});
+
+test('the share downloaded stays between 0 and 100, unknown without a size', () => {
+  assert.equal(downloadPercent(12, 24), 50);
+  assert.equal(downloadPercent(30, 24), 100);
+  assert.equal(downloadPercent(5, null), null);
+  assert.equal(downloadPercent(5, 0), null);
 });
