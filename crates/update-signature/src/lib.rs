@@ -95,7 +95,15 @@ pub struct PublicKeys {
     pub ed25519: String,
 }
 
+/// GramVault's own public keys, in packaging/update/public-keys.json.
+pub const RELEASE_KEYS_JSON: &str = include_str!("../../../packaging/update/public-keys.json");
+
 impl PublicKeys {
+    /// The keys every GramVault build checks its updates with.
+    pub fn release() -> Self {
+        Self::from_json(RELEASE_KEYS_JSON).expect("packaging/update/public-keys.json is valid")
+    }
+
     pub fn from_json(json: &str) -> Result<Self, Error> {
         serde_json::from_str(json).map_err(|error| Error::KeyFile(error.to_string()))
     }
@@ -193,6 +201,46 @@ fn encode_text(text: &str) -> String {
 fn tag(text: &str) -> Option<[u8; 2]> {
     let bytes = STANDARD.decode(text.lines().nth(1)?.trim()).ok()?;
     Some([*bytes.first()?, *bytes.get(1)?])
+}
+
+/// The updater targets with a package: the `{os}-{arch}-{bundle}` keys of
+/// `platforms` in latest.json.
+pub const WINDOWS_MSI: &str = "windows-x86_64-msi";
+pub const LINUX_APPIMAGE: &str = "linux-x86_64-appimage";
+
+/// One package in latest.json.
+pub struct ManifestEntry<'a> {
+    pub target: &'a str,
+    pub url: &'a str,
+    pub signatures: &'a Signatures,
+}
+
+/// latest.json, the file Tauri's updater reads: the version and, for each
+/// target, the package's address and its SLH-DSA signature (`signature`, read
+/// by Tauri) and Ed25519 one (`ed25519Signature`, read by GramVault).
+pub fn manifest(version: &str, entries: &[ManifestEntry]) -> String {
+    let platforms: serde_json::Map<String, serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            let value = serde_json::json!({
+                "url": entry.url,
+                "signature": entry.signatures.slh_dsa,
+                "ed25519Signature": entry.signatures.ed25519,
+            });
+            (entry.target.to_string(), value)
+        })
+        .collect();
+    let manifest = serde_json::json!({ "version": bare(version), "platforms": platforms });
+    serde_json::to_string_pretty(&manifest).expect("JSON values serialize")
+}
+
+/// The two signatures of `target` in a latest.json already read.
+pub fn manifest_signatures(manifest: &serde_json::Value, target: &str) -> Option<Signatures> {
+    let entry = manifest.get("platforms")?.get(target)?;
+    Some(Signatures {
+        slh_dsa: entry.get("signature")?.as_str()?.to_string(),
+        ed25519: entry.get("ed25519Signature")?.as_str()?.to_string(),
+    })
 }
 
 /// The key file: both secret keys, encrypted with the same password, and
@@ -550,6 +598,68 @@ mod tests {
             signing.sign(PACKAGE, "a.msi", "1.5.0\n"),
             Err(Error::Sign(_))
         ));
+    }
+
+    #[test]
+    fn latest_json_carries_both_signatures_of_each_package() {
+        let f = fixture();
+        let text = manifest(
+            "v1.5.0",
+            &[ManifestEntry {
+                target: WINDOWS_MSI,
+                url: "https://example.org/a.msi",
+                signatures: &f.signatures,
+            }],
+        );
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["version"], "1.5.0");
+        assert_eq!(
+            json["platforms"][WINDOWS_MSI]["url"],
+            "https://example.org/a.msi"
+        );
+        assert_eq!(
+            manifest_signatures(&json, WINDOWS_MSI),
+            Some(f.signatures.clone())
+        );
+        assert_eq!(manifest_signatures(&json, LINUX_APPIMAGE), None);
+        let signatures = manifest_signatures(&json, WINDOWS_MSI).unwrap();
+        assert_eq!(
+            verify(
+                PACKAGE,
+                json["version"].as_str().unwrap(),
+                &signatures,
+                &f.keys
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_keys_in_the_repository_are_one_slh_dsa_and_one_ed25519() {
+        let keys = PublicKeys::release();
+        for (key, algorithm) in [
+            (&keys.slh_dsa, Algorithm::SlhDsa),
+            (&keys.ed25519, Algorithm::Ed25519),
+        ] {
+            let text = decode_text(key).unwrap();
+            assert_eq!(tag(&text), Some(algorithm.key_tag()));
+            minisign_verify::PublicKey::decode(&text).unwrap();
+        }
+    }
+
+    #[test]
+    fn tauri_conf_has_the_same_slh_dsa_key_and_requires_a_signed_version() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../../apps/desktop/tauri.conf.json")).unwrap();
+        let updater = &conf["plugins"]["updater"];
+        assert_eq!(updater["pubkey"], PublicKeys::release().slh_dsa.as_str());
+        assert_eq!(updater["requireSignedVersion"], true);
+        assert_eq!(
+            updater["endpoints"],
+            serde_json::json!([
+                "https://github.com/Mik1810/GramVault/releases/latest/download/latest.json"
+            ])
+        );
     }
 
     #[test]

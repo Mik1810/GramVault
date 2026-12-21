@@ -6,7 +6,10 @@
 //! release workflow), otherwise it is asked for on the terminal.
 
 use clap::{Parser, Subcommand};
-use gramvault_update_signature::{SigningKeys, generate, public_keys};
+use gramvault_update_signature::{
+    LINUX_APPIMAGE, ManifestEntry, PublicKeys, Signatures, SigningKeys, WINDOWS_MSI, generate,
+    manifest, public_keys,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -45,6 +48,23 @@ enum Command {
         version: String,
         #[arg(required = true)]
         packages: Vec<PathBuf>,
+        /// Sign with keys other than GramVault's (tests only).
+        #[arg(long)]
+        other_keys: bool,
+    },
+    /// Writes latest.json from signed packages: each package's address is
+    /// <base-url>/<file name>, its signatures the files `sign` wrote.
+    Manifest {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        base_url: String,
+        #[arg(long)]
+        msi: Option<PathBuf>,
+        #[arg(long)]
+        appimage: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -85,14 +105,64 @@ fn run(command: Command) -> Result<(), String> {
             );
             Ok(())
         }
+        Command::Manifest {
+            version,
+            base_url,
+            msi,
+            appimage,
+            out,
+        } => {
+            let packages: Vec<(&str, PathBuf)> = [(WINDOWS_MSI, msi), (LINUX_APPIMAGE, appimage)]
+                .into_iter()
+                .filter_map(|(target, path)| path.map(|path| (target, path)))
+                .collect();
+            if packages.is_empty() {
+                return Err("give --msi, --appimage or both".to_string());
+            }
+            let mut read_entries = Vec::new();
+            for (target, path) in &packages {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| format!("{}: not a file name", path.display()))?;
+                let url = format!("{}/{name}", base_url.trim_end_matches('/'));
+                let signatures = Signatures {
+                    slh_dsa: read_beside(path, ".sig")?,
+                    ed25519: read_beside(path, ".ed25519.sig")?,
+                };
+                read_entries.push((*target, url, signatures));
+            }
+            let entries: Vec<ManifestEntry> = read_entries
+                .iter()
+                .map(|(target, url, signatures)| ManifestEntry {
+                    target,
+                    url,
+                    signatures,
+                })
+                .collect();
+            std::fs::write(&out, manifest(&version, &entries) + "\n")
+                .map_err(|error| format!("{}: {error}", out.display()))?;
+            println!("{} written for {version}", out.display());
+            Ok(())
+        }
         Command::Sign {
             keys,
             version,
             packages,
+            other_keys,
         } => {
             let password = password("Password of the key file: ")?;
             let signing =
                 SigningKeys::open(&read(&keys)?, &password).map_err(|error| error.to_string())?;
+            // Packages that GramVault itself would refuse: a key file other
+            // than the one of packaging/update/public-keys.json.
+            if !other_keys && *signing.public_keys() != PublicKeys::release() {
+                return Err(
+                    "these are not the keys of packaging/update/public-keys.json \
+                     (--other-keys signs anyway, for tests)"
+                        .to_string(),
+                );
+            }
             for package in packages {
                 let bytes = std::fs::read(&package)
                     .map_err(|error| format!("{}: {error}", package.display()))?;
@@ -149,6 +219,12 @@ fn write_new(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))?;
     file.write_all(text.as_bytes())
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn read_beside(package: &Path, suffix: &str) -> Result<String, String> {
+    let mut path = package.as_os_str().to_owned();
+    path.push(suffix);
+    Ok(read(Path::new(&path))?.trim().to_string())
 }
 
 fn write_beside(package: &Path, suffix: &str, text: &str) -> Result<(), String> {

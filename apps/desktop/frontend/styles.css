@@ -547,6 +547,10 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .update-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .update-lines { display: grid; flex: 1; gap: 2px; }
 .update-end { flex: none; width: 15px; height: 15px; color: var(--muted); }
+/* The update from the app: download progress and the failed state. */
+.update-progress { display: grid; gap: 6px; min-width: 260px; margin-top: 6px; }
+.update-progress span { color: var(--muted); }
+.update-danger { color: var(--danger); }
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
 .toast details { max-width: 320px; }

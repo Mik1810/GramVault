@@ -45,18 +45,70 @@ export function newestRelease(releases: readonly Release[], current: string): st
   return best ? best.join('.') : null;
 }
 
+/**
+ * An update from the app, for the MSI and the AppImage: downloading, ready to
+ * install, waiting for transfers to end, failed (`unverified` when a
+ * signature did not hold), or put off until the next launch.
+ */
+export type Flow =
+  | { phase: 'idle' }
+  | { phase: 'downloading'; done: number; total: number | null }
+  | { phase: 'ready' }
+  | { phase: 'waiting' }
+  | { phase: 'failed'; unverified: boolean }
+  | { phase: 'later' };
+
 /** What the corner of the explorer shows about new versions. */
 export type UpdatesView =
   | { kind: 'none' }
   | { kind: 'ask' }
-  | { kind: 'available'; version: string };
+  | { kind: 'available'; version: string; install: boolean }
+  | { kind: 'downloading'; version: string; done: number; total: number | null }
+  | { kind: 'ready'; version: string }
+  | { kind: 'waiting'; version: string }
+  | { kind: 'failed'; version: string; unverified: boolean };
 
 /**
  * The question until it is answered (unless put off for this launch), then,
  * with the check on, the newest version found until the user closes it.
+ * A copy that updates itself (`selfUpdate`) offers to install it, and then
+ * shows the update's progress.
  */
-export function updatesView(state: { choice: UpdatesChoice; askLater: boolean; latest: string | null; dismissed: string | null }): UpdatesView {
+export function updatesView(state: {
+  choice: UpdatesChoice; askLater: boolean; latest: string | null; dismissed: string | null;
+  selfUpdate?: boolean; flow?: Flow;
+}): UpdatesView {
   if (state.choice === null) return state.askLater ? { kind: 'none' } : { kind: 'ask' };
-  if (state.choice === 'on' && state.latest && state.latest !== state.dismissed) return { kind: 'available', version: state.latest };
-  return { kind: 'none' };
+  if (state.choice !== 'on' || !state.latest || state.latest === state.dismissed) return { kind: 'none' };
+  const version = state.latest;
+  const flow = state.flow ?? { phase: 'idle' };
+  switch (flow.phase) {
+    case 'idle': return { kind: 'available', version, install: state.selfUpdate === true };
+    case 'downloading': return { kind: 'downloading', version, done: flow.done, total: flow.total };
+    case 'ready': return { kind: 'ready', version };
+    case 'waiting': return { kind: 'waiting', version };
+    case 'failed': return { kind: 'failed', version, unverified: flow.unverified };
+    case 'later': return { kind: 'none' };
+  }
+}
+
+/** The part of the session's status that says whether work is running. */
+export type WorkStatus = {
+  transfer?: unknown; rebuild?: unknown;
+  snapshot?: { busy?: string | null; task?: string | null } | null;
+};
+
+/**
+ * Something moving to or from Telegram, or a command still running: an
+ * update waits for it to end (the same rule as the app's update_install).
+ */
+export function workRunning(status: WorkStatus | null | undefined): boolean {
+  if (!status) return false;
+  return status.transfer != null || status.rebuild != null || status.snapshot?.busy != null || status.snapshot?.task != null;
+}
+
+/** The share downloaded, 0 to 100, or null while the size is unknown. */
+export function downloadPercent(done: number, total: number | null): number | null {
+  if (!total || total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
 }

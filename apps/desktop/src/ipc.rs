@@ -382,10 +382,12 @@ pub fn open_my_telegram() -> Result<(), UserError> {
     })
 }
 
-/// The app version, for the About card in Settings.
+/// The app version, for the About card in Settings and the new-version
+/// check: the one in tauri.conf.json, as for the updater (#82). The release
+/// workflow checks that it matches Cargo.toml's.
 #[tauri::command]
-pub fn app_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+pub fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 /// What the About card and the new-version notice open: one of the fixed
