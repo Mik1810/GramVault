@@ -95,4 +95,9 @@ The version of GramVault, links to this guide, the privacy page and the source c
 
 ### Check for new versions
 
-Off until you answer the question GramVault asks once, the first time it opens. When it is on, GramVault looks for a newer version at each launch and shows a notice in the bottom right corner that opens the [Download](../download) page; closing the notice hides it until the next version. Nothing is downloaded or installed by itself: you install the new package as the first time. See [Privacy](../privacy#new-versions).
+Off until you answer the question GramVault asks once, the first time it opens. When it is on, GramVault looks for a newer version at each launch and shows a notice in the bottom right corner; closing the notice hides it until the next version.
+
+- **Windows installer and AppImage:** click the notice to download the new version. When it is ready, choose **Restart and update**: GramVault closes, installs it and starts again. Windows asks for permission once. If a transfer is in progress, GramVault waits for it to finish. **Later** keeps the current version until the next launch.
+- **.deb and Flatpak:** the notice opens the [Download](../download) page; install the new package as the first time.
+
+See [Privacy](../privacy#new-versions).
