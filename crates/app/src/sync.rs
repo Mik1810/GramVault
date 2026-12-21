@@ -1,0 +1,10 @@
+//! Synced folders (#96): a folder of this PC copied into a folder of the
+//! archive when the user asks. One way only, and nothing is ever removed,
+//! here or there. Platform-neutral.
+mod plan;
+mod state;
+
+pub use plan::{Change, Item, NewFolder, ParentRef, Plan, ScanError, Skip, Skipped, build};
+pub use state::{
+    CachedHash, FolderError, HashCache, LastRun, SyncConfig, SyncFolder, check_source,
+};
