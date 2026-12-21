@@ -297,7 +297,7 @@ impl ImportService {
                         Err(UploadError::Staging(
                             StagingError::InvalidSource | StagingError::SourceChanged,
                         )) => item.error = Some("vanished".into()),
-                        Err(UploadError::Staging(StagingError::Budget)) => {
+                        Err(UploadError::Staging(StagingError::Budget | StagingError::Full)) => {
                             item.error = Some("too_large".into());
                         }
                         Err(UploadError::Staging(StagingError::Io)) => {

@@ -514,7 +514,7 @@ impl From<StagingError> for UserError {
         let code = match error {
             StagingError::InvalidSource => Code::SourceUnreadable,
             StagingError::SourceChanged => Code::SourceChanged,
-            StagingError::Budget => Code::FileTooLarge,
+            StagingError::Budget | StagingError::Full => Code::FileTooLarge,
             StagingError::Io => Code::FileInUse,
         };
         Self::of(code, &error)

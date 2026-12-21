@@ -17,14 +17,14 @@ use gramvault_catalog::{
     CatalogError, CatalogHandle,
     outbox::{
         DataPlan, FailureCode, NextStep, OperationChange, OperationSnapshot, OperationState,
-        OperationUpdate,
+        OperationUpdate, PartState,
     },
 };
 use gramvault_domain::{DomainError, OperationId, VaultId};
 use gramvault_protocol::scalars::Timestamp;
 use std::{
     cmp::{Ordering, Reverse},
-    collections::{BinaryHeap, HashMap},
+    collections::{BinaryHeap, HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -36,14 +36,18 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 /// Independent concurrency budgets. Commit is always serial per vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lane {
-    /// Staging copy and hashing; metadata-only validation.
+    /// Metadata-only validation, and files whose copy is already staged.
     Prepare,
+    /// Staging copy and hashing, one file at a time: closed for the rest of
+    /// the round once a file finds no room.
+    Stage,
     Upload,
     /// Reserved for #17; no download jobs are produced yet.
     Download,
 }
 
-const LANES: [Lane; 3] = [Lane::Prepare, Lane::Upload, Lane::Download];
+// Upload before Stage: a file in parts takes the free room first.
+const LANES: [Lane; 4] = [Lane::Prepare, Lane::Upload, Lane::Stage, Lane::Download];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -73,6 +77,7 @@ impl Limits {
     fn of(&self, lane: Lane) -> usize {
         match lane {
             Lane::Prepare => self.prepare,
+            Lane::Stage => 1,
             Lane::Upload => self.upload,
             Lane::Download => self.download,
         }
@@ -126,6 +131,10 @@ pub enum ParkReason {
     Peer,
     /// The vault must accept writes before the upload can make progress.
     ReadOnly,
+    /// Staging must get room back first.
+    Space,
+    /// Room held by a send whose outcome is unknown: the others go on.
+    Unresolved,
 }
 
 /// Where an operation goes next, derived only from its persisted state.
@@ -142,9 +151,10 @@ pub enum Placement {
 pub fn placement(op: &OperationSnapshot) -> Placement {
     match op.next_step() {
         NextStep::WaitForDependencies => Placement::Park(ParkReason::Dependencies),
-        NextStep::ValidateAndPrepare | NextStep::PrepareData | NextStep::MarkMetadataReady => {
-            Placement::Ready(Lane::Prepare)
+        NextStep::ValidateAndPrepare | NextStep::PrepareData => {
+            Placement::Ready(preparation_lane(op))
         }
+        NextStep::MarkMetadataReady => Placement::Ready(Lane::Prepare),
         NextStep::DispatchPreparedData | NextStep::ReconcileData => Placement::Ready(Lane::Upload),
         NextStep::RevalidateAndFreeze
         | NextStep::DispatchFrozenEvent
@@ -155,9 +165,17 @@ pub fn placement(op: &OperationSnapshot) -> Placement {
                 Placement::CommitAt(not_before_ms)
             }
             Some(OperationState::DataSending) => Placement::At(not_before_ms, Lane::Upload),
-            _ => Placement::At(not_before_ms, Lane::Prepare),
+            _ => Placement::At(not_before_ms, preparation_lane(op)),
         },
         NextStep::Done | NextStep::Intervention | NextStep::Cancelled => Placement::Finished,
+    }
+}
+
+fn preparation_lane(op: &OperationSnapshot) -> Lane {
+    if matches!(op.intention.data, DataPlan::Upload { .. }) {
+        Lane::Stage
+    } else {
+        Lane::Prepare
     }
 }
 
@@ -462,6 +480,14 @@ pub struct Scheduler<'a, T> {
     handle: SchedulerHandle,
     stopped: bool,
     stats: SchedulerStats,
+    /// Set when a file found no room: nothing new is staged in this round.
+    /// A scheduler that outlives the round opens again at this time.
+    closed_until: Option<i64>,
+    /// Files in parts with a part to send, which stage before whole files;
+    /// with the index of the part for those about to send one.
+    holding: HashMap<OperationId, Option<u16>>,
+    /// Parts that already had their turn.
+    served: HashSet<(OperationId, u16)>,
 }
 
 impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
@@ -506,6 +532,9 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
             cancel,
             stopped: false,
             stats: SchedulerStats::default(),
+            closed_until: None,
+            holding: HashMap::new(),
+            served: HashSet::new(),
         }
     }
 
@@ -552,13 +581,45 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
         let op = match self.catalog.operation(self.vault, id).await {
             Err(CatalogError::NotFound) => {
                 self.queue.forget(id);
+                self.holding.remove(&id);
                 return Ok(());
             }
             result => result?,
         };
         let key = JobKey::of(&op);
         let now = self.clock.now_ms();
-        match placement(&op) {
+        // A copy already staged needs no room: it goes on even while
+        // staging is closed.
+        let lane = |lane| {
+            if lane == Lane::Stage && self.upload.has_copy(id) {
+                Lane::Prepare
+            } else {
+                lane
+            }
+        };
+        let placed = match placement(&op) {
+            Placement::Ready(ready) => Placement::Ready(lane(ready)),
+            Placement::At(due, later) => Placement::At(due, lane(later)),
+            other => other,
+        };
+        let pending = op
+            .parts
+            .iter()
+            .find(|part| part.phase == PartState::Pending)
+            .map(|part| part.index);
+        match pending {
+            Some(index)
+                if placed == Placement::Ready(Lane::Upload)
+                    && !self.served.contains(&(id, index)) =>
+            {
+                self.holding
+                    .insert(id, op.next_part().map(|part| part.index));
+            }
+            _ => {
+                self.holding.remove(&id);
+            }
+        }
+        match placed {
             Placement::Ready(lane) => self.queue.ready(key, lane),
             Placement::At(due, lane) => self.queue.at(key, due, lane),
             Placement::Park(reason) => self.queue.park(key, reason, now + self.limits.park_ms),
@@ -592,6 +653,9 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
         }
         let mut started = 0;
         for lane in LANES {
+            if lane == Lane::Stage && (self.closed_until.is_some() || !self.holding.is_empty()) {
+                continue;
+            }
             loop {
                 let Ok(permit) = self.semaphores[&lane].clone().try_acquire_owned() else {
                     break;
@@ -694,12 +758,27 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
             Err(error) => return Err(error),
         };
         let wakes_peers = releases_peers(lane, &outcome);
+        // A file in parts that sent, or tried to send, one has had its turn.
+        // Waiting for a peer stages nothing: the turn is not used up.
+        if let Some(Some(index)) = self.holding.remove(&id)
+            && !matches!(
+                outcome,
+                Outcome::Park(ParkReason::Peer | ParkReason::Dependencies)
+            )
+        {
+            self.served.insert((id, index));
+        }
         match outcome {
             Outcome::Reconcile => {
                 self.errors.remove(&id);
                 self.queue.at(key, self.retry.reconcile_at(now), lane);
             }
-            Outcome::Park(reason) => self.queue.park(key, reason, now + self.limits.park_ms),
+            Outcome::Park(reason) => {
+                if reason == ParkReason::Space {
+                    self.closed_until.get_or_insert(now + self.limits.park_ms);
+                }
+                self.queue.park(key, reason, now + self.limits.park_ms);
+            }
             Outcome::Soon => self.queue.at(key, now.saturating_add(SOON_MS), lane),
             Outcome::Error => {
                 let count = self.errors.entry(id).or_insert(0);
@@ -744,8 +823,19 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
         self.rebuild().await?;
         while !self.stopped {
             let now = self.clock.now_ms();
+            // This scheduler lives across rounds: staging opens again only
+            // after the same cleanup a new round would do.
+            if self.closed_until.is_some_and(|due| due <= now) {
+                self.upload.clean_staging().await;
+                self.closed_until = None;
+                self.served.clear();
+            }
             self.dispatch(now).await?;
-            let sleep = self.next_wake().map_or(Duration::from_secs(3600), |due| {
+            let wake = [self.next_wake(), self.closed_until]
+                .into_iter()
+                .flatten()
+                .min();
+            let sleep = wake.map_or(Duration::from_secs(3600), |due| {
                 Duration::from_millis(u64::try_from(due.saturating_sub(now)).unwrap_or(0))
             });
             let busy = !self.running.is_empty();
@@ -777,7 +867,11 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
 const SOON_MS: i64 = 1_000;
 
 fn releases_peers(lane: Lane, outcome: &Outcome) -> bool {
-    lane == Lane::Upload && !matches!(outcome, Outcome::Park(ParkReason::Peer))
+    lane == Lane::Upload
+        && !matches!(
+            outcome,
+            Outcome::Park(ParkReason::Peer | ParkReason::Space | ParkReason::Unresolved)
+        )
 }
 
 async fn run_operation<T: UploadTransport + Sync>(
@@ -803,7 +897,7 @@ async fn run_operation<T: UploadTransport + Sync>(
     }
     crate::debug_marks::mark("op_advance", format_args!("{id} {:?}", op.state));
     let work = upload.advance(id, now_ms, transport);
-    let result = if lane == Lane::Prepare {
+    let result = if matches!(lane, Lane::Prepare | Lane::Stage) {
         // Staging has no remote effect: a cancel may drop it midway.
         tokio::select! {
             result = work => result,
@@ -820,6 +914,8 @@ async fn run_operation<T: UploadTransport + Sync>(
         Ok(UploadStep::Reconcile) => Outcome::Reconcile,
         Ok(UploadStep::WaitingForPeer) => Outcome::Park(ParkReason::Peer),
         Ok(UploadStep::WaitingForDependencies) => Outcome::Park(ParkReason::Dependencies),
+        Ok(UploadStep::WaitingForSpace) => Outcome::Park(ParkReason::Space),
+        Ok(UploadStep::WaitingForUnresolved) => Outcome::Park(ParkReason::Unresolved),
         Ok(_) => Outcome::Refresh,
         // Staging failures were persisted as terminal by the service.
         Err(UploadError::Staging(_)) => Outcome::Refresh,

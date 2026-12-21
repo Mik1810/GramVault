@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- Uploading or importing more than about 4 GB at once no longer fails files for lack of temporary space: they wait for earlier uploads to finish.
+
 ## [1.5.0] - 2026-12-21
 
 ### Added
