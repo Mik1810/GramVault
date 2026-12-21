@@ -21,7 +21,7 @@ Facts and decisions that are not obvious from the code. One line each where poss
 ## Machine setup
 
 - Smart App Control off since 2026-11-28 (the user's choice; never change it). Windows Sandbox fails to start here (2026-12-21) and blocks unsigned exes anyway.
-- Windows has no git in PATH: git/gh run in WSL. `gh` is not usable from the Windows side, so the app cannot track PRs: watch checks with `gh pr checks --watch` in WSL.
+- `gh` is installed on Windows since 2026-12-21 (logged in, keyring); use it from Git Bash when arguments carry quotes. The WSL `gh` still works too.
 - Reading a live SQLite catalog from WSL fails (WAL across OSes): copy the db and its `-wal` first.
 - WSL processes started by a `wsl …` command die when that command ends: start GUI apps with `setsid -f` and keep a `wsl -- sleep` session alive during a test.
 
@@ -38,5 +38,5 @@ Facts and decisions that are not obvious from the code. One line each where poss
 - Cargo does not recompile when only a merged Tauri config (`--config`) changes, e.g. the version: `touch apps/desktop/src/main.rs` between test builds.
 - XML comments cannot contain `--` (an `AppxManifest.xml` comment with `--quit` made makepri fail).
 - `github-pages` environment must allow tags `v*.*.*`, or publishing a release cannot redeploy the site (fixed 2026-12-21).
-- The update tool error "missing field `format`" means the secret holds the public keys instead of the key file.
+- The 1.5.0 signing job failed because `GRAMVAULT_UPDATE_KEYS` held the public keys instead of the key file. The tool now says so, and `gramvault-update-keys check` / the *Update keys check* workflow verify the secrets before a release.
 - Tauri's AppImage restart passes the old image's environment and open files: GramVault relaunches it itself (`updater.rs`).

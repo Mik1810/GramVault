@@ -1,0 +1,36 @@
+name: Update keys check
+
+# Run by hand before a release (or after changing the secrets): checks that
+# GRAMVAULT_UPDATE_KEYS holds the key file, that GRAMVAULT_UPDATE_KEYS_PASSWORD
+# opens it and that its keys are those of packaging/update/public-keys.json.
+# Signs nothing and uploads nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Update keys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the signing tool
+        run: cargo build --locked --release -p gramvault-update-keys
+      - name: Check the key file and its password
+        env:
+          GRAMVAULT_UPDATE_KEYS: ${{ secrets.GRAMVAULT_UPDATE_KEYS }}
+          GRAMVAULT_UPDATE_KEYS_PASSWORD: ${{ secrets.GRAMVAULT_UPDATE_KEYS_PASSWORD }}
+        run: |
+          if [ -z "$GRAMVAULT_UPDATE_KEYS" ] || [ -z "$GRAMVAULT_UPDATE_KEYS_PASSWORD" ]; then
+            echo "GRAMVAULT_UPDATE_KEYS and GRAMVAULT_UPDATE_KEYS_PASSWORD must be set"
+            exit 1
+          fi
+          keys="$RUNNER_TEMP/update-keys.json"
+          trap 'rm -f "$keys"' EXIT
+          (umask 077 && printf '%s' "$GRAMVAULT_UPDATE_KEYS" > "$keys")
+          target/release/gramvault-update-keys check --keys "$keys"

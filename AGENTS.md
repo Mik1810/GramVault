@@ -17,15 +17,14 @@ Shared by every coding agent (Codex reads this file, Claude reads it through CLA
 
 ## Environment (Windows dev PC)
 
-- Shell tools run Windows PowerShell 5.1; git, gh, Rust and Python run in WSL Ubuntu. Anything with quotes, pipes or spaces goes in a scratch bash script run as `wsl -d Ubuntu -- bash /mnt/c/…/script.sh`: PowerShell breaks nested quotes.
+- PowerShell 5.1 breaks native arguments that contain double quotes and spaces (jq filters, `-m "a b"`). For `gh` and `git` with such arguments use Git Bash (gh: `C:\Program Files\GitHub CLI`, logged in as Mik1810; `export PATH="$PATH:/c/Program Files/GitHub CLI"`), not PowerShell. Rust, Python and Linux checks run in WSL Ubuntu; anything quoted for WSL goes in a scratch script run as `wsl -d Ubuntu -- bash /mnt/c/…/script.sh`.
 - Close a running GramVault with `gramvault.exe --quit` (same `GRAMVAULT_DATA_ROOT`), never Stop-Process, never ask the user to quit it.
 - Smart App Control is off; Windows Sandbox does not work on this PC. Run unsigned builds on the host.
 - Reuse the pinned TDLib bundle; no native rebuilds without a concrete reason.
 
 ## Checks
 
-- Focused checks while working; `bash scripts/check-dev.sh` (WSL) at a code boundary.
-- After Rust changes in apps/desktop also run on Windows: `cargo clippy --locked --workspace --all-targets -- -D warnings` (CI has no `desktop-ui`) and the same with `-p gramvault-desktop --features desktop-ui`.
+- Focused checks while working. Before a commit, one command runs everything: `powershell -File scripts/check-all.ps1` (WSL `check-dev.sh`, Windows clippy without and with `desktop-ui` as CI does, TypeScript, `npm test`); one line per check, logs in `target/check-all/`. `-SkipWsl` for a quick Windows-only pass.
 - Frontend logic goes in pure modules tested with `node --test` (`npm test` in apps/desktop). No Playwright or visual regression.
 
 ## Safety
