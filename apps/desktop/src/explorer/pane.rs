@@ -378,7 +378,7 @@ mod tests {
             "GramVault.FileExplorer_1.4.3.0_x64__91ch9jeq4nbmg"
         ));
         assert!(!is_sparse_package(
-            "GramVault.GramVaultforDesktop_1.4.3.0_x64__fh35j8kaycsw0"
+            "GramVault.GramVault_1.5.0.0_x64__fh35j8kaycsw0"
         ));
         assert!(!is_sparse_package(
             "GramVault.FileExplorerTest_1.0.0.0_x64__abc"
