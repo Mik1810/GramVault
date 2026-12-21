@@ -173,10 +173,89 @@ pub async fn update_install(
     #[cfg(target_os = "linux")]
     {
         crate::shutdown(&app);
-        app.restart();
+        if let Err(error) = relaunch_appimage() {
+            eprintln!("gramvault: starting the updated AppImage: {error}");
+            // Tauri's own restart, which keeps the old image's environment.
+            app.restart();
+        }
+        // Closed already: leaving through Tauri would close again and could
+        // remove the single-instance socket the new GramVault just made.
+        std::process::exit(0);
     }
     #[cfg(not(target_os = "linux"))]
     Ok(())
+}
+
+/// Linux: starts the AppImage just replaced, in its own process group and
+/// from the folder the old one was started in, with the environment of the
+/// session rather than the one the old image's AppRun built: inherited, its
+/// paths into the old mount would keep that mount alive and reach the new
+/// GramVault (libraries, GTK schemas).
+#[cfg(target_os = "linux")]
+fn relaunch_appimage() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let missing = |name| std::io::Error::other(format!("{name} is not set"));
+    let appimage = std::env::var_os("APPIMAGE").ok_or_else(|| missing("APPIMAGE"))?;
+    let appdir = std::env::var("APPDIR").map_err(|_| missing("APPDIR"))?;
+    let mut command = Command::new(appimage);
+    command
+        .args(std::env::args_os().skip(1))
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    for (key, value) in std::env::vars_os() {
+        match (key.to_str(), value.to_str()) {
+            (Some(key), Some(value)) => {
+                if let Some(value) = session_value(key, value, &appdir) {
+                    command.env(key, value);
+                }
+            }
+            // Not text: nothing of the image's, kept as it is.
+            _ => {
+                command.env(key, value);
+            }
+        }
+    }
+    if let Some(folder) = std::env::var_os("OWD") {
+        command.current_dir(folder);
+    }
+    // Only standard input, output and error go to the new GramVault: the
+    // old image's runtime left its mount folder and a pipe open, and
+    // inherited they would keep the old image mounted.
+    // SAFETY: between fork and exec only close_range and close run, both
+    // async-signal-safe, and nothing is allocated.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::close_range(3, libc::c_uint::MAX, 0) != 0 {
+                for fd in 3..4096 {
+                    libc::close(fd);
+                }
+            }
+            Ok(())
+        });
+    }
+    command.spawn().map(|_| ())
+}
+
+/// A variable as the session had it before the AppImage started: the
+/// entries of a `:` list that point into the image (`appdir`) are left out,
+/// and so is a variable left with none, or one the image's runtime sets.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn session_value(key: &str, value: &str, appdir: &str) -> Option<String> {
+    if matches!(key, "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD" | "PWD") {
+        return None;
+    }
+    if !value.contains(appdir) {
+        return Some(value.to_string());
+    }
+    let kept: Vec<&str> = value
+        .split(':')
+        .filter(|entry| !entry.is_empty() && !entry.starts_with(appdir))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(":"))
 }
 
 /// Windows: Tauri's updater leaves the installer it ran in
@@ -231,5 +310,42 @@ mod tests {
         assert!(!super::is_leftover("GramVault"));
         assert!(!super::is_leftover("GramVault-1.4.2-updater-a/../b"));
         assert!(!super::is_leftover("Other-1.4.2-updater-kwE662"));
+    }
+
+    #[test]
+    fn the_updated_appimage_starts_without_the_old_image_s_paths() {
+        let image = "/tmp/.mount_GramVaOld";
+        let value = |key, value| super::session_value(key, value, image);
+        assert_eq!(
+            value(
+                "XDG_DATA_DIRS",
+                "/tmp/.mount_GramVaOld/usr/share/:/usr/share:/usr/local/share"
+            ),
+            Some("/usr/share:/usr/local/share".into())
+        );
+        assert_eq!(
+            value(
+                "LD_LIBRARY_PATH",
+                "/tmp/.mount_GramVaOld/usr/lib/:/tmp/.mount_GramVaOld/usr/lib64"
+            ),
+            None
+        );
+        assert_eq!(
+            value(
+                "GSETTINGS_SCHEMA_DIR",
+                "/tmp/.mount_GramVaOld/usr/share/glib-2.0/schemas"
+            ),
+            None
+        );
+        assert_eq!(
+            value("PERLLIB", "/tmp/.mount_GramVaOld/usr/share/perl5/:"),
+            None
+        );
+        assert_eq!(value("HOME", "/home/me"), Some("/home/me".into()));
+        assert_eq!(value("DISPLAY", ":0"), Some(":0".into()));
+        // The runtime of the new image sets these again.
+        for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "PWD"] {
+            assert_eq!(value(key, "/home/me/GramVault.AppImage"), None);
+        }
     }
 }

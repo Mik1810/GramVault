@@ -1778,6 +1778,7 @@ dependencies = [
  "gramvault-protocol",
  "gramvault-update-signature",
  "gtk",
+ "libc",
  "rfd",
  "rusqlite",
  "serde",

@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:windows", "dep:tray-icon", "dep:zbus", "dep:futures-util", "dep:tauri-plugin-updater"]
+desktop-ui = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:gtk", "dep:windows", "dep:tray-icon", "dep:zbus", "dep:futures-util", "dep:tauri-plugin-updater", "dep:libc"]
 custom-protocol = ["tauri?/custom-protocol"]
 
 [dependencies]
@@ -71,6 +71,9 @@ gtk = { version = "=0.18.2", optional = true }
 # Follow the desktop appearance through the same D-Bus library as platform.
 zbus = { workspace = true, optional = true }
 futures-util = { version = "=0.3.34", optional = true, default-features = false }
+# Updates (#82): the updated AppImage starts without the files the old one
+# had open (close_range), the same version the dependencies already use.
+libc = { version = "=0.2.191", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "=2.7.4", optional = true , features = [] }
