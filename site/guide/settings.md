@@ -36,6 +36,10 @@ Where downloaded and opened files are saved. Leave it empty to use the system Do
 
 How much space Telegram's temporary copies take. GramVault keeps no copies of its own: downloads go straight to their folder. **Free up space** deletes Telegram's temporary copies: the files stay in the channel. See [Storage used](./storage).
 
+## Sync
+
+These settings apply to the open archive. See [Sync a folder](./sync).
+
 ## Archive
 
 These settings apply to the open archive, named at the top of the section. With no archive open, the section asks you to open one.
