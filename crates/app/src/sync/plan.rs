@@ -507,6 +507,23 @@ pub fn build(
         .collect();
     let mut plan = Plan::default();
     let mut current = target;
+    let mut root = ParentRef::Existing(target);
+    // A folder just made for this sync may still be on its way.
+    if !parents.contains_key(&target)
+        && let Some(claim) = view
+            .pending
+            .iter()
+            .find(|claim| claim.created == Some((target, true)))
+        && let Some((parent, name)) = &claim.place
+    {
+        plan.known.insert(target, (*parent, name.clone()));
+        plan.creating.insert(target, claim.operation);
+        root = ParentRef::Pending {
+            node: target,
+            operation: claim.operation,
+        };
+        current = *parent;
+    }
     while current != view.root {
         let entry = parents
             .get(&current)
@@ -535,7 +552,7 @@ pub fn build(
     scan.walk(Folder {
         path: source.to_owned(),
         relative: String::new(),
-        parent: ParentRef::Existing(target),
+        parent: root,
     })?;
     Ok((scan.plan, scan.cache))
 }

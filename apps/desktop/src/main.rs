@@ -13,6 +13,10 @@ mod catalog;
 #[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
 mod live;
 
+#[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
+#[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+mod sync;
+
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod ipc;
 
@@ -216,7 +220,17 @@ fn main() -> tauri::Result<()> {
             ipc::explorer_set,
             ipc::explorer_pane_status,
             ipc::explorer_pane_set,
-            ipc::tray_labels
+            ipc::tray_labels,
+            ipc::sync_list,
+            ipc::sync_add,
+            ipc::sync_remove,
+            ipc::sync_scan,
+            ipc::sync_apply,
+            ipc::sync_stop,
+            ipc::sync_status,
+            ipc::sync_page,
+            ipc::sync_dismiss,
+            ipc::sync_open
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {

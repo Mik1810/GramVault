@@ -250,6 +250,21 @@ fn an_unchanged_file_is_not_read_again() {
 }
 
 #[test]
+fn a_target_still_on_its_way_takes_the_files() {
+    let mut bed = Bed::new();
+    let (node, operation) = (NodeId::new_random(), OperationId::new_random());
+    bed.view.pending = vec![PendingClaim {
+        operation,
+        created: Some((node, true)),
+        edited: None,
+        place: Some((bed.view.root, LogicalName::new("Pictures").unwrap())),
+    }];
+    bed.local("a.txt", "x");
+    let (plan, _) = bed.scan(node, &HashCache::new()).unwrap();
+    assert_eq!(plan.items[0].parent, ParentRef::Pending { node, operation });
+}
+
+#[test]
 fn a_check_can_be_interrupted() {
     let bed = Bed::new();
     bed.local("a.txt", "x");

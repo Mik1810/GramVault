@@ -33,6 +33,8 @@ pub struct Run {
     pub left: Vec<Left>,
     /// Files in the plan.
     pub files: u64,
+    /// After "Stop" what did not finish is not a failure.
+    stopped: bool,
 }
 
 /// The folders of the archive from `node` upwards, as the plan saw them.
@@ -155,9 +157,9 @@ impl Run {
                 continue;
             }
             let file = self.names.get(operation).is_some_and(|(_, file)| *file);
-            if !confirmed {
+            if !confirmed && !self.stopped {
                 self.leave(*operation, "failed");
-            } else if file {
+            } else if *confirmed && file {
                 self.uploaded += 1;
             }
         }
@@ -198,10 +200,19 @@ impl Run {
         }
     }
 
-    /// "Stop": nothing more is queued; returns what to cancel.
+    /// "Stop": nothing more is queued; returns what to cancel. A block not
+    /// answered may have been queued in part, so it is watched too.
     pub fn stop(&mut self) -> Vec<Watched> {
+        self.stopped = true;
         self.queue.clear();
-        self.sent.clear();
+        self.outstanding.extend(
+            std::mem::take(&mut self.sent)
+                .into_iter()
+                .map(|entry| Watched {
+                    operation: entry.operation,
+                    depends_on: entry.depends_on,
+                }),
+        );
         self.outstanding.clone()
     }
 

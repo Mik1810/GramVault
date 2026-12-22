@@ -86,6 +86,8 @@ pub struct LiveState {
     /// The archives as folders in File Explorer (#52).
     #[cfg(windows)]
     pub explorer: crate::explorer::Explorer,
+    /// The synced folder being checked or uploaded (#96).
+    sync: crate::sync::Jobs,
 }
 
 impl LiveState {
@@ -93,12 +95,21 @@ impl LiveState {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(PathBuf::from));
+        let sync = crate::sync::Jobs::default();
         Self {
             core: match catalog.rebuilding_hook() {
-                Some(hook) => LiveCore::new(data_root(), exe_dir).on_rebuilding(hook),
+                Some(hook) => {
+                    let jobs = sync.clone();
+                    let hook: crate::live::RebuildingHook = Arc::new(move |vault| {
+                        jobs.invalidate();
+                        hook(vault);
+                    });
+                    LiveCore::new(data_root(), exe_dir).on_rebuilding(hook)
+                }
                 None => LiveCore::new(data_root(), exe_dir),
             },
             inbox: Inbox::default(),
+            sync,
             #[cfg(windows)]
             explorer: crate::explorer::Explorer::default(),
         }
@@ -487,4 +498,193 @@ pub async fn live_queue_download_batch(
     command: Command,
 ) -> Result<serde_json::Value, UserError> {
     state.core.queue_download_batch(command).await
+}
+
+// Synced folders (#96).
+
+fn sync_archive(state: &LiveState) -> Result<crate::sync::Archive, UserError> {
+    state
+        .core
+        .sync_archive()
+        .ok_or_else(|| UserError::new(Code::InvalidRequest).detail("no archive open to write"))
+}
+
+async fn sync_view(
+    catalog: &CatalogState,
+    archive: &crate::sync::Archive,
+) -> Result<gramvault_catalog::queries::sync::SyncView, UserError> {
+    let (account, vault) = (archive.account, archive.vault);
+    read(catalog, move |browser| browser.sync_view(account, vault)).await
+}
+
+/// Runs what reads or writes files off the UI thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, UserError> + Send + 'static,
+) -> Result<T, UserError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| UserError::new(Code::Unexpected).detail(error))?
+}
+
+#[tauri::command]
+pub async fn sync_list(
+    state: tauri::State<'_, LiveState>,
+    catalog: tauri::State<'_, CatalogState>,
+) -> Result<Vec<crate::sync::FolderView>, UserError> {
+    let archive = sync_archive(&state)?;
+    let view = sync_view(&catalog, &archive).await?;
+    blocking(move || crate::sync::folders(&archive, &view)).await
+}
+
+/// Adds a folder of this PC. Without `target`, it goes into the folder of the
+/// same name at the top of the archive, made if it is not there (it is used
+/// while still on its way).
+#[tauri::command]
+pub async fn sync_add(
+    state: tauri::State<'_, LiveState>,
+    catalog: tauri::State<'_, CatalogState>,
+    source: PathBuf,
+    target: Option<gramvault_domain::NodeId>,
+) -> Result<uuid::Uuid, UserError> {
+    let archive = sync_archive(&state)?;
+    let source = {
+        let archive = archive.clone();
+        blocking(move || crate::sync::check(&archive, &source)).await?
+    };
+    let target = match target {
+        Some(target) => target,
+        None => {
+            let name = crate::sync::default_name(&source)?;
+            let view = sync_view(&catalog, &archive).await?;
+            match crate::sync::namesake(&view, &name) {
+                Some(node) => node,
+                None => {
+                    let (command, node) =
+                        crate::sync::new_folder(archive.vault.as_uuid(), view.root, &name);
+                    let answer = state.core.request(command).await?;
+                    let result: gramvault_app::sync::BlockResult =
+                        serde_json::from_value(answer)
+                            .map_err(|error| UserError::new(Code::Unexpected).detail(error))?;
+                    // A file of that name is in the way.
+                    if result.handled.iter().any(|(_, reason)| reason.is_some()) {
+                        return Err(UserError::new(Code::EditNameTaken));
+                    }
+                    node
+                }
+            }
+        }
+    };
+    blocking(move || crate::sync::add(&archive, source, target)).await
+}
+
+#[tauri::command]
+pub async fn sync_remove(
+    state: tauri::State<'_, LiveState>,
+    id: uuid::Uuid,
+) -> Result<(), UserError> {
+    let archive = sync_archive(&state)?;
+    blocking(move || crate::sync::remove(&archive, id)).await
+}
+
+/// Starts the check of a folder; `sync_status` follows it.
+#[tauri::command]
+pub async fn sync_scan(
+    state: tauri::State<'_, LiveState>,
+    catalog: tauri::State<'_, CatalogState>,
+    id: uuid::Uuid,
+) -> Result<(), UserError> {
+    let archive = sync_archive(&state)?;
+    let jobs = state.sync.clone();
+    let (preview, stop, seen) = jobs.begin(archive.vault, id)?;
+    match sync_view(&catalog, &archive).await {
+        Ok(view) => {
+            tauri::async_runtime::spawn_blocking(move || {
+                jobs.scanned(
+                    preview,
+                    crate::sync::scan(&archive, &view, id, &stop, &seen),
+                );
+            });
+        }
+        Err(error) => jobs.scanned(preview, Err(error)),
+    }
+    Ok(())
+}
+
+/// Uploads the preview the user confirmed.
+#[tauri::command]
+pub async fn sync_apply(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, LiveState>,
+    preview: u64,
+) -> Result<(), UserError> {
+    use tauri::Manager;
+    let archive = sync_archive(&state)?;
+    let jobs = state.sync.clone();
+    let (folder, run, skipped, stop) = jobs.confirm(archive.vault, preview)?;
+    tauri::async_runtime::spawn(async move {
+        let result = crate::sync::drive(
+            run,
+            archive.vault.as_uuid(),
+            &stop,
+            |command| {
+                let app = app.clone();
+                async move { app.state::<LiveState>().core.request(command).await }
+            },
+            |run| jobs.progress(run),
+            crate::sync::POLL,
+        )
+        .await;
+        if let Ok(run) = &result {
+            // Losing this only loses the date shown in the list.
+            let left = skipped + run.left.len() as u64;
+            let _ = crate::sync::finished(&archive, folder, run.uploaded, left);
+        }
+        jobs.ended(result);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_stop(state: tauri::State<'_, LiveState>) {
+    state.sync.stop();
+}
+
+#[tauri::command]
+pub fn sync_status(state: tauri::State<'_, LiveState>) -> Result<crate::sync::Status, UserError> {
+    Ok(state.sync.status(sync_archive(&state)?.vault))
+}
+
+#[tauri::command]
+pub fn sync_page(
+    state: tauri::State<'_, LiveState>,
+    skipped: bool,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<crate::sync::Row>, UserError> {
+    Ok(state
+        .sync
+        .page(sync_archive(&state)?.vault, skipped, offset, limit))
+}
+
+#[tauri::command]
+pub fn sync_dismiss(state: tauri::State<'_, LiveState>) {
+    state.sync.dismiss();
+}
+
+/// "Open the folder on this PC".
+#[tauri::command]
+pub async fn sync_open(
+    state: tauri::State<'_, LiveState>,
+    id: uuid::Uuid,
+) -> Result<(), UserError> {
+    let archive = sync_archive(&state)?;
+    blocking(move || {
+        let folder = crate::sync::folder(&archive, id)?;
+        if !folder.source.is_dir() {
+            return Err(UserError::new(Code::SourceMissing));
+        }
+        gramvault_platform::open::open_with_default_app(&folder.source)
+            .map_err(|error| UserError::new(Code::OpenFailed).detail(error))
+    })
+    .await
 }

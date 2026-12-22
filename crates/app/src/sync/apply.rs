@@ -314,6 +314,11 @@ pub async fn apply(
     block: &Block,
     deadline: Instant,
 ) -> Result<BlockResult, CatalogError> {
+    // A lost fork makes the archive read-only: what is queued stays for the
+    // realignment, and the run must not wait for it.
+    if let Some(reason) = catalog.vault(vault).await?.read_only {
+        return Err(DomainError::ReadOnly { reason }.into());
+    }
     let mut result = BlockResult::default();
     for watched in &block.watch {
         match state(catalog, vault, watched.operation).await? {
