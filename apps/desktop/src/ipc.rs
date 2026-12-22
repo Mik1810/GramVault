@@ -620,7 +620,7 @@ pub async fn sync_apply(
     use tauri::Manager;
     let archive = sync_archive(&state)?;
     let jobs = state.sync.clone();
-    let (folder, run, skipped, stop) = jobs.confirm(archive.vault, preview)?;
+    let (folder, run, stop) = jobs.confirm(archive.vault, preview)?;
     tauri::async_runtime::spawn(async move {
         let result = crate::sync::drive(
             run,
@@ -634,12 +634,15 @@ pub async fn sync_apply(
             crate::sync::POLL,
         )
         .await;
-        if let Ok(run) = &result {
+        let uploaded = result.as_ref().ok().map(|run| run.uploaded);
+        let left = jobs.ended(result);
+        // A stopped sync is not a sync done: the date stays.
+        if let Some(uploaded) = uploaded
+            && !jobs.stopped()
+        {
             // Losing this only loses the date shown in the list.
-            let left = skipped + run.left.len() as u64;
-            let _ = crate::sync::finished(&archive, folder, run.uploaded, left);
+            let _ = crate::sync::finished(&archive, folder, uploaded, left);
         }
-        jobs.ended(result);
     });
     Ok(())
 }

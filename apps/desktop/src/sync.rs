@@ -359,8 +359,16 @@ where
 enum Phase {
     Scanning,
     Ready(Box<Plan>),
-    Applying { uploaded: u64, files: u64 },
-    Done { uploaded: u64, left: Vec<Left> },
+    Applying {
+        uploaded: u64,
+        files: u64,
+    },
+    Done {
+        uploaded: u64,
+        left: Vec<Left>,
+        /// "Stop" left part of the preview undone.
+        stopped: bool,
+    },
     Failed(UserError),
 }
 
@@ -374,6 +382,8 @@ struct Job {
     /// Set to interrupt the check or the upload.
     stop: Arc<AtomicBool>,
     seen: Arc<AtomicU64>,
+    /// Left out by the check, shown with what the upload leaves out.
+    skipped: Vec<Left>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -393,6 +403,10 @@ pub struct Status {
     pub skipped: u64,
     pub uploaded: u64,
     pub files: u64,
+    /// Folders the preview creates.
+    pub folders: u64,
+    /// The upload was stopped before the end.
+    pub stopped: bool,
     pub error: Option<UserError>,
 }
 
@@ -435,6 +449,7 @@ impl Jobs {
             phase: Phase::Scanning,
             stop: Arc::clone(&stop),
             seen: Arc::clone(&seen),
+            skipped: Vec::new(),
         });
         Ok((preview, stop, seen))
     }
@@ -475,7 +490,7 @@ impl Jobs {
         &self,
         vault: VaultId,
         preview: u64,
-    ) -> Result<(Uuid, Run, u64, Arc<AtomicBool>), UserError> {
+    ) -> Result<(Uuid, Run, Arc<AtomicBool>), UserError> {
         let mut job = self.lock();
         let refused = || UserError::new(Code::InvalidRequest).detail("no preview to confirm");
         let job = job
@@ -485,12 +500,20 @@ impl Jobs {
         let Phase::Ready(plan) = &job.phase else {
             return Err(refused());
         };
-        let (run, skipped) = (Run::new(plan), plan.skipped.len() as u64);
+        let run = Run::new(plan);
+        job.skipped = plan
+            .skipped
+            .iter()
+            .map(|item| Left {
+                relative: item.relative.clone(),
+                reason: item.reason.code().to_owned(),
+            })
+            .collect();
         job.phase = Phase::Applying {
             uploaded: 0,
             files: run.files,
         };
-        Ok((job.folder, run, skipped, Arc::clone(&job.stop)))
+        Ok((job.folder, run, Arc::clone(&job.stop)))
     }
 
     pub fn progress(&self, run: &Run) {
@@ -502,16 +525,35 @@ impl Jobs {
         }
     }
 
-    pub fn ended(&self, result: Result<Run, UserError>) {
-        if let Some(job) = self.lock().as_mut() {
-            job.phase = match result {
-                Ok(run) => Phase::Done {
+    /// Returns how many files were left out in all.
+    pub fn ended(&self, result: Result<Run, UserError>) -> u64 {
+        let mut current = self.lock();
+        let Some(job) = current.as_mut() else {
+            return 0;
+        };
+        match result {
+            Ok(run) => {
+                let mut left = std::mem::take(&mut job.skipped);
+                left.extend(run.left);
+                let count = left.len() as u64;
+                job.phase = Phase::Done {
                     uploaded: run.uploaded,
-                    left: run.left,
-                },
-                Err(error) => Phase::Failed(error),
-            };
+                    left,
+                    stopped: job.stop.load(Ordering::Relaxed),
+                };
+                count
+            }
+            Err(error) => {
+                job.phase = Phase::Failed(error);
+                0
+            }
         }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|job| job.stop.load(Ordering::Relaxed))
     }
 
     /// "Stop": interrupts the check, or queues nothing more.
@@ -569,14 +611,20 @@ impl Jobs {
                 status.bytes = plan.bytes;
                 status.skipped = plan.skipped.len() as u64;
                 status.files = plan.items.len() as u64;
+                status.folders = plan.folders.len() as u64;
             }
             Phase::Applying { uploaded, files } => {
                 status.phase = "applying";
                 status.uploaded = *uploaded;
                 status.files = *files;
             }
-            Phase::Done { uploaded, left } => {
+            Phase::Done {
+                uploaded,
+                left,
+                stopped,
+            } => {
                 status.phase = "done";
+                status.stopped = *stopped;
                 status.uploaded = *uploaded;
                 status.skipped = left.len() as u64;
             }

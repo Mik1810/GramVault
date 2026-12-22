@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Sync a folder**: in Settings, Sync, choose a folder of this PC and copy its new and modified files into the archive with Sync now, after seeing what changes. Nothing is ever deleted, on the PC or in the archive.
+
 ### Fixed
 
 - Uploading or importing more than about 4 GB at once no longer fails files for lack of temporary space: they wait for earlier uploads to finish.
