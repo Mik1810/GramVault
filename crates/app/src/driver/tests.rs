@@ -860,3 +860,25 @@ fn a_realignment_asks_for_a_checkpoint_until_one_is_made() {
     auto.after_realign();
     assert_eq!(auto.due_to_look(start + CHECKPOINT_RETRY), None);
 }
+
+/// A recheck during a send would read the file back and hold the driver.
+#[test]
+fn a_light_recheck_waits_for_the_file_being_sent() {
+    use crate::transfer_progress::{Direction, TransferProgress};
+    let moving = |direction| {
+        Some(TransferProgress {
+            direction,
+            done: 1,
+            total: 2,
+            files: 1,
+        })
+    };
+    for kind in [CheckKind::Activity, CheckKind::Idle] {
+        assert!(kind.waits_for(moving(Direction::Upload)));
+        assert!(!kind.waits_for(moving(Direction::Download)));
+        assert!(!kind.waits_for(None));
+    }
+    for kind in [CheckKind::Startup, CheckKind::Reconnect] {
+        assert!(!kind.waits_for(moving(Direction::Upload)));
+    }
+}

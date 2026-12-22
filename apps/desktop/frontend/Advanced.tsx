@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
@@ -17,6 +17,7 @@ import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } fr
 import { LanguagePicker } from './i18n/LanguagePicker';
 import { PasswordField } from './PasswordField';
 import { useFromStore } from './storeInstall';
+import { SyncSettings } from './SyncSettings';
 import { UpdatesCard } from './UpdateNotice';
 import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
@@ -474,6 +475,7 @@ function ArchivePasswordCard({ live, vault, busy }: { live: Live; vault: string;
 const SECTIONS = [
   { id: 'general', Icon: SlidersHorizontal },
   { id: 'files', Icon: HardDrive },
+  { id: 'sync', Icon: FolderSync },
   { id: 'archive', Icon: Archive },
   { id: 'account', Icon: UserRound },
   { id: 'maintenance', Icon: Wrench },
@@ -543,6 +545,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
   const scope: Record<SectionId, string | null> = {
     general: t('settings.sections.thisPc'),
     files: t('settings.sections.thisPc'),
+    sync: !open ? t('settings.sections.archiveClosed')
+      : archiveName ? t('settings.sections.archiveOf', { name: archiveName }) : t('settings.sections.archiveOpen'),
     archive: !open ? t('settings.sections.archiveClosed')
       : archiveName ? t('settings.sections.archiveOf', { name: archiveName }) : t('settings.sections.archiveOpen'),
     account: t('settings.sections.accountHint'),
@@ -585,6 +589,10 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           </div>
         </section>
       </>;
+      case 'sync': {
+        const vault = (snapshot?.selection ?? snapshot?.saved_selection)?.vault_id;
+        return open && vault ? <SyncSettings key={vault} live={live} vault={vault} /> : null;
+      }
       case 'archive': return <>
         {open && <SpaceCard live={live} />}
         {encryptedVault && <ArchivePasswordCard key={encryptedVault} vault={encryptedVault} live={live} busy={busy} />}

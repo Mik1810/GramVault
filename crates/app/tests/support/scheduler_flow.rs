@@ -4,10 +4,12 @@ use gramvault_app::{
     session::SessionEffect,
     transfers::{
         CancelOutcome, CancelRegistry, CancelService, Clock as SchedulerClock, ExpectedDocument,
-        Limits, RetryPolicy, Scheduler, Stager, UploadService, UploadTransport,
+        Limits, RetryPolicy, Scheduler, Stager, SystemClock, UploadService, UploadStep,
+        UploadTransport,
     },
 };
-use gramvault_catalog::outbox::TransferState;
+use gramvault_catalog::outbox::{FailureCode, TransferState};
+use gramvault_protocol::crypto::ArchiveKey;
 use std::{
     sync::{
         Arc,
@@ -84,6 +86,9 @@ struct Bed {
     catalog: Catalog,
     seed: VaultSeed,
     clock: Clock,
+    /// Staging budget, per-document limit and part size of `upload()`.
+    staging: (u64, u64, Option<u64>),
+    key: Option<Arc<ArchiveKey>>,
 }
 
 impl Bed {
@@ -101,6 +106,8 @@ impl Bed {
                 catalog,
                 seed,
                 clock,
+                staging: (1 << 20, 1 << 20, None),
+                key: None,
             },
             fake,
         )
@@ -112,6 +119,8 @@ impl Bed {
             catalog,
             seed,
             clock,
+            staging,
+            key,
         } = self;
         catalog.close().unwrap();
         let catalog = Rig::open_catalog(dir.path());
@@ -122,6 +131,8 @@ impl Bed {
                 catalog,
                 seed,
                 clock,
+                staging,
+                key,
             },
             fake,
         )
@@ -130,11 +141,73 @@ impl Bed {
     fn upload(&self) -> UploadService {
         let root = self.dir.path().join("staging-files");
         fs::create_dir_all(&root).unwrap();
-        UploadService::new(
-            self.catalog.handle(),
-            self.seed.vault_id,
-            Stager::new(root, 1 << 20, 0, 1 << 20).unwrap(),
-        )
+        let (budget, limit, part) = self.staging;
+        let mut stager = Stager::new(root, budget, 0, limit).unwrap();
+        if let Some(key) = &self.key {
+            stager = stager.with_archive_key(key.clone());
+        }
+        if let Some(part) = part {
+            stager = stager.with_part_size(part);
+        }
+        UploadService::new(self.catalog.handle(), self.seed.vault_id, stager)
+    }
+
+    /// One step of the app: the cleanup, a new scheduler run until nothing is
+    /// due, and the cleanup again.
+    async fn round(&self, probe: &Probe) {
+        self.upload().clean_staging().await;
+        let mut scheduler = self.scheduler(probe, Limits::default());
+        scheduler.rebuild().await.unwrap();
+        scheduler.run_until_idle(self.clock.now()).await.unwrap();
+        self.upload().clean_staging().await;
+        self.clock.advance_to(self.clock.now() + 20_000);
+    }
+
+    /// Sends are left pending, as TDLib does, so they are confirmed in a
+    /// later round.
+    async fn rounds(&self, probe: &Probe) {
+        probe.fake.script(vec![Mode::Early; 64]);
+        for _ in 0..12 {
+            self.round(probe).await;
+        }
+    }
+
+    fn staged(&self, name: &str) -> std::path::PathBuf {
+        self.dir.path().join("staging-files").join(name)
+    }
+
+    /// Stages `content` as the copy of an operation, as an interrupted run
+    /// or a file put back after a fork leaves it.
+    fn leave_copy(&self, name: String, content: &[u8]) {
+        fs::write(self.staged(&name), content).unwrap();
+    }
+
+    fn staged_bytes(&self) -> u64 {
+        fn below(folder: &std::path::Path) -> u64 {
+            fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    match entry.metadata().unwrap() {
+                        metadata if metadata.is_dir() => below(&entry.path()),
+                        metadata => metadata.len(),
+                    }
+                })
+                .sum()
+        }
+        below(&self.dir.path().join("staging-files"))
+    }
+
+    async fn failure(&self, id: OperationId) -> Option<FailureCode> {
+        self.state(id).await.failure
+    }
+
+    async fn states(&self, ids: &[OperationId]) -> Vec<OperationState> {
+        let mut states = Vec::new();
+        for id in ids {
+            states.push(self.state(*id).await.state);
+        }
+        states
     }
 
     fn scheduler<'p>(&self, transport: &'p Probe, limits: Limits) -> Scheduler<'p, Probe> {
@@ -151,7 +224,10 @@ impl Bed {
     async fn submit_file(&self, name: &str, content: &[u8]) -> OperationId {
         let source = self.dir.path().join(format!("source-{name}"));
         fs::write(&source, content).unwrap();
-        let id = OperationId::new_random();
+        // Increasing, so that files are taken in the order they are queued.
+        static NEXT: AtomicUsize = AtomicUsize::new(1_000);
+        let next = NEXT.fetch_add(1, Ordering::SeqCst) as u128;
+        let id = OperationId::from_uuid(uuid(next)).unwrap();
         let intention = Intention::new(
             Command {
                 operation_id: id,
@@ -418,4 +494,454 @@ async fn shutdown_with_a_full_queue_keeps_every_intention() {
     }
     assert_eq!(sending, 1, "only the interrupted send needs reconciliation");
     assert_eq!(bed.head().await, 0);
+}
+
+#[tokio::test]
+async fn a_queue_larger_than_staging_completes() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let mut ids = Vec::new();
+    for n in 0..5_u8 {
+        ids.push(bed.submit_file(&format!("file-{n}.bin"), &[n; 4_000]).await);
+    }
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.rounds(&probe).await;
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Complete; 5]);
+    // One document and one event each: waiting sends nothing twice.
+    assert_eq!(probe.fake.requests(), 10);
+    assert_eq!(bed.staged_bytes(), 0);
+}
+
+#[tokio::test]
+async fn a_file_in_parts_waits_for_the_staging_taken_by_other_files() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..12_000_u32).map(|n| (n % 251) as u8).collect();
+    let ids = vec![
+        bed.submit_file("large.bin", &large).await,
+        bed.submit_file("a.bin", &[1; 4_000]).await,
+        bed.submit_file("b.bin", &[2; 4_000]).await,
+    ];
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.rounds(&probe).await;
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Complete; 3]);
+}
+
+#[tokio::test]
+async fn a_file_is_queued_while_staging_is_taken_by_another() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let first = bed.submit_file("first.bin", &[1; 6_000]).await;
+    bed.upload().advance(first, 0, &fake).await.unwrap();
+    let second = bed.submit_file("second.bin", &[2; 6_000]).await;
+    assert_eq!(bed.state(second).await.state, OperationState::Queued);
+}
+
+#[tokio::test]
+async fn a_large_file_is_not_overtaken_while_staging_is_closed() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let first = bed.submit_file("first.bin", &[1; 6_000]).await;
+    let large = bed.submit_file("large.bin", &[2; 6_000]).await;
+    let small = bed.submit_file("small.bin", &[3; 1_000]).await;
+    let folder = bed.submit_directory("folder").await;
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    probe.fake.script(vec![Mode::Early; 64]);
+    bed.round(&probe).await;
+    assert_eq!(bed.state(large).await.state, OperationState::Preparing);
+    assert_eq!(bed.state(small).await.state, OperationState::Queued);
+    for _ in 0..8 {
+        bed.round(&probe).await;
+    }
+    assert_eq!(
+        bed.states(&[first, large, small, folder]).await,
+        vec![OperationState::Complete; 4]
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_file_can_be_cancelled_and_the_queue_survives_restarts() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let first = bed.submit_file("first.bin", &[1; 6_000]).await;
+    let waiting = bed.submit_file("waiting.bin", &[2; 6_000]).await;
+    let last = bed.submit_file("last.bin", &[3; 6_000]).await;
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    probe.fake.script(vec![Mode::Early; 64]);
+    bed.round(&probe).await;
+    bed.cancel().cancel(waiting).await.unwrap();
+    drop(probe);
+
+    let (bed, fake) = bed.reopen();
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.rounds(&probe).await;
+    assert_eq!(
+        bed.states(&[first, waiting, last]).await,
+        vec![
+            OperationState::Complete,
+            OperationState::Cancelled,
+            OperationState::Complete
+        ]
+    );
+}
+
+#[tokio::test]
+async fn files_fail_when_only_copies_that_must_stay_take_the_space() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let uncertain = bed.submit_file("uncertain.bin", &[1; 8_000]).await;
+    fake.script([Mode::Timeout]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.round(&probe).await;
+    bed.cancel().cancel(uncertain).await.unwrap();
+    let ids = [
+        bed.submit_file("one.bin", &[2; 6_000]).await,
+        bed.submit_file("two.bin", &[3; 6_000]).await,
+    ];
+    for _ in 0..3 {
+        bed.round(&probe).await;
+    }
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Failed; 2]);
+    for id in ids {
+        assert_eq!(bed.failure(id).await, Some(FailureCode::DiskBudget));
+    }
+    assert_eq!(bed.staged_bytes(), 8_000, "the uncertain copy stays");
+}
+
+#[tokio::test]
+async fn a_file_with_its_copy_already_staged_passes_the_files_that_wait() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let head = [
+        bed.submit_file("head-1.bin", &[1; 6_000]).await,
+        bed.submit_file("head-2.bin", &[2; 6_000]).await,
+    ];
+    let ready = bed.submit_file("ready.bin", &[3; 9_000]).await;
+    bed.leave_copy(format!("{ready}.ready"), &[3; 9_000]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.rounds(&probe).await;
+    assert_eq!(bed.state(ready).await.state, OperationState::Complete);
+    assert_eq!(bed.states(&head).await, vec![OperationState::Complete; 2]);
+}
+
+#[tokio::test]
+async fn sent_parts_left_on_disk_are_removed_before_the_next_one() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..12_000_u32).map(|n| (n % 251) as u8).collect();
+    let id = bed.submit_file("large.bin", &large).await;
+    let upload = bed.upload();
+    // The plan, then three of the four parts: each a byte short of the limit.
+    for _ in 0..3 {
+        upload.advance(id, 0, &fake).await.unwrap();
+    }
+    // As after a restart between the confirmations and the removals.
+    bed.leave_copy(format!("{id}.p001.ready"), &large[..4_000]);
+    bed.leave_copy(format!("{id}.p002.ready"), &large[4_000..8_000]);
+    assert_eq!(
+        upload.advance(id, 0, &fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    assert_eq!(
+        upload.advance(id, 0, &fake).await.unwrap(),
+        UploadStep::ReadyToCommit
+    );
+    assert_eq!(bed.staged_bytes(), 0);
+}
+
+#[tokio::test]
+async fn files_in_parts_larger_than_staging_together_all_complete() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let mut ids = Vec::new();
+    for n in 0..3_u8 {
+        ids.push(
+            bed.submit_file(&format!("large-{n}.bin"), &[n; 12_000])
+                .await,
+        );
+    }
+    for n in 3..6_u8 {
+        ids.push(
+            bed.submit_file(&format!("small-{n}.bin"), &[n; 3_000])
+                .await,
+        );
+    }
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    probe.fake.script(vec![Mode::Early; 64]);
+    for _ in 0..30 {
+        bed.round(&probe).await;
+    }
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Complete; 6]);
+}
+
+#[tokio::test]
+async fn identical_files_over_the_budget_and_a_failed_send_still_complete() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        ids.push(bed.submit_file(&format!("same-{n}.bin"), &[9; 4_000]).await);
+    }
+    fake.script([Mode::WaitUntil(30_000)]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.rounds(&probe).await;
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Complete; 4]);
+}
+
+#[tokio::test]
+async fn a_long_lived_scheduler_reopens_staging_after_cleaning() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let ids = [
+        bed.submit_file("one.bin", &[1; 6_000]).await,
+        bed.submit_file("two.bin", &[2; 6_000]).await,
+    ];
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    let scheduler = Scheduler::new(
+        bed.upload(),
+        bed.catalog.handle(),
+        probe.as_ref(),
+        Arc::new(SystemClock),
+        Limits {
+            park_ms: 50,
+            ..Limits::default()
+        },
+        RetryPolicy::default(),
+    );
+    let handle = scheduler.handle();
+    let stop = async {
+        while bed.states(&ids).await != vec![OperationState::Complete; 2] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(handle.shutdown());
+    };
+    let (stats, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(scheduler.run(), stop)
+    })
+    .await
+    .unwrap();
+    stats.unwrap();
+}
+
+/// A folder that lets nothing be removed stands for copies held open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_that_cannot_be_removed_is_not_waited_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let done = bed.submit_file("done.bin", &[1; 8_000]).await;
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    let mut scheduler = bed.scheduler(&probe, Limits::default());
+    scheduler.rebuild().await.unwrap();
+    scheduler.run_until_idle(0).await.unwrap();
+    drop(scheduler);
+    assert_eq!(bed.state(done).await.state, OperationState::Complete);
+
+    let folder = bed.staged("");
+    let writable = fs::metadata(&folder).unwrap().permissions();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(bed.upload().clean_staging().await, 0);
+    fs::set_permissions(&folder, writable).unwrap();
+
+    let next = bed.submit_file("next.bin", &[2; 6_000]).await;
+    bed.upload()
+        .advance(next, 0, &probe.fake)
+        .await
+        .unwrap_err();
+    assert_eq!(bed.failure(next).await, Some(FailureCode::DiskBudget));
+    // The next cleanup removes it, and it no longer counts as held.
+    assert_eq!(bed.upload().clean_staging().await, 1);
+}
+
+#[tokio::test]
+async fn an_encrypted_queue_larger_than_staging_completes() {
+    let key = Arc::new(ArchiveKey::generate());
+    let rig = Rig::with_recipient(Some(key.recipient_sha256().into())).await;
+    let (mut bed, fake) = Bed::new(rig);
+    bed.catalog
+        .handle()
+        .unlock(bed.seed.vault_id, key.clone())
+        .await
+        .unwrap();
+    bed.key = Some(key);
+    // Each sealed document carries 64 KiB of overhead: room for two.
+    bed.staging = (400_000, 200_000, Some(80_000));
+    let mut ids = Vec::new();
+    for n in 0..4_u8 {
+        ids.push(
+            bed.submit_file(&format!("file-{n}.bin"), &[n; 100_000])
+                .await,
+        );
+    }
+    ids.push(bed.submit_file("large.bin", &[9; 500_000]).await);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    probe.fake.script(vec![Mode::Early; 64]);
+    for _ in 0..30 {
+        bed.round(&probe).await;
+    }
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Complete; 5]);
+    assert_eq!(bed.staged_bytes(), 0);
+}
+
+/// A link cannot be removed by the stager: it stands for a part held open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sent_part_that_cannot_be_removed_does_not_stop_the_upload() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..12_000_u32).map(|n| (n % 251) as u8).collect();
+    let id = bed.submit_file("large.bin", &large).await;
+    let upload = bed.upload();
+    for _ in 0..2 {
+        upload.advance(id, 0, &fake).await.unwrap();
+    }
+    let stuck = bed.staged(&format!("{id}.p001.ready"));
+    std::os::unix::fs::symlink(bed.dir.path().join("elsewhere"), &stuck).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            upload.advance(id, 0, &fake).await.unwrap(),
+            UploadStep::Prepared
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_part_takes_its_turn_before_new_whole_files() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (6_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..12_000_u32).map(|n| (n % 251) as u8).collect();
+    let large = bed.submit_file("large.bin", &large).await;
+    let mut small = Vec::new();
+    for n in 0..4_u8 {
+        small.push(
+            bed.submit_file(&format!("small-{n}.bin"), &[n; 3_000])
+                .await,
+        );
+    }
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    // Confirmed at once: the next part is ready while small files wait.
+    let mut scheduler = bed.scheduler(&probe, Limits::default());
+    scheduler.rebuild().await.unwrap();
+    scheduler.run_until_idle(0).await.unwrap();
+    assert_eq!(bed.state(large).await.state, OperationState::Complete);
+}
+
+/// Files whose names only look like staged ones are nobody's.
+#[tokio::test]
+async fn a_cleanup_leaves_files_it_did_not_write() {
+    let (bed, _fake) = Bed::new(Rig::new().await);
+    let id = bed.submit_file("closed.txt", FILE).await;
+    bed.cancel().cancel(id).await.unwrap();
+    let upload = bed.upload();
+    let unknown = [
+        format!("{id}.backup.part"),
+        format!("{id}.personal.ready"),
+        format!("{id}.p1.ready"),
+        format!("{id}.p000.ready"),
+        format!("{id}.p000.part"),
+        format!("event-{id}.part"),
+    ];
+    for name in &unknown {
+        bed.leave_copy(name.clone(), b"keep");
+    }
+    bed.leave_copy(format!("{id}.ready"), FILE);
+    bed.leave_copy(format!("{id}.p001.ready"), FILE);
+    assert_eq!(upload.clean_staging().await, 1);
+    for name in &unknown {
+        assert!(bed.staged(name).exists(), "{name}");
+    }
+    assert!(!bed.staged(&format!("{id}.ready")).exists());
+    assert!(!bed.staged(&format!("{id}.p001.ready")).exists());
+}
+
+#[tokio::test]
+async fn a_send_of_unknown_outcome_does_not_hold_back_files_that_fit() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 10_000, None);
+    let unknown = bed.submit_file("unknown.bin", &[1; 8_000]).await;
+    fake.script([Mode::Timeout]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.round(&probe).await;
+    let large = bed.submit_file("large.bin", &[2; 6_000]).await;
+    let small = bed.submit_file("small.bin", &[3; 1_000]).await;
+    for _ in 0..3 {
+        bed.round(&probe).await;
+    }
+    assert_eq!(bed.state(unknown).await.state, OperationState::DataUnknown);
+    assert_eq!(bed.state(large).await.state, OperationState::Preparing);
+    assert_eq!(bed.state(small).await.state, OperationState::Complete);
+}
+
+/// Two files in parts, each with a sent part it cannot remove, must not
+/// wait for each other: a folder that lets nothing be removed holds both.
+#[cfg(unix)]
+#[tokio::test]
+async fn two_files_holding_their_parts_do_not_wait_for_each_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..12_000_u32).map(|n| (n % 251) as u8).collect();
+    let ids = [
+        bed.submit_file("one.bin", &large).await,
+        bed.submit_file("two.bin", &large[1..]).await,
+    ];
+    let upload = bed.upload();
+    for id in ids {
+        for _ in 0..2 {
+            upload.advance(id, 0, &fake).await.unwrap();
+        }
+    }
+    for id in ids {
+        bed.leave_copy(format!("{id}.p001.ready"), &large[..4_000]);
+    }
+    let folder = bed.staged("");
+    let writable = fs::metadata(&folder).unwrap().permissions();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    for _ in 0..30 {
+        for id in ids {
+            let _ = upload.advance(id, 0, &fake).await;
+        }
+    }
+    fs::set_permissions(&folder, writable).unwrap();
+    assert_eq!(bed.states(&ids).await, vec![OperationState::Failed; 2]);
+}
+
+/// A folder in the place of a sent part stands for one held open for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_part_held_for_good_is_not_waited_for_forever() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..12_000_u32).map(|n| (n % 251) as u8).collect();
+    let id = bed.submit_file("large.bin", &large).await;
+    let upload = bed.upload();
+    for _ in 0..2 {
+        upload.advance(id, 0, &fake).await.unwrap();
+    }
+    fs::create_dir(bed.staged(&format!("{id}.p001.ready"))).unwrap();
+    // Room for the next part only once the held one is gone, whatever the size a folder has here.
+    bed.leave_copy("unknown".to_owned(), &[0; 6_010]);
+    let wait = async |times: usize| {
+        for _ in 0..times {
+            assert_eq!(
+                upload.advance(id, 0, &fake).await.unwrap(),
+                UploadStep::WaitingForSpace
+            );
+        }
+    };
+    wait(10).await;
+    // Let go: the next part goes, and then it is held in turn. The wait
+    // starts from scratch.
+    fs::remove_dir(bed.staged(&format!("{id}.p001.ready"))).unwrap();
+    fs::remove_file(bed.staged("unknown")).unwrap();
+    assert_eq!(
+        upload.advance(id, 0, &fake).await.unwrap(),
+        UploadStep::Prepared
+    );
+    fs::create_dir(bed.staged(&format!("{id}.p002.ready"))).unwrap();
+    bed.leave_copy("unknown".to_owned(), &[0; 6_010]);
+    wait(10).await;
+    upload.advance(id, 0, &fake).await.unwrap_err();
+    assert_eq!(bed.failure(id).await, Some(FailureCode::DiskBudget));
 }

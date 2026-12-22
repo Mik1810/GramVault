@@ -4,6 +4,19 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### Added
+
+- **Sync a folder**: in Settings, Sync, choose a folder of this PC and copy its new and modified files into the archive with Sync now, after seeing what changes. Nothing is ever deleted, on the PC or in the archive.
+
+### Fixed
+
+- Uploading or importing more than about 4 GB at once no longer fails files for lack of temporary space: they wait for earlier uploads to finish.
+- A folder upload that fails or is cancelled no longer leaves its files waiting in the queue for ever.
+- Downloading a file uploaded since GramVault was opened no longer shows several times its size in the progress bar.
+- A long upload no longer brings up a false "channel unreachable": the automatic check of the channel now waits until nothing is being sent.
+
 ## [1.5.0] - 2026-12-21
 
 ### Added

@@ -117,6 +117,10 @@ codes! {
     SourceMissing = "source_missing",
     SourceUnreadable = "source_unreadable",
     SourceChanged = "source_changed",
+    ArchiveFileChanged = "archive_file_changed",
+    SyncFolderLink = "sync_folder_link",
+    SyncFolderReserved = "sync_folder_reserved",
+    SyncFolderOverlaps = "sync_folder_overlaps",
     FileTooLarge = "file_too_large",
     FileInUse = "file_in_use",
     FileCorrupt = "file_corrupt",
@@ -514,7 +518,7 @@ impl From<StagingError> for UserError {
         let code = match error {
             StagingError::InvalidSource => Code::SourceUnreadable,
             StagingError::SourceChanged => Code::SourceChanged,
-            StagingError::Budget => Code::FileTooLarge,
+            StagingError::Budget | StagingError::Full => Code::FileTooLarge,
             StagingError::Io => Code::FileInUse,
         };
         Self::of(code, &error)
@@ -613,6 +617,7 @@ impl From<VaultError> for UserError {
             E::QueueChanged => Code::QueueChanged,
             E::NoCheckpoint => Code::NoCheckpoint,
             E::SourceMissing => Code::SourceMissing,
+            E::ArchiveFileChanged => Code::ArchiveFileChanged,
             E::TooMany => {
                 return Self::of(Code::TooManySelected, &error)
                     .with("max", crate::vault::MAX_DROPPED);

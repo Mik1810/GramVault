@@ -98,8 +98,10 @@ jobs:
           "$tool" sign --keys "$keys" --version "$version" "$msi" "$appimage"
           "$tool" manifest --version "$version" --base-url "https://github.com/$REPOSITORY/releases/download/$TAG" \
             --msi "$msi" --appimage "$appimage" --out dist/latest.json
+          # Only latest.json goes to the release: it carries both signatures
+          # of each package, which is where GramVault reads them.
           mkdir -p updates
-          mv dist/*.sig dist/latest.json updates/
+          mv dist/latest.json updates/
           ls -la updates
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -138,8 +140,7 @@ jobs:
           deb="gramvault-$version-amd64.deb"
           appimage="gramvault-$version-x86_64.AppImage"
           flatpak="gramvault-$version-x86_64.flatpak"
-          for file in "$msi" "$deb" "$appimage" "$flatpak" "$msi.sig" "$msi.ed25519.sig" \
-            "$appimage.sig" "$appimage.ed25519.sig" latest.json; do
+          for file in "$msi" "$deb" "$appimage" "$flatpak" latest.json; do
             [ -f "dist/$file" ] || { ls -la dist; exit 1; }
           done
           # What changed: this version's section of CHANGELOG.md, without its heading.

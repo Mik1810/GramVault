@@ -255,6 +255,9 @@ pub(crate) fn pending(
 /// takes in a folder (the name the node will have there after the edit).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingClaim {
+    pub operation: OperationId,
+    /// The node a creation will add, and whether it is a folder.
+    pub created: Option<(NodeId, bool)>,
     pub edited: Option<NodeId>,
     pub place: Option<(NodeId, LogicalName)>,
 }
@@ -279,6 +282,12 @@ pub(crate) fn pending_claims(
             return Err(CatalogError::Corrupt);
         }
         let node = |id: NodeId| queries::get_node(conn, vault, id);
+        let operation = intention.command.operation_id;
+        let created = match &intention.command.action {
+            Action::CreateFile { node_id, .. } => Some((*node_id, false)),
+            Action::CreateDirectory { node_id, .. } => Some((*node_id, true)),
+            _ => None,
+        };
         let (edited, place) = match intention.command.action {
             Action::CreateFile {
                 parent_id, name, ..
@@ -310,7 +319,12 @@ pub(crate) fn pending_claims(
             | Action::AddFileVersion { node_id, .. }
             | Action::Purge { node_id, .. } => (Some(node_id), None),
         };
-        claims.push(PendingClaim { edited, place });
+        claims.push(PendingClaim {
+            operation,
+            created,
+            edited,
+            place,
+        });
     }
     Ok(claims)
 }

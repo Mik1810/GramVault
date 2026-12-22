@@ -5,12 +5,31 @@ Il modulo `crates/app/src/transfers/{scheduler,retry,cancel}.rs` esegue le opera
 ## Coda
 
 - All'avvio `rebuild` scorre `pending_operations` a pagine da 1000 e ricarica ogni operazione. Dopo ogni job lo scheduler rilegge l'operazione dal catalogo e la ricolloca: lo stato in memoria non è mai la fonte di verità, e un riavvio ricostruisce la stessa coda.
-- La collocazione deriva da `next_step()`. La preparazione, cioè staging, hashing e validazione dei metadati, va nella corsia **Prepare**. Invio e riconciliazione dei dati vanno nella corsia **Upload**. Freeze, invio, riconciliazione e applicazione degli eventi passano dal committer seriale, uno per vault. La corsia **Download** esiste per #17 ma non riceve ancora job.
+- La collocazione deriva da `next_step()`. La copia nello staging con il suo hashing va nella corsia **Stage**, un file alla volta. La validazione dei metadati, e i file che hanno già la copia, vanno nella corsia **Prepare**. Invio e riconciliazione dei dati vanno nella corsia **Upload**. Freeze, invio, riconciliazione e applicazione degli eventi passano dal committer seriale, uno per vault. La corsia **Download** esiste per #17 ma non riceve ancora job.
 - Ogni corsia ha una `BinaryHeap` con chiave deterministica: priorità più alta, poi `created_at` più vecchio, poi ID più piccolo. È lo stesso ordine di `reserve()` nel catalogo. La priorità è `transfers.priority` (1–32, il valore più alto è più urgente). Le operazioni senza trasferimento valgono 1.
 - Contro la starvation, ogni `fairness`-esima estrazione (default 4) prende il job più vecchio, qualunque sia la sua priorità.
 - Le voci sostituite o dimenticate vengono scartate pigramente tramite un numero di generazione. Lo stesso job non parte mai due volte.
-- La concorrenza è limitata da semafori distinti per corsia: Prepare 2, Upload 3, Download 3. Un job tiene il permesso solo mentre è in esecuzione, quindi migliaia di operazioni in coda non aprono migliaia di file.
+- La concorrenza è limitata da semafori distinti per corsia: Prepare 2, Stage 1, Upload 3, Download 3. Un job tiene il permesso solo mentre è in esecuzione, quindi migliaia di operazioni in coda non aprono migliaia di file.
 - I job sono future del task dello scheduler, non task `'static` separati. Così il trasporto può prendere in prestito la sessione TDLib viva (`TdDocuments<'a>`), che comunque serializza le richieste. L'hashing gira su thread bloccanti dedicati. Un panic in un job interrompe lo scheduler invece di essere isolato.
+
+## Spazio nello staging
+
+Lo staging ha un budget (due volte il limite di un documento). Un file che ora non ci sta non fallisce: l'operazione si parcheggia (`Space`) senza cambiare lo stato salvato, e la corsia Stage resta chiusa fino al giro dopo, così un file grande non viene scavalcato dai piccoli. Si aspetta solo se il file ci starebbe una volta rimosse le copie che qualcosa rimuoverà davvero; altrimenti l'errore è `disk_budget`, come quando il file supera il budget.
+
+| Byte nello staging | Li libera |
+| --- | --- |
+| Copie ed eventi di operazioni completate | la pulizia a inizio e fine giro |
+| Copie di operazioni chiuse senza alcun invio | la stessa pulizia |
+| Copie `.part` non pubblicate | la stessa pulizia |
+| Parti già inviate rimaste su disco | l'operazione stessa, prima della parte successiva |
+| Copie di operazioni in corso | la loro conferma |
+| Copie di invii falliti o annullati con un possibile effetto remoto, file ignoti | nessuno: restano |
+
+Una copia che la pulizia non riesce a rimuovere conta come occupata, quindi nessuno la aspetta. Tutti gli `Stager` della stessa cartella condividono un blocco: la pulizia non tocca una copia in scrittura.
+
+Un file in parti con una parte da inviare passa prima dei file nuovi, anche dopo la ricostruzione della coda. Con una sola copia alla volta, l'hashing di un file molto grande ritarda quelli in coda dietro di lui.
+
+Un invio rimasto in verifica continua a occupare spazio: i file che lo aspettano restano in coda finché non viene risolto o annullato, ma non chiudono la corsia Stage, quindi quelli che ci stanno passano.
 
 ## Attese senza polling
 
@@ -42,7 +61,7 @@ TDLib gestisce da sé i flood wait di una richiesta pendente. La policy intervie
 | `complete` | `AlreadyComplete`. La history non si annulla: un'eventuale modifica inversa, come il cestino, è una nuova operazione |
 | `cancelled` / `failed` | Nessuna nuova transizione |
 
-Un job nella corsia Prepare riceve un segnale e può fermarsi a metà, perché lo staging non ha effetti remoti. Un invio in corso non viene interrotto: il suo esito viene registrato e risolto dalle transizioni esistenti.
+Un job nelle corsie Prepare o Stage riceve un segnale e può fermarsi a metà, perché lo staging non ha effetti remoti. Un invio in corso non viene interrotto: il suo esito viene registrato e risolto dalle transizioni esistenti.
 
 ## Spegnimento
 

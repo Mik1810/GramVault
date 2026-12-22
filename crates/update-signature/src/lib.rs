@@ -294,6 +294,14 @@ fn generate_one(algorithm: Algorithm, password: &str) -> Result<(String, String)
 }
 
 fn read_key_file(text: &str) -> Result<KeyFile, Error> {
+    // The most likely mix-up: the public keys `generate` prints, pasted where
+    // the key file belongs (the 1.5.0 release secret).
+    if PublicKeys::from_json(text).is_ok() {
+        return Err(Error::KeyFile(
+            "this is the public keys JSON, not the key file: use the whole file `generate` wrote"
+                .to_string(),
+        ));
+    }
     let file: KeyFile =
         serde_json::from_str(text).map_err(|error| Error::KeyFile(error.to_string()))?;
     if file.format != KEY_FILE_FORMAT || file.version != KEY_FILE_VERSION {
@@ -567,6 +575,15 @@ mod tests {
             Err(Error::NoVersion("SLH-DSA"))
         );
         assert!(f.keys != keys);
+    }
+
+    #[test]
+    fn the_public_keys_are_not_taken_for_the_key_file() {
+        let f = fixture();
+        let error = SigningKeys::open(&f.keys.to_json(), PASSWORD)
+            .err()
+            .unwrap();
+        assert!(matches!(error, Error::KeyFile(message) if message.contains("public keys")));
     }
 
     #[test]

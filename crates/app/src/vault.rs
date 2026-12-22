@@ -60,28 +60,41 @@ pub const PART_BYTES: u64 = 1900 * (1 << 20);
 /// The largest file: 999 parts, `.001` to `.999` (about 1.85 TiB).
 pub const MAX_FILE_BYTES: u64 = PART_BYTES * gramvault_protocol::limits::MAX_BLOB_PARTS as u64;
 
-/// The operation of a staged part, `<id>.pNNN.ready` or `.part` (#87).
-fn part_operation(name: &str) -> Option<gramvault_domain::OperationId> {
-    let stem = name
-        .strip_suffix(".ready")
-        .or_else(|| name.strip_suffix(".part"))?;
-    let (id, index) = stem.rsplit_once(".p")?;
-    if index.len() != 3 || !index.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    id.parse().ok()
-}
 /// Staging holds staged copies until each upload is confirmed: room for two
 /// files at the upload limit. Free disk space is checked separately.
 const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
-/// A drain gives up after this long without any byte moving: a large file
-/// on a slow line may take far longer in total and must not be cut off.
+/// A drain gives up after this long without progress (bytes moving,
+/// operations ending or staging given back): a large file on a slow line may
+/// take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
+/// How long one block of a sync may hold the driver (#96).
+const SYNC_STEP: Duration = Duration::from_millis(500);
 /// Upper bound for waiting for the connection and re-verifying authority.
 const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
 
+/// Whether a drain round moved forward: fewer operations pending, or staged
+/// space given back. Each side is (pending, released).
+fn drain_advanced(before: (u64, u64), after: (u64, u64)) -> bool {
+    after.0 < before.0 || after.1 > before.1
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::drain_advanced;
+
+    #[test]
+    fn only_ended_operations_and_freed_space_count_as_progress() {
+        assert!(drain_advanced((3, 0), (2, 0)));
+        assert!(drain_advanced((3, 0), (3, 1)));
+        assert!(!drain_advanced((3, 1), (3, 1)));
+        assert!(!drain_advanced((3, 1), (4, 1)));
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
+    #[error("the file has changed in the archive: sync the folder again")]
+    ArchiveFileChanged,
     #[error(transparent)]
     Bootstrap(#[from] BootstrapError),
     #[error(transparent)]
@@ -1043,6 +1056,30 @@ impl LiveVault {
                     .await
             }
             (
+                Action::AddFileVersion {
+                    node_id,
+                    expected_revision,
+                    ..
+                },
+                DataPlan::Upload { source },
+            ) => {
+                // #96: never older content over newer.
+                if !crate::sync::version_may_be_retried(
+                    &self.handle(),
+                    self.vault(),
+                    *node_id,
+                    *expected_revision,
+                )
+                .await?
+                {
+                    return Err(VaultError::ArchiveFileChanged);
+                }
+                if !source.exists() {
+                    return Err(VaultError::SourceMissing);
+                }
+                self.upload_version(*node_id, source).await
+            }
+            (
                 Action::CreateDirectory {
                     parent_id, name, ..
                 },
@@ -1130,6 +1167,36 @@ impl LiveVault {
             stager = stager.with_archive_key(key.clone());
         }
         Ok(UploadService::new(self.handle(), self.vault(), stager))
+    }
+
+    /// Queues one block of a synced folder (#96) and reports how the run's
+    /// operations are doing. Returns after a short time, so the queue keeps
+    /// moving between blocks.
+    pub async fn sync_step(&self, block: &crate::sync::Block) -> Result<Value, VaultError> {
+        let result = crate::sync::apply(
+            &self.handle(),
+            &self.uploads()?,
+            self.vault(),
+            block,
+            Instant::now() + SYNC_STEP,
+        )
+        .await?;
+        Ok(serde_json::to_value(result).unwrap_or_default())
+    }
+
+    /// "Stop" (#96): cancels what the run has not started sending.
+    pub async fn sync_stop(
+        &self,
+        operations: &[crate::sync::Watched],
+    ) -> Result<Value, VaultError> {
+        let cancel = crate::transfers::CancelService::new(
+            self.handle(),
+            self.vault(),
+            crate::transfers::CancelRegistry::default(),
+        );
+        let cancelled =
+            crate::sync::stop(&self.handle(), &cancel, self.vault(), operations).await?;
+        Ok(json!({ "cancelled": cancelled }))
     }
 
     /// STORAGE-03: when this copy lost a fork, the operations still queued,
@@ -1242,10 +1309,29 @@ impl LiveVault {
     async fn drain(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
         let mut started = Instant::now();
         let mut moved = live.transfer_progress();
+        let mut left = self.pending_operations().await?;
+        let mut released = self.uploads()?.released();
         let mut rounds = 0;
+        // Why the last round did not run, if authorization was refused.
+        let mut refused = None;
         loop {
             rounds += 1;
             let round_started = Instant::now();
+            // Looked at here, so that a retried authorization counts it too.
+            let progress = live.transfer_progress();
+            let now_pending = self.pending_operations().await?;
+            let given_back = self.uploads()?.released();
+            // Not the scheduler's completed jobs: they count refusals too.
+            if (progress.is_some() && progress != moved)
+                || drain_advanced((left, released), (now_pending, given_back))
+            {
+                started = Instant::now();
+            }
+            (moved, left, released) = (progress, now_pending, given_back);
+            // After the look above, so that what the last round did counts.
+            if started.elapsed() > DRAIN_LIMIT {
+                return Err(refused.take().unwrap_or(VaultError::Pending));
+            }
             let (next, stats) = {
                 let docs = match self.documents(live).await {
                     Ok(docs) => docs,
@@ -1255,12 +1341,13 @@ impl LiveVault {
                         error @ VaultError::Bootstrap(
                             BootstrapError::IncompleteHistory | BootstrapError::HistoryChanged,
                         ),
-                    ) if started.elapsed() < DRAIN_LIMIT => {
+                    ) => {
                         self.trace(
                             live,
                             "reauthorize_retry",
                             json!({"round": rounds, "error": error.to_string()}),
                         );
+                        refused = Some(error);
                         live.wait_for_input(tokio::time::sleep(Duration::from_secs(2)))
                             .await?;
                         continue;
@@ -1274,6 +1361,8 @@ impl LiveVault {
                         return Err(error);
                     }
                 };
+                refused = None;
+                self.clean_staging().await;
                 let mut scheduler = Scheduler::new(
                     self.uploads()?,
                     self.handle(),
@@ -1286,6 +1375,7 @@ impl LiveVault {
                 scheduler.run_until_idle(now_ms()).await?;
                 (scheduler.next_wake(), scheduler.stats())
             };
+            self.clean_staging().await;
             let pending = self
                 .handle()
                 .recovery_counts(self.vault())
@@ -1308,14 +1398,6 @@ impl LiveVault {
             if pending == 0 {
                 return Ok(rounds);
             }
-            let progress = live.transfer_progress();
-            if progress.is_some() && progress != moved {
-                started = Instant::now();
-            }
-            moved = progress;
-            if started.elapsed() > DRAIN_LIMIT {
-                return Err(VaultError::Pending);
-            }
             let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));
             live.wait_for_input(tokio::time::sleep(Duration::from_millis(wait as u64)))
                 .await?;
@@ -1334,105 +1416,14 @@ impl LiveVault {
         result
     }
 
-    /// Removes staged copies of completed operations: the `.ready` copy, its
-    /// event and the folder with the original name. Only completed ones are
-    /// removed; a failed or cancelled send may still have a remote effect, so
-    /// its copy stays. Returns how many operations were cleaned.
+    /// Removes the staged copies nothing needs any more (see
+    /// `UploadService::clean_staging`). Returns how many operations gave
+    /// space back.
     pub async fn clean_staging(&self) -> u64 {
-        let Ok(entries) = std::fs::read_dir(&self.paths.staging) else {
-            return 0;
-        };
-        let names: Vec<String> = entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect();
-        let Ok(uploads) = self.uploads() else {
-            return 0;
-        };
-        let mut cleaned = 0;
-        for name in names {
-            if let Some(id) = name
-                .strip_suffix(".ready")
-                .and_then(|id| id.parse::<gramvault_domain::OperationId>().ok())
-            {
-                if uploads.clean_completed(id).await.is_ok() {
-                    cleaned += 1;
-                } else if self.never_sent_and_closed(id).await {
-                    // Failed or cancelled before any send (e.g. a name taken
-                    // meanwhile): no remote effect is possible, drop the copy.
-                    let staging = &self.paths.staging;
-                    let _ = std::fs::remove_file(staging.join(&name));
-                    for encrypted in [false, true] {
-                        let event =
-                            crate::transfers::control_name("event", &id.to_string(), encrypted);
-                        let _ = std::fs::remove_file(staging.join(event));
-                    }
-                    let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
-                    cleaned += 1;
-                }
-            } else if let Some(id) = name.strip_suffix(".sealed").and_then(|id| id.parse().ok()) {
-                if uploads.clean_completed(id).await.is_ok()
-                    || (self.never_sent_and_closed(id).await
-                        && uploads.clean_closed_sealed(id).await.is_ok())
-                {
-                    cleaned += 1;
-                }
-            } else if let Some(id) = part_operation(&name) {
-                // A part of a file in parts (#87): all of them go once the
-                // operation is complete, or closed with no part in flight.
-                if uploads.clean_completed(id).await.is_ok() {
-                    cleaned += 1;
-                } else if self.never_sent_and_closed(id).await {
-                    let staging = &self.paths.staging;
-                    let _ = std::fs::remove_file(staging.join(&name));
-                    let _ = std::fs::remove_dir_all(staging.join(format!("{id}.named")));
-                    cleaned += 1;
-                }
-            } else if let Some(id) = name
-                .strip_prefix("event-")
-                .and_then(|rest| {
-                    rest.strip_suffix(".json")
-                        .or_else(|| rest.strip_suffix(".age"))
-                })
-                .and_then(|id| id.parse::<gramvault_domain::OperationId>().ok())
-            {
-                // Events of edits without data (rename, move, trash...).
-                let done = self
-                    .handle()
-                    .operation(self.vault(), id)
-                    .await
-                    .is_ok_and(|op| {
-                        op.state == gramvault_catalog::outbox::OperationState::Complete
-                            && matches!(
-                                op.intention.data,
-                                gramvault_catalog::outbox::DataPlan::None
-                            )
-                    });
-                if done && std::fs::remove_file(self.paths.staging.join(&name)).is_ok() {
-                    cleaned += 1;
-                }
-            }
+        match self.uploads() {
+            Ok(uploads) => uploads.clean_staging().await,
+            Err(_) => 0,
         }
-        cleaned
-    }
-
-    /// True for a failed or cancelled operation that never started a send:
-    /// no temporary or final message, and never in the sending phases.
-    async fn never_sent_and_closed(&self, id: gramvault_domain::OperationId) -> bool {
-        use gramvault_catalog::outbox::{OperationState, TransferState};
-        let Ok(op) = self.handle().operation(self.vault(), id).await else {
-            return false;
-        };
-        matches!(op.state, OperationState::Failed | OperationState::Cancelled)
-            && op.part_in_flight().is_none()
-            && op.transfer.as_ref().is_none_or(|transfer| {
-                transfer.temporary_message_id.is_none()
-                    && transfer.final_message_id.is_none()
-                    && !matches!(
-                        transfer.phase,
-                        TransferState::Sending | TransferState::Unknown
-                    )
-            })
     }
 
     /// A trace line that needs no session (used while the session is lent
@@ -1448,6 +1439,9 @@ impl LiveVault {
 
     async fn step_inner(&self, live: &mut LiveSession) -> Result<StepReport, VaultError> {
         self.mark("step_begin");
+        // What an interrupted round left is removed before anything waits
+        // for room.
+        self.clean_staging().await;
         let runner = crate::usecases::JobRunner::new(self.handle(), self.vault());
         for job in self.resumable_jobs().await? {
             runner.advance(job).await?;

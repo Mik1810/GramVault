@@ -1,6 +1,7 @@
 use super::{
     Prepared, StagedFile, Stager, StagingError,
     retry::{RetryDecision, RetryPolicy},
+    staging::Snapshot,
 };
 use crate::{
     committer::{Committer, EventTransport, SendOutcome},
@@ -62,6 +63,12 @@ pub enum UploadStep {
     ReadyToCommit,
     Done,
     Rejected,
+    /// Staging is full of files that will be freed: try again later. The
+    /// saved state is unchanged.
+    WaitingForSpace,
+    /// As above, but the room depends on a send whose outcome is unknown,
+    /// which may never end: the files behind need not wait.
+    WaitingForUnresolved,
 }
 
 #[derive(Clone)]
@@ -159,6 +166,7 @@ impl UploadService {
                 }
                 let stager = self.stager.clone().for_blob(blob(&op)?);
                 crate::debug_marks::mark("prepare_begin", id);
+                let original = source.clone();
                 let result = tokio::task::spawn_blocking(move || stager.prepare_any(id, &source))
                     .await
                     .map_err(|_| UploadError::Worker)?;
@@ -180,6 +188,16 @@ impl UploadService {
                             .map(|(size, sha256)| PartPlan { size, sha256 })
                             .collect(),
                     },
+                    Err(StagingError::Full) => {
+                        let bytes = match self.stager.room_for(&original) {
+                            Ok(bytes) => bytes,
+                            Err(error) => return self.fail_staging(&op, error).await,
+                        };
+                        if let Some(step) = self.wait_for_room(id, bytes, 0).await {
+                            return Ok(step);
+                        }
+                        return self.fail_staging(&op, StagingError::Budget).await;
+                    }
                     Err(error) => return self.fail_staging(&op, error).await,
                 };
                 self.change(&op, change).await?;
@@ -328,18 +346,44 @@ impl UploadService {
         }
         let offset = part.offset(&op.parts);
         let stager = self.stager.clone().for_blob(blob(&op)?);
+        let part_stager = stager.clone();
         let staged = tokio::task::spawn_blocking(move || {
-            if part.index > 1 && stager.archive_key().is_some() {
-                // A restart between recording the confirmation and cleaning
-                // up must leave room for the next part.
-                stager.remove_part(id, part.index - 1)?;
+            // A restart, or a copy that could not be removed, must not keep
+            // the room of the next part. Whatever stays only takes space.
+            let named = part_stager.has_named_copies(id);
+            for sent in 1..part.index {
+                if part_stager.part_bytes_on_disk(id, sent) > 0 || (named && sent + 1 == part.index)
+                {
+                    let _ = part_stager.remove_part(id, sent);
+                }
             }
-            stager.stage_part(id, &source, part.index, offset, part.size, part.sha256)
+            // Nothing held any more: a later lock starts counting again.
+            if (1..part.index).all(|sent| part_stager.part_bytes_on_disk(id, sent) == 0) {
+                part_stager.parts_may_go(id, false);
+            }
+            part_stager.stage_part(id, &source, part.index, offset, part.size, part.sha256)
         })
         .await
         .map_err(|_| UploadError::Worker)?;
         let staged = match staged {
             Ok(staged) => staged,
+            Err(StagingError::Full) => {
+                // Sent parts still on disk are retried next time: they count
+                // as space that will be freed, for a while.
+                let held: u64 = (1..part.index)
+                    .map(|sent| stager.part_bytes_on_disk(id, sent))
+                    .sum();
+                let own = if stager.parts_may_go(id, held > 0) {
+                    held
+                } else {
+                    0
+                };
+                let bytes = stager.room_for_part(part.size);
+                if let Some(step) = self.wait_for_room(id, bytes, own).await {
+                    return Ok(step);
+                }
+                return self.fail_staging(&op, StagingError::Budget).await;
+            }
             Err(error) => return self.fail_staging(&op, error).await,
         };
         let sending = self
@@ -427,8 +471,9 @@ impl UploadService {
             .await?;
         let id = op.intention.command.operation_id;
         let stager = self.stager.clone().for_blob(blob(op)?);
-        // Best effort: whatever is left goes with the rest at completion.
+        // Best effort: whatever is left goes before the next part.
         let _ = tokio::task::spawn_blocking(move || stager.remove_part(id, index)).await;
+        self.stager.note_released();
         Ok(match next.state {
             OperationState::ReadyToCommit => UploadStep::ReadyToCommit,
             OperationState::Cancelled => UploadStep::Rejected,
@@ -600,11 +645,130 @@ impl UploadService {
         )
     }
 
-    pub(crate) async fn clean_closed_sealed(&self, id: OperationId) -> Result<(), UploadError> {
+    /// Whether the operation already has its staged copy.
+    pub(crate) fn has_copy(&self, id: OperationId) -> bool {
+        self.stager.has_copy(id)
+    }
+
+    /// Grows whenever staged space is given back or a part is confirmed.
+    pub(crate) fn released(&self) -> u64 {
+        self.stager.released()
+    }
+
+    /// Removes the staged copies nothing needs any more: those of completed
+    /// operations and of operations closed before any send. A failed or
+    /// cancelled send may still have a remote effect, so its copy stays.
+    /// Unpublished copies an interrupted run left go too. Returns how many
+    /// operations gave space back.
+    pub async fn clean_staging(&self) -> u64 {
         let stager = self.stager.clone();
-        Ok(tokio::task::spawn_blocking(move || stager.remove_parts(id))
+        let _ = tokio::task::spawn_blocking(move || stager.remove_partial_copies()).await;
+        let Some(before) = self.snapshot().await else {
+            return 0;
+        };
+        let mut removed = Vec::new();
+        for (&owner, &bytes) in &before.used {
+            let Some(id) = owner else {
+                continue;
+            };
+            let Ok(op) = self.catalog.operation(self.vault, id).await else {
+                continue;
+            };
+            if op.state == OperationState::Complete {
+                if matches!(op.intention.data, DataPlan::None) {
+                    let stager = self.stager.clone();
+                    let _ =
+                        tokio::task::spawn_blocking(move || stager.remove_event_files(id)).await;
+                } else {
+                    let _ = self.clean_completed(id).await;
+                }
+            } else if never_sent_and_closed(&op) {
+                let stager = self.stager.clone();
+                let _ = tokio::task::spawn_blocking(move || stager.remove_all(id)).await;
+            } else {
+                continue;
+            }
+            removed.push((id, bytes));
+        }
+        let Some(after) = self.snapshot().await else {
+            return 0;
+        };
+        let mut cleaned = 0;
+        for (id, bytes) in removed {
+            let left = after.used.get(&Some(id)).copied();
+            // Only what is really gone counts; what stays is not expected to
+            // go, so nothing waits for it.
+            self.stager.set_stuck(id, left.is_some_and(|left| left > 0));
+            if left.is_none_or(|left| left < bytes) {
+                self.stager.note_released();
+                cleaned += 1;
+            }
+        }
+        cleaned
+    }
+
+    async fn snapshot(&self) -> Option<Snapshot> {
+        let stager = self.stager.clone();
+        tokio::task::spawn_blocking(move || stager.snapshot())
             .await
-            .map_err(|_| UploadError::Worker)??)
+            .ok()?
+            .ok()
+    }
+
+    /// How to wait, if `bytes` will fit once the staged files that are going
+    /// to be removed are gone. `own` is what this operation itself will free.
+    /// None when they will not, or staging cannot be read: the upload then
+    /// fails as before.
+    async fn wait_for_room(&self, id: OperationId, bytes: u64, own: u64) -> Option<UploadStep> {
+        let at = self.snapshot().await?;
+        let mut reclaimable = own;
+        // Held by sends whose outcome is unknown.
+        let mut unresolved = 0_u64;
+        for (&owner, &size) in &at.used {
+            let Some(other) = owner.filter(|other| *other != id) else {
+                continue;
+            };
+            if self.stager.is_stuck(other) {
+                continue;
+            }
+            let Ok(op) = self.catalog.operation(self.vault, other).await else {
+                continue;
+            };
+            let kept = matches!(op.state, OperationState::Failed | OperationState::Cancelled)
+                && !never_sent_and_closed(&op);
+            if !kept {
+                // Sent parts it cannot remove are not coming back either.
+                let held: u64 = if self.stager.parts_given_up(other) {
+                    let stager = self.stager.clone();
+                    let stager = match blob(&op) {
+                        Ok(blob) => stager.for_blob(blob),
+                        Err(_) => stager,
+                    };
+                    op.parts
+                        .iter()
+                        .filter(|part| part.phase == PartState::Complete)
+                        .map(|part| stager.part_bytes_on_disk(other, part.index))
+                        .sum()
+                } else {
+                    0
+                };
+                let freed = size.saturating_sub(held);
+                reclaimable = reclaimable.saturating_add(freed);
+                if matches!(
+                    op.state,
+                    OperationState::DataUnknown | OperationState::EventUnknown
+                ) {
+                    unresolved = unresolved.saturating_add(freed);
+                }
+            }
+        }
+        if !self.stager.could_fit(bytes, &at, reclaimable) {
+            None
+        } else if self.stager.could_fit(bytes, &at, reclaimable - unresolved) {
+            Some(UploadStep::WaitingForSpace)
+        } else {
+            Some(UploadStep::WaitingForUnresolved)
+        }
     }
 
     async fn data_document(&self, op: &OperationSnapshot) -> Result<ExpectedDocument, UploadError> {
@@ -664,7 +828,7 @@ impl UploadService {
         error: StagingError,
     ) -> Result<UploadStep, UploadError> {
         let code = match error {
-            StagingError::Budget => FailureCode::DiskBudget,
+            StagingError::Budget | StagingError::Full => FailureCode::DiskBudget,
             StagingError::InvalidSource | StagingError::SourceChanged => FailureCode::SourceChanged,
             // Usually another application holds the file open: the user
             // closes it and retries. Nothing about the data is known.
@@ -673,6 +837,21 @@ impl UploadService {
         self.change(op, OperationChange::FailKnown { code }).await?;
         Err(error.into())
     }
+}
+
+/// True for a failed or cancelled operation that never started a send: no
+/// temporary or final message, and never in the sending phases.
+fn never_sent_and_closed(op: &OperationSnapshot) -> bool {
+    matches!(op.state, OperationState::Failed | OperationState::Cancelled)
+        && op.part_in_flight().is_none()
+        && op.transfer.as_ref().is_none_or(|transfer| {
+            transfer.temporary_message_id.is_none()
+                && transfer.final_message_id.is_none()
+                && !matches!(
+                    transfer.phase,
+                    TransferState::Sending | TransferState::Unknown
+                )
+        })
 }
 
 fn staged(op: &OperationSnapshot) -> Result<StagedFile, CatalogError> {

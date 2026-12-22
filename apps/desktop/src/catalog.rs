@@ -283,6 +283,26 @@ impl Browser {
         }
     }
 
+    /// What a synced folder is compared with (#96), in one short read; busy
+    /// while the catalog is being rebuilt.
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub fn sync_view(
+        &mut self,
+        account: i64,
+        vault: VaultId,
+    ) -> Result<gramvault_catalog::queries::sync::SyncView, CatalogError> {
+        if self.held == Some(vault) {
+            return Err(CatalogError::Busy);
+        }
+        let paths = AppPaths::for_vault(&self.root, account, vault.as_uuid())
+            .map_err(|_| CatalogError::InvalidOptions)?;
+        let reader = CatalogReader::open(&paths.catalog.join("catalog.sqlite3"))?;
+        if let Some(reason) = reader.vault(vault)?.read_only {
+            return Err(gramvault_domain::DomainError::ReadOnly { reason }.into());
+        }
+        reader.sync_view(vault)
+    }
+
     pub fn sources(&mut self) -> Result<Vec<Source>, CatalogError> {
         if !self.root.is_absolute() {
             return Err(CatalogError::InvalidOptions);

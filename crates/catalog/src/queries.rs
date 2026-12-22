@@ -14,6 +14,7 @@ pub mod children;
 mod navigation;
 pub mod order;
 pub mod search;
+pub mod sync;
 #[cfg(test)]
 mod tests;
 pub mod tree;

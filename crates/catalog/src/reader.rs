@@ -76,6 +76,16 @@ impl CatalogReader {
         queries::tree::tree(&self.connection, vault)
     }
 
+    /// What a synced folder is compared with (#96), read in one transaction:
+    /// an operation that completes meanwhile is in the tree or in the queue,
+    /// never in neither.
+    pub fn sync_view(&self, vault: VaultId) -> Result<queries::sync::SyncView, CatalogError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let view = queries::sync::view(&transaction, vault)?;
+        transaction.commit()?;
+        Ok(view)
+    }
+
     /// What a reader must download for a file: size, SHA-256 and the copies
     /// in the channel, most promising first.
     pub fn node_content(

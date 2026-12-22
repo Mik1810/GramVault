@@ -5,13 +5,20 @@ use gramvault_protocol::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const BUFFER_BYTES: usize = 1024 * 1024;
+/// Attempts in a row that may leave a sent part on disk before its space is
+/// no longer expected back.
+const HELD_ATTEMPTS: u32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum StagingError {
@@ -21,6 +28,9 @@ pub enum StagingError {
     SourceChanged,
     #[error("the file exceeds the available staging or upload budget")]
     Budget,
+    /// No room right now: other staged files are in the way.
+    #[error("no room in staging until other uploads free it")]
+    Full,
     #[error("staging I/O failed; close applications using the source file and try again")]
     Io,
 }
@@ -58,8 +68,71 @@ pub enum Prepared {
     Parts(PartedFile),
 }
 
-/// One shared stager per writer-owned vault. The lock covers quota checks and
-/// file publication, including two simultaneous preparations of the same job.
+/// Staged bytes by owner and free disk space, read together.
+pub(super) struct Snapshot {
+    pub used: HashMap<Option<OperationId>, u64>,
+    free: u64,
+}
+
+/// What every stager of one staging folder shares, however it was built.
+#[derive(Default)]
+struct Folder {
+    /// Covers quota checks and file publication, including two simultaneous
+    /// preparations of the same job, and keeps a cleanup away from a copy
+    /// that is still being written.
+    gate: Mutex<()>,
+    /// Operations whose copies a cleanup could not remove.
+    stuck: Mutex<HashSet<OperationId>>,
+    /// Grows whenever staged bytes are removed or a part is confirmed.
+    released: AtomicU64,
+    /// Consecutive attempts that left a sent part on disk, by operation.
+    held_parts: Mutex<HashMap<OperationId, u32>>,
+}
+
+fn folder(root: &Path) -> Arc<Folder> {
+    static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Folder>>>> = LazyLock::new(Mutex::default);
+    FOLDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(root.to_path_buf())
+        .or_default()
+        .clone()
+}
+
+/// The operation a staged entry belongs to, only for the exact names
+/// GramVault writes: the files `<id>.ready`, `<id>.part`, `<id>.pNNN.ready`,
+/// `<id>.pNNN.part` and `event-<id>.json` or `.age`, the folders
+/// `<id>.sealed` and `<id>.named`. Anything else belongs to nobody.
+fn owner(name: &str, is_dir: bool) -> Option<OperationId> {
+    if let Some(event) = name.strip_prefix("event-") {
+        let id = event
+            .strip_suffix(".json")
+            .or_else(|| event.strip_suffix(".age"))?;
+        return (!is_dir).then(|| id.parse().ok()).flatten();
+    }
+    let (id, rest) = name.split_once('.')?;
+    let known = if is_dir {
+        rest == "sealed" || rest == "named"
+    } else {
+        rest == "ready" || rest == "part" || is_part_name(rest)
+    };
+    known.then(|| id.parse().ok()).flatten()
+}
+
+/// `pNNN.ready` or `pNNN.part`, what follows the ID of a part.
+fn is_part_name(rest: &str) -> bool {
+    rest.strip_prefix('p')
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(index, kind)| {
+            index.len() == 3
+                && index.bytes().all(|b| b.is_ascii_digit())
+                // Parts are numbered from 1.
+                && index != "000"
+                && (kind == "ready" || kind == "part")
+        })
+}
+
+/// A stager of one staging folder; all of them share its `Folder`.
 #[derive(Clone)]
 pub struct Stager {
     root: PathBuf,
@@ -71,7 +144,7 @@ pub struct Stager {
     part_bytes: u64,
     key: Option<Arc<ArchiveKey>>,
     sealed_blob: Option<BlobId>,
-    gate: Arc<Mutex<()>>,
+    shared: Arc<Folder>,
 }
 
 impl Stager {
@@ -150,6 +223,7 @@ impl Stager {
         if !fs::metadata(&root)?.is_dir() {
             return Err(StagingError::InvalidSource);
         }
+        let shared = folder(&root);
         Ok(Self {
             root,
             budget,
@@ -158,14 +232,38 @@ impl Stager {
             part_bytes: 0,
             key: None,
             sealed_blob: None,
-            gate: Arc::default(),
+            shared,
         })
     }
 
     pub fn preflight(&self, source: &Path) -> Result<(), StagingError> {
-        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let _guard = self.lock();
         let (_, metadata) = open_regular(source)?;
-        self.check_budget(self.document_bytes(self.staged_at_once(metadata.len())?))
+        // Only what could never be staged is refused here: what is staged
+        // now will be gone by the time this file's turn comes.
+        let bytes = self.document_bytes(self.staged_at_once(metadata.len())?);
+        self.check_limits(bytes)?;
+        let used: u64 = self.usage()?.values().sum();
+        if bytes.saturating_add(self.reserve)
+            > fs2::available_space(&self.root)?.saturating_add(used)
+        {
+            return Err(StagingError::Budget);
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.shared
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn check_limits(&self, bytes: u64) -> Result<(), StagingError> {
+        if bytes > self.upload_limit || bytes > self.budget {
+            return Err(StagingError::Budget);
+        }
+        Ok(())
     }
 
     /// Bytes staged at the same time for a file of `size`: all of it, or
@@ -180,44 +278,197 @@ impl Stager {
         Ok(self.part_bytes)
     }
 
-    fn check_budget(&self, bytes: u64) -> Result<(), StagingError> {
-        let mut used = 0_u64;
+    /// Staged bytes by the operation that owns them; None for what belongs
+    /// to no operation.
+    pub(super) fn usage(&self) -> Result<HashMap<Option<OperationId>, u64>, StagingError> {
+        let mut used = HashMap::new();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            if metadata.is_file() && !is_link(&metadata) {
-                used = used
-                    .checked_add(metadata.len())
-                    .ok_or(StagingError::Budget)?;
-            } else if metadata.is_dir()
-                && !is_link(&metadata)
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.ends_with(".sealed"))
-            {
-                for file in fs::read_dir(entry.path())? {
-                    let metadata = fs::symlink_metadata(file?.path())?;
-                    if metadata.is_file() && !is_link(&metadata) {
-                        used = used
-                            .checked_add(metadata.len())
-                            .ok_or(StagingError::Budget)?;
+            // An entry renamed or removed while listing is simply gone.
+            let Some(metadata) = present(fs::symlink_metadata(entry.path()))? else {
+                continue;
+            };
+            if is_link(&metadata) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or_default();
+            let owner = owner(name, metadata.is_dir());
+            if metadata.is_file() {
+                *used.entry(owner).or_insert(0) += metadata.len();
+            } else if metadata.is_dir() && name.ends_with(".sealed") {
+                let total = used.entry(owner).or_insert(0);
+                let Some(files) = present(fs::read_dir(entry.path()))? else {
+                    continue;
+                };
+                for file in files {
+                    let file = file?.path();
+                    if let Some(metadata) = present(fs::symlink_metadata(file))?
+                        && metadata.is_file()
+                        && !is_link(&metadata)
+                    {
+                        *total += metadata.len();
                     }
                 }
+            } else if metadata.is_dir() && owner.is_some() {
+                // Named copies: hard links, their bytes are counted above.
+                used.entry(owner).or_insert(0);
             }
         }
-        if bytes > self.upload_limit
-            || used
-                .checked_add(bytes)
-                .is_none_or(|total| total > self.budget)
-            || bytes
-                .checked_add(self.reserve)
-                .ok_or(StagingError::Budget)?
-                > fs2::available_space(&self.root)?
+        Ok(used)
+    }
+
+    fn check_budget(&self, bytes: u64) -> Result<(), StagingError> {
+        self.check_limits(bytes)?;
+        let used: u64 = self.usage()?.values().sum();
+        if used.saturating_add(bytes) > self.budget
+            || bytes.saturating_add(self.reserve) > fs2::available_space(&self.root)?
         {
-            return Err(StagingError::Budget);
+            return Err(StagingError::Full);
         }
         Ok(())
+    }
+
+    /// The usage and the free disk space as of one moment: no copy is being
+    /// published or removed by a stager of this folder while they are read.
+    /// Blocks while one is.
+    pub(super) fn snapshot(&self) -> Result<Snapshot, StagingError> {
+        let _guard = self.lock();
+        Ok(Snapshot {
+            used: self.usage()?,
+            free: fs2::available_space(&self.root)?,
+        })
+    }
+
+    /// Whether `bytes` would have fitted at that moment, once
+    /// `reclaimable` of the staged bytes are gone.
+    pub(super) fn could_fit(&self, bytes: u64, at: &Snapshot, reclaimable: u64) -> bool {
+        let used: u64 = at.used.values().sum();
+        self.check_limits(bytes).is_ok()
+            && used.saturating_sub(reclaimable).saturating_add(bytes) <= self.budget
+            && bytes.saturating_add(self.reserve) <= at.free.saturating_add(reclaimable)
+    }
+
+    /// Whether the sent parts of this operation have been held too long to
+    /// be waited for, by it or by anyone else.
+    pub(super) fn parts_given_up(&self, operation: OperationId) -> bool {
+        self.shared
+            .held_parts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&operation)
+            .is_some_and(|attempts| *attempts > HELD_ATTEMPTS)
+    }
+
+    /// Records whether sent parts of an operation stayed on disk, and says
+    /// if they can still be expected to go: a file held for a moment does,
+    /// one held attempt after attempt is not waited for.
+    pub(super) fn parts_may_go(&self, operation: OperationId, held: bool) -> bool {
+        let mut parts = self
+            .shared
+            .held_parts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !held {
+            parts.remove(&operation);
+            return true;
+        }
+        let attempts = parts.entry(operation).or_insert(0);
+        *attempts = attempts.saturating_add(1);
+        *attempts <= HELD_ATTEMPTS
+    }
+
+    /// Whether named copies of this operation are still on disk.
+    pub(super) fn has_named_copies(&self, operation: OperationId) -> bool {
+        fs::symlink_metadata(super::tdlib::named_dir(&self.root, operation)).is_ok()
+    }
+
+    /// The staging space a whole copy of `source` needs.
+    pub(super) fn room_for(&self, source: &Path) -> Result<u64, StagingError> {
+        let (_, metadata) = open_regular(source)?;
+        Ok(self.document_bytes(self.staged_at_once(metadata.len())?))
+    }
+
+    /// The staging space a part of `size` bytes needs.
+    pub(super) fn room_for_part(&self, size: u64) -> u64 {
+        self.document_bytes(size)
+    }
+
+    /// The bytes of a sent part still on disk.
+    pub(super) fn part_bytes_on_disk(&self, operation: OperationId, index: u16) -> u64 {
+        fs::symlink_metadata(self.part_path(operation, index))
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+    }
+
+    /// Whether a whole copy of this operation was already published.
+    pub(super) fn has_copy(&self, operation: OperationId) -> bool {
+        fs::symlink_metadata(self.root.join(format!("{operation}.ready"))).is_ok()
+            || fs::symlink_metadata(sealed_dir(&self.root, operation)).is_ok()
+    }
+
+    pub(super) fn is_stuck(&self, operation: OperationId) -> bool {
+        self.stuck().contains(&operation)
+    }
+
+    pub(super) fn set_stuck(&self, operation: OperationId, stuck: bool) {
+        if stuck {
+            self.stuck().insert(operation);
+        } else {
+            self.stuck().remove(&operation);
+        }
+    }
+
+    fn stuck(&self) -> MutexGuard<'_, HashSet<OperationId>> {
+        self.shared
+            .stuck
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts up whenever staged space is given back.
+    pub(crate) fn released(&self) -> u64 {
+        self.shared.released.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn note_released(&self) {
+        self.shared.released.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Removes the unpublished copies an interrupted run left: under the
+    /// gate none of them is being written.
+    pub(super) fn remove_partial_copies(&self) -> Result<(), StagingError> {
+        let _guard = self.lock();
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str()
+                && name.ends_with(".part")
+                && entry.file_type()?.is_file()
+                && owner(name, false).is_some()
+                && fs::remove_file(entry.path()).is_ok()
+            {
+                self.note_released();
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the events of an operation that has no data.
+    pub(super) fn remove_event_files(&self, operation: OperationId) -> Result<(), StagingError> {
+        let _guard = self.lock();
+        remove_events(&self.root, operation)
+    }
+
+    /// Removes all of a closed operation that was never sent: the whole
+    /// copy, the parts, the event and the named copies.
+    pub(super) fn remove_all(&self, operation: OperationId) -> Result<(), StagingError> {
+        {
+            let _guard = self.lock();
+            remove_regular(&self.root.join(format!("{operation}.ready")))?;
+            remove_regular(&self.root.join(format!("{operation}.part")))?;
+        }
+        self.remove_parts(operation)
     }
 
     /// Call only for a durable Preparing job. A published file wins over the
@@ -227,7 +478,7 @@ impl Stager {
         operation: OperationId,
         source: &Path,
     ) -> Result<StagedFile, StagingError> {
-        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let _guard = self.lock();
         let ready = self.ready_path(operation);
         match fs::symlink_metadata(&ready) {
             Ok(_) => return self.inspect(&ready),
@@ -286,10 +537,8 @@ impl Stager {
     fn plan_parts(&self, source: &Path) -> Result<PartedFile, StagingError> {
         let (mut input, snapshot) = open_regular(source)?;
         let size = snapshot.len();
-        {
-            let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
-            self.check_budget(self.document_bytes(self.staged_at_once(size)?))?;
-        }
+        // Nothing is staged here: only the limits count.
+        self.check_limits(self.document_bytes(self.staged_at_once(size)?))?;
         let mut whole = Sha256::new();
         let mut buffer = vec![0; BUFFER_BYTES];
         let mut parts = Vec::new();
@@ -347,7 +596,7 @@ impl Stager {
         size: u64,
         sha256: Hash256,
     ) -> Result<StagedFile, StagingError> {
-        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let _guard = self.lock();
         let ready = self.part_path(operation, index);
         match fs::symlink_metadata(&ready) {
             Ok(_) => {
@@ -443,7 +692,7 @@ impl Stager {
     /// Parts are sent one at a time, so the folder of named copies holds
     /// only this part's hard link, which would otherwise keep its space.
     pub fn remove_part(&self, operation: OperationId, index: u16) -> Result<(), StagingError> {
-        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let _guard = self.lock();
         let path = self.part_path(operation, index);
         if self.sealed_blob.is_some() {
             match fs::symlink_metadata(sealed_dir(&self.root, operation)) {
@@ -468,13 +717,12 @@ impl Stager {
     /// Removes everything staged for a file in parts: parts, event and the
     /// folder of named copies.
     pub(super) fn remove_parts(&self, operation: OperationId) -> Result<(), StagingError> {
-        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
-        let prefix = format!("{operation}.p");
+        let _guard = self.lock();
+        let prefix = format!("{operation}.");
         for entry in fs::read_dir(&self.root)? {
             let name = entry?.file_name();
             if let Some(name) = name.to_str()
-                && name.starts_with(&prefix)
-                && (name.ends_with(".ready") || name.ends_with(".part"))
+                && name.strip_prefix(&prefix).is_some_and(is_part_name)
             {
                 remove_regular(&self.root.join(name))?;
             }
@@ -545,7 +793,7 @@ impl Stager {
         operation: OperationId,
         path: &Path,
     ) -> Result<(), StagingError> {
-        let _guard = self.gate.lock().map_err(|_| StagingError::Io)?;
+        let _guard = self.lock();
         if self.ready_path(operation) != path {
             return Err(StagingError::InvalidSource);
         }
@@ -596,6 +844,15 @@ fn remove_events(root: &Path, operation: OperationId) -> Result<(), StagingError
         )))?;
     }
     Ok(())
+}
+
+/// None for what is not there.
+fn present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn remove_regular(path: &Path) -> Result<(), StagingError> {

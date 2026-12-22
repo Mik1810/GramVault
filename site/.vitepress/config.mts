@@ -51,6 +51,7 @@ export default defineConfig({
           items: [
             { text: 'Files and folders', link: '/guide/files' },
             { text: 'Uploading', link: '/guide/uploading' },
+            { text: 'Sync a folder', link: '/guide/sync' },
             { text: 'Downloading and opening', link: '/guide/downloading' },
             { text: 'Trash', link: '/guide/trash' },
             { text: 'Transfers', link: '/guide/transfers' },

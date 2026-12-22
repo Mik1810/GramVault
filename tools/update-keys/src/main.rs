@@ -34,6 +34,12 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Checks a key file and its password without signing anything: both
+    /// secret keys open and match packaging/update/public-keys.json.
+    Check {
+        #[arg(long)]
+        keys: PathBuf,
+    },
     /// Prints the public keys of a key file, as JSON.
     Public {
         #[arg(long)]
@@ -93,6 +99,19 @@ fn run(command: Command) -> Result<(), String> {
                 out.display()
             );
             println!("{}", keys.to_json());
+            Ok(())
+        }
+        Command::Check { keys } => {
+            let password = password("Password of the key file: ")?;
+            let signing =
+                SigningKeys::open(&read(&keys)?, &password).map_err(|error| error.to_string())?;
+            if *signing.public_keys() != PublicKeys::release() {
+                return Err(
+                    "the key file opens, but its keys are not those of packaging/update/public-keys.json"
+                        .to_string(),
+                );
+            }
+            println!("key file and password are good: GramVault's release keys");
             Ok(())
         }
         Command::Public { keys } => {

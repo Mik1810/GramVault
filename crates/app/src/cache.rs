@@ -45,7 +45,7 @@ impl From<StagingError> for CacheError {
     fn from(error: StagingError) -> Self {
         match error {
             StagingError::SourceChanged | StagingError::InvalidSource => Self::Corrupt,
-            StagingError::Budget | StagingError::Io => Self::Io,
+            StagingError::Budget | StagingError::Full | StagingError::Io => Self::Io,
         }
     }
 }

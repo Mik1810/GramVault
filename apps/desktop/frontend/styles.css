@@ -825,3 +825,29 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 @media (max-width: 900px) {
   .settings-body { grid-template-columns: 180px minmax(0, 1fr); }
 }
+
+/* Synced folders (#96). */
+.sync-dialog { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.sync-field { display: flex; gap: 8px; }
+.sync-field input { flex: 1; min-width: 0; }
+.sync-summary { margin: 0; }
+.sync-rows { overflow: auto; border: 1px solid var(--stroke); border-radius: 4px; }
+.sync-rows ul { list-style: none; margin: 0; padding-inline: 4px; }
+.sync-rows li { display: flex; align-items: center; gap: 10px; padding: 0 8px; white-space: nowrap; }
+.sync-rows li img, .sync-rows li svg { flex: none; width: 16px; height: 16px; }
+.sync-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sync-size { width: 72px; text-align: right; }
+.sync-left { display: grid; }
+.sync-loading, .sync-state { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 0; }
+.sync-loading { justify-content: center; }
+.sync-loading svg, .sync-state svg { width: 14px; height: 14px; }
+.sync-route { overflow-wrap: anywhere; }
+.sync-skipped summary { cursor: pointer; }
+.sync-skipped .sync-rows { margin-top: 8px; }
+.sync-crumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.sync-folders { list-style: none; margin: 0; padding: 4px; height: 240px; overflow-y: auto; border: 1px solid var(--stroke); border-radius: 4px; }
+.sync-folders li > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border-radius: 4px; text-align: left; }
+.sync-folders li > button:hover { background: var(--hover); }
+.sync-folders li > button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-folders svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.sync-folders li.hint { display: flex; gap: 6px; padding: 6px 8px; }

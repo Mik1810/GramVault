@@ -351,7 +351,7 @@ struct Running {
     replies: Arc<CommandReplies>,
 }
 
-type CommandResult = Result<Value, UserError>;
+pub(crate) type CommandResult = Result<Value, UserError>;
 type CommandReply = oneshot::Receiver<CommandResult>;
 
 #[derive(Default)]
@@ -676,6 +676,12 @@ impl LiveCore {
         if !matches!(command, Command::QueueDownloads { .. }) {
             return Err(UserError::new(Code::Unexpected));
         }
+        self.request(command).await
+    }
+
+    /// Sends a command of the desktop process and waits for its own answer,
+    /// which never reaches the window's status.
+    pub async fn request(&self, command: Command) -> CommandResult {
         command.validate()?;
         let reply = {
             let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -768,6 +774,18 @@ impl LiveCore {
             return None;
         }
         gramvault_domain::VaultId::from_uuid(snapshot.selection?.vault_id).ok()
+    }
+
+    /// The data folder, account and archive a sync belongs to (#96): the
+    /// open one, when it can be written.
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub fn sync_archive(&self) -> Option<crate::sync::Archive> {
+        let (data_root, account) = self.mirror_target()?;
+        Some(crate::sync::Archive {
+            data_root,
+            account,
+            vault: self.writable_vault()?,
+        })
     }
 
     /// True when the session runs no command.
