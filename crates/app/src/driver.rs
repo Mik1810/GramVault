@@ -185,6 +185,16 @@ pub enum Command {
         node: NodeId,
         source: PathBuf,
     },
+    /// One block of a synced folder being uploaded (#96).
+    SyncStep {
+        vault_id: Uuid,
+        block: crate::sync::Block,
+    },
+    /// Stops a sync: cancels its operations not being sent yet.
+    SyncStop {
+        vault_id: Uuid,
+        operations: Vec<crate::sync::Watched>,
+    },
     /// Saves a verified copy of a file; without `destination` it goes to the
     /// user's Downloads folder.
     DownloadFile {
@@ -390,6 +400,8 @@ impl Command {
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
             Self::UploadVersion { .. } => "upload_version",
+            Self::SyncStep { .. } => "sync_step",
+            Self::SyncStop { .. } => "sync_stop",
             Self::CacheUsage => "cache_usage",
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
@@ -479,6 +491,18 @@ impl Command {
                     return Err(CommandError::Confirmation);
                 }
                 validate_archive_password(password)
+            }
+            Self::SyncStep { block, .. } if block.sources().any(|path| !path.is_absolute()) => {
+                Err(CommandError::RelativePath)
+            }
+            Self::SyncStep { block, .. }
+                if block.entries.len() > crate::sync::MAX_BLOCK_ENTRIES
+                    || block.watch.len() > crate::sync::MAX_WATCHED =>
+            {
+                Err(CommandError::DroppedItems)
+            }
+            Self::SyncStop { operations, .. } if operations.len() > crate::sync::MAX_WATCHED => {
+                Err(CommandError::DroppedItems)
             }
             Self::ImportFolder { source: path, .. }
             | Self::UploadVersion { source: path, .. }
@@ -577,6 +601,10 @@ impl Command {
     /// Commands that change the channel or the catalog; the explorer reloads
     /// its view after they finish.
     pub fn changes_catalog(&self) -> bool {
+        // A step that only asks how a sync is doing changes nothing.
+        if let Self::SyncStep { block, .. } = self {
+            return !block.entries.is_empty();
+        }
         matches!(
             self,
             Self::Start { .. }
@@ -593,6 +621,7 @@ impl Command {
                 | Self::ImportFolder { .. }
                 | Self::ImportPaths { .. }
                 | Self::UploadVersion { .. }
+                | Self::SyncStop { .. }
                 | Self::CreateFolder { .. }
                 | Self::Rename { .. }
                 | Self::Move { .. }
@@ -1874,6 +1903,14 @@ async fn execute(
                 },
                 Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
                 Command::UploadVersion { node, source } => open.upload_version(node, &source).await,
+                // The window may have switched archive since the preview.
+                Command::SyncStep { vault_id, .. } | Command::SyncStop { vault_id, .. }
+                    if open.vault().as_uuid() != vault_id =>
+                {
+                    return Err(UserError::from(CommandError::Confirmation));
+                }
+                Command::SyncStep { block, .. } => open.sync_step(&block).await,
+                Command::SyncStop { operations, .. } => open.sync_stop(&operations).await,
                 Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,

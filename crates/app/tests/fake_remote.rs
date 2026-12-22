@@ -28,6 +28,9 @@ mod history_flow;
 #[path = "support/checkpoint_flow.rs"]
 mod checkpoint_flow;
 
+#[path = "support/sync_flow.rs"]
+mod sync_flow;
+
 #[path = "support/reconcile_flow.rs"]
 mod reconcile_flow;
 

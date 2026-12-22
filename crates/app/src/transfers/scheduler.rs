@@ -586,6 +586,14 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
             }
             result => result?,
         };
+        // #96: what waits for a creation that failed or was cancelled would
+        // wait for ever, also after a restart.
+        if op.next_step() == NextStep::WaitForDependencies && self.orphaned(&op).await? {
+            fail_precondition(&self.catalog, self.vault, id).await;
+            self.queue.forget(id);
+            self.holding.remove(&id);
+            return Ok(());
+        }
         let key = JobKey::of(&op);
         let now = self.clock.now_ms();
         // A copy already staged needs no room: it goes on even while
@@ -637,6 +645,16 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
             }
         }
         Ok(())
+    }
+
+    async fn orphaned(&self, op: &OperationSnapshot) -> Result<bool, CatalogError> {
+        for dependency in &op.intention.dependencies {
+            let state = self.catalog.operation(self.vault, *dependency).await?.state;
+            if matches!(state, OperationState::Failed | OperationState::Cancelled) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn wake_commit(&mut self, at_ms: i64) {

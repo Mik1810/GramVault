@@ -117,6 +117,7 @@ codes! {
     SourceMissing = "source_missing",
     SourceUnreadable = "source_unreadable",
     SourceChanged = "source_changed",
+    ArchiveFileChanged = "archive_file_changed",
     FileTooLarge = "file_too_large",
     FileInUse = "file_in_use",
     FileCorrupt = "file_corrupt",
@@ -613,6 +614,7 @@ impl From<VaultError> for UserError {
             E::QueueChanged => Code::QueueChanged,
             E::NoCheckpoint => Code::NoCheckpoint,
             E::SourceMissing => Code::SourceMissing,
+            E::ArchiveFileChanged => Code::ArchiveFileChanged,
             E::TooMany => {
                 return Self::of(Code::TooManySelected, &error)
                     .with("max", crate::vault::MAX_DROPPED);

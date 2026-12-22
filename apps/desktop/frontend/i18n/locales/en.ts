@@ -988,6 +988,7 @@ export const en = {
     source_missing: 'The original file is no longer on this PC: upload it again.',
     source_unreadable: 'The file or folder cannot be read: it may be open in another app.',
     source_changed: 'The file changed while it was being prepared or uploaded: try again when it is no longer being modified.',
+    archive_file_changed: 'The archive already has other content for this file: sync the folder again.',
     file_too_large: 'The file exceeds the size or the space available for the transfer.',
     file_in_use: 'The file cannot be used right now: close the apps using it and try again.',
     file_corrupt: 'The downloaded file does not match the original, so it was not used: try again.',

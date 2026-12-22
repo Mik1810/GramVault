@@ -106,6 +106,9 @@ pub struct Plan {
     /// Where each archive folder used by the plan was: its parent and name.
     /// Applying checks they have not moved.
     pub known: HashMap<NodeId, (NodeId, LogicalName)>,
+    /// Of those, the ones still on their way, with the operation creating
+    /// each.
+    pub creating: HashMap<NodeId, OperationId>,
     pub unchanged: u64,
     /// Already waiting to be uploaded.
     pub queued: u64,
@@ -194,7 +197,7 @@ fn hidden(name: &str, metadata: &Metadata) -> bool {
 
 /// A cloud file whose content is not here (OneDrive and the like): reading it
 /// would download it.
-fn online_only(metadata: &Metadata) -> bool {
+pub(super) fn online_only(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         // Offline, recall on open, recall on data access.
@@ -396,11 +399,15 @@ impl Scan<'_> {
         if let Some(folder) = folder {
             let place = (folder, local.name.key().clone());
             if let Some(claim) = self.archive.pending.get(&place) {
-                return match claim.created {
-                    Some((node, true)) => Some(ParentRef::Pending {
-                        node,
-                        operation: claim.operation,
-                    }),
+                return match (claim.created, &claim.place) {
+                    (Some((node, true)), Some((_, name))) => {
+                        self.plan.known.insert(node, (folder, name.clone()));
+                        self.plan.creating.insert(node, claim.operation);
+                        Some(ParentRef::Pending {
+                            node,
+                            operation: claim.operation,
+                        })
+                    }
                     _ => {
                         self.skip(relative.to_owned(), Skip::Busy);
                         None

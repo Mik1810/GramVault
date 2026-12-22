@@ -67,6 +67,8 @@ const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
 /// operations ending or staging given back): a large file on a slow line may
 /// take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
+/// How long one block of a sync may hold the driver (#96).
+const SYNC_STEP: Duration = Duration::from_millis(500);
 /// Upper bound for waiting for the connection and re-verifying authority.
 const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
 
@@ -91,6 +93,8 @@ mod drain_tests {
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
+    #[error("the file has changed in the archive: sync the folder again")]
+    ArchiveFileChanged,
     #[error(transparent)]
     Bootstrap(#[from] BootstrapError),
     #[error(transparent)]
@@ -1052,6 +1056,30 @@ impl LiveVault {
                     .await
             }
             (
+                Action::AddFileVersion {
+                    node_id,
+                    expected_revision,
+                    ..
+                },
+                DataPlan::Upload { source },
+            ) => {
+                // #96: never older content over newer.
+                if !crate::sync::version_may_be_retried(
+                    &self.handle(),
+                    self.vault(),
+                    *node_id,
+                    *expected_revision,
+                )
+                .await?
+                {
+                    return Err(VaultError::ArchiveFileChanged);
+                }
+                if !source.exists() {
+                    return Err(VaultError::SourceMissing);
+                }
+                self.upload_version(*node_id, source).await
+            }
+            (
                 Action::CreateDirectory {
                     parent_id, name, ..
                 },
@@ -1139,6 +1167,36 @@ impl LiveVault {
             stager = stager.with_archive_key(key.clone());
         }
         Ok(UploadService::new(self.handle(), self.vault(), stager))
+    }
+
+    /// Queues one block of a synced folder (#96) and reports how the run's
+    /// operations are doing. Returns after a short time, so the queue keeps
+    /// moving between blocks.
+    pub async fn sync_step(&self, block: &crate::sync::Block) -> Result<Value, VaultError> {
+        let result = crate::sync::apply(
+            &self.handle(),
+            &self.uploads()?,
+            self.vault(),
+            block,
+            Instant::now() + SYNC_STEP,
+        )
+        .await?;
+        Ok(serde_json::to_value(result).unwrap_or_default())
+    }
+
+    /// "Stop" (#96): cancels what the run has not started sending.
+    pub async fn sync_stop(
+        &self,
+        operations: &[crate::sync::Watched],
+    ) -> Result<Value, VaultError> {
+        let cancel = crate::transfers::CancelService::new(
+            self.handle(),
+            self.vault(),
+            crate::transfers::CancelRegistry::default(),
+        );
+        let cancelled =
+            crate::sync::stop(&self.handle(), &cancel, self.vault(), operations).await?;
+        Ok(json!({ "cancelled": cancelled }))
     }
 
     /// STORAGE-03: when this copy lost a fork, the operations still queued,

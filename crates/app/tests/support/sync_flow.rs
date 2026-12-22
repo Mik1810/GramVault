@@ -1,0 +1,422 @@
+//! "Sync now" (#96) from a folder of this PC to the archive on the fake
+//! channel: scan, apply in blocks, confirm, scan again.
+use super::*;
+use gramvault_app::{
+    sync::{Block, BlockResult, HashCache, Plan, Run, apply, build, stop, version_may_be_retried},
+    transfers::{
+        CancelRegistry, CancelService, Clock as SchedulerClock, Limits, RetryPolicy, Scheduler,
+        Stager, UploadService,
+    },
+};
+use gramvault_catalog::CatalogReader;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+
+struct Still;
+impl SchedulerClock for Still {
+    fn now_ms(&self) -> i64 {
+        0
+    }
+}
+
+fn uploads(rig: &Rig) -> UploadService {
+    let root = rig.path("staging-files");
+    fs::create_dir_all(&root).unwrap();
+    UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(root, 1 << 22, 0, 1 << 20).unwrap(),
+    )
+}
+
+fn cancel(rig: &Rig) -> CancelService {
+    CancelService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        CancelRegistry::default(),
+    )
+}
+
+async fn settle(rig: &Rig) {
+    let mut scheduler = Scheduler::new(
+        uploads(rig),
+        rig.catalog.handle(),
+        &rig.fake,
+        Arc::new(Still),
+        Limits::default(),
+        RetryPolicy::default(),
+    );
+    scheduler.rebuild().await.unwrap();
+    scheduler.run_until_idle(0).await.unwrap();
+}
+
+fn pictures(rig: &Rig) -> PathBuf {
+    let source = rig.path("Pictures");
+    fs::create_dir_all(source.join("2026/summer")).unwrap();
+    fs::create_dir_all(source.join("empty")).unwrap();
+    fs::write(source.join("cover.jpg"), b"cover").unwrap();
+    fs::write(source.join("2026/summer/sea.jpg"), b"sea").unwrap();
+    source
+}
+
+fn scan(rig: &Rig, source: &Path) -> Plan {
+    let view = CatalogReader::open(&rig.path("catalog.sqlite3"))
+        .unwrap()
+        .sync_view(rig.seed.vault_id)
+        .unwrap();
+    build(
+        source,
+        rig.seed.root_id,
+        &view,
+        &HashCache::new(),
+        &AtomicBool::new(false),
+        &mut |_| (),
+    )
+    .unwrap()
+    .0
+}
+
+async fn send(rig: &Rig, block: &Block) -> BlockResult {
+    apply(
+        &rig.catalog.handle(),
+        &uploads(rig),
+        rig.seed.vault_id,
+        block,
+        Instant::now() + Duration::from_secs(60),
+    )
+    .await
+    .unwrap()
+}
+
+/// Sends blocks until nothing is left, the queue moving in between.
+async fn finish(rig: &Rig, run: &mut Run) {
+    for _ in 0..50 {
+        let Some(block) = run.next_block() else {
+            return;
+        };
+        let result = send(rig, &block).await;
+        run.record(&result);
+        settle(rig).await;
+    }
+    panic!("the run never ends");
+}
+
+fn left(run: &Run) -> Vec<(&str, &str)> {
+    let mut left: Vec<_> = run
+        .left
+        .iter()
+        .map(|item| (item.relative.as_str(), item.reason.as_str()))
+        .collect();
+    left.sort_unstable();
+    left
+}
+
+#[tokio::test]
+async fn a_folder_is_synced_then_only_its_changes() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let plan = scan(&rig, &source);
+    assert_eq!((plan.items.len(), plan.folders.len()), (2, 3));
+    let mut run = Run::new(&plan);
+    finish(&rig, &mut run).await;
+    assert_eq!((run.uploaded, left(&run)), (2, vec![]));
+
+    let again = scan(&rig, &source);
+    assert_eq!(again.unchanged, 2);
+    assert!(again.items.is_empty() && again.folders.is_empty());
+
+    fs::write(source.join("2026/summer/sea.jpg"), b"a rougher sea").unwrap();
+    fs::remove_file(source.join("cover.jpg")).unwrap();
+    let changed = scan(&rig, &source);
+    assert_eq!(changed.items.len(), 1);
+    let mut run = Run::new(&changed);
+    finish(&rig, &mut run).await;
+    assert_eq!((run.uploaded, left(&run)), (1, vec![]));
+    // The file gone from the PC is still in the archive.
+    let last = scan(&rig, &source);
+    assert!(last.items.is_empty());
+    let tree = CatalogReader::open(&rig.path("catalog.sqlite3"))
+        .unwrap()
+        .tree(rig.seed.vault_id)
+        .unwrap();
+    assert!(
+        tree.iter()
+            .any(|entry| entry.node.name.as_ref().unwrap().as_str() == "cover.jpg")
+    );
+}
+
+#[tokio::test]
+async fn what_changed_since_the_preview_is_left_out() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let mut run = Run::new(&scan(&rig, &source));
+    finish(&rig, &mut run).await;
+
+    fs::write(source.join("cover.jpg"), b"a new cover").unwrap();
+    fs::write(source.join("2026/summer/sea.jpg"), b"a rougher sea").unwrap();
+    fs::write(source.join("2026/sky.jpg"), b"sky").unwrap();
+    let plan = scan(&rig, &source);
+
+    // The folder above two of them is renamed in the archive, and one file
+    // changes again on this PC, which is uploaded as it is now.
+    let year = plan
+        .known
+        .iter()
+        .find(|(_, (_, name))| name.as_str() == "2026")
+        .map(|(node, _)| *node)
+        .unwrap();
+    let node = rig
+        .catalog
+        .handle()
+        .node(rig.seed.vault_id, year)
+        .await
+        .unwrap()
+        .unwrap();
+    rig.enqueue(
+        OperationId::new_random(),
+        Action::Rename {
+            node_id: year,
+            expected_revision: node.revision,
+            name: LogicalName::new("Last year").unwrap(),
+        },
+        DataPlan::None,
+    )
+    .await;
+    settle(&rig).await;
+    fs::write(source.join("cover.jpg"), b"yet another cover").unwrap();
+
+    let mut run = Run::new(&plan);
+    finish(&rig, &mut run).await;
+    assert_eq!(run.uploaded, 1);
+    assert_eq!(
+        left(&run),
+        vec![
+            ("2026/sky.jpg", "changed"),
+            ("2026/summer/sea.jpg", "changed"),
+        ]
+    );
+    assert_eq!(scan(&rig, &source).unchanged, 1);
+}
+
+#[tokio::test]
+async fn a_second_preview_queues_nothing_twice_and_stop_leaves_nothing_behind() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let plan = scan(&rig, &source);
+    let mut run = Run::new(&plan);
+    let block = run.next_block().unwrap();
+    let result = send(&rig, &block).await;
+    run.record(&result);
+    assert_eq!(run.outstanding(), 5);
+    // The same block sent again, and the same plan applied again.
+    assert!(
+        send(&rig, &block)
+            .await
+            .handled
+            .iter()
+            .all(|(_, reason)| reason.is_none())
+    );
+    let mut second = Run::new(&plan);
+    let result = send(&rig, &second.next_block().unwrap()).await;
+    second.record(&result);
+    assert_eq!(second.outstanding(), 0);
+    assert!(second.left.iter().any(|item| item.reason == "queued"));
+
+    let operations = run.stop();
+    let cancelled = stop(
+        &rig.catalog.handle(),
+        &cancel(&rig),
+        rig.seed.vault_id,
+        &operations,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled, 5);
+    finish(&rig, &mut run).await;
+    assert_eq!(
+        rig.catalog
+            .handle()
+            .pending_claims(rig.seed.vault_id)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(rig.fake.requests(), 0);
+}
+
+#[tokio::test]
+async fn a_folder_that_fails_takes_what_waits_for_it() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let mut run = Run::new(&scan(&rig, &source));
+    let block = run.next_block().unwrap();
+    let result = send(&rig, &block).await;
+    run.record(&result);
+    // The user cancels the first folder from the Transfers page.
+    let year = block
+        .entries
+        .iter()
+        .find(|entry| entry.name == "2026")
+        .unwrap()
+        .operation;
+    cancel(&rig).cancel(year).await.unwrap();
+    finish(&rig, &mut run).await;
+    assert_eq!(run.uploaded, 1);
+    assert!(
+        rig.catalog
+            .handle()
+            .pending_claims(rig.seed.vault_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn files_waiting_for_a_folder_of_an_earlier_run_do_not_wait_for_ever() {
+    let rig = Rig::new().await;
+    let source = rig.path("Pictures");
+    fs::create_dir_all(source.join("2026")).unwrap();
+    fs::write(source.join("2026/one.jpg"), b"one").unwrap();
+    let mut first = Run::new(&scan(&rig, &source));
+    let block = first.next_block().unwrap();
+    send(&rig, &block).await;
+    let folder = block.entries[0].operation;
+
+    // A file added since goes into the folder still on its way.
+    fs::write(source.join("2026/two.jpg"), b"two").unwrap();
+    let mut second = Run::new(&scan(&rig, &source));
+    let block = second.next_block().unwrap();
+    let result = send(&rig, &block).await;
+    second.record(&result);
+    assert_eq!(second.outstanding(), 1);
+    cancel(&rig).cancel(folder).await.unwrap();
+    finish(&rig, &mut second).await;
+    assert_eq!(left(&second), vec![("2026/two.jpg", "failed")]);
+}
+
+/// The app closed in between: nothing is left that knows about the run.
+#[tokio::test]
+async fn the_queue_itself_closes_what_waits_for_a_cancelled_folder() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let mut run = Run::new(&scan(&rig, &source));
+    let block = run.next_block().unwrap();
+    send(&rig, &block).await;
+    drop(run);
+    let year = block.entries.iter().find(|e| e.name == "2026").unwrap();
+    cancel(&rig).cancel(year.operation).await.unwrap();
+    for _ in 0..3 {
+        settle(&rig).await;
+    }
+    assert!(
+        rig.catalog
+            .handle()
+            .pending_claims(rig.seed.vault_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_folder_of_this_run_moved_before_its_files_are_queued_is_noticed() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let mut run = Run::new(&scan(&rig, &source));
+    let mut block = run.next_block().unwrap();
+    // Only the folders go in the first block.
+    let files: Vec<_> = block.entries.split_off(3);
+    let result = send(&rig, &block).await;
+    assert_eq!(result.handled.len(), 3);
+    settle(&rig).await;
+    let year = block.entries.iter().find(|e| e.name == "2026").unwrap();
+    let node = rig
+        .catalog
+        .handle()
+        .node(rig.seed.vault_id, year.node)
+        .await
+        .unwrap()
+        .unwrap();
+    rig.enqueue(
+        OperationId::new_random(),
+        Action::Rename {
+            node_id: year.node,
+            expected_revision: node.revision,
+            name: LogicalName::new("Elsewhere").unwrap(),
+        },
+        DataPlan::None,
+    )
+    .await;
+    settle(&rig).await;
+    let result = send(
+        &rig,
+        &Block {
+            entries: files,
+            watch: Vec::new(),
+        },
+    )
+    .await;
+    let mut reasons: Vec<_> = result.handled.into_iter().map(|(_, r)| r).collect();
+    reasons.sort();
+    // cover.jpg is queued; sea.jpg was under the renamed folder.
+    assert_eq!(reasons, vec![None, Some("changed".to_owned())]);
+}
+
+#[tokio::test]
+async fn stop_keeps_a_folder_another_run_waits_for() {
+    let rig = Rig::new().await;
+    let source = rig.path("Pictures");
+    fs::create_dir_all(source.join("2026")).unwrap();
+    let mut first = Run::new(&scan(&rig, &source));
+    let block = first.next_block().unwrap();
+    let result = send(&rig, &block).await;
+    first.record(&result);
+    fs::write(source.join("2026/one.jpg"), b"one").unwrap();
+    let mut second = Run::new(&scan(&rig, &source));
+    let result = send(&rig, &second.next_block().unwrap()).await;
+    second.record(&result);
+    assert_eq!(second.outstanding(), 1);
+
+    let cancelled = stop(
+        &rig.catalog.handle(),
+        &cancel(&rig),
+        rig.seed.vault_id,
+        &first.stop(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled, 0);
+    finish(&rig, &mut second).await;
+    assert_eq!((second.uploaded, left(&second)), (1, vec![]));
+}
+
+#[tokio::test]
+async fn an_old_new_version_is_not_retried_over_a_newer_one() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let mut run = Run::new(&scan(&rig, &source));
+    finish(&rig, &mut run).await;
+    fs::write(source.join("cover.jpg"), b"second").unwrap();
+    let plan = scan(&rig, &source);
+    let gramvault_app::sync::Change::Modified { node, revision } = plan.items[0].change else {
+        panic!("a new version");
+    };
+    let catalog = rig.catalog.handle();
+    let may = async |catalog: &gramvault_catalog::CatalogHandle| {
+        version_may_be_retried(catalog, rig.seed.vault_id, node, revision)
+            .await
+            .unwrap()
+    };
+    assert!(may(&catalog).await);
+    let mut run = Run::new(&plan);
+    let block = run.next_block().unwrap();
+    let result = send(&rig, &block).await;
+    run.record(&result);
+    assert!(!may(&catalog).await, "a version is on its way");
+    finish(&rig, &mut run).await;
+    assert!(!may(&catalog).await, "the file has newer content");
+}

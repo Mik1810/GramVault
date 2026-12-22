@@ -960,6 +960,7 @@ export const it: Messages = {
     source_missing: 'Il file originale non è più su questo PC: caricalo di nuovo.',
     source_unreadable: 'Il file o la cartella non si può leggere: forse è aperto in un’altra app.',
     source_changed: 'Il file è cambiato mentre veniva preparato o inviato: riprova quando non viene più modificato.',
+    archive_file_changed: 'Nell’archivio c’è già un contenuto diverso di questo file: sincronizza di nuovo la cartella.',
     file_too_large: 'Il file supera la dimensione o lo spazio disponibile per il trasferimento.',
     file_in_use: 'Il file non si può usare ora: chiudi le app che lo usano e riprova.',
     file_corrupt: 'Il file scaricato non corrisponde all’originale, quindi non è stato usato: riprova.',
