@@ -4,7 +4,7 @@
 //! every change to the frontend without waiting for that command.
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,11 +22,22 @@ pub struct TransferProgress {
     pub files: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FileState {
     direction: Direction,
     done: u64,
     total: u64,
+    /// The file itself, when TDLib names it. After a send TDLib can know one
+    /// file under several ids and reports each of them.
+    same_as: Option<String>,
+}
+
+/// The remote id of the file, or its local path before it has one.
+fn identity(file: &Value) -> Option<String> {
+    [&file["remote"]["unique_id"], &file["local"]["path"]]
+        .into_iter()
+        .find_map(|value| value.as_str().filter(|text| !text.is_empty()))
+        .map(str::to_owned)
 }
 
 pub type ProgressHook = Box<dyn FnMut(Option<TransferProgress>) + Send>;
@@ -88,12 +99,14 @@ impl Transfers {
                 direction: Direction::Upload,
                 done: file["remote"]["uploaded_size"].as_u64().unwrap_or(0),
                 total,
+                same_as: identity(file),
             })
         } else if file["local"]["is_downloading_active"] == true {
             Some(FileState {
                 direction: Direction::Download,
                 done: file["local"]["downloaded_size"].as_u64().unwrap_or(0),
                 total,
+                same_as: identity(file),
             })
         } else {
             None
@@ -137,11 +150,19 @@ impl Transfers {
             total: 0,
             files: 0,
         };
+        let mut counted = BTreeSet::new();
         for file in self
             .files
             .values()
             .filter(|file| file.direction == direction && file.total >= MIN_SHOWN)
         {
+            if file
+                .same_as
+                .as_ref()
+                .is_some_and(|same| !counted.insert(same))
+            {
+                continue;
+            }
             let (mut done, mut total) = (
                 file.done.min(file.total.max(file.done)),
                 file.total.max(file.done),
@@ -242,6 +263,36 @@ mod tests {
         json!({"@type":"updateFile","file":{"id":id,"size":size,"expected_size":size,
             "local":{"is_downloading_active":true,"downloaded_size":done},
             "remote":{"is_uploading_active":false,"uploaded_size":0}}})
+    }
+
+    /// After a send in the same session TDLib reports one file under several
+    /// ids: it counted three times, 6.6 GB for a file of 2.2 GB.
+    #[test]
+    fn one_file_under_several_ids_counts_once() {
+        let mut transfers = Transfers::default();
+        let part = |id: i64| {
+            let mut update = download(id, 100_000, 400_000);
+            update["file"]["remote"]["unique_id"] = json!("same");
+            update
+        };
+        for id in [3, 4, 5] {
+            transfers.observe(&part(id));
+        }
+        transfers.set_frame(Some(Frame {
+            before: 800_000,
+            part: 400_000,
+            stored_part: None,
+            whole: 1_500_000,
+        }));
+        assert_eq!(
+            transfers.current().map(|p| (p.done, p.total, p.files)),
+            Some((900_000, 1_500_000, 1))
+        );
+        // The other ids still stand for the file when one stops.
+        let mut stopped = part(3);
+        stopped["file"]["local"]["is_downloading_active"] = json!(false);
+        transfers.observe(&stopped);
+        assert_eq!(transfers.current().map(|p| p.files), Some(1));
     }
 
     /// A file in parts (#87): the part TDLib downloads counts with the bytes

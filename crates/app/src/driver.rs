@@ -7,6 +7,7 @@
 //! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
+use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
 use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault};
 use gramvault_domain::{JobId, NodeId, VaultId};
@@ -922,6 +923,15 @@ impl CheckKind {
         }
     }
 
+    /// A light recheck waits while a file is being sent: it would read the
+    /// uncertain send back to verify it, which holds the driver for minutes
+    /// and reports the channel unreachable when that read stalls. The
+    /// scheduler resolves sends on its own.
+    fn waits_for(self, transfer: Option<TransferProgress>) -> bool {
+        matches!(self, Self::Activity | Self::Idle)
+            && transfer.is_some_and(|transfer| transfer.direction == Direction::Upload)
+    }
+
     /// Startup and reconnect checks also start the sweep of remote copies;
     /// the light rechecks only read the new history.
     fn sweeps_copies(self) -> bool {
@@ -1366,6 +1376,7 @@ async fn drive<I>(
             // events, check a few remote copies, and report what was found.
             if let Some(open) = vault.as_ref()
                 && let Some(kind) = checks.due(open.vault(), now)
+                && !kind.waits_for(live.transfer_progress())
                 && reads.is_empty()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
