@@ -11,6 +11,15 @@ pub fn open_with_default_app(path: &Path) -> io::Result<()> {
     imp::open(path)
 }
 
+/// Opens an existing folder in the system's file manager. The trailing
+/// separator keeps Windows from running a program of the same name beside it.
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    imp::open(&path.join(""))
+}
+
 /// Where users create their API credentials.
 pub const MY_TELEGRAM: &str = "https://my.telegram.org";
 
@@ -293,5 +302,19 @@ mod tests {
             open_with_default_app(dir.path()).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn only_an_existing_folder_is_opened_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, b"x").unwrap();
+        for target in [
+            Path::new("relative"),
+            file.as_path(),
+            &dir.path().join("missing"),
+        ] {
+            assert!(open_folder(target).is_err());
+        }
     }
 }

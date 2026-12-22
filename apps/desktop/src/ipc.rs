@@ -686,8 +686,11 @@ pub async fn sync_open(
         if !folder.source.is_dir() {
             return Err(UserError::new(Code::SourceMissing));
         }
-        gramvault_platform::open::open_with_default_app(&folder.source)
-            .map_err(|error| UserError::new(Code::OpenFailed).detail(error))
+        gramvault_platform::open::open_folder(&folder.source).map_err(|error| {
+            UserError::new(Code::OpenFailed)
+                .with("file", folder.source.display().to_string())
+                .detail(error)
+        })
     })
     .await
 }

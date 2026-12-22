@@ -110,6 +110,20 @@ fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
+/// A canonical Windows path without its `\\?\` prefix, which File Explorer
+/// does not open and nobody reads. Other paths are returned as they are.
+fn plain(path: PathBuf) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        // Only a drive: other verbatim forms have no plain spelling.
+        None if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        None => path,
+    }
+}
+
 /// The folder to store for `source`, if it may be synced: not a link, not
 /// overlapping `reserved` (GramVault's data, the File Explorer folders) or a
 /// folder already synced.
@@ -137,7 +151,7 @@ pub fn check_source(
     {
         return Err(FolderError::Overlaps);
     }
-    Ok(real)
+    Ok(plain(real))
 }
 
 #[cfg(test)]
@@ -178,6 +192,18 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_path_is_stored_as_people_write_it() {
+        for (given, stored) in [
+            (r"\\?\C:\Users\Anna", r"C:\Users\Anna"),
+            (r"\\?\UNC\nas\photos", r"\\nas\photos"),
+            (r"\\?\Volume{1}\x", r"\\?\Volume{1}\x"),
+            ("/home/anna", "/home/anna"),
+        ] {
+            assert_eq!(plain(PathBuf::from(given)), PathBuf::from(stored));
+        }
+    }
+
+    #[test]
     fn folders_that_overlap_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -187,7 +213,10 @@ mod tests {
         let reserved = [root.join("data")];
         let synced = [folder(root.join("pictures"))];
         let check = |path: PathBuf| check_source(&path, &reserved, &synced);
-        assert_eq!(check(root.join("documents")), Ok(root.join("documents")));
+        assert_eq!(
+            check(root.join("documents")),
+            Ok(plain(root.join("documents")))
+        );
         assert_eq!(check(root.join("data")), Err(FolderError::Reserved));
         assert_eq!(check(root.clone()), Err(FolderError::Reserved));
         assert_eq!(

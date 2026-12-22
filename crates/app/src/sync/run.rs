@@ -8,10 +8,10 @@ use super::{
 use gramvault_domain::{NodeId, OperationId};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// More is queued only while fewer operations than this are on their way:
-/// every queue step reloads all of them.
-const OUTSTANDING: usize = 300;
-const PER_BLOCK: usize = 100;
+/// More is queued only while fewer operations than this are on their way. A
+/// queued file is soon being sent, and "Stop" does not cancel those, so the
+/// window is what still finishes after it.
+const OUTSTANDING: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
@@ -131,7 +131,6 @@ impl Run {
         }
         let room = OUTSTANDING
             .saturating_sub(self.outstanding.len())
-            .min(PER_BLOCK)
             .min(self.queue.len());
         self.sent = self.queue.drain(..room).collect();
         Some(Block {

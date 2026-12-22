@@ -218,7 +218,8 @@ async fn stop_queues_nothing_more_and_waits_for_what_was_sent() {
     .await
     .unwrap();
     let sent = queued.load(Ordering::SeqCst);
-    assert!(sent < 250);
+    // Only the few on their way: what "Stop" cannot cancel stays small.
+    assert_eq!(sent, 8);
     assert_eq!(stops.load(Ordering::SeqCst), sent);
     assert_eq!(run.outstanding(), 0);
 }
