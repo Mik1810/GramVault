@@ -65,8 +65,9 @@ GramVault puts a real file system on top of that channel:
 
 ## Getting started
 
-1. **Download** from [Releases](https://github.com/Mik1810/GramVault/releases).
-   - **Windows 10 and 11:** `gramvault-<version>-x64.msi`. Open it: it installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
+1. **Get GramVault** from the Microsoft Store (Windows) or from [Releases](https://github.com/Mik1810/GramVault/releases).
+   - **Windows 10 and 11, [Microsoft Store](https://apps.microsoft.com/detail/9N2B5MHZ2V0S):** Microsoft signs the package, so SmartScreen does not warn, and the Store keeps it up to date. It gets the releases that add features (1.7.0, 1.8.0); small fixes in between are on GitHub until the next one. Install either this or the installer below, not both.
+   - **Windows 10 and 11, installer:** `gramvault-<version>-x64.msi`. Open it: it installs GramVault for every user of the PC and asks once for administrator rights. The package is not signed, so Windows SmartScreen may warn about an unknown publisher; see [Verify the package](#verify-the-package).
    - **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): `gramvault-<version>-amd64.deb`. Install it with `sudo apt install ./gramvault-<version>-amd64.deb`. A system keyring, such as GNOME Keyring or KWallet, protects your session and credentials.
    - **Other Linux distributions** (glibc 2.35 or newer, such as Fedora, Arch or openSUSE): `gramvault-<version>-x86_64.AppImage`. Make it executable with `chmod +x gramvault-<version>-x86_64.AppImage` and run it. It needs FUSE, present on most desktops, and a system keyring.
    - **Flatpak** (any distribution with Flatpak): `gramvault-<version>-x86_64.flatpak`. Install it with `flatpak install --user ./gramvault-<version>-x86_64.flatpak`, which also fetches the GNOME runtime from Flathub, and start it from the applications menu. It needs a system keyring too.
@@ -115,7 +116,7 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 
 - **What goes to Telegram:** your files and the documents that track the structure of the archive. If you turn on encryption when creating the archive, GramVault encrypts both before sending them to your private channel.
 - **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.
-- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel; to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`; the Flatpak removes its own folder with `flatpak uninstall --delete-data io.github.Mik1810.GramVault`).
+- **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel (a copy from the Microsoft Store, on a PC that never had the installer, keeps its data folder inside the app, and Windows deletes it with the app); to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`; the Flatpak removes its own folder with `flatpak uninstall --delete-data io.github.Mik1810.GramVault`).
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
 
 > [!WARNING]

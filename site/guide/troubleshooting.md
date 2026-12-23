@@ -6,7 +6,7 @@ Installing, starting and the system around GramVault. For problems with the arch
 
 ### SmartScreen says the publisher is unknown
 
-The installer is not signed yet. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, [verify it](./getting-started#verify-the-installer) with the GitHub CLI.
+The installer is not signed yet. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, [verify it](./getting-started#verify-the-installer) with the GitHub CLI. The copy in the [Microsoft Store](https://apps.microsoft.com/detail/9N2B5MHZ2V0S) is signed and shows no warning.
 
 ### The installer asks to download WebView2
 

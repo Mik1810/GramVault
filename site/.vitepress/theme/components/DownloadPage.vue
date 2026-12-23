@@ -76,6 +76,8 @@ function moveTab(event: KeyboardEvent, index: number) {
         <template v-if="msi">
           <div class="dl-file"><span class="dl-name">{{ msi.name }}</span><span class="dl-size">{{ size(msi) }}</span></div>
           <a class="dl-button" :href="msi.url">Download installer</a>
+          <a class="dl-button dl-store" href="https://apps.microsoft.com/detail/9N2B5MHZ2V0S" target="_blank" rel="noopener">Get it from Microsoft Store</a>
+          <p class="dl-note">The Store copy updates itself, with no SmartScreen warning. It gets the releases that add features.</p>
           <a class="dl-more" :href="withBase('/guide/getting-started#install-on-windows')">How to install</a>
         </template>
         <p v-else class="dl-missing">No installer for this version.</p>
@@ -170,6 +172,9 @@ function moveTab(event: KeyboardEvent, index: number) {
   transition: background-color .2s;
 }
 .dl-button:hover { background: var(--vp-button-brand-hover-bg); color: var(--vp-button-brand-hover-text); }
+.dl-store { border: 1px solid var(--vp-c-brand-1); background: transparent; color: var(--vp-c-brand-1); }
+.dl-store:hover { background: var(--vp-c-default-soft); color: var(--vp-c-brand-1); }
+.dl-note { margin: -4px 0 0; font-size: 13px; line-height: 1.5; color: var(--vp-c-text-2); }
 .dl-more { margin-top: auto; padding-top: 4px; font-size: 14px; font-weight: 500; color: var(--vp-c-brand-1); }
 .dl-missing { font-size: 14px; color: var(--vp-c-text-2); }
 
