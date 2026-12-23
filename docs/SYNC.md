@@ -12,6 +12,7 @@ Passo 1, «Sincronizza ora»: una cartella del PC viene copiata in una cartella 
 | Scansione e confronto (piano) | `crates/app/src/sync/plan.rs` |
 | Blocco applicato e «Stop» | `crates/app/src/sync/apply.rs` |
 | Regole dell’automatico | `crates/app/src/sync/auto.rs` |
+| Esclusioni scelte dall’utente | `crates/app/src/sync/exclude.rs` |
 | Avanzamento di un'esecuzione | `crates/app/src/sync/run.rs` |
 | Lettura di albero, cestino e operazioni in corso | `crates/catalog/src/queries/sync.rs` |
 | Ciclo e comandi desktop | `apps/desktop/src/sync.rs`, `ipc.rs` |
@@ -56,6 +57,16 @@ L'avanzamento conta i file confermati nell'archivio, non quelli ancora in invio.
 - **Errori:** il motivo per cui l'ultimo giro automatico non è avvenuto resta in `sync.json` e compare sulla cartella.
 - **Avanzamento:** i byte confermati, più quelli in corso solo se non possono appartenere ad altri caricamenti.
 
+## Esclusioni (passo 3)
+
+`SyncFolder.exclude` in `sync.json`: sottocartelle (percorso relativo con `/`) ed estensioni (minuscole, senza punto), al massimo 100 per tipo. `Exclusions::new` è l'unica validazione.
+
+- Una sottocartella vale per tutto ciò che contiene ed è confrontata come i nomi dell'archivio; un'estensione vale in ogni sottocartella, solo per i file, senza distinguere maiuscole.
+- Il controllo in `Scan::list` viene dopo quello che riconosce il file d'archivio con lo stesso nome, così ciò che è escluso non risulta «sparito»; `gone` salta i percorsi esclusi anche se sul PC non ci sono più. Nessuna rinomina o spostamento parte da o verso un percorso escluso.
+- Nulla viene tolto dall'archivio. L'anteprima conta gli elementi esclusi (una cartella conta uno).
+- Cambiarle ferma il controllo o l'esecuzione della cartella e toglie la pausa; come con «Interrompi», le poche operazioni già in invio finiscono. Il piano ricorda le esclusioni con cui è stato fatto: se non sono più quelle, non mette pause, non carica e non scrive la memoria. I falliti ora esclusi vengono dimenticati, senza rileggerli. Riscrivere le stesse esclusioni non cambia nulla.
+- Un file `sync.json` senza il campo si legge senza esclusioni; la 1.7.0, salvando, lo perderebbe.
+
 ## Limiti
 
 - Un file sostituito con un altro di pari dimensione e pari data risulta invariato.
@@ -63,6 +74,6 @@ L'avanzamento conta i file confermati nell'archivio, non quelli ancora in invio.
 - L'esclusione dei file solo online vale alla scansione e all'accodamento: se OneDrive libera un file già in coda, viene riscaricato per inviarlo.
 - Una nuova versione annullata mentre era in invio, con esito ignoto, può restare in attesa prima di poter essere ripetuta (come per i file nuovi).
 
-## Fuori dal passo 2
+## Fuori dal passo 3
 
-Rinomine di cartelle, esclusioni personalizzate, risoluzione dei file saltati, recupero delle versioni precedenti.
+Rinomine di cartelle, osservazione continua della cartella, risoluzione dei file saltati, recupero delle versioni precedenti.

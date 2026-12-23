@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Exclusions for synced folders**: choose subfolders and file extensions that are not synced. What is already in the archive stays there.
+
 ## [1.7.0] - 2026-12-23
 
 ### Added

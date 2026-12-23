@@ -143,6 +143,7 @@ fn plan_of(files: usize) -> Plan {
         &view,
         &Default::default(),
         &Default::default(),
+        &Default::default(),
         &AtomicBool::new(false),
         &mut |_| (),
     )
@@ -399,4 +400,65 @@ fn stop_drops_a_checked_plan_that_waits() {
 
     assert_eq!(jobs.status(vault).phase, "idle");
     assert!(jobs.begin_automatic(vault, Uuid::from_u128(2)).is_some());
+}
+
+#[test]
+fn exclusions_are_saved_clear_a_pause_and_stay_below_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = archive(dir.path());
+    let source = dir.path().join("Pictures");
+    std::fs::create_dir_all(source.join("raw/2026")).unwrap();
+    let id = add(&archive, source.clone(), NodeId::new_random()).unwrap();
+    change(&archive, id, |folder| {
+        folder.paused = Some(Paused {
+            modified: 30,
+            total: 40,
+        });
+    })
+    .unwrap();
+
+    let texts = |value: &str| vec![value.to_owned()];
+    assert_eq!(
+        set_excluded(&archive, id, &[], &texts("a/b"))
+            .unwrap_err()
+            .code,
+        Code::SyncExcludeInvalid
+    );
+    set_excluded(&archive, id, &texts("raw"), &texts("*.ISO")).unwrap();
+    let saved = folder(&archive, id).unwrap();
+    assert_eq!(saved.exclude.folders, texts("raw"));
+    assert_eq!(saved.exclude.extensions, texts("iso"));
+    assert_eq!(saved.paused, None);
+
+    // The same again changes nothing, so a pause and a running sync stay.
+    change(&archive, id, |folder| {
+        folder.paused = Some(Paused {
+            modified: 30,
+            total: 40,
+        });
+    })
+    .unwrap();
+    assert!(
+        !set_excluded(&archive, id, &texts("raw"), &texts("iso"))
+            .unwrap()
+            .1
+    );
+    assert!(folder(&archive, id).unwrap().paused.is_some());
+
+    // A check made before the exclusions changed neither pauses nor uploads.
+    change(&archive, id, |folder| folder.paused = None).unwrap();
+    let mut stale = Plan::default();
+    assert!(!unattended(&archive, &empty_view(), id, &mut stale).unwrap());
+    assert_eq!(folder(&archive, id).unwrap().paused, None);
+
+    assert_eq!(
+        excluded_folder(&source, &source.join("raw/2026")).unwrap(),
+        "raw/2026"
+    );
+    for outside in [source.as_path(), dir.path()] {
+        assert_eq!(
+            excluded_folder(&source, outside).unwrap_err().code,
+            Code::SyncExcludeOutside
+        );
+    }
 }

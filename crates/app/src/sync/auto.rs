@@ -89,6 +89,10 @@ pub fn without_failed(
     source: &Path,
 ) -> u64 {
     failed.retain(|relative, then| {
+        // Left out by choice: forgotten, and not even read.
+        if plan.exclusions.covers(relative) {
+            return false;
+        }
         let path = source.join(relative.as_str());
         !absent(&path) && then.still(&path) != Some(false)
     });

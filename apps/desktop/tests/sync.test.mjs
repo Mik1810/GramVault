@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { folderName, hasChanges, idle, mark, needsRows, percent, reason, sampled, sentBytes, speed, visibleRows, working } from '../frontend/sync.ts';
+import { exclusionSummary, folderName, hasChanges, idle, mark, needsRows, percent, reason, sampled, sentBytes, speed, visibleRows, working } from '../frontend/sync.ts';
 
 test('the window polls only while the check or the upload runs', () => {
   assert.deepEqual(['idle', 'scanning', 'ready', 'applying', 'done', 'failed'].filter(working), ['scanning', 'applying']);
@@ -63,4 +63,10 @@ test('a folder that waits outweighs a sync running', () => {
   assert.equal(mark({ ...idle, phase: 'applying' }), null);
   assert.equal(mark({ ...idle, phase: 'applying', automatic: true }), 'running');
   assert.equal(mark({ ...idle, phase: 'applying', automatic: true, waiting: 1 }), 'paused');
+});
+
+test('what is left out reads on one line', () => {
+  assert.equal(exclusionSummary({ folders: [], extensions: [] }), '');
+  assert.equal(exclusionSummary({ folders: ['Raw', 'Backup/old'], extensions: ['iso', 'tmp'] }), 'Raw, Backup\\old - .iso, .tmp');
+  assert.equal(exclusionSummary({ folders: [], extensions: ['iso'] }), '.iso');
 });

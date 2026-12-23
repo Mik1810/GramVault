@@ -50,7 +50,7 @@ GramVault puts a real file system on top of that channel:
 | --- | --- |
 | 📁 **Folders** | Nested folders, address bar, folder tree and columns for name, type, size and date |
 | ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload files and Upload folder |
-| 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs; nothing is ever deleted |
+| 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs, leaving out the subfolders and extensions you choose; nothing is ever deleted |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
 | ✏️ **Reorganize** | Rename and move without uploading anything again: only the catalog changes |
 | 🔎 **Search** | Instant search by name prefix across the whole archive |

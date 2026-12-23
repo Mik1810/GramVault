@@ -5,8 +5,9 @@ use crate::live::CommandResult;
 use gramvault_app::{
     driver::Command,
     sync::{
-        Block, BlockResult, Change, Content, Entry, Failed, FolderError, LastRun, Left, Memory,
-        Paused, Plan, Run, ScanError, SyncConfig, SyncFolder, build, pause_needed, without_failed,
+        Block, BlockResult, Change, Content, Entry, Exclusions, Failed, FolderError, LastRun, Left,
+        Memory, Paused, Plan, Run, ScanError, SyncConfig, SyncFolder, build, pause_needed,
+        without_failed,
     },
     user_error::{Code, UserError},
 };
@@ -164,6 +165,7 @@ pub struct FolderView {
     pub paused: Option<Paused>,
     /// Why the last automatic sync did not happen.
     pub error: Option<String>,
+    pub exclude: Exclusions,
     /// Files whose upload failed, tried again once they change: the first
     /// ones, and how many in all.
     pub failed: Vec<String>,
@@ -223,6 +225,7 @@ pub fn folders(archive: &Archive, view: &SyncView) -> Result<Vec<FolderView>, Us
             automatic: folder.automatic,
             paused: folder.paused,
             error: folder.error.clone(),
+            exclude: folder.exclude.clone(),
             failed_count: failures(&beside, folder.id).len() as u64,
             failed: failures(&beside, folder.id)
                 .into_keys()
@@ -307,6 +310,7 @@ pub fn add(archive: &Archive, source: PathBuf, target: NodeId) -> Result<Uuid, U
         automatic: false,
         paused: None,
         error: None,
+        exclude: Exclusions::default(),
     });
     archive.save(&config)?;
     Ok(id)
@@ -348,6 +352,61 @@ pub fn set_automatic(
         folder.paused = None;
         folder.error = None;
     })
+}
+
+/// What to leave out of a folder. A pause was about what was in it before:
+/// the next check asks again if it has to.
+pub fn set_excluded(
+    archive: &Archive,
+    id: Uuid,
+    folders: &[String],
+    extensions: &[String],
+) -> Result<(Exclusions, bool), UserError> {
+    let exclude = Exclusions::new(folders, extensions)
+        .map_err(|_| UserError::new(Code::SyncExcludeInvalid))?;
+    if folder(archive, id)?.exclude == exclude {
+        return Ok((exclude, false));
+    }
+    change(archive, id, |folder| {
+        folder.exclude = exclude.clone();
+        folder.paused = None;
+    })?;
+    Ok((exclude, true))
+}
+
+/// Uploads that failed and are now left out are no longer waited for. Apart
+/// from the saving, which must be followed at once by stopping what runs; and
+/// not an error, the settings being saved already.
+pub fn forget_excluded(archive: &Archive, id: Uuid, exclude: &Exclusions) {
+    let _ = update_memory(archive, id, |memory| {
+        memory
+            .failed
+            .retain(|relative, _| !exclude.covers(relative));
+    });
+}
+
+/// Whether the folder still leaves out what a check was made with.
+fn still_excludes(archive: &Archive, id: Uuid, used: &Exclusions) -> bool {
+    folder(archive, id).is_ok_and(|folder| folder.exclude == *used)
+}
+
+/// The exclusion a picked folder stands for: its path below the synced folder.
+pub fn excluded_folder(source: &Path, picked: &Path) -> Result<String, UserError> {
+    let real = |path: &Path| {
+        path.canonicalize()
+            .map_err(|error| UserError::new(Code::SourceMissing).detail(error))
+    };
+    let (source, picked) = (real(source)?, real(picked)?);
+    let outside = || UserError::new(Code::SyncExcludeOutside);
+    let names = picked
+        .strip_prefix(&source)
+        .map_err(|_| outside())?
+        .iter()
+        .map(|name| name.to_str())
+        .collect::<Option<Vec<_>>>()
+        .filter(|names| !names.is_empty())
+        .ok_or_else(outside)?;
+    Ok(names.join("/"))
 }
 
 pub fn set_error(archive: &Archive, id: Uuid, error: Option<Code>) -> Result<(), UserError> {
@@ -397,8 +456,16 @@ pub fn unattended(
     if shares_target(view, &archive.config()?.folders, id) {
         return Err(UserError::new(Code::SyncTargetShared));
     }
+    // Checked with other exclusions: nothing of it counts any more.
+    if !still_excludes(archive, id, &plan.exclusions) {
+        return Ok(false);
+    }
     if let Some(paused) = pause_needed(plan) {
-        change(archive, id, |folder| folder.paused = Some(paused))?;
+        change(archive, id, |folder| {
+            if folder.exclude == plan.exclusions {
+                folder.paused = Some(paused);
+            }
+        })?;
         return Ok(false);
     }
     let source = folder(archive, id)?.source;
@@ -432,10 +499,17 @@ pub fn note(
     confirmed: &[String],
 ) -> Result<(), UserError> {
     update_memory(archive, id, |memory| {
+        // A run stopped by new exclusions must not bring a failure back.
+        let exclude = folder(archive, id)
+            .map(|folder| folder.exclude)
+            .unwrap_or_default();
         for relative in confirmed {
             memory.failed.remove(relative);
         }
         for left in left.iter().filter(|left| left.reason == "failed") {
+            if exclude.covers(&left.relative) {
+                continue;
+            }
             if let Some(attempted) = left.attempted {
                 memory.failed.insert(left.relative.clone(), attempted);
             }
@@ -487,12 +561,19 @@ pub fn scan(
         view,
         &cache,
         &memory.seen,
+        &folder.exclude,
         cancel,
         &mut |count| seen.store(count, Ordering::Relaxed),
     )
     .map_err(scan_error)?;
     // Losing this only means a rename is uploaded as a new file.
-    let _ = update_memory(archive, id, |memory| memory.seen.clone_from(&plan.seen));
+    let _ = update_memory(archive, id, |memory| {
+        // Under the settings lock: a check made with other exclusions would
+        // forget what it did not look at.
+        if still_excludes(archive, id, &plan.exclusions) {
+            memory.seen.clone_from(&plan.seen);
+        }
+    });
     // Losing the cache only means reading the files again.
     let _ = SyncConfig::save_cache(&beside, id, cache);
     Ok(plan)
@@ -630,6 +711,7 @@ pub struct Status {
     pub unchanged: u64,
     pub queued: u64,
     pub ignored: u64,
+    pub excluded: u64,
     pub bytes: u64,
     pub skipped: u64,
     pub uploaded: u64,
@@ -947,6 +1029,7 @@ impl Jobs {
                 status.unchanged = plan.unchanged;
                 status.queued = plan.queued;
                 status.ignored = plan.ignored;
+                status.excluded = plan.excluded;
                 status.bytes = plan.bytes;
                 status.skipped = plan.skipped.len() as u64;
                 status.files = plan.items.len() as u64;

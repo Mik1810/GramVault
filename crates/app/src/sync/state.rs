@@ -1,7 +1,10 @@
 //! The synced folders of one archive, kept beside its catalog: rebuilding the
 //! catalog from the channel replaces it, so they cannot live inside it.
 //! Losing these files loses the settings and costs a re-read, nothing more.
-use super::auto::{Memory, Paused};
+use super::{
+    auto::{Memory, Paused},
+    exclude::Exclusions,
+};
 use gramvault_domain::{Hash256, NodeId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -41,6 +44,9 @@ pub struct SyncFolder {
     /// Why the last automatic sync did not happen, as an error code.
     #[serde(default)]
     pub error: Option<String>,
+    /// What the user leaves out of it.
+    #[serde(default)]
+    pub exclude: Exclusions,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +212,7 @@ mod tests {
             automatic: false,
             paused: None,
             error: None,
+            exclude: Exclusions::default(),
         }
     }
 
@@ -231,6 +238,15 @@ mod tests {
         SyncConfig::save_cache(dir.path(), id, cache.clone()).unwrap();
         assert_eq!(SyncConfig::load_cache(dir.path(), id), cache);
         assert!(SyncConfig::load_cache(dir.path(), Uuid::from_u128(2)).is_empty());
+    }
+
+    #[test]
+    fn settings_from_before_exclusions_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"folders":[{"id":"00000000-0000-0000-0000-000000000001","source":"a","target":"00000000-0000-4000-8000-000000000002"}]}"#;
+        fs::write(dir.path().join(CONFIG), old).unwrap();
+        let config = SyncConfig::load(dir.path()).unwrap();
+        assert_eq!(config.folders[0].exclude, Exclusions::default());
     }
 
     #[test]

@@ -232,7 +232,9 @@ fn main() -> tauri::Result<()> {
             ipc::sync_page,
             ipc::sync_dismiss,
             ipc::sync_open,
-            ipc::sync_set_automatic
+            ipc::sync_set_automatic,
+            ipc::sync_set_excluded,
+            ipc::sync_pick_excluded
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {
