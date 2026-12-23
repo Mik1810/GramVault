@@ -46,6 +46,8 @@ jobs:
         env:
           # Reads the published releases for the Download page.
           GITHUB_TOKEN: ${{ github.token }}
+          # The release that started this run, waited for until it is listed.
+          EXPECTED_TAG: ${{ !github.event.release.prerelease && github.event.release.tag_name || '' }}
         run: npm run build
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

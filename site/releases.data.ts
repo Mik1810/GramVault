@@ -1,7 +1,8 @@
 // The published releases of GramVault, read from GitHub when the site is built
 // (VitePress data loader): visitors of the Download page make no request to
 // GitHub until they click a file. Drafts and pre-releases are left out.
-// The Site workflow builds again when a release is published.
+// The Site workflow builds again when a release is published. The list can lag
+// behind that event by some seconds, so the build waits for the new release.
 
 const repository = 'Mik1810/GramVault'
 
@@ -37,14 +38,26 @@ type GitHubRelease = {
   tag_name: string; published_at: string; html_url: string; draft: boolean; prerelease: boolean; assets: GitHubAsset[]
 }
 
+/** The releases GitHub lists, asked again while `expected` is not among them. */
+async function listed(headers: Record<string, string>, expected: string | undefined): Promise<GitHubRelease[]> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=100`, { headers })
+    if (!response.ok) throw new Error(`GitHub releases: HTTP ${response.status}`)
+    const releases = (await response.json()) as GitHubRelease[]
+    if (!expected || releases.some((release) => release.tag_name === expected && !release.draft)) return releases
+    // Failing keeps the site as it was rather than publishing an old list.
+    if (attempt === 20) throw new Error(`GitHub releases: ${expected} is not listed`)
+    await new Promise((resolve) => setTimeout(resolve, 15_000))
+  }
+}
+
 export default {
   async load(): Promise<Release[]> {
     const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'gramvault-site' }
     // On CI the workflow token avoids the limit for anonymous requests.
     if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`
-    const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=100`, { headers })
-    if (!response.ok) throw new Error(`GitHub releases: HTTP ${response.status}`)
-    const releases = (await response.json()) as GitHubRelease[]
+    // Set by the Site workflow when a release started it.
+    const releases = await listed(headers, process.env.EXPECTED_TAG || undefined)
     const published = releases
       .filter((release) => !release.draft && !release.prerelease && /^v\d+\.\d+\.\d+$/.test(release.tag_name))
       .map((release): Release => {
