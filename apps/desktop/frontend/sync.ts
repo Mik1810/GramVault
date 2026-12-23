@@ -18,7 +18,11 @@ export type SyncFolder = {
    * ones, and how many in all. */
   failed: string[];
   failed_count: number;
+  /** What the user leaves out of it. */
+  exclude: Exclusions;
 };
+
+export type Exclusions = { folders: string[]; extensions: string[] };
 
 export type SyncPhase = 'idle' | 'scanning' | 'ready' | 'applying' | 'done' | 'failed';
 
@@ -32,6 +36,7 @@ export type SyncStatus = {
   unchanged: number;
   queued: number;
   ignored: number;
+  excluded: number;
   bytes: number;
   skipped: number;
   uploaded: number;
@@ -57,7 +62,7 @@ export type SyncRow = { path: string; kind: string; size: number | null };
 
 export const idle: SyncStatus = {
   folder: null, preview: 0, phase: 'idle', seen: 0, new: 0, modified: 0, unchanged: 0, queued: 0,
-  ignored: 0, bytes: 0, skipped: 0, uploaded: 0, files: 0, folders: 0, stopped: false, renamed: 0, moved: 0,
+  ignored: 0, excluded: 0, bytes: 0, skipped: 0, uploaded: 0, files: 0, folders: 0, stopped: false, renamed: 0, moved: 0,
   automatic: false, uploaded_bytes: 0, current: null, pending_bytes: 0, waiting: 0, results: 0, error: null,
 };
 
@@ -104,6 +109,16 @@ export function working(phase: SyncPhase): boolean {
 /** Whether a preview has something to upload or create. */
 export function hasChanges(status: SyncStatus): boolean {
   return status.files > 0 || status.folders > 0;
+}
+
+/** An excluded folder or extension as the user reads it. */
+export const shownFolder = (path: string) => path.replaceAll('/', '\\');
+export const shownExtension = (extension: string) => `.${extension}`;
+
+/** Everything left out, on one line; empty when nothing is. */
+export function exclusionSummary({ folders, extensions }: Exclusions): string {
+  return [folders.map(shownFolder), extensions.map(shownExtension)]
+    .filter((list) => list.length > 0).map((list) => list.join(', ')).join(' - ');
 }
 
 /** The last part of a path of this PC, as the default archive folder name. */

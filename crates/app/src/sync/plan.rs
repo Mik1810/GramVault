@@ -3,6 +3,7 @@
 //! path, modified when the size or the SHA-256 differ.
 use super::{
     auto::{Fingerprint, fingerprint},
+    exclude::{Exclusions, Matcher},
     state::{CachedHash, HashCache},
 };
 use crate::{mirror::temporary, transfers::is_link, vault::MAX_FILE_BYTES};
@@ -124,6 +125,8 @@ pub struct Skipped {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// What was left out to make it: stale once the folder says otherwise.
+    pub exclusions: Exclusions,
     /// Parents come before their children.
     pub folders: Vec<NewFolder>,
     pub items: Vec<Item>,
@@ -139,6 +142,8 @@ pub struct Plan {
     pub queued: u64,
     /// Temporary, hidden and system files, left out by rule.
     pub ignored: u64,
+    /// Files and folders left out by the user's choice; a folder counts once.
+    pub excluded: u64,
     /// Size of the files to upload.
     pub bytes: u64,
     /// What to remember: the files found equal here and in the archive, and
@@ -250,6 +255,7 @@ fn modified(metadata: &Metadata) -> u64 {
 struct Scan<'a> {
     archive: Archive<'a>,
     old: &'a HashCache,
+    exclude: Matcher,
     cache: HashCache,
     plan: Plan,
     cancel: &'a AtomicBool,
@@ -303,6 +309,10 @@ impl Scan<'_> {
             };
             if temporary(&text) || hidden(&text, &metadata) {
                 self.plan.ignored += 1;
+                continue;
+            }
+            if self.exclude.excludes(&relative, metadata.is_dir()) {
+                self.plan.excluded += 1;
                 continue;
             }
             if is_link(&metadata) || !(metadata.is_file() || metadata.is_dir()) {
@@ -595,6 +605,8 @@ impl Scan<'_> {
                 if seen.get(&relative) != Some(&(entry.node.id, sha256))
                     || self.matched.contains(&entry.node.id)
                     || self.archive.edited.contains(&entry.node.id)
+                    // Left out by choice is not gone, even once removed here.
+                    || self.exclude.excludes(&relative, false)
                 {
                     continue;
                 }
@@ -719,16 +731,19 @@ fn join(folder: &str, name: &str) -> String {
     }
 }
 
-/// Compares `source` with the archive folder `target` of `view`. `seen` is
+/// Compares `source` with the archive folder `target` of `view`, but for what
+/// `exclude` leaves out. `seen` is
 /// what the last check found equal, to tell a renamed file from one never here.
 /// Returns the plan and the hashes to remember. Blocks while it reads the
 /// files; `progress` receives the number of files looked at.
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     source: &Path,
     target: NodeId,
     view: &SyncView,
     cache: &HashCache,
     seen: &Seen,
+    exclude: &Exclusions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(Plan, HashCache), ScanError> {
@@ -739,7 +754,10 @@ pub fn build(
         .iter()
         .map(|entry| (entry.node.id, entry))
         .collect();
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        exclusions: exclude.clone(),
+        ..Plan::default()
+    };
     let mut current = target;
     let mut root = ParentRef::Existing(target);
     // A folder just made for this sync may still be on its way.
@@ -777,6 +795,7 @@ pub fn build(
     let mut scan = Scan {
         archive,
         old: cache,
+        exclude: exclude.matcher(),
         cache: HashCache::new(),
         plan,
         cancel,

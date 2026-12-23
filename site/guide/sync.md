@@ -31,6 +31,10 @@ A file you rename, or move to a folder the archive already has, is renamed or mo
 
 Syncing deletes nothing, on the PC or in the archive. A file you delete on the PC stays in the archive. A file you moved to the archive's Trash that is still on the PC is listed again, marked *was in the trash*.
 
+## Choose what not to sync
+
+Open a folder's row and, at **Do not sync**, select **Edit**. You can leave out subfolders of the synced folder, and file extensions such as `iso` or `tmp`, which apply in every subfolder. What is already in the archive stays there and is no longer updated while excluded; remove the exclusion and the next sync uploads what changed. The preview says how many items you excluded. Changing this stops a sync of that folder in progress: the few files already on their way still finish.
+
 ## Stop
 
 **Stop** queues nothing more. The few files already on their way still finish, and the next sync picks up the rest.

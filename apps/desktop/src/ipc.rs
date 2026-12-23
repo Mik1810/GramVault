@@ -859,6 +859,62 @@ pub async fn sync_set_automatic(
     Ok(())
 }
 
+/// Leaves folders and extensions out of a synced folder. What is running or
+/// shown was made without them, so it stops.
+#[tauri::command]
+pub async fn sync_set_excluded(
+    state: tauri::State<'_, LiveState>,
+    id: uuid::Uuid,
+    folders: Vec<String>,
+    extensions: Vec<String>,
+) -> Result<gramvault_app::sync::Exclusions, UserError> {
+    let archive = sync_archive(&state)?;
+    let jobs = state.sync.clone();
+    let (exclude, changed) = {
+        let archive = archive.clone();
+        blocking(move || crate::sync::set_excluded(&archive, id, &folders, &extensions)).await?
+    };
+    if !changed {
+        return Ok(exclude);
+    }
+    // First of all: a running sync queues more while it is not stopped.
+    jobs.cancel(id, false);
+    let forgotten = exclude.clone();
+    blocking(move || {
+        crate::sync::forget_excluded(&archive, id, &forgotten);
+        Ok(())
+    })
+    .await?;
+    jobs.changed();
+    Ok(exclude)
+}
+
+/// The system's picker, opened in the synced folder, for one of its folders to
+/// leave out; None when cancelled.
+#[tauri::command]
+pub async fn sync_pick_excluded(
+    window: tauri::Window,
+    state: tauri::State<'_, LiveState>,
+    id: uuid::Uuid,
+    title: String,
+) -> Result<Option<String>, UserError> {
+    let archive = sync_archive(&state)?;
+    let source = blocking(move || crate::sync::folder(&archive, id))
+        .await?
+        .source;
+    let start = source.clone();
+    let picked = picker(window, title, move |dialog| {
+        dialog.set_directory(start).pick_folder()
+    })
+    .await?;
+    match picked {
+        Some(picked) => blocking(move || crate::sync::excluded_folder(&source, &picked))
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
 #[tauri::command]
 pub fn sync_stop(state: tauri::State<'_, LiveState>, preview: u64) {
     state.sync.stop(preview);

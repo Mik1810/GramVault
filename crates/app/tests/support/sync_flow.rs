@@ -3,8 +3,8 @@
 use super::*;
 use gramvault_app::{
     sync::{
-        Block, BlockResult, Change, Failed, HashCache, Plan, Run, Seen, apply, build, stop,
-        version_may_be_retried, without_failed,
+        Block, BlockResult, Change, Exclusions, Failed, HashCache, Plan, Run, Seen, apply, build,
+        stop, version_may_be_retried, without_failed,
     },
     transfers::{
         CancelRegistry, CancelService, Clock as SchedulerClock, Limits, RetryPolicy, Scheduler,
@@ -80,6 +80,7 @@ fn scan_after(rig: &Rig, source: &Path, seen: &Seen) -> Plan {
         &view,
         &HashCache::new(),
         seen,
+        &Exclusions::default(),
         &AtomicBool::new(false),
         &mut |_| (),
     )

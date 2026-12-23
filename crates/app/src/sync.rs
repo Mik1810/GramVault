@@ -3,6 +3,7 @@
 //! here or there. Platform-neutral.
 mod apply;
 mod auto;
+mod exclude;
 mod plan;
 mod run;
 mod state;
@@ -12,6 +13,7 @@ pub use apply::{
     version_may_be_retried,
 };
 pub use auto::{Failed, Fingerprint, Memory, Paused, fingerprint, pause_needed, without_failed};
+pub use exclude::{Exclusions, InvalidExclusion, MAX_EXCLUSIONS};
 pub use run::{Left, Run};
 
 pub use plan::{

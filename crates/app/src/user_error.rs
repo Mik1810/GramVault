@@ -122,6 +122,8 @@ codes! {
     SyncFolderReserved = "sync_folder_reserved",
     SyncFolderOverlaps = "sync_folder_overlaps",
     SyncTargetShared = "sync_target_shared",
+    SyncExcludeInvalid = "sync_exclude_invalid",
+    SyncExcludeOutside = "sync_exclude_outside",
     FileTooLarge = "file_too_large",
     FileInUse = "file_in_use",
     FileCorrupt = "file_corrupt",

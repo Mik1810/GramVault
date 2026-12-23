@@ -9,6 +9,7 @@ struct Bed {
     view: SyncView,
     /// What the last check saw on the PC.
     seen: Seen,
+    exclude: Exclusions,
 }
 
 impl Bed {
@@ -17,6 +18,7 @@ impl Bed {
             dir: tempfile::tempdir().unwrap(),
             vault: VaultId::new_random(),
             seen: Seen::new(),
+            exclude: Exclusions::default(),
             view: SyncView {
                 root: NodeId::new_random(),
                 tree: Vec::new(),
@@ -64,6 +66,7 @@ impl Bed {
             &self.view,
             cache,
             &self.seen,
+            &self.exclude,
             &AtomicBool::new(false),
             &mut |_| (),
         )
@@ -279,6 +282,7 @@ fn a_check_can_be_interrupted() {
         &bed.view,
         &HashCache::new(),
         &Seen::new(),
+        &Exclusions::default(),
         &AtomicBool::new(true),
         &mut |_| (),
     )
@@ -483,4 +487,70 @@ fn nothing_below_a_folder_left_out_is_gone() {
             .iter()
             .all(|item| matches!(item.change, Change::New { .. }))
     );
+}
+
+fn exclusions(folders: &[&str], extensions: &[&str]) -> Exclusions {
+    let texts = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>()
+    };
+    Exclusions::new(&texts(folders), &texts(extensions)).unwrap()
+}
+
+#[test]
+fn what_the_user_leaves_out_is_counted_and_not_uploaded() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let cache = bed.node(root, "Cache", None);
+    bed.node(cache, "kept.bin", Some("in the archive"));
+    bed.local("cache/kept.bin", "changed here");
+    bed.local("cache/deep/new.bin", "x");
+    bed.local("album/disk.ISO", "x");
+    bed.local("album/photo.jpg", "x");
+    bed.exclude = exclusions(&["Cache"], &["iso"]);
+
+    let plan = bed.plan();
+    assert_eq!(paths(&plan), vec![("album/photo.jpg", false)]);
+    // The folder once, and the file.
+    assert_eq!(plan.excluded, 2);
+    assert_eq!(plan.folders.len(), 1);
+    assert!(plan.skipped.is_empty());
+
+    bed.exclude = Exclusions::default();
+    let plan = bed.plan();
+    assert_eq!(
+        paths(&plan),
+        vec![
+            ("album/disk.ISO", false),
+            ("album/photo.jpg", false),
+            ("cache/deep/new.bin", false),
+            ("cache/kept.bin", true),
+        ]
+    );
+}
+
+#[test]
+fn what_is_left_out_is_not_renamed_in_the_archive() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let raw = bed.node(root, "raw", None);
+    bed.node(raw, "a.bin", Some("first"));
+    bed.node(root, "b.iso", Some("second"));
+    bed.local("raw/a.bin", "first");
+    bed.local("b.iso", "second");
+    bed.seen = bed.plan().seen;
+    // Both left out, then both renamed on this PC to names that are not.
+    bed.exclude = exclusions(&["raw"], &["iso"]);
+    fs::rename(bed.dir.path().join("raw"), bed.dir.path().join("other")).unwrap();
+    fs::rename(bed.dir.path().join("b.iso"), bed.dir.path().join("b.img")).unwrap();
+
+    let plan = bed.plan();
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.change, Change::New { .. }))
+    );
+    assert_eq!(paths(&plan), vec![("b.img", false), ("other/a.bin", false)]);
 }
