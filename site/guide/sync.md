@@ -1,6 +1,6 @@
 # Sync a folder
 
-Copy a folder of your PC, such as Pictures or Documents, into the archive, and later copy only what changed. It goes one way, from the PC to the archive, and only when you ask.
+Copy a folder of your PC, such as Pictures or Documents, into the archive, and later copy only what changed. It goes one way, from the PC to the archive: when you ask, or by itself for the folders you choose.
 
 ## Add a folder
 
@@ -10,9 +10,26 @@ Open **Settings**, **Sync**, then **Add a folder**. Choose the folder on this PC
 
 **Sync now** compares the two folders and shows what would be uploaded: new and modified files, and the folders to create. Nothing is sent until you confirm. A modified file is uploaded again over the one in the archive.
 
+## Sync automatically
+
+Open a folder's row and turn on **Sync automatically**. While GramVault is running, the folder is checked shortly after the archive opens and then every 15 minutes, and new and modified files are uploaded **without a preview**. It is off until you turn it on.
+
+- If at least 20 files, and more than half of them, turn out modified at once, the folder **pauses** and asks you to look: it may be damage to the files rather than your work. **Review changes** shows them; confirming resumes.
+- A file whose upload failed is tried again only once it changes, or with **Sync now**.
+- Turning the switch off, or removing the folder, also stops a sync in progress: the few files already on their way still finish.
+- Folders that copy into the same place in the archive, or one inside the other, cannot be synced automatically.
+- If an automatic sync could not happen, the folder says why.
+- A mark on the **Settings** button says that a sync is running or paused.
+
+A modified file replaces the one in the archive, and the app cannot yet bring the earlier version back. Turn automatic sync on only for folders where that is what you want.
+
+## Renamed and moved files
+
+A file you rename, or move to a folder the archive already has, is renamed or moved there without being uploaded again. This needs one earlier check of the folder, and works when its content matches exactly one file. In the other cases, such as a renamed folder, or a file both renamed and moved, the file is uploaded under its new place and the old one stays in the archive.
+
 ## What is never deleted
 
-Syncing deletes nothing, on the PC or in the archive. A file you delete or rename on the PC stays in the archive; a renamed file is also uploaded under its new name. A file you moved to the archive's Trash that is still on the PC is listed again, marked *was in the trash*.
+Syncing deletes nothing, on the PC or in the archive. A file you delete on the PC stays in the archive. A file you moved to the archive's Trash that is still on the PC is listed again, marked *was in the trash*.
 
 ## Stop
 

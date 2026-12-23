@@ -145,6 +145,7 @@ fn main() -> tauri::Result<()> {
             appearance::track_system(app.handle().clone());
             #[cfg(target_os = "linux")]
             instance::listen(app.handle().clone(), ipc::data_root().as_deref());
+            tauri::async_runtime::spawn(ipc::sync_automatically(app.handle().clone()));
             Ok(())
         })
         // The hidden window is shown once the frontend has applied the
@@ -230,7 +231,8 @@ fn main() -> tauri::Result<()> {
             ipc::sync_status,
             ipc::sync_page,
             ipc::sync_dismiss,
-            ipc::sync_open
+            ipc::sync_open,
+            ipc::sync_set_automatic
         ])
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {

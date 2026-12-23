@@ -72,7 +72,7 @@ fn one_sync_at_a_time_from_check_to_result() {
     jobs.scanned(first, scan(&archive, &view, id, &stop, &seen));
     // A check dismissed and started again: the late answer is ignored, and
     // the old preview cannot be confirmed.
-    jobs.dismiss();
+    jobs.dismiss(first);
     let (preview, stop, seen) = jobs.begin(archive.vault, id).unwrap();
     jobs.scanned(first, Err(UserError::new(Code::Unexpected)));
     assert_eq!(jobs.status(archive.vault).phase, "scanning");
@@ -89,9 +89,9 @@ fn one_sync_at_a_time_from_check_to_result() {
 
     let (folder, run, ..) = jobs.confirm(archive.vault, preview).unwrap();
     assert_eq!((folder, run.files), (id, 1));
-    jobs.dismiss();
+    jobs.dismiss(preview);
     assert_eq!(jobs.status(archive.vault).phase, "applying");
-    jobs.ended(Ok(run));
+    jobs.ended(preview, Ok(run));
     assert_eq!(jobs.status(archive.vault).phase, "done");
     // Another archive sees nothing of it, and it does not come back.
     assert_eq!(jobs.status(VaultId::new_random()).phase, "idle");
@@ -142,6 +142,7 @@ fn plan_of(files: usize) -> Plan {
         view.root,
         &view,
         &Default::default(),
+        &Default::default(),
         &AtomicBool::new(false),
         &mut |_| (),
     )
@@ -162,6 +163,7 @@ fn answer(block: &Block) -> CommandResult {
             .iter()
             .map(|watched| (watched.operation, true))
             .collect(),
+        ..Default::default()
     };
     Ok(serde_json::to_value(result).unwrap())
 }
@@ -237,4 +239,164 @@ async fn an_error_of_the_session_ends_the_sync() {
     .await
     .unwrap_err();
     assert_eq!(error.code, Code::SessionClosed);
+}
+
+#[test]
+fn the_automatic_sync_is_due_after_opening_then_at_intervals() {
+    let mut schedule = Schedule::default();
+    let vault = VaultId::new_random();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    assert!(!schedule.due(None, at(0), false));
+    assert!(!schedule.due(Some(vault), at(0), false));
+    assert!(!schedule.due(Some(vault), at(19), false));
+    assert!(schedule.due(Some(vault), at(20), false));
+    assert!(!schedule.due(Some(vault), at(25), false));
+    assert!(schedule.due(Some(vault), at(30), true));
+    assert!(schedule.due(Some(vault), at(30 + 15 * 60), false));
+    // Another archive waits again.
+    assert!(!schedule.due(Some(VaultId::new_random()), at(2000), false));
+}
+
+#[test]
+fn an_automatic_folder_that_pauses_is_left_until_looked_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let view = empty_view();
+    let pictures = root.join("Pictures");
+    std::fs::create_dir(&pictures).unwrap();
+    let id = add(&archive, check(&archive, &pictures).unwrap(), view.root).unwrap();
+    assert!(automatic(&archive).unwrap().is_empty());
+
+    set_automatic(&archive, &view, id, true).unwrap();
+    assert_eq!(automatic(&archive).unwrap(), [id]);
+    change(&archive, id, |folder| {
+        folder.paused = Some(Paused {
+            modified: 30,
+            total: 40,
+        });
+    })
+    .unwrap();
+    assert!(automatic(&archive).unwrap().is_empty());
+    assert_eq!(waiting(&archive), 1);
+    remember(&archive, id, &Run::default()).unwrap();
+    assert_eq!(automatic(&archive).unwrap(), [id]);
+}
+
+#[test]
+fn an_automatic_check_waits_for_a_preview_to_be_closed() {
+    let jobs = Jobs::default();
+    let vault = VaultId::new_random();
+    let (preview, ..) = jobs.begin(vault, Uuid::from_u128(1)).unwrap();
+    assert!(jobs.begin_automatic(vault, Uuid::from_u128(2)).is_none());
+    jobs.scanned(preview, Ok(Plan::default()));
+    assert!(jobs.begin_automatic(vault, Uuid::from_u128(2)).is_none());
+    jobs.dismiss(preview);
+    assert!(jobs.begin_automatic(vault, Uuid::from_u128(2)).is_some());
+    assert!(jobs.status(vault).automatic);
+}
+
+#[test]
+fn turning_off_or_removing_a_folder_stops_its_sync() {
+    let jobs = Jobs::default();
+    let vault = VaultId::new_random();
+    let folder = Uuid::from_u128(1);
+    let (preview, ..) = jobs.begin_automatic(vault, folder).unwrap();
+    jobs.cancel(Uuid::from_u128(2), true);
+    assert!(!jobs.stopped(preview));
+    jobs.cancel(folder, true);
+    assert!(jobs.stopped(preview));
+    // What was checked before is not uploaded.
+    jobs.scanned(preview, Ok(Plan::default()));
+    assert!(jobs.confirm(vault, preview).is_err());
+
+    // A sync asked by the user goes on when only the automatic is turned off.
+    let (preview, ..) = jobs.begin(vault, folder).unwrap();
+    jobs.cancel(folder, true);
+    assert!(!jobs.stopped(preview));
+    jobs.cancel(folder, false);
+    assert!(jobs.stopped(preview));
+}
+
+#[test]
+fn a_late_answer_leaves_a_newer_sync_alone() {
+    let jobs = Jobs::default();
+    let vault = VaultId::new_random();
+    let (old, ..) = jobs.begin_automatic(vault, Uuid::from_u128(1)).unwrap();
+    jobs.ended(old, Ok(Run::default()));
+    let (new, ..) = jobs.begin(vault, Uuid::from_u128(2)).unwrap();
+
+    jobs.stop(old);
+    jobs.dismiss(old);
+    jobs.ended(old, Err(UserError::new(Code::Unexpected)));
+
+    assert!(!jobs.stopped(new));
+    assert_eq!(jobs.status(vault).phase, "scanning");
+    // Nor does an automatic check of another archive take its place.
+    assert!(
+        jobs.begin_automatic(VaultId::new_random(), Uuid::from_u128(3))
+            .is_none()
+    );
+}
+
+#[test]
+fn stop_leaves_the_pause_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let view = empty_view();
+    let pictures = root.join("Pictures");
+    std::fs::create_dir(&pictures).unwrap();
+    let id = add(&archive, check(&archive, &pictures).unwrap(), view.root).unwrap();
+    set_automatic(&archive, &view, id, true).unwrap();
+    change(&archive, id, |folder| {
+        folder.paused = Some(Paused {
+            modified: 21,
+            total: 25,
+        });
+    })
+    .unwrap();
+
+    let mut run = Run::default();
+    run.stop();
+    remember(&archive, id, &run).unwrap();
+
+    assert!(!eligible(&archive, id));
+}
+
+#[test]
+fn folders_writing_to_the_same_place_are_not_synced_by_themselves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let view = empty_view();
+    let [one, two] = ["One", "Two"].map(|name| {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        add(&archive, check(&archive, &path).unwrap(), view.root).unwrap()
+    });
+
+    for id in [one, two] {
+        assert_eq!(
+            set_automatic(&archive, &view, id, true).unwrap_err().code,
+            Code::SyncTargetShared
+        );
+    }
+    assert!(automatic(&archive).unwrap().is_empty());
+    remove(&archive, two).unwrap();
+    set_automatic(&archive, &view, one, true).unwrap();
+}
+
+#[test]
+fn stop_drops_a_checked_plan_that_waits() {
+    let jobs = Jobs::default();
+    let vault = VaultId::new_random();
+    let (preview, ..) = jobs.begin(vault, Uuid::from_u128(1)).unwrap();
+    jobs.scanned(preview, Ok(Plan::default()));
+
+    jobs.stop(preview);
+
+    assert_eq!(jobs.status(vault).phase, "idle");
+    assert!(jobs.begin_automatic(vault, Uuid::from_u128(2)).is_some());
 }

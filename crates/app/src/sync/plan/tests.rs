@@ -1,3 +1,4 @@
+use super::Seen;
 use super::*;
 use gramvault_domain::{Node, VaultId, VersionId};
 
@@ -6,6 +7,8 @@ struct Bed {
     dir: tempfile::TempDir,
     vault: VaultId,
     view: SyncView,
+    /// What the last check saw on the PC.
+    seen: Seen,
 }
 
 impl Bed {
@@ -13,6 +16,7 @@ impl Bed {
         Self {
             dir: tempfile::tempdir().unwrap(),
             vault: VaultId::new_random(),
+            seen: Seen::new(),
             view: SyncView {
                 root: NodeId::new_random(),
                 tree: Vec::new(),
@@ -59,6 +63,7 @@ impl Bed {
             target,
             &self.view,
             cache,
+            &self.seen,
             &AtomicBool::new(false),
             &mut |_| (),
         )
@@ -273,9 +278,205 @@ fn a_check_can_be_interrupted() {
         bed.view.root,
         &bed.view,
         &HashCache::new(),
+        &Seen::new(),
         &AtomicBool::new(true),
         &mut |_| (),
     )
     .unwrap_err();
     assert_eq!(error, ScanError::Cancelled);
+}
+
+fn changes(plan: &Plan) -> Vec<(&str, Change)> {
+    let mut changes: Vec<_> = plan
+        .items
+        .iter()
+        .map(|item| (item.relative.as_str(), item.change))
+        .collect();
+    changes.sort_by_key(|change| change.0);
+    changes
+}
+
+#[test]
+fn a_renamed_or_moved_file_is_not_uploaded_again() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let folder = bed.node(root, "album", None);
+    let renamed = bed.node(root, "old.txt", Some("first"));
+    let moved = bed.node(root, "photo.jpg", Some("second!"));
+    bed.local("album/keep.txt", "x");
+    let kept = bed.node(folder, "keep.txt", Some("x"));
+    bed.local("new.txt", "first");
+    bed.local("album/photo.jpg", "second!");
+    bed.seen = Seen::from([
+        ("old.txt".to_owned(), (renamed, digest("first"))),
+        ("photo.jpg".to_owned(), (moved, digest("second!"))),
+    ]);
+
+    let plan = bed.plan();
+
+    let revision = Revision::ONE;
+    assert_eq!(
+        changes(&plan),
+        [
+            (
+                "album/photo.jpg",
+                Change::Moved {
+                    node: moved,
+                    revision
+                }
+            ),
+            (
+                "new.txt",
+                Change::Renamed {
+                    node: renamed,
+                    revision
+                }
+            ),
+        ]
+    );
+    assert_eq!(plan.bytes, 0);
+    // Remembered until the rename is applied, so that it is found again.
+    assert_eq!(plan.seen.get("old.txt"), Some(&(renamed, digest("first"))));
+    assert_eq!(plan.seen.get("album/keep.txt"), Some(&(kept, digest("x"))));
+}
+
+#[test]
+fn what_is_not_surely_a_rename_is_uploaded() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    bed.node(root, "never-here.txt", Some("aaaa"));
+    let one = bed.node(root, "one.txt", Some("same!"));
+    let two = bed.node(root, "two.txt", Some("same!"));
+    let twice = bed.node(root, "twice.txt", Some("copied"));
+    bed.local("a.txt", "aaaa");
+    bed.local("b.txt", "same!");
+    bed.local("c.txt", "copied");
+    bed.local("d.txt", "copied");
+    bed.seen = [
+        ("one.txt", one, "same!"),
+        ("two.txt", two, "same!"),
+        ("twice.txt", twice, "copied"),
+    ]
+    .map(|(path, node, content)| (path.to_owned(), (node, digest(content))))
+    .into();
+
+    let plan = bed.plan();
+
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.change, Change::New { .. }))
+    );
+    assert_eq!(plan.items.len(), 4);
+}
+
+fn digest(content: &str) -> Hash256 {
+    Hash256::from_bytes(Sha256::digest(content.as_bytes()).into())
+}
+
+#[test]
+fn a_file_that_differed_here_was_not_renamed_from_that_path() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    bed.node(root, "a.txt", Some("archived"));
+    // The PC had another content at a.txt: nothing was remembered for it.
+    bed.local("a.txt", "local edit");
+    let first = bed.plan();
+    assert!(!first.seen.contains_key("a.txt"));
+    bed.seen = first.seen;
+    fs::remove_file(bed.dir.path().join("a.txt")).unwrap();
+    bed.local("b.txt", "archived");
+
+    assert!(matches!(bed.plan().items[0].change, Change::New { .. }));
+}
+
+#[test]
+fn many_identical_files_are_never_paired() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    for index in 0..2000 {
+        let name = format!("old-{index}");
+        let node = bed.node(root, &name, Some(""));
+        bed.seen.insert(name, (node, digest("")));
+        bed.local(&format!("new-{index}"), "");
+    }
+
+    let plan = bed.plan();
+
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.change, Change::New { .. }))
+    );
+}
+
+#[test]
+fn a_file_still_here_under_another_spelling_is_not_gone() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "Report.txt", Some("report"));
+    bed.seen = Seen::from([("Report.txt".to_owned(), (node, digest("report")))]);
+    bed.local("report.txt", "report");
+    bed.local("backup.txt", "report");
+
+    let plan = bed.plan();
+
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.change, Change::New { .. }))
+    );
+}
+
+#[test]
+fn another_file_with_the_same_content_is_not_taken_for_the_one_seen() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    bed.node(root, "a.txt", Some("same"));
+    let trashed = NodeId::new_random();
+    bed.seen = Seen::from([("a.txt".to_owned(), (trashed, digest("same")))]);
+    bed.local("b.txt", "same");
+
+    assert!(matches!(bed.plan().items[0].change, Change::New { .. }));
+}
+
+#[test]
+fn a_name_held_by_files_left_out_is_not_gone_either() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "Report.txt", Some("report"));
+    bed.seen = Seen::from([("Report.txt".to_owned(), (node, digest("report")))]);
+    // Two spellings the archive takes for one: both are left out.
+    bed.local("report.txt", "one");
+    bed.local("REPORT.txt", "two");
+    bed.local("backup.txt", "report");
+
+    let plan = bed.plan();
+
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.change, Change::New { .. }))
+    );
+}
+
+#[test]
+fn nothing_below_a_folder_left_out_is_gone() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let album = bed.node(root, "Album", None);
+    let photo = bed.node(album, "photo.jpg", Some("photo"));
+    bed.seen = Seen::from([("Album/photo.jpg".to_owned(), (photo, digest("photo")))]);
+    // Two folders the archive takes for one: neither is looked into.
+    bed.local("album/photo.jpg", "photo");
+    bed.local("ALBUM/other.jpg", "other");
+    bed.local("copy.jpg", "photo");
+
+    let plan = bed.plan();
+
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.change, Change::New { .. }))
+    );
 }

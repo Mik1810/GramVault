@@ -2,7 +2,10 @@
 //! channel: scan, apply in blocks, confirm, scan again.
 use super::*;
 use gramvault_app::{
-    sync::{Block, BlockResult, HashCache, Plan, Run, apply, build, stop, version_may_be_retried},
+    sync::{
+        Block, BlockResult, Change, Failed, HashCache, Plan, Run, Seen, apply, build, stop,
+        version_may_be_retried, without_failed,
+    },
     transfers::{
         CancelRegistry, CancelService, Clock as SchedulerClock, Limits, RetryPolicy, Scheduler,
         Stager, UploadService,
@@ -62,6 +65,11 @@ fn pictures(rig: &Rig) -> PathBuf {
 }
 
 fn scan(rig: &Rig, source: &Path) -> Plan {
+    scan_after(rig, source, &Seen::new())
+}
+
+/// A check that remembers what the last one saw.
+fn scan_after(rig: &Rig, source: &Path, seen: &Seen) -> Plan {
     let view = CatalogReader::open(&rig.path("catalog.sqlite3"))
         .unwrap()
         .sync_view(rig.seed.vault_id)
@@ -71,6 +79,7 @@ fn scan(rig: &Rig, source: &Path) -> Plan {
         rig.seed.root_id,
         &view,
         &HashCache::new(),
+        seen,
         &AtomicBool::new(false),
         &mut |_| (),
     )
@@ -145,6 +154,41 @@ async fn a_folder_is_synced_then_only_its_changes() {
         tree.iter()
             .any(|entry| entry.node.name.as_ref().unwrap().as_str() == "cover.jpg")
     );
+}
+
+#[tokio::test]
+async fn a_renamed_and_a_moved_file_keep_their_node() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let plan = scan(&rig, &source);
+    finish(&rig, &mut Run::new(&plan)).await;
+    settle(&rig).await;
+    // The check after the upload is what remembers the files.
+    let plan = scan(&rig, &source);
+
+    fs::rename(source.join("cover.jpg"), source.join("front.jpg")).unwrap();
+    fs::rename(
+        source.join("2026/summer/sea.jpg"),
+        source.join("2026/sea.jpg"),
+    )
+    .unwrap();
+    let moved = scan_after(&rig, &source, &plan.seen);
+    assert_eq!(moved.items.len(), 2);
+    assert!(
+        moved
+            .items
+            .iter()
+            .all(|item| !matches!(item.change, Change::New { .. }))
+    );
+    let mut run = Run::new(&moved);
+    finish(&rig, &mut run).await;
+    settle(&rig).await;
+
+    assert_eq!(left(&run), Vec::<(&str, &str)>::new());
+    assert_eq!(run.uploaded, 2);
+    let after = scan_after(&rig, &source, &moved.seen);
+    assert!(after.items.is_empty(), "{:?}", after.items);
+    assert_eq!(after.unchanged, 2);
 }
 
 #[tokio::test]
@@ -419,4 +463,135 @@ async fn an_old_new_version_is_not_retried_over_a_newer_one() {
     assert!(!may(&catalog).await, "a version is on its way");
     finish(&rig, &mut run).await;
     assert!(!may(&catalog).await, "the file has newer content");
+}
+
+#[tokio::test]
+async fn a_rename_that_stopped_being_evident_is_left_out() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    finish(&rig, &mut Run::new(&scan(&rig, &source))).await;
+    settle(&rig).await;
+    let seen = scan(&rig, &source).seen;
+    fs::rename(source.join("cover.jpg"), source.join("front.jpg")).unwrap();
+    let plan = scan_after(&rig, &source, &seen);
+    // The old file comes back before the rename is queued.
+    fs::write(source.join("cover.jpg"), b"cover").unwrap();
+
+    let mut run = Run::new(&plan);
+    finish(&rig, &mut run).await;
+
+    assert_eq!(left(&run), [("front.jpg", "changed_on_pc")]);
+}
+
+/// A run driven with its own uploader, as an encrypted archive needs.
+async fn finish_with(rig: &Rig, run: &mut Run, upload: &dyn Fn() -> UploadService) {
+    for _ in 0..50 {
+        let Some(block) = run.next_block() else {
+            return;
+        };
+        let result = apply(
+            &rig.catalog.handle(),
+            &upload(),
+            rig.seed.vault_id,
+            &block,
+            Instant::now() + Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        run.record(&result);
+        let mut scheduler = Scheduler::new(
+            upload(),
+            rig.catalog.handle(),
+            &rig.fake,
+            Arc::new(Still),
+            Limits::default(),
+            RetryPolicy::default(),
+        );
+        scheduler.rebuild().await.unwrap();
+        scheduler.run_until_idle(0).await.unwrap();
+    }
+    panic!("the run does not end");
+}
+
+#[tokio::test]
+async fn a_refused_upload_is_left_alone_until_its_file_changes() {
+    let rig = Rig::new().await;
+    let source = rig.path("Documents");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("report.txt"), b"report").unwrap();
+    rig.fake.script([Mode::Reject]);
+
+    let mut run = Run::new(&scan(&rig, &source));
+    finish(&rig, &mut run).await;
+
+    assert_eq!(left(&run), [("report.txt", "failed")]);
+    let Some(Failed::Content { size, sha256 }) = run.left[0].attempted else {
+        panic!("{:?}", run.left[0].attempted);
+    };
+    assert_eq!((size, run.confirmed.len()), (6, 0));
+    assert_eq!(sha256, gramvault_protocol::sha256(b"report").into());
+    let mut failed = std::collections::BTreeMap::from([(
+        "report.txt".to_owned(),
+        run.left[0].attempted.unwrap(),
+    )]);
+    // Saved again with the same content: still not tried.
+    fs::write(source.join("report.txt"), b"report").unwrap();
+    let mut plan = scan(&rig, &source);
+    assert_eq!(without_failed(&mut plan, &mut failed, &source), 1);
+    assert!(plan.items.is_empty());
+    // Changed: tried, and accepted this time.
+    fs::write(source.join("report.txt"), b"a better report").unwrap();
+    let mut plan = scan(&rig, &source);
+    assert_eq!(without_failed(&mut plan, &mut failed, &source), 0);
+    let mut run = Run::new(&plan);
+    finish(&rig, &mut run).await;
+    assert_eq!(
+        (run.confirmed.as_slice(), left(&run)),
+        (&["report.txt".to_owned()][..], vec![])
+    );
+}
+
+#[tokio::test]
+async fn an_encrypted_archive_syncs_changes_renames_and_nothing_twice() {
+    let key = Arc::new(gramvault_protocol::crypto::ArchiveKey::generate());
+    let rig = Rig::with_recipient(Some(key.recipient_sha256().into())).await;
+    rig.catalog
+        .handle()
+        .unlock(rig.seed.vault_id, key.clone())
+        .await
+        .unwrap();
+    let staging = rig.path("sealed");
+    fs::create_dir_all(&staging).unwrap();
+    let upload = || {
+        UploadService::new(
+            rig.catalog.handle(),
+            rig.seed.vault_id,
+            Stager::new(staging.clone(), 1 << 22, 0, 1 << 20)
+                .unwrap()
+                .with_archive_key(key.clone()),
+        )
+    };
+    let source = pictures(&rig);
+    let mut run = Run::new(&scan(&rig, &source));
+    finish_with(&rig, &mut run, &upload).await;
+    assert_eq!((run.uploaded, left(&run)), (2, vec![]));
+
+    // The hashes of the archive are of the plain content: nothing to redo.
+    let again = scan(&rig, &source);
+    assert_eq!((again.items.len(), again.unchanged), (0, 2));
+
+    fs::rename(source.join("cover.jpg"), source.join("front.jpg")).unwrap();
+    fs::write(source.join("2026/summer/sea.jpg"), b"a rougher sea").unwrap();
+    let changed = scan_after(&rig, &source, &again.seen);
+    let renamed = changed
+        .items
+        .iter()
+        .filter(|item| matches!(item.change, Change::Renamed { .. }))
+        .count();
+    assert_eq!((changed.items.len(), renamed), (2, 1));
+    let mut run = Run::new(&changed);
+    finish_with(&rig, &mut run, &upload).await;
+    assert_eq!((run.uploaded, left(&run)), (2, vec![]));
+    let last = scan(&rig, &source);
+    assert_eq!((last.items.len(), last.unchanged), (0, 2));
 }

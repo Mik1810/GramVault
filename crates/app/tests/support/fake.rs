@@ -67,6 +67,8 @@ pub enum Mode {
     Timeout,
     Duplicate,
     WaitUntil(i64),
+    /// Refused for good: the upload fails and is not tried again.
+    Reject,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -267,6 +269,10 @@ impl RemoteBackend for Fake {
                     state.pending.push(request);
                     SendOutcome::Ambiguous
                 }
+                Mode::Reject => SendOutcome::KnownFailure {
+                    retry_at_ms: 0,
+                    code: FailureCode::Permissions,
+                },
                 Mode::Duplicate => {
                     let first = state.publish(request.clone());
                     state.publish(request);
