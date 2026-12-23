@@ -440,6 +440,8 @@ fn another_file_with_the_same_content_is_not_taken_for_the_one_seen() {
     assert!(matches!(bed.plan().items[0].change, Change::New { .. }));
 }
 
+// Two spellings are two files only where names keep their case.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_name_held_by_files_left_out_is_not_gone_either() {
     let mut bed = Bed::new();
@@ -460,6 +462,8 @@ fn a_name_held_by_files_left_out_is_not_gone_either() {
     );
 }
 
+// Two spellings are two files only where names keep their case.
+#[cfg(target_os = "linux")]
 #[test]
 fn nothing_below_a_folder_left_out_is_gone() {
     let mut bed = Bed::new();
