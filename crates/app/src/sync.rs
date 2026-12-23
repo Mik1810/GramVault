@@ -2,6 +2,7 @@
 //! archive when the user asks. One way only, and nothing is ever removed,
 //! here or there. Platform-neutral.
 mod apply;
+mod auto;
 mod plan;
 mod run;
 mod state;
@@ -10,9 +11,12 @@ pub use apply::{
     Block, BlockResult, Content, Entry, Link, MAX_BLOCK_ENTRIES, MAX_WATCHED, Watched, apply, stop,
     version_may_be_retried,
 };
+pub use auto::{Failed, Fingerprint, Memory, Paused, fingerprint, pause_needed, without_failed};
 pub use run::{Left, Run};
 
-pub use plan::{Change, Item, NewFolder, ParentRef, Plan, ScanError, Skip, Skipped, build};
+pub use plan::{
+    Change, Item, NewFolder, Origin, ParentRef, Plan, ScanError, Seen, Skip, Skipped, build,
+};
 pub use state::{
     CachedHash, FolderError, HashCache, LastRun, SyncConfig, SyncFolder, check_source,
 };

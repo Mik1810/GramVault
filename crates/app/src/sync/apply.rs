@@ -1,7 +1,10 @@
 //! Queues one block of a confirmed plan (#96), and stops what is not sent
 //! yet. Only what the preview showed is applied: an entry whose place in the
 //! archive or file on this PC changed since is left out.
-use super::plan::online_only;
+use super::{
+    auto::{Fingerprint, fingerprint},
+    plan::{absent, online_only},
+};
 use crate::{
     operations::OperationService,
     transfers::{CancelService, StagingError, UploadError, UploadService, is_link},
@@ -11,7 +14,7 @@ use gramvault_catalog::{
     outbox::{DataPlan, Intention, OperationState, PendingClaim},
 };
 use gramvault_domain::{
-    BlobId, DomainError, LogicalName, NodeId, NodeKind, OperationId, VaultId, VersionId,
+    BlobId, DomainError, Hash256, LogicalName, NodeId, NodeKind, OperationId, VaultId, VersionId,
     commands::{Action, Command},
     nodes::Revision,
 };
@@ -40,8 +43,29 @@ pub struct Link {
 #[serde(rename_all = "snake_case")]
 pub enum Content {
     Folder,
-    NewFile { source: PathBuf },
-    NewVersion { source: PathBuf, revision: Revision },
+    NewFile {
+        source: PathBuf,
+    },
+    NewVersion {
+        source: PathBuf,
+        revision: Revision,
+    },
+    /// The file takes the entry's name, in the folder it is in.
+    /// `from` and `to` are where it was and is on this PC.
+    Rename {
+        revision: Revision,
+        from: PathBuf,
+        to: PathBuf,
+        fingerprint: Fingerprint,
+    },
+    /// The file goes to the entry's folder, with its name.
+    Move {
+        revision: Revision,
+        old_parent: NodeId,
+        from: PathBuf,
+        to: PathBuf,
+        fingerprint: Fingerprint,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +101,7 @@ impl Block {
         self.entries
             .iter()
             .filter_map(|entry| match &entry.content {
-                Content::Folder => None,
+                Content::Folder | Content::Rename { .. } | Content::Move { .. } => None,
                 Content::NewFile { source } | Content::NewVersion { source, .. } => {
                     Some(source.as_path())
                 }
@@ -92,6 +116,13 @@ pub struct BlockResult {
     pub handled: Vec<(OperationId, Option<String>)>,
     /// The watched operations that ended: true when confirmed.
     pub finished: Vec<(OperationId, bool)>,
+    /// Of those not confirmed, the ones that failed rather than were
+    /// cancelled, with the size and SHA-256 of what was staged, if it was.
+    #[serde(default)]
+    pub failed: Vec<(OperationId, Option<(u64, Hash256)>)>,
+    /// For each upload queued, its file as it was taken.
+    #[serde(default)]
+    pub attempted: Vec<(OperationId, Fingerprint)>,
 }
 
 async fn state(
@@ -248,9 +279,61 @@ async fn queue_entry(
                 Some(source),
             )
         }
+        Content::Rename {
+            revision,
+            from,
+            to,
+            fingerprint: seen,
+        }
+        | Content::Move {
+            revision,
+            from,
+            to,
+            fingerprint: seen,
+            ..
+        } => {
+            // Still the same evidence: nothing back at the old place, and the
+            // file at the new one as it was read.
+            if !absent(from) || fingerprint(to) != Some(*seen) {
+                return Ok(Some("changed_on_pc"));
+            }
+            if queue.edited.contains(&entry.node) {
+                return Ok(Some("queued"));
+            }
+            // The folder it is taken from: the one the preview saw.
+            let (renames, taken_from) = match &entry.content {
+                Content::Move { old_parent, .. } => (false, *old_parent),
+                _ => (true, entry.parent),
+            };
+            let same = catalog.node(vault, entry.node).await?.is_some_and(|node| {
+                !node.trashed
+                    && node.kind == NodeKind::File
+                    && node.revision == *revision
+                    && node.parent_id == Some(taken_from)
+                    && (renames || node.name.as_ref().map(LogicalName::key) == Some(name.key()))
+            });
+            if !same {
+                return Ok(Some("changed"));
+            }
+            let action = if renames {
+                Action::Rename {
+                    node_id: entry.node,
+                    expected_revision: *revision,
+                    name,
+                }
+            } else {
+                Action::Move {
+                    node_id: entry.node,
+                    expected_revision: *revision,
+                    parent_id: entry.parent,
+                }
+            };
+            (action, None)
+        }
     };
-    let creates = !matches!(entry.content, Content::NewVersion { .. });
-    if creates && queue.places.contains(&place) {
+    // Whether the entry takes a name in a folder.
+    let takes = !matches!(entry.content, Content::NewVersion { .. });
+    if takes && queue.places.contains(&place) {
         return Ok(Some("queued"));
     }
     let command = Command {
@@ -296,9 +379,10 @@ async fn queue_entry(
             .map(|_| None)
     };
     if matches!(submitted, Ok(None)) {
-        if creates {
+        if takes {
             queue.places.insert(place);
-        } else {
+        }
+        if !matches!(entry.content, Content::Folder | Content::NewFile { .. }) {
             queue.edited.insert(entry.node);
         }
     }
@@ -322,9 +406,17 @@ pub async fn apply(
     let mut result = BlockResult::default();
     for watched in &block.watch {
         match state(catalog, vault, watched.operation).await? {
-            Some(state) if ended(state) => result
-                .finished
-                .push((watched.operation, state == OperationState::Complete)),
+            Some(state) if ended(state) => {
+                if state == OperationState::Failed {
+                    let transfer = catalog.operation(vault, watched.operation).await?.transfer;
+                    let staged =
+                        transfer.and_then(|transfer| Some((transfer.size?, transfer.sha256?)));
+                    result.failed.push((watched.operation, staged));
+                }
+                result
+                    .finished
+                    .push((watched.operation, state == OperationState::Complete));
+            }
             None => result.finished.push((watched.operation, false)),
             Some(_) => {}
         }
@@ -334,7 +426,16 @@ pub async fn apply(
     }
     let mut queue = Queue::new(&catalog.pending_claims(vault).await?);
     for entry in &block.entries {
+        let taken = match &entry.content {
+            Content::NewFile { source } | Content::NewVersion { source, .. } => fingerprint(source),
+            _ => None,
+        };
         let reason = queue_entry(catalog, upload, vault, entry, &mut queue).await?;
+        if reason.is_none()
+            && let Some(taken) = taken
+        {
+            result.attempted.push((entry.operation, taken));
+        }
         result
             .handled
             .push((entry.operation, reason.map(str::to_owned)));

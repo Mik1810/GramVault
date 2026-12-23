@@ -4,6 +4,19 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-23
+
+### Added
+
+- **Automatic sync**: turn it on for a synced folder and GramVault uploads its new and modified files shortly after opening and every 15 minutes, without a preview. A folder where most files changed at once pauses until you look.
+- A renamed or moved file is renamed or moved in the archive too, without uploading it again.
+- The progress of a sync advances by bytes and shows the file being sent, the speed and the time left; a mark on the Settings button says when a sync runs or waits.
+
+### Fixed
+
+- The "..." menu near the bottom of the window opens upwards instead of running off it.
+- The Microsoft Store page lists Italian among the languages.
+
 ## [1.6.0] - 2026-12-22
 
 ### Added

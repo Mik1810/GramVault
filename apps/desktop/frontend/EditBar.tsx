@@ -212,7 +212,7 @@ function Failures({ live }: { live: Live }) {
 }
 
 /** Offline notice, pending work and the last outcome, as a small toast. */
-function MainToast({ live }: { live: Live }) {
+function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   // Only edits and transfers are shown: reading the channel list, the cache
   // usage or the status is too short to deserve a notice.
   const running = live.status?.snapshot?.busy ?? null;
@@ -233,7 +233,7 @@ function MainToast({ live }: { live: Live }) {
   const message = offline(live) ? t('toast.offline')
     : queueFailed ? t('toast.queueStuck', { error: errorText(last?.error) })
     : busy ? t('toast.running', { title: commandLabel(busy) })
-      : live.notice ?? (pending > 0 || jobs > 0 ? t('toast.pending', { count: pending + jobs })
+      : live.notice ?? (!quiet && (pending > 0 || jobs > 0) ? t('toast.pending', { count: pending + jobs })
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
   // A success notice leaves by itself after 5 s, fading out downwards.
@@ -283,7 +283,7 @@ function MainToast({ live }: { live: Live }) {
 }
 
 /** Notices stacked at the bottom right: new versions on top, failures, progress below. */
-function Status({ live }: { live: Live }) {
+function Status({ live, quiet }: { live: Live; quiet?: boolean }) {
   const downloadNotice = live.downloadNotice;
   return <div className="toasts">
     <UpdateNotice status={live.status} />
@@ -292,7 +292,7 @@ function Status({ live }: { live: Live }) {
       <span>{downloadNotice.message}</span>
       <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={live.dismissDownloadNotice}><X aria-hidden="true" /></button>
     </div>}
-    <MainToast live={live} />
+    <MainToast live={live} quiet={quiet} />
   </div>;
 }
 /**
@@ -305,7 +305,9 @@ export type EditActions = { newFolder: () => void; upload: (folders: boolean) =>
 /** What the right-click menu asks the trash bar to do (each asks first). */
 export type TrashActions = { purging: boolean; purge: (entries: Entry[]) => void; empty: () => void };
 
-export function EditBar({ live, folder, selected, many = [], rename, actions }: { live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
+export function EditBar({ live, folder, selected, many = [], rename, actions, quiet }: {
+  /** An automatic sync queued what waits: it is marked elsewhere, not announced. */
+  quiet?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
   // Commands act on the whole selection; rename and open need exactly one.
   const targets = many.length ? many : selected ? [selected] : [];
   const single = targets.length === 1 ? targets[0] : undefined;
@@ -421,12 +423,12 @@ export function EditBar({ live, folder, selected, many = [], rename, actions }: 
         <button type="button" className="action" onClick={() => setKind(null)}>{t('common.cancel')}</button>
       </div>
     </form>}
-    <Status live={live} />
+    <Status live={live} quiet={quiet} />
   </>;
 }
 
 /** Trash view: restores the selected entry to its original folder and name. */
-export function TrashBar({ live, selected, many = [], empty, actions }: { live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
+export function TrashBar({ live, selected, many = [], empty, actions, quiet }: { quiet?: boolean; live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
   const busy = blocking(live);
   const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
@@ -498,6 +500,6 @@ export function TrashBar({ live, selected, many = [], empty, actions }: { live: 
         </button>
       </>}
     </Commands>
-    <Status live={live} />
+    <Status live={live} quiet={quiet} />
   </>;
 }

@@ -25,6 +25,7 @@
   </Properties>
   <Resources>
     <Resource Language="en-us" />
+    <Resource Language="it-it" />
   </Resources>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26200.0" />

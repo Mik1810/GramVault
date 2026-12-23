@@ -14,6 +14,7 @@ import { downloadItem } from './EditBar';
 import { blocking, connectionLabel, editable, openCommand, type Live } from './live';
 import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
+import { mark, working, type SyncStatus } from './sync';
 import type { FolderPage } from './sidebarPages';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
@@ -106,6 +107,23 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     treePath.flatMap((folder) => folder.parentId === null ? [] : [[folder.parentId, folder] as const]),
   ), [treePath]);
   const canEdit = editable(live, source.vault);
+  // The automatic sync works while the window shows something else (#96).
+  const [syncMark, setSyncMark] = useState<'running' | 'paused' | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  // Asked again as soon as something is queued, not only every few seconds.
+  const queued = (live?.status?.snapshot?.pending_operations ?? 0) > 0;
+  useEffect(() => {
+    if (!canEdit) { setSyncMark(null); return; }
+    // An answer about another archive, arriving late, changes nothing.
+    let live = true;
+    const ask = () => void invoke<SyncStatus>('sync_status').then(
+      (status) => { if (live) { setSyncMark(mark(status)); setSyncing(status.automatic && working(status.phase)); } },
+      () => { if (live) { setSyncMark(null); setSyncing(false); } });
+    setSyncMark(null);
+    ask();
+    const timer = window.setInterval(ask, 3000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [canEdit, source.vault, queued]);
   const dropFolder = canEdit && folderView && !loading && !error && view
     ? catalogDropFolder(request.folder, view.path)
     : null;
@@ -292,8 +310,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const dropTarget = hover && dropFolder ? folderAt(hover.x, hover.y) ?? dropFolder : null;
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
-    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} />;
+    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -366,7 +384,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     contextMenu={live && canEdit ? menuItems : undefined}
     archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
-    switchArchive={switchArchive} settings={settings} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
+    switchArchive={switchArchive} settings={settings} syncMark={syncMark} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
     reload={first} loading={loading} error={error} />{leftOutDialog}</>;
 }
 

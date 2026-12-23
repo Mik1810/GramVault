@@ -1,6 +1,7 @@
 //! The synced folders of one archive, kept beside its catalog: rebuilding the
 //! catalog from the channel replaces it, so they cannot live inside it.
 //! Losing these files loses the settings and costs a re-read, nothing more.
+use super::auto::{Memory, Paused};
 use gramvault_domain::{Hash256, NodeId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -13,6 +14,7 @@ use uuid::Uuid;
 
 const CONFIG: &str = "sync.json";
 const CACHE: &str = "sync-cache.json";
+const MEMORY: &str = "sync-memory.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastRun {
@@ -30,6 +32,15 @@ pub struct SyncFolder {
     pub target: NodeId,
     #[serde(default)]
     pub last_run: Option<LastRun>,
+    /// Synced by itself while GramVault runs; off until the user turns it on.
+    #[serde(default)]
+    pub automatic: bool,
+    /// The automatic sync waits for the user to look at the changes.
+    #[serde(default)]
+    pub paused: Option<Paused>,
+    /// Why the last automatic sync did not happen, as an error code.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,10 +98,38 @@ impl SyncConfig {
             .unwrap_or_default()
     }
 
+    /// What the last checks of one synced folder left to remember.
+    /// A file that cannot be read now is an error, not an empty memory:
+    /// writing over it would forget the other folders.
+    pub fn load_memory(folder: &Path, id: Uuid) -> io::Result<Memory> {
+        Ok(memories(folder)?.remove(&id).unwrap_or_default())
+    }
+
+    pub fn save_memory(folder: &Path, id: Uuid, memory: Memory) -> io::Result<()> {
+        let mut all = memories(folder)?;
+        all.insert(id, memory);
+        write(folder, MEMORY, &all)
+    }
+
     pub fn save_cache(folder: &Path, id: Uuid, cache: HashCache) -> io::Result<()> {
         let mut all = read::<BTreeMap<Uuid, HashCache>>(&folder.join(CACHE)).unwrap_or_default();
         all.insert(id, cache);
         write(folder, CACHE, &all)
+    }
+}
+
+/// What is remembered of every folder; a damaged file is started again.
+fn memories(folder: &Path) -> io::Result<BTreeMap<Uuid, Memory>> {
+    match read(&folder.join(MEMORY)) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(BTreeMap::new())
+        }
+        other => other,
     }
 }
 
@@ -164,6 +203,9 @@ mod tests {
             source,
             target: NodeId::new_random(),
             last_run: None,
+            automatic: false,
+            paused: None,
+            error: None,
         }
     }
 

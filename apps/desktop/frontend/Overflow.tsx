@@ -138,10 +138,14 @@ export function Menu({ label, close, children, className = 'more-menu' }: {
   className?: string;
 }) {
   const menu = useRef<HTMLDivElement>(null);
-  // Always inside the window: open towards the left when the right edge is near.
+  // Always inside the window: open towards the left when the right edge is
+  // near, and upwards when there is no room below but there is above.
   useLayoutEffect(() => {
     const element = menu.current!;
-    if (element.getBoundingClientRect().right > window.innerWidth - 8) element.dataset.align = 'end';
+    const box = element.getBoundingClientRect();
+    if (box.right > window.innerWidth - 8) element.dataset.align = 'end';
+    const anchor = element.parentElement?.getBoundingClientRect();
+    if (box.bottom > window.innerHeight - 8 && anchor && anchor.top > box.height + 8) element.dataset.side = 'top';
     const first = element.querySelector<HTMLElement>('button[aria-current]:not(:disabled)')
       ?? element.querySelector<HTMLElement>('button:not(:disabled)') ?? element;
     first.focus();

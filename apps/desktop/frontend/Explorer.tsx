@@ -328,6 +328,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   /** Files from the system are being dragged over this folder. */
   dropTarget?: string | null;
   settings?: () => void;
+  /** The automatic sync, shown on the Settings button. */
+  syncMark?: 'running' | 'paused' | null;
   /** Entry whose name is being edited in its row. */
   renaming?: string | null;
   /** Ends the edit: the new name, or null when cancelled or unchanged. */
@@ -482,7 +484,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -850,7 +852,10 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         </nav>
         <div className="sidebar-footer">
           <div className="mode-indicator" data-connection={connection}><span /> {mode ?? (live ? t('explorer.readOnly') : t('explorer.demo'))}</div>
-          {settings && <button className="nav-button" onClick={settings}><Settings aria-hidden="true" />{t('common.settings')}</button>}
+          {settings && <button className="nav-button" onClick={settings}><Settings aria-hidden="true" />{t('common.settings')}
+            {syncMark === 'running' && <Loader2 className="spinning nav-mark" role="img" aria-label={t('sync.markRunning')} />}
+            {syncMark === 'paused' && <span className="nav-badge attention" role="img" aria-label={t('sync.markPaused')}>!</span>}
+          </button>}
           {switchArchive && <button className="nav-button" onClick={switchArchive}>{t('common.switchArchive')}</button>}
         </div>
       </aside>

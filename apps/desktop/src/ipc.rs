@@ -583,7 +583,11 @@ pub async fn sync_remove(
     id: uuid::Uuid,
 ) -> Result<(), UserError> {
     let archive = sync_archive(&state)?;
-    blocking(move || crate::sync::remove(&archive, id)).await
+    let jobs = state.sync.clone();
+    blocking(move || crate::sync::remove(&archive, id)).await?;
+    jobs.cancel(id, false);
+    jobs.changed();
+    Ok(())
 }
 
 /// Starts the check of a folder; `sync_status` follows it.
@@ -617,44 +621,258 @@ pub async fn sync_apply(
     state: tauri::State<'_, LiveState>,
     preview: u64,
 ) -> Result<(), UserError> {
-    use tauri::Manager;
     let archive = sync_archive(&state)?;
     let jobs = state.sync.clone();
     let (folder, run, stop) = jobs.confirm(archive.vault, preview)?;
-    tauri::async_runtime::spawn(async move {
-        let result = crate::sync::drive(
-            run,
-            archive.vault.as_uuid(),
-            &stop,
-            |command| {
-                let app = app.clone();
-                async move { app.state::<LiveState>().core.request(command).await }
-            },
-            |run| jobs.progress(run),
-            crate::sync::POLL,
-        )
+    tauri::async_runtime::spawn(upload(
+        app.clone(),
+        archive,
+        jobs,
+        preview,
+        folder,
+        run,
+        stop,
+    ));
+    Ok(())
+}
+
+/// Sends a confirmed run to the driver and records how it ended.
+async fn upload(
+    app: tauri::AppHandle,
+    archive: crate::sync::Archive,
+    jobs: crate::sync::Jobs,
+    preview: u64,
+    folder: uuid::Uuid,
+    run: gramvault_app::sync::Run,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    use tauri::Manager;
+    // Kept aside as it goes: a session that ends loses the run.
+    let mut settled: (Vec<gramvault_app::sync::Left>, Vec<String>) = Default::default();
+    let result = crate::sync::drive(
+        run,
+        archive.vault.as_uuid(),
+        &stop,
+        |command| {
+            let app = app.clone();
+            async move { app.state::<LiveState>().core.request(command).await }
+        },
+        |run| {
+            jobs.progress(preview, run);
+            if run.confirmed.len() + run.left.len() != settled.0.len() + settled.1.len() {
+                settled = (run.left.clone(), run.confirmed.clone());
+            }
+        },
+        crate::sync::POLL,
+    )
+    .await;
+    if let Err(error) = &result {
+        let (archive, code) = (archive.clone(), error.code);
+        let stopped = stop.load(std::sync::atomic::Ordering::Relaxed);
+        // Losing this only means a failed file is tried again.
+        let _ = blocking(move || {
+            crate::sync::note(&archive, folder, &settled.0, &settled.1)?;
+            if !stopped {
+                crate::sync::set_error(&archive, folder, Some(code))?;
+            }
+            Ok(())
+        })
         .await;
-        let uploaded = result.as_ref().ok().map(|run| run.uploaded);
-        let left = jobs.ended(result);
-        // A stopped sync is not a sync done: the date stays.
-        if let Some(uploaded) = uploaded
-            && !jobs.stopped()
-        {
-            // Losing this only loses the date shown in the list.
-            let _ = crate::sync::finished(&archive, folder, uploaded, left);
+    }
+    // Whether what failed could be written down.
+    let mut kept = true;
+    if let Ok(run) = &result {
+        let ended = {
+            let (archive, run) = (archive.clone(), run.settled());
+            blocking(move || crate::sync::remember(&archive, folder, &run)).await
+        };
+        if let Err(error) = ended {
+            // The folder says so, and no later step clears it.
+            kept = false;
+            let (archive, code) = (archive.clone(), error.code);
+            let _ = blocking(move || crate::sync::set_error(&archive, folder, Some(code))).await;
         }
-    });
+        // A check of what was just sent is what lets a rename be seen later.
+        if run.uploaded > 0 && !run.stopped() {
+            remember_contents(&app, &archive, folder, Arc::clone(&stop)).await;
+        }
+    }
+    let uploaded = result
+        .as_ref()
+        .ok()
+        .filter(|run| !run.stopped())
+        .map(|run| run.uploaded);
+    let left = jobs.ended(preview, result);
+    // A stopped sync is not a sync done: the date stays.
+    if let Some(uploaded) = uploaded
+        && kept
+    {
+        let archive = archive.clone();
+        // Losing this only loses the date shown in the list.
+        let _ = blocking(move || crate::sync::finished(&archive, folder, uploaded, left)).await;
+        jobs.changed();
+    }
+}
+
+async fn remember_contents(
+    app: &tauri::AppHandle,
+    archive: &crate::sync::Archive,
+    id: uuid::Uuid,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    use tauri::Manager;
+    let Ok(view) = sync_view(&app.state::<CatalogState>(), archive).await else {
+        return;
+    };
+    let archive = archive.clone();
+    let _ =
+        blocking(move || crate::sync::scan(&archive, &view, id, &stop, &Default::default())).await;
+}
+
+/// Whether `archive` is still the one open to write.
+fn still_open(app: &tauri::AppHandle, archive: &crate::sync::Archive) -> bool {
+    use tauri::Manager;
+    app.state::<LiveState>()
+        .core
+        .sync_archive()
+        .is_some_and(|open| open.vault == archive.vault && open.account == archive.account)
+}
+
+/// One automatic sync of one folder.
+async fn sync_by_itself(app: &tauri::AppHandle, archive: &crate::sync::Archive, id: uuid::Uuid) {
+    use tauri::Manager;
+    let jobs = app.state::<LiveState>().sync.clone();
+    let Some((preview, stop, seen)) = jobs.begin_automatic(archive.vault, id) else {
+        return;
+    };
+    // Tried again at the next round; until then the folder says why not.
+    if let Err(error) = check_and_upload(app, archive, &jobs, id, preview, stop, seen).await
+        && !jobs.stopped(preview)
+        && error.code != Code::BusyRetry
+    {
+        let _ = crate::sync::set_error(archive, id, Some(error.code));
+    }
+    // Whatever happened, the job does not stay; a later one is left alone.
+    jobs.dismiss(preview);
+    jobs.changed();
+}
+
+/// Check, then upload without a preview. The job of `preview` is there before
+/// the folder is looked at again, so that turning it off reaches this sync.
+async fn check_and_upload(
+    app: &tauri::AppHandle,
+    archive: &crate::sync::Archive,
+    jobs: &crate::sync::Jobs,
+    id: uuid::Uuid,
+    preview: u64,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    seen: Arc<std::sync::atomic::AtomicU64>,
+) -> Result<(), UserError> {
+    use tauri::Manager;
+    let wanted = || still_open(app, archive) && crate::sync::eligible(archive, id);
+    if !wanted() {
+        return Ok(());
+    }
+    let view = sync_view(&app.state::<CatalogState>(), archive).await?;
+    let (plan, upload_it, skipped) = {
+        let archive = archive.clone();
+        blocking(move || {
+            let mut plan = crate::sync::scan(&archive, &view, id, &stop, &seen)?;
+            let skipped = plan.skipped.len() as u64;
+            let upload_it = crate::sync::unattended(&archive, &view, id, &mut plan)?;
+            Ok((plan, upload_it, skipped))
+        })
+        .await?
+    };
+    if !wanted() || jobs.stopped(preview) {
+        return Ok(());
+    }
+    if !upload_it {
+        // A folder just paused has not been synced.
+        if crate::sync::folder(archive, id)?.paused.is_none() {
+            let archive = archive.clone();
+            blocking(move || crate::sync::finished(&archive, id, 0, skipped)).await?;
+        }
+        return Ok(());
+    }
+    jobs.scanned(preview, Ok(plan));
+    let (folder, run, stop) = jobs.confirm(archive.vault, preview)?;
+    upload(
+        app.clone(),
+        archive.clone(),
+        jobs.clone(),
+        preview,
+        folder,
+        run,
+        stop,
+    )
+    .await;
+    Ok(())
+}
+
+/// Syncs the folders set to automatic while GramVault runs.
+pub async fn sync_automatically(app: tauri::AppHandle) {
+    use tauri::Manager;
+    let mut schedule = crate::sync::Schedule::default();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let state = app.state::<LiveState>();
+        let archive = state.core.sync_archive();
+        let woken = state.sync.woken();
+        if !schedule.due(
+            archive.as_ref().map(|archive| archive.vault),
+            std::time::Instant::now(),
+            woken,
+        ) {
+            continue;
+        }
+        let Some(archive) = archive else {
+            continue;
+        };
+        for id in crate::sync::automatic(&archive).unwrap_or_default() {
+            if !still_open(&app, &archive) {
+                break;
+            }
+            sync_by_itself(&app, &archive, id).await;
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn sync_set_automatic(
+    state: tauri::State<'_, LiveState>,
+    catalog: tauri::State<'_, CatalogState>,
+    id: uuid::Uuid,
+    on: bool,
+) -> Result<(), UserError> {
+    let archive = sync_archive(&state)?;
+    let jobs = state.sync.clone();
+    let view = sync_view(&catalog, &archive).await?;
+    blocking(move || crate::sync::set_automatic(&archive, &view, id, on)).await?;
+    if on {
+        jobs.wake();
+    } else {
+        // After saving: a sync starting now reads that it is off.
+        jobs.cancel(id, true);
+    }
+    jobs.changed();
     Ok(())
 }
 
 #[tauri::command]
-pub fn sync_stop(state: tauri::State<'_, LiveState>) {
-    state.sync.stop();
+pub fn sync_stop(state: tauri::State<'_, LiveState>, preview: u64) {
+    state.sync.stop(preview);
 }
 
 #[tauri::command]
-pub fn sync_status(state: tauri::State<'_, LiveState>) -> Result<crate::sync::Status, UserError> {
-    Ok(state.sync.status(sync_archive(&state)?.vault))
+pub async fn sync_status(
+    state: tauri::State<'_, LiveState>,
+) -> Result<crate::sync::Status, UserError> {
+    let archive = sync_archive(&state)?;
+    let mut status = state.sync.status(archive.vault);
+    // Reads the settings, off the UI thread.
+    status.waiting = blocking(move || Ok(crate::sync::waiting(&archive))).await?;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -670,8 +888,8 @@ pub fn sync_page(
 }
 
 #[tauri::command]
-pub fn sync_dismiss(state: tauri::State<'_, LiveState>) {
-    state.sync.dismiss();
+pub fn sync_dismiss(state: tauri::State<'_, LiveState>, preview: u64) {
+    state.sync.dismiss(preview);
 }
 
 /// "Open the folder on this PC".

@@ -3,6 +3,7 @@
 //! at a time; closing the app leaves the rest for the next sync.
 use super::{
     apply::{Block, BlockResult, Content, Entry, Link, Watched},
+    auto::Failed,
     plan::{Change, ParentRef, Plan},
 };
 use gramvault_domain::{NodeId, OperationId};
@@ -18,6 +19,20 @@ pub struct Left {
     /// Below the synced folder, with `/`.
     pub relative: String,
     pub reason: String,
+    /// For an upload: the file as it was when this run took it.
+    pub attempted: Option<Failed>,
+}
+
+/// What an operation of the run is about.
+#[derive(Debug)]
+struct Named {
+    relative: String,
+    file: bool,
+    /// Bytes it uploads.
+    size: u64,
+    upload: bool,
+    /// For an upload: what was sent for it, as far as known.
+    attempted: Option<Failed>,
 }
 
 #[derive(Debug, Default)]
@@ -27,8 +42,13 @@ pub struct Run {
     sent: Vec<Entry>,
     /// In queue order.
     outstanding: Vec<Watched>,
-    /// Path and whether it is a file, of every entry.
-    names: HashMap<OperationId, (String, bool)>,
+    /// Every entry of the run.
+    names: HashMap<OperationId, Named>,
+    /// The uploads confirmed, by path.
+    pub confirmed: Vec<String>,
+    /// Bytes to upload in all, and of the files confirmed.
+    pub bytes: u64,
+    pub uploaded_bytes: u64,
     pub uploaded: u64,
     pub left: Vec<Left>,
     /// Files in the plan.
@@ -56,6 +76,7 @@ impl Run {
     pub fn new(plan: &Plan) -> Self {
         let mut run = Self {
             files: plan.items.len() as u64,
+            bytes: plan.bytes,
             ..Self::default()
         };
         // Folders first, parents before children, as the plan lists them.
@@ -79,8 +100,16 @@ impl Run {
             }];
             below.extend(chain.iter().cloned());
             created.push((node, operation, below));
-            run.names
-                .insert(operation, (folder.relative.clone(), false));
+            run.names.insert(
+                operation,
+                Named {
+                    relative: folder.relative.clone(),
+                    file: false,
+                    size: 0,
+                    upload: false,
+                    attempted: None,
+                },
+            );
             run.queue.push_back(Entry {
                 operation,
                 depends_on,
@@ -92,7 +121,11 @@ impl Run {
             });
         }
         for item in &plan.items {
-            let (parent, depends_on, chain) = place(&created, item.parent);
+            let (parent, depends_on, mut above) = place(&created, item.parent);
+            // A move depends on the folders it leaves too.
+            if let (Change::Moved { .. }, Some(from)) = (item.change, &item.moved_from) {
+                above.extend(chain(plan, from.parent));
+            }
             let operation = OperationId::new_random();
             let (node, content) = match item.change {
                 Change::New { .. } => (
@@ -108,15 +141,54 @@ impl Run {
                         revision,
                     },
                 ),
+                Change::Renamed { node, revision } => {
+                    let Some(from) = &item.moved_from else {
+                        continue;
+                    };
+                    (
+                        node,
+                        Content::Rename {
+                            revision,
+                            from: from.path.clone(),
+                            to: item.source.clone(),
+                            fingerprint: from.fingerprint,
+                        },
+                    )
+                }
+                Change::Moved { node, revision } => {
+                    let Some(from) = &item.moved_from else {
+                        continue;
+                    };
+                    (
+                        node,
+                        Content::Move {
+                            old_parent: from.parent,
+                            revision,
+                            from: from.path.clone(),
+                            to: item.source.clone(),
+                            fingerprint: from.fingerprint,
+                        },
+                    )
+                }
             };
-            run.names.insert(operation, (item.relative.clone(), true));
+            let upload = matches!(item.change, Change::New { .. } | Change::Modified { .. });
+            run.names.insert(
+                operation,
+                Named {
+                    relative: item.relative.clone(),
+                    file: true,
+                    size: if upload { item.size } else { 0 },
+                    upload,
+                    attempted: None,
+                },
+            );
             run.queue.push_back(Entry {
                 operation,
                 depends_on,
                 parent,
                 node,
                 name: item.name.as_str().to_owned(),
-                chain,
+                chain: above,
                 content,
             });
         }
@@ -140,26 +212,48 @@ impl Run {
     }
 
     fn leave(&mut self, operation: OperationId, reason: &str) {
-        if let Some((relative, _)) = self.names.get(&operation) {
+        if let Some(named) = self.names.get(&operation) {
             self.left.push(Left {
-                relative: relative.clone(),
+                relative: named.relative.clone(),
                 reason: reason.to_owned(),
+                attempted: named.attempted,
             });
         }
     }
 
     /// Takes the answer to the last block.
     pub fn record(&mut self, result: &BlockResult) {
+        for (operation, taken) in &result.attempted {
+            if let Some(named) = self.names.get_mut(operation) {
+                named.attempted = Some(Failed::File(*taken));
+            }
+        }
+        // What was staged says more than the file as queued.
+        for (operation, staged) in &result.failed {
+            if let Some((size, sha256)) = *staged
+                && let Some(named) = self.names.get_mut(operation)
+                && named.upload
+            {
+                named.attempted = Some(Failed::Content { size, sha256 });
+            }
+        }
         let ended: HashMap<_, _> = result.finished.iter().copied().collect();
         for (operation, confirmed) in &result.finished {
             if !self.outstanding.iter().any(|w| w.operation == *operation) {
                 continue;
             }
-            let file = self.names.get(operation).is_some_and(|(_, file)| *file);
-            if !confirmed && !self.stopped {
+            let named = self.names.get(operation);
+            // After "Stop" only what failed on its own is a failure.
+            if !confirmed
+                && (!self.stopped || result.failed.iter().any(|(failed, _)| failed == operation))
+            {
                 self.leave(*operation, "failed");
-            } else if *confirmed && file {
+            } else if *confirmed && let Some(named) = named.filter(|named| named.file) {
                 self.uploaded += 1;
+                self.uploaded_bytes += named.size;
+                if named.upload {
+                    self.confirmed.push(named.relative.clone());
+                }
             }
         }
         self.outstanding
@@ -213,6 +307,40 @@ impl Run {
                 }),
         );
         self.outstanding.clone()
+    }
+
+    /// The oldest file on its way: the one most likely being sent.
+    pub fn current(&self) -> Option<&str> {
+        self.outstanding
+            .iter()
+            .filter_map(|watched| self.names.get(&watched.operation))
+            .find(|named| named.file)
+            .map(|named| named.relative.as_str())
+    }
+
+    /// The bytes of the uploads on their way: no more of what is moving can
+    /// belong to this run.
+    pub fn pending_bytes(&self) -> u64 {
+        self.outstanding
+            .iter()
+            .filter_map(|watched| self.names.get(&watched.operation))
+            .map(|named| named.size)
+            .sum()
+    }
+
+    /// What the run settled, without the queue: to write it down elsewhere.
+    pub fn settled(&self) -> Run {
+        Run {
+            left: self.left.clone(),
+            confirmed: self.confirmed.clone(),
+            stopped: self.stopped,
+            ..Run::default()
+        }
+    }
+
+    /// "Stop" left part of the plan undone.
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     pub fn outstanding(&self) -> usize {

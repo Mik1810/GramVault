@@ -50,7 +50,7 @@ GramVault puts a real file system on top of that channel:
 | --- | --- |
 | 📁 **Folders** | Nested folders, address bar, folder tree and columns for name, type, size and date |
 | ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload files and Upload folder |
-| 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes; nothing is ever deleted |
+| 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs; nothing is ever deleted |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
 | ✏️ **Reorganize** | Rename and move without uploading anything again: only the catalog changes |
 | 🔎 **Search** | Instant search by name prefix across the whole archive |
@@ -125,7 +125,7 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 
 ## Good to know
 
-- **It is not a backup.** If you lose the Telegram account or the channel, you lose the files too. Keep an independent copy of what matters; GramVault can export the whole archive to a folder, with a verifiable list. A synced folder only copies what you ask, when you press **Sync now**.
+- **It is not a backup.** If you lose the Telegram account or the channel, you lose the files too. Keep an independent copy of what matters; GramVault can export the whole archive to a folder, with a verifiable list. A synced folder copies when you press **Sync now**, or while GramVault runs if you turn on automatic sync, and replaces a file you modified.
 - **One PC at a time edits an archive.** You can open it from another PC, but not edit it from two PCs together.
 - **It is not a network drive.** Files open as copies: if you edit one, upload it again.
 - **Do not write in the channel by hand.** A foreign message does not break the archive, but it makes rebuilding it slower.

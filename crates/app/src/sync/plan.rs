@@ -1,7 +1,10 @@
 //! What "Sync now" would do: the folder of this PC against the folder of the
 //! archive. The archive is the truth: a file is new when nothing is at its
 //! path, modified when the size or the SHA-256 differ.
-use super::state::{CachedHash, HashCache};
+use super::{
+    auto::{Fingerprint, fingerprint},
+    state::{CachedHash, HashCache},
+};
 use crate::{mirror::temporary, transfers::is_link, vault::MAX_FILE_BYTES};
 use gramvault_catalog::{
     outbox::PendingClaim,
@@ -48,6 +51,11 @@ pub enum Change {
     New { was_trashed: bool },
     /// New content for the file as seen now.
     Modified { node: NodeId, revision: Revision },
+    /// The archive file seen at another name in the same folder: its
+    /// content is here under this one.
+    Renamed { node: NodeId, revision: Revision },
+    /// The same, under the same name in another folder.
+    Moved { node: NodeId, revision: Revision },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +66,24 @@ pub struct Item {
     pub parent: ParentRef,
     pub size: u64,
     pub change: Change,
+    /// For a rename or a move: where the file was on this PC.
+    pub moved_from: Option<Origin>,
 }
+
+/// What made a rename or a move evident, to be checked again when applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// Where nothing may be.
+    pub path: PathBuf,
+    /// The file that took its place, as it was read.
+    pub fingerprint: Fingerprint,
+    /// The archive folder the file was in.
+    pub parent: NodeId,
+}
+
+/// By path below the synced folder, the content found both there and in the
+/// archive at the last check.
+pub type Seen = BTreeMap<String, (NodeId, Hash256)>;
 
 /// Why something was left out, to show beside its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,8 +139,11 @@ pub struct Plan {
     pub queued: u64,
     /// Temporary, hidden and system files, left out by rule.
     pub ignored: u64,
-    /// Size of the files in `items`.
+    /// Size of the files to upload.
     pub bytes: u64,
+    /// What to remember: the files found equal here and in the archive, and
+    /// those a rename of this plan took the place of.
+    pub seen: Seen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -227,6 +255,10 @@ struct Scan<'a> {
     cancel: &'a AtomicBool,
     seen: u64,
     progress: &'a mut dyn FnMut(u64),
+    /// The archive files and folders something on this PC is at the name of,
+    /// and the folders whose content was looked at.
+    matched: HashSet<NodeId>,
+    walked: HashSet<NodeId>,
 }
 
 struct Folder {
@@ -256,6 +288,15 @@ impl Scan<'_> {
             let text = file_name.to_string_lossy().into_owned();
             let relative = join(&folder.relative, &text);
             let path = entry.path();
+            // Before anything leaves it out: whatever is here at the name of
+            // an archive file, however spelled, keeps it from being "gone".
+            if let ParentRef::Existing(parent) | ParentRef::Pending { node: parent, .. } =
+                folder.parent
+                && let Ok(name) = LogicalName::new(text.as_str())
+                && let Some(there) = self.archive.children.get(&(parent, name.key().clone()))
+            {
+                self.matched.insert(there.node.id);
+            }
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 self.skip(relative, Skip::Unreadable);
                 continue;
@@ -286,9 +327,14 @@ impl Scan<'_> {
 
     /// The SHA-256 of a file, from the cache while size and time are those
     /// remembered. None when it cannot be read.
-    fn hash(&mut self, relative: &str, local: &Local) -> Result<Option<Hash256>, ScanError> {
-        let size = local.metadata.len();
-        let time = modified(&local.metadata);
+    fn hash(
+        &mut self,
+        relative: &str,
+        path: &Path,
+        metadata: &Metadata,
+    ) -> Result<Option<Hash256>, ScanError> {
+        let size = metadata.len();
+        let time = modified(metadata);
         if let Some(cached) = self.old.get(relative)
             && cached.size == size
             && cached.modified == time
@@ -296,7 +342,7 @@ impl Scan<'_> {
             self.cache.insert(relative.to_owned(), *cached);
             return Ok(Some(cached.sha256));
         }
-        let Ok(mut file) = fs::File::open(&local.path) else {
+        let Ok(mut file) = fs::File::open(path) else {
             return Ok(None);
         };
         let mut hasher = Sha256::new();
@@ -311,7 +357,7 @@ impl Scan<'_> {
         }
         let sha256 = Hash256::from_bytes(hasher.finalize().into());
         // Remembered only if the file did not change while it was read.
-        if fs::symlink_metadata(&local.path)
+        if fs::symlink_metadata(path)
             .is_ok_and(|after| after.len() == size && modified(&after) == time)
         {
             self.cache.insert(
@@ -349,6 +395,8 @@ impl Scan<'_> {
                 return Ok(());
             }
             if let Some(entry) = self.archive.children.get(&place).copied() {
+                // Still here, however its name is spelled: never "gone".
+                self.matched.insert(entry.node.id);
                 if entry.node.kind == NodeKind::Directory {
                     self.skip(relative, Skip::KindClash);
                     return Ok(());
@@ -359,11 +407,12 @@ impl Scan<'_> {
                 }
                 // Another size needs no hash to differ.
                 if entry.size == Some(size) {
-                    let Some(sha256) = self.hash(&relative, &local)? else {
+                    let Some(sha256) = self.hash(&relative, &local.path, &local.metadata)? else {
                         self.skip(relative, Skip::Unreadable);
                         return Ok(());
                     };
                     if entry.sha256 == Some(sha256) {
+                        self.plan.seen.insert(relative, (entry.node.id, sha256));
                         self.plan.unchanged += 1;
                         return Ok(());
                     }
@@ -386,6 +435,7 @@ impl Scan<'_> {
             parent,
             size,
             change,
+            moved_from: None,
         });
         Ok(())
     }
@@ -448,6 +498,9 @@ impl Scan<'_> {
                 self.skip(folder.relative, Skip::Unreadable);
                 continue;
             };
+            if let ParentRef::Existing(node) | ParentRef::Pending { node, .. } = folder.parent {
+                self.walked.insert(node);
+            }
             for mut group in entries.into_values() {
                 if group.len() > 1 {
                     for local in group {
@@ -479,6 +532,185 @@ impl Scan<'_> {
     }
 }
 
+/// An archive file whose content was on this PC at `relative`, where nothing
+/// is now.
+struct Gone {
+    relative: String,
+    node: NodeId,
+    parent: NodeId,
+    name: NameKey,
+    revision: Revision,
+    sha256: Hash256,
+}
+
+/// Files of one size and content; only a single one can be told apart.
+type ByContent<T> = HashMap<(u64, Hash256), (u64, T)>;
+
+fn count<T>(by: &mut ByContent<T>, key: (u64, Hash256), value: T) {
+    by.entry(key).or_insert((0, value)).0 += 1;
+}
+
+impl Scan<'_> {
+    /// The files of the archive folder that are gone from this PC. Only one
+    /// whose own content was last seen at that very path counts: a file that
+    /// was never there, or differed, was not renamed from it.
+    fn gone(
+        &self,
+        source: &Path,
+        target: NodeId,
+        view: &SyncView,
+        seen: &Seen,
+    ) -> Result<ByContent<Gone>, ScanError> {
+        let mut gone = ByContent::new();
+        if seen.is_empty() {
+            return Ok(gone);
+        }
+        let mut below: HashMap<NodeId, Vec<&TreeEntry>> = HashMap::new();
+        for entry in &view.tree {
+            if let Some(parent) = entry.node.parent_id {
+                below.entry(parent).or_default().push(entry);
+            }
+        }
+        let mut folders = vec![(target, String::new())];
+        while let Some((folder, path)) = folders.pop() {
+            self.stop()?;
+            for entry in below.get(&folder).into_iter().flatten() {
+                let Some(name) = &entry.node.name else {
+                    continue;
+                };
+                let relative = join(&path, name.as_str());
+                if entry.node.kind == NodeKind::Directory {
+                    // A folder that is here but was left out: nothing below
+                    // it is known to be gone.
+                    let left_out = self.matched.contains(&entry.node.id)
+                        && !self.walked.contains(&entry.node.id);
+                    if !left_out {
+                        folders.push((entry.node.id, relative));
+                    }
+                    continue;
+                }
+                let (Some(size), Some(sha256)) = (entry.size, entry.sha256) else {
+                    continue;
+                };
+                if seen.get(&relative) != Some(&(entry.node.id, sha256))
+                    || self.matched.contains(&entry.node.id)
+                    || self.archive.edited.contains(&entry.node.id)
+                {
+                    continue;
+                }
+                // Only a file that is surely not there: one that cannot be
+                // read is not gone.
+                if absent(&source.join(&relative)) {
+                    count(
+                        &mut gone,
+                        (size, sha256),
+                        Gone {
+                            relative,
+                            node: entry.node.id,
+                            parent: folder,
+                            name: name.key().clone(),
+                            revision: entry.node.revision,
+                            sha256,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Turns a new file into a rename or a move when exactly one gone file
+    /// has its content, and exactly one new file has that. Only within the
+    /// folders the archive already has, and one of name and folder at a
+    /// time; anything else is uploaded as new.
+    fn relocate(
+        &mut self,
+        source: &Path,
+        target: NodeId,
+        view: &SyncView,
+        parents: &HashMap<NodeId, &TreeEntry>,
+        seen: &Seen,
+    ) -> Result<(), ScanError> {
+        let gone = self.gone(source, target, view, seen)?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let sizes: HashSet<u64> = gone.keys().map(|(size, _)| *size).collect();
+        let mut new: ByContent<(usize, Fingerprint)> = ByContent::new();
+        for index in 0..self.plan.items.len() {
+            self.stop()?;
+            let item = &self.plan.items[index];
+            if !sizes.contains(&item.size) || !matches!(item.change, Change::New { .. }) {
+                continue;
+            }
+            let (relative, path, size) = (item.relative.clone(), item.source.clone(), item.size);
+            let Some(before) = fingerprint(&path) else {
+                continue;
+            };
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let Some(sha256) = self.hash(&relative, &path, &metadata)? else {
+                continue;
+            };
+            // Changed while it was read: not known to be the same file.
+            if before.0 == size && fingerprint(&path) == Some(before) {
+                count(&mut new, (size, sha256), (index, before));
+            }
+        }
+        for (content, (old_count, old)) in gone {
+            self.stop()?;
+            let Some(&(1, (index, seen_as))) = new.get(&content) else {
+                continue;
+            };
+            if old_count != 1 {
+                continue;
+            }
+            let item = &mut self.plan.items[index];
+            let ParentRef::Existing(parent) = item.parent else {
+                continue;
+            };
+            let (node, revision) = (old.node, old.revision);
+            item.change = if parent == old.parent {
+                Change::Renamed { node, revision }
+            } else if *item.name.key() == old.name {
+                Change::Moved { node, revision }
+            } else {
+                continue;
+            };
+            item.moved_from = Some(Origin {
+                path: source.join(&old.relative),
+                fingerprint: seen_as,
+                parent: old.parent,
+            });
+            self.plan.bytes = self.plan.bytes.saturating_sub(item.size);
+            // Remembered until applied, so that it is found again.
+            self.plan
+                .seen
+                .insert(old.relative.clone(), (old.node, old.sha256));
+            // The folders it leaves must stay where they are, like any other.
+            let mut current = old.parent;
+            while current != view.root && !self.plan.known.contains_key(&current) {
+                let Some(entry) = parents.get(&current) else {
+                    break;
+                };
+                let (Some(above), Some(name)) = (entry.node.parent_id, entry.node.name.clone())
+                else {
+                    break;
+                };
+                self.plan.known.insert(current, (above, name));
+                current = above;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether nothing is at `path`; false when that cannot be told.
+pub(super) fn absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_owned()
@@ -487,14 +719,16 @@ fn join(folder: &str, name: &str) -> String {
     }
 }
 
-/// Compares `source` with the archive folder `target` of `view`. Returns the
-/// plan and the hashes to remember. Blocks while it reads the files;
-/// `progress` receives the number of files looked at.
+/// Compares `source` with the archive folder `target` of `view`. `seen` is
+/// what the last check found equal, to tell a renamed file from one never here.
+/// Returns the plan and the hashes to remember. Blocks while it reads the
+/// files; `progress` receives the number of files looked at.
 pub fn build(
     source: &Path,
     target: NodeId,
     view: &SyncView,
     cache: &HashCache,
+    seen: &Seen,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(Plan, HashCache), ScanError> {
@@ -548,12 +782,15 @@ pub fn build(
         cancel,
         seen: 0,
         progress,
+        matched: HashSet::new(),
+        walked: HashSet::new(),
     };
     scan.walk(Folder {
         path: source.to_owned(),
         relative: String::new(),
         parent: root,
     })?;
+    scan.relocate(source, target, view, &parents, seen)?;
     Ok((scan.plan, scan.cache))
 }
 

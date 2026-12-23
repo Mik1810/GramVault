@@ -9,6 +9,15 @@ export type SyncFolder = {
   finished_at: string | null;
   uploaded: number;
   skipped: number;
+  automatic: boolean;
+  /** Set when the automatic sync waits for the user to look. */
+  paused: { modified: number; total: number } | null;
+  /** Why the last automatic sync did not happen: an error code. */
+  error: string | null;
+  /** Files whose upload failed, tried again once they change: the first
+   * ones, and how many in all. */
+  failed: string[];
+  failed_count: number;
 };
 
 export type SyncPhase = 'idle' | 'scanning' | 'ready' | 'applying' | 'done' | 'failed';
@@ -29,6 +38,18 @@ export type SyncStatus = {
   files: number;
   folders: number;
   stopped: boolean;
+  renamed: number;
+  moved: number;
+  /** Started by itself: no preview of it is shown. */
+  automatic: boolean;
+  uploaded_bytes: number;
+  current: string | null;
+  /** Bytes of the uploads on their way. */
+  pending_bytes: number;
+  /** Automatic folders waiting for the user. */
+  waiting: number;
+  /** Grows each time a check or an upload ends. */
+  results: number;
   error: { code: string; params?: Record<string, string>; detail?: string } | null;
 };
 
@@ -36,8 +57,44 @@ export type SyncRow = { path: string; kind: string; size: number | null };
 
 export const idle: SyncStatus = {
   folder: null, preview: 0, phase: 'idle', seen: 0, new: 0, modified: 0, unchanged: 0, queued: 0,
-  ignored: 0, bytes: 0, skipped: 0, uploaded: 0, files: 0, folders: 0, stopped: false, error: null,
+  ignored: 0, bytes: 0, skipped: 0, uploaded: 0, files: 0, folders: 0, stopped: false, renamed: 0, moved: 0,
+  automatic: false, uploaded_bytes: 0, current: null, pending_bytes: 0, waiting: 0, results: 0, error: null,
 };
+
+/** Bytes sent so far: the files confirmed and what is moving now, never more
+ * than the sync has and never less than before (a file sent and not yet
+ * confirmed leaves both counts for a moment). */
+export function sentBytes(status: SyncStatus, transfer: { direction: string; done: number; total: number } | null, before: number): number {
+  // The window is not told whose bytes are moving: they count only while they
+  // can all be this sync's.
+  const moving = transfer?.direction === 'upload' && transfer.total <= status.pending_bytes ? transfer.done : 0;
+  return Math.min(status.bytes, Math.max(before, status.uploaded_bytes + moving));
+}
+
+/** By bytes; by files when nothing is uploaded, as with renames only. */
+export function percent(status: SyncStatus, sent: number): number {
+  return Math.floor(100 * (status.bytes > 0 ? sent / status.bytes : status.uploaded / Math.max(1, status.files)));
+}
+
+export type Sample = { at: number; done: number };
+
+/** The samples of the last `window` milliseconds, with the new one. */
+export function sampled(samples: Sample[], at: number, done: number, window = 15_000): Sample[] {
+  return [...samples.filter((sample) => at - sample.at <= window && sample.done <= done), { at, done }];
+}
+
+/** Bytes a second over the samples; 0 until they span a few seconds. */
+export function speed(samples: Sample[]): number {
+  const first = samples[0], last = samples[samples.length - 1];
+  if (!first || last.at - first.at < 3000) return 0;
+  return (last.done - first.done) * 1000 / (last.at - first.at);
+}
+
+/** What the window marks on the Settings button. */
+export function mark(status: SyncStatus): 'paused' | 'running' | null {
+  if (status.waiting > 0) return 'paused';
+  return status.automatic && working(status.phase) ? 'running' : null;
+}
 
 /** While the desktop process works, the window asks how it is doing. */
 export function working(phase: SyncPhase): boolean {
