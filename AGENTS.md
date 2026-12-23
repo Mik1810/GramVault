@@ -13,6 +13,7 @@ Shared by every coding agent (Codex reads this file, Claude reads it through CLA
 
 - Develop on `dev`; promote with a `dev` → `main` PR merged with a merge commit. Never merge `main` into `dev`: fast-forward it or leave it.
 - Releases: CHANGELOG.md is the source of the release notes (Added/Changed/Fixed). See `.agents/skills/gramvault-release/SKILL.md`.
+- The Microsoft Store gets only `X.Y.0` releases; patch releases are never submitted there.
 - Update `docs/PROJECT_STATUS.md` when behavior or completion status changes. Issue specs under `docs/issues` are historical; live issue bodies carry progress.
 
 ## Environment (Windows dev PC)

@@ -8,6 +8,7 @@ Facts and decisions that are not obvious from the code. One line each where poss
 - **Checkpoint cadence #65** (2026-12-18): threshold = max(Settings slider, estimated checkpoint bytes / 40 KB). Pruning old checkpoints: switch off by default, keeps 2. The user's Wi-Fi is slower since 2026-12-18: timings are not comparable with earlier GV-26 measures.
 - **Updates #82**: notice since 1.4.3; MSI and AppImage update from the app since 1.5.0. Hybrid signatures SLH-DSA + Ed25519, both required and tied to the version. Details: `docs/BUILD_WINDOWS.md#aggiornamenti-dallapp`.
 - **Code signing #70**: no paid certificate; Windows trust comes from the Microsoft Store (full MSIX). Store product, IDs and package: `docs/BUILD_WINDOWS.md#il-pacchetto-per-il-microsoft-store` and `docs/PROJECT_STATUS.md`.
+- **Microsoft Store versions** (2026-12-23): the Store gets only `X.Y.0` releases; patches (1.7.1) stay on GitHub and reach Store users with the next minor.
 - **Encryption wording**: when encryption texts change, update the setup Welcome note, README and TELEGRAM_TERMS together.
 - **Release notes**: every release shows the CHANGELOG section of its version; editing published release text needs the user's OK each time.
 

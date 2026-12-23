@@ -16,5 +16,5 @@ The user decides when; publishing the draft is theirs unless they say otherwise.
 7. The Release workflow builds the packages, runs *Update signatures* (needs the `GRAMVAULT_UPDATE_KEYS*` secrets) and creates the draft with the packages and `latest.json`. If only signing fails, fix the cause and `gh run rerun <id> --failed`: packages are not rebuilt.
 8. Check the draft: assets present; `latest.json` version and URLs point to `releases/download/vX.Y.Z/`; trusted comments say `version:X.Y.Z`.
 9. After the user publishes: `releases/latest/download/latest.json` must answer with the new version; the Site workflow redeploys on `release: published` (the `github-pages` environment allows tags `v*.*.*`). If the site still shows the old version, `gh workflow run site.yml --ref main`.
-10. Store: the `store-windows-x64-msix` artifact of the release run is kept 7 days; download it for Partner Center if a Store submission follows.
+10. Store: only `X.Y.0` releases are submitted; skip this step for a patch. The `store-windows-x64-msix` artifact of the release run is kept 7 days; download it for Partner Center. The "What's new" also covers the patches released since the previous Store version.
 11. Update the affected issues (status sections, labels).
