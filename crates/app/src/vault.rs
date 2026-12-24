@@ -13,7 +13,8 @@ use crate::{
     },
     live_session::{LiveError, LiveSession},
     recovery::{
-        CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore_with_progress,
+        CheckpointJob, CheckpointOptions, CheckpointReport, CheckpointStep, Reconciler,
+        RecoveryError, create_checkpoint, restore_with_progress,
     },
     session::{Connection, SessionError},
     transfers::{
@@ -1678,13 +1679,39 @@ impl LiveVault {
             .await
         };
         let _ = std::fs::remove_dir_all(&work);
-        let report = report?;
-        Ok(json!({
-            "seq": report.seq,
-            "parts": report.parts,
-            "bytes": report.bytes,
-            "root_message_id": report.root.message_id.get(),
-        }))
+        Ok(checkpoint_json(&report?))
+    }
+
+    /// The automatic checkpoint, published by [`Self::step_checkpoint`] one
+    /// document at a time so that the session keeps serving commands.
+    pub async fn begin_checkpoint(
+        &self,
+        live: &mut LiveSession,
+    ) -> Result<CheckpointJob, VaultError> {
+        // One at a time: whatever is here was left by a stopped one.
+        let work = self.paths.staging.join("checkpoint-job");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|_| VaultError::Io)?;
+        // The write authority first, as for a checkpoint on command.
+        drop(self.documents(live).await?);
+        let options = CheckpointOptions {
+            key: self.archive_key.clone(),
+            ..CheckpointOptions::default()
+        };
+        Ok(CheckpointJob::prepare(&self.handle(), self.vault(), &work, &options).await?)
+    }
+
+    pub async fn step_checkpoint(
+        &self,
+        live: &mut LiveSession,
+        job: &mut CheckpointJob,
+    ) -> Result<CheckpointStep, VaultError> {
+        let docs = self.documents(live).await?;
+        Ok(job.step(&self.handle(), &docs).await?)
+    }
+
+    pub async fn abandon_checkpoint(&self, job: &mut CheckpointJob) {
+        job.abandon(&self.handle()).await;
     }
 
     /// Deletes superseded checkpoints from the channel, keeping the two
@@ -1965,4 +1992,14 @@ mod tests {
             "folder_changed"
         );
     }
+}
+
+/// What a completed checkpoint reports to the window.
+pub(crate) fn checkpoint_json(report: &CheckpointReport) -> Value {
+    json!({
+        "seq": report.seq,
+        "parts": report.parts,
+        "bytes": report.bytes,
+        "root_message_id": report.root.message_id.get(),
+    })
 }

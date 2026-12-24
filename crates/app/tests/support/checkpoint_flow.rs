@@ -1,7 +1,10 @@
 use super::*;
 use gramvault_app::{
     folders::ImportService,
-    recovery::{CheckpointOptions, RecoveryError, RestoreSource, create_checkpoint, restore},
+    recovery::{
+        CheckpointJob, CheckpointOptions, CheckpointStep, RecoveryError, RestoreSource,
+        create_checkpoint, restore,
+    },
     transfers::{Clock as SchedulerClock, Limits, RetryPolicy, Scheduler, Stager, UploadService},
     usecases::{FileOps, Started},
 };
@@ -1279,4 +1282,90 @@ async fn a_checkpoint_on_the_losing_branch_is_refused() {
         record.head_hash,
         Hash256::from(other.encode().unwrap().event_hash)
     );
+}
+
+/// The driver publishes one document at a time: nothing is sent twice while a
+/// confirmation is missing, and changes made in between stay after the
+/// checkpoint's head.
+#[tokio::test]
+async fn a_checkpoint_published_in_steps_waits_and_keeps_its_snapshot() {
+    let rig = Rig::new().await;
+    let folder = archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let seq = head(&rig).await;
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    let (mut renamed, mut waits) = (false, 0);
+    let report = loop {
+        rig.fake.script([Mode::Pending]);
+        let sent = rig.fake.requests();
+        match job.step(&catalog, &rig.fake).await.unwrap() {
+            CheckpointStep::Waiting => {
+                waits += 1;
+                assert!(matches!(
+                    job.step(&catalog, &rig.fake).await.unwrap(),
+                    CheckpointStep::Waiting
+                ));
+                assert_eq!(rig.fake.requests(), sent + 1, "sent once");
+                rig.fake.finish_all();
+            }
+            CheckpointStep::Sent if !renamed => {
+                renamed = true;
+                FileOps::new(rig.catalog.handle(), rig.seed.vault_id)
+                    .rename(folder, LogicalName::new("Renamed meanwhile").unwrap())
+                    .await
+                    .unwrap();
+                // A scripted pause left over from a step may catch the rename.
+                settle(&rig).await;
+                rig.fake.finish_all();
+                settle(&rig).await;
+            }
+            CheckpointStep::Sent => {}
+            CheckpointStep::Done(report) => break report,
+        }
+    };
+    assert!(renamed && waits > 2 && report.parts > 1);
+    assert_eq!(report.seq, seq);
+    assert!(head(&rig).await > seq);
+
+    let restored = target();
+    let outcome = restored.restore_from(&rig, &[report.root]).await;
+    assert!(outcome.rejected.is_empty());
+    assert_eq!(outcome.head_seq, head(&rig).await);
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+}
+
+#[tokio::test]
+async fn a_checkpoint_never_confirmed_fails_and_leaves_no_files() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let work = rig.path("checkpoint-work");
+    let mut job = CheckpointJob::prepare(&catalog, rig.seed.vault_id, &work, &small_parts())
+        .await
+        .unwrap();
+    rig.fake.script([Mode::Pending]);
+    let mut looks = 0;
+    let error = loop {
+        match job.step(&catalog, &rig.fake).await {
+            Ok(CheckpointStep::Waiting) => looks += 1,
+            Ok(step) => panic!("{step:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(error, RecoveryError::Unavailable));
+    assert!(looks >= 59);
+    let recorded = catalog.checkpoints(rig.seed.vault_id).await.unwrap();
+    assert_eq!(recorded[0].state, "failed");
+    drop(job);
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
 }

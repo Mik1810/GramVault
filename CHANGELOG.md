@@ -6,6 +6,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Fixed
 
+- The automatic checkpoint no longer keeps the app waiting while it is
+  uploaded, and a slow connection gets longer to finish a large checkpoint.
 - Queued uploads and downloads keep moving while the window asks the app for
   something often.
 - After a large upload, the periodic channel check no longer keeps the app

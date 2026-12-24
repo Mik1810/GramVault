@@ -141,42 +141,14 @@ impl PartFile {
     }
 }
 
-/// How long a pending or uncertain send is looked for in the history.
-const CONFIRM_ATTEMPTS: u32 = 60;
+/// How often a pending or uncertain send is looked for in the history: a
+/// number of looks, more for a larger document so that a slow uplink can
+/// finish it (16 MiB gets about six minutes, some 45 KB/s).
+const CONFIRM_LOOKS: u32 = 60;
+const BYTES_PER_EXTRA_LOOK: u64 = 128 * 1024;
 const CONFIRM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// A real client usually answers a send as pending and confirms it later:
-/// look for the confirmed document (same caption and size) among the newest
-/// messages. The restore verifies every part hash, so caption and size are
-/// enough to reference it here. A send never found leaves an orphan
-/// document; the checkpoint is not published and can be created again.
-async fn confirmed(
-    backend: &impl RemoteBackend,
-    outcome: SendOutcome,
-    chat: ChatId,
-    caption: &str,
-    size: u64,
-) -> Result<RemoteLocator, RecoveryError> {
-    match outcome {
-        SendOutcome::Confirmed(locator) if locator.chat_id == chat => Ok(locator),
-        SendOutcome::Pending { .. } | SendOutcome::Ambiguous => {
-            for attempt in 0..CONFIRM_ATTEMPTS {
-                if attempt > 0 {
-                    tokio::time::sleep(CONFIRM_INTERVAL).await;
-                }
-                let page = backend.history_page(chat, None, 50).await?;
-                if let Some(message) = page
-                    .iter()
-                    .find(|message| message.caption == caption && message.size == size)
-                {
-                    return Ok(message.locator);
-                }
-            }
-            Err(RecoveryError::Unavailable)
-        }
-        _ => Err(RecoveryError::Unavailable),
-    }
-}
+/// Pages of 50 messages read back by one look: other sends may land meanwhile.
+const CONFIRM_PAGES: usize = 10;
 
 fn now() -> Result<Timestamp, RecoveryError> {
     Timestamp::from_system_time(SystemTime::now()).ok_or(RecoveryError::Io)
@@ -190,172 +162,304 @@ pub async fn create_checkpoint(
     work: &Path,
     options: &CheckpointOptions,
 ) -> Result<CheckpointReport, RecoveryError> {
-    if !work.is_absolute()
-        || options.part_bytes == 0
-        || options.part_bytes > MAX_CHECKPOINT_PART_BYTES
-    {
-        return Err(RecoveryError::Io);
+    let mut job = CheckpointJob::prepare(catalog, vault, work, options).await?;
+    loop {
+        match job.step(catalog, backend).await? {
+            CheckpointStep::Sent => {}
+            CheckpointStep::Waiting => tokio::time::sleep(CONFIRM_INTERVAL).await,
+            CheckpointStep::Done(report) => return Ok(report),
+        }
     }
-    let dir = work.join(format!("checkpoint-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&dir).map_err(|_| RecoveryError::Io)?;
-    let result = create_in(catalog, vault, backend, &dir, options).await;
-    let _ = fs::remove_dir_all(&dir);
-    result
 }
 
-async fn create_in(
-    catalog: &CatalogHandle,
+/// What one [`CheckpointJob::step`] left to do.
+#[derive(Debug)]
+pub enum CheckpointStep {
+    /// A document was sent or confirmed: the next step can follow at once.
+    Sent,
+    /// The document sent is not confirmed yet: look again later.
+    Waiting,
+    Done(CheckpointReport),
+}
+
+/// A send not confirmed yet.
+struct InFlight {
+    caption: String,
+    size: u64,
+    looks: u32,
+}
+
+/// The directory of one checkpoint, removed with it.
+struct WorkDir(PathBuf);
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A checkpoint being published, one send or one look at a time, so that its
+/// owner can serve other requests in between. It describes the state read by
+/// [`CheckpointJob::prepare`]: changes confirmed later are replayed on top of
+/// it by a restore, as for any older checkpoint.
+pub struct CheckpointJob {
     vault: VaultId,
-    backend: &impl RemoteBackend,
-    dir: &Path,
-    options: &CheckpointOptions,
-) -> Result<CheckpointReport, RecoveryError> {
-    // An encrypted archive (#90) seals root and parts, under GV2 captions.
-    let record = catalog.vault(vault).await?;
-    let encrypted = record.is_encrypted();
-    let key = match (record.recipient_sha256, options.key.as_deref()) {
-        (None, _) => None,
-        (Some(expected), Some(key)) if key.recipient_sha256() == expected.into() => Some(key),
-        (Some(_), Some(_)) => return Err(CatalogError::WrongKey.into()),
-        (Some(_), None) => return Err(CatalogError::Locked.into()),
-    };
-    let records = dir.join("records.jsonl");
-    let snapshot = catalog.checkpoint_records(vault, records.clone()).await?;
-    let chat = ChatId::new(snapshot.chat_id).ok_or(CatalogError::Corrupt)?;
-    let checkpoint_id = CheckpointId::new_random();
-    let created_at = now()?;
-    let mut entry = CheckpointRecord {
-        checkpoint_id,
-        seq: snapshot.seq,
-        head_hash: snapshot.head_hash,
-        root: None,
-        state: "preparing".into(),
-        created_at: created_at.clone(),
-    };
-    catalog.record_checkpoint(vault, entry.clone()).await?;
-    let wire_vault: WireId = vault.into();
-    let wire_checkpoint: WireId = checkpoint_id.as_uuid().into_wire()?;
-    let header = |part: u64| -> Result<PartHeader, RecoveryError> {
-        Ok(PartHeader {
+    _dir: WorkDir,
+    entry: CheckpointRecord,
+    chat: ChatId,
+    key: Option<Arc<ArchiveKey>>,
+    /// The root without its parts, which are added as they are confirmed.
+    root: CheckpointRoot,
+    unsent: std::collections::VecDeque<(PathBuf, u64, gramvault_protocol::Hash256)>,
+    in_flight: Option<InFlight>,
+    /// Size of the root document, once it is the one in flight.
+    root_sent: bool,
+    total: u64,
+}
+
+impl CheckpointJob {
+    /// Reads the confirmed state into parts on disk; sends nothing.
+    pub async fn prepare(
+        catalog: &CatalogHandle,
+        vault: VaultId,
+        work: &Path,
+        options: &CheckpointOptions,
+    ) -> Result<Self, RecoveryError> {
+        if !work.is_absolute()
+            || options.part_bytes == 0
+            || options.part_bytes > MAX_CHECKPOINT_PART_BYTES
+        {
+            return Err(RecoveryError::Io);
+        }
+        let dir = WorkDir(work.join(format!("checkpoint-{}", uuid::Uuid::new_v4())));
+        fs::create_dir_all(&dir.0).map_err(|_| RecoveryError::Io)?;
+        // An encrypted archive (#90) seals root and parts, under GV2 captions.
+        let record = catalog.vault(vault).await?;
+        let key = match (record.recipient_sha256, options.key.as_ref()) {
+            (None, _) => None,
+            (Some(expected), Some(key)) if key.recipient_sha256() == expected.into() => {
+                Some(Arc::clone(key))
+            }
+            (Some(_), Some(_)) => return Err(CatalogError::WrongKey.into()),
+            (Some(_), None) => return Err(CatalogError::Locked.into()),
+        };
+        let records = dir.0.join("records.jsonl");
+        let snapshot = catalog.checkpoint_records(vault, records.clone()).await?;
+        let chat = ChatId::new(snapshot.chat_id).ok_or(CatalogError::Corrupt)?;
+        let checkpoint_id = CheckpointId::new_random();
+        let created_at = now()?;
+        let entry = CheckpointRecord {
+            checkpoint_id,
+            seq: snapshot.seq,
+            head_hash: snapshot.head_hash,
+            root: None,
+            state: "preparing".into(),
+            created_at: created_at.clone(),
+        };
+        catalog.record_checkpoint(vault, entry.clone()).await?;
+        let wire_vault: WireId = vault.into();
+        let wire_checkpoint: WireId = checkpoint_id.as_uuid().into_wire()?;
+        let header = |part: u64| -> Result<PartHeader, RecoveryError> {
+            Ok(PartHeader {
+                checkpoint_version: CHECKPOINT_VERSION,
+                vault_id: wire_vault,
+                checkpoint_id: wire_checkpoint,
+                part: WireInt::new(part).ok_or(RecoveryError::Io)?,
+            })
+        };
+        // Split records into parts no larger than the limit, header first.
+        let mut closed = Vec::new();
+        let mut current = PartFile::new(dir.0.join("part-0.jsonl"), &header(0)?)?;
+        let mut has_records = false;
+        let lines = BufReader::new(File::open(&records).map_err(|_| RecoveryError::Io)?);
+        for line in lines.split(b'\n') {
+            let mut line = line.map_err(|_| RecoveryError::Io)?;
+            line.push(b'\n');
+            if has_records && current.len() + line.len() as u64 > options.part_bytes {
+                closed.push(current.close()?);
+                let index = closed.len() as u64;
+                current =
+                    PartFile::new(dir.0.join(format!("part-{index}.jsonl")), &header(index)?)?;
+            }
+            current.push(&line)?;
+            has_records = true;
+        }
+        closed.push(current.close()?);
+        let _ = fs::remove_file(&records);
+        if let Some(key) = &key {
+            closed = closed
+                .into_iter()
+                .map(|part| seal_part(key, part))
+                .collect::<Result<_, _>>()?;
+        }
+        let root = CheckpointRoot {
+            protocol_version: if record.is_encrypted() {
+                PROTOCOL_VERSION_ENCRYPTED
+            } else {
+                PROTOCOL_VERSION
+            },
             checkpoint_version: CHECKPOINT_VERSION,
+            normalization_version: NORMALIZATION_VERSION,
             vault_id: wire_vault,
+            root_node_id: snapshot.root_id.into(),
+            writer_id: snapshot.writer_id.into(),
             checkpoint_id: wire_checkpoint,
-            part: WireInt::new(part).ok_or(RecoveryError::Io)?,
-        })
-    };
-    // Split records into parts no larger than the limit, header first.
-    let mut closed = Vec::new();
-    let mut current = PartFile::new(dir.join("part-0.jsonl"), &header(0)?)?;
-    let mut has_records = false;
-    for line in BufReader::new(File::open(&records).map_err(|_| RecoveryError::Io)?).split(b'\n') {
-        let mut line = line.map_err(|_| RecoveryError::Io)?;
-        line.push(b'\n');
-        if has_records && current.len() + line.len() as u64 > options.part_bytes {
-            closed.push(current.close()?);
-            let index = closed.len() as u64;
-            current = PartFile::new(dir.join(format!("part-{index}.jsonl")), &header(index)?)?;
-        }
-        current.push(&line)?;
-        has_records = true;
+            created_at,
+            seq: WireInt::new(snapshot.seq).ok_or(RecoveryError::Io)?,
+            head_hash: snapshot.head_hash.into(),
+            genesis_hash: snapshot.genesis_hash.into(),
+            counts: snapshot.counts,
+            parts: Vec::new(),
+        };
+        let mut job = Self {
+            vault,
+            _dir: dir,
+            entry,
+            chat,
+            key,
+            root,
+            unsent: closed.into(),
+            in_flight: None,
+            root_sent: false,
+            total: 0,
+        };
+        job.entry.state = "sending".into();
+        catalog.record_checkpoint(vault, job.entry.clone()).await?;
+        Ok(job)
     }
-    closed.push(current.close()?);
-    if let Some(key) = key {
-        closed = closed
-            .into_iter()
-            .map(|part| seal_part(key, part))
-            .collect::<Result<_, _>>()?;
-    }
-    entry.state = "sending".into();
-    catalog.record_checkpoint(vault, entry.clone()).await?;
-    let mut parts = Vec::new();
-    let mut total = 0;
-    for (index, (path, size, sha256)) in closed.into_iter().enumerate() {
-        let caption = Marker::CheckpointPart {
-            vault_id: wire_vault,
-            checkpoint_id: wire_checkpoint,
-            part: WireInt::new(index as u64).ok_or(RecoveryError::Io)?,
+
+    /// Sends the next document, or looks once for the one sent. After an error
+    /// the checkpoint is recorded as failed and the job is over.
+    pub async fn step(
+        &mut self,
+        catalog: &CatalogHandle,
+        backend: &impl RemoteBackend,
+    ) -> Result<CheckpointStep, RecoveryError> {
+        match self.advance(catalog, backend).await {
+            Err(error) => {
+                self.abandon(catalog).await;
+                Err(error)
+            }
+            step => step,
         }
-        .caption(encrypted);
+    }
+
+    /// Records that this checkpoint will not be completed.
+    pub async fn abandon(&mut self, catalog: &CatalogHandle) {
+        self.entry.state = "failed".into();
+        let _ = catalog
+            .record_checkpoint(self.vault, self.entry.clone())
+            .await;
+    }
+
+    async fn advance(
+        &mut self,
+        catalog: &CatalogHandle,
+        backend: &impl RemoteBackend,
+    ) -> Result<CheckpointStep, RecoveryError> {
+        if let Some(sent) = &mut self.in_flight {
+            let mut from = None;
+            for _ in 0..CONFIRM_PAGES {
+                let page = backend.history_page(self.chat, from, 50).await?;
+                if let Some(message) = page
+                    .iter()
+                    .find(|message| message.caption == sent.caption && message.size == sent.size)
+                {
+                    let remote = message.locator;
+                    return self.confirmed(catalog, remote).await;
+                }
+                let Some(oldest) = page.last() else { break };
+                from = Some(oldest.locator.message_id);
+            }
+            sent.looks += 1;
+            let extra = u32::try_from(sent.size / BYTES_PER_EXTRA_LOOK).unwrap_or(u32::MAX);
+            if sent.looks >= CONFIRM_LOOKS.saturating_add(extra) {
+                return Err(RecoveryError::Unavailable);
+            }
+            return Ok(CheckpointStep::Waiting);
+        }
+        let encrypted = self.key.is_some();
+        let (caption, size, source) = if let Some((path, size, _)) = self.unsent.front() {
+            let caption = Marker::CheckpointPart {
+                vault_id: self.root.vault_id,
+                checkpoint_id: self.root.checkpoint_id,
+                part: WireInt::new(self.root.parts.len() as u64).ok_or(RecoveryError::Io)?,
+            }
+            .caption(encrypted);
+            (caption, *size, DocumentSource::StagedFile(path.clone()))
+        } else {
+            let root = self.root.clone();
+            let root = match &self.key {
+                Some(key) => root.seal(key),
+                None => root.encode(),
+            }
+            .map_err(|_| CatalogError::Corrupt)?;
+            let caption = Marker::Checkpoint {
+                vault_id: self.root.vault_id,
+                checkpoint_id: self.root.checkpoint_id,
+            }
+            .caption(encrypted);
+            self.root_sent = true;
+            (
+                caption,
+                root.bytes.len() as u64,
+                DocumentSource::Control(root.bytes),
+            )
+        };
         let outcome = backend
             .send_document(Document {
-                chat,
+                chat: self.chat,
                 caption: caption.clone(),
-                source: DocumentSource::StagedFile(path),
+                source,
                 name: None,
             })
             .await;
-        let remote = match confirmed(backend, outcome, chat, &caption, size).await {
-            Ok(remote) => remote,
-            Err(error) => {
-                entry.state = "failed".into();
-                catalog.record_checkpoint(vault, entry).await?;
-                return Err(error);
-            }
-        };
-        total += size;
-        parts.push(PartRef {
-            index: WireInt::new(index as u64).ok_or(RecoveryError::Io)?,
-            size: WireInt::new(size).ok_or(RecoveryError::Io)?,
-            sha256,
-            remote,
+        self.in_flight = Some(InFlight {
+            caption,
+            size,
+            looks: 0,
         });
-    }
-    let root = CheckpointRoot {
-        protocol_version: if encrypted {
-            PROTOCOL_VERSION_ENCRYPTED
-        } else {
-            PROTOCOL_VERSION
-        },
-        checkpoint_version: CHECKPOINT_VERSION,
-        normalization_version: NORMALIZATION_VERSION,
-        vault_id: wire_vault,
-        root_node_id: snapshot.root_id.into(),
-        writer_id: snapshot.writer_id.into(),
-        checkpoint_id: wire_checkpoint,
-        created_at,
-        seq: WireInt::new(snapshot.seq).ok_or(RecoveryError::Io)?,
-        head_hash: snapshot.head_hash.into(),
-        genesis_hash: snapshot.genesis_hash.into(),
-        counts: snapshot.counts,
-        parts,
-    };
-    let root = match key {
-        Some(key) => root.seal(key),
-        None => root.encode(),
-    }
-    .map_err(|_| CatalogError::Corrupt)?;
-    let caption = Marker::Checkpoint {
-        vault_id: wire_vault,
-        checkpoint_id: wire_checkpoint,
-    }
-    .caption(encrypted);
-    let outcome = backend
-        .send_document(Document {
-            chat,
-            caption: caption.clone(),
-            source: DocumentSource::Control(root.bytes.clone()),
-            name: None,
-        })
-        .await;
-    let root_size = root.bytes.len() as u64;
-    let remote = match confirmed(backend, outcome, chat, &caption, root_size).await {
-        Ok(remote) => remote,
-        Err(error) => {
-            entry.state = "failed".into();
-            catalog.record_checkpoint(vault, entry).await?;
-            return Err(error);
+        match outcome {
+            SendOutcome::Confirmed(remote) if remote.chat_id == self.chat => {
+                self.confirmed(catalog, remote).await
+            }
+            SendOutcome::Pending { .. } | SendOutcome::Ambiguous => Ok(CheckpointStep::Waiting),
+            _ => Err(RecoveryError::Unavailable),
         }
-    };
-    entry.state = "complete".into();
-    entry.root = Some(remote.message_id);
-    catalog.record_checkpoint(vault, entry).await?;
-    Ok(CheckpointReport {
-        checkpoint_id,
-        root: remote,
-        seq: snapshot.seq,
-        parts: root.root.parts.len(),
-        bytes: total,
-    })
+    }
+
+    /// The document in flight is on the channel: a part joins the root, the
+    /// root completes the checkpoint.
+    async fn confirmed(
+        &mut self,
+        catalog: &CatalogHandle,
+        remote: RemoteLocator,
+    ) -> Result<CheckpointStep, RecoveryError> {
+        self.in_flight = None;
+        if !self.root_sent {
+            let (_, size, sha256) = self.unsent.pop_front().ok_or(RecoveryError::Io)?;
+            self.total += size;
+            self.root.parts.push(PartRef {
+                index: WireInt::new(self.root.parts.len() as u64).ok_or(RecoveryError::Io)?,
+                size: WireInt::new(size).ok_or(RecoveryError::Io)?,
+                sha256,
+                remote,
+            });
+            return Ok(CheckpointStep::Sent);
+        }
+        self.entry.state = "complete".into();
+        self.entry.root = Some(remote.message_id);
+        catalog
+            .record_checkpoint(self.vault, self.entry.clone())
+            .await?;
+        Ok(CheckpointStep::Done(CheckpointReport {
+            checkpoint_id: self.entry.checkpoint_id,
+            root: remote,
+            seq: self.entry.seq,
+            parts: self.root.parts.len(),
+            bytes: self.total,
+        }))
+    }
 }
 
 trait IntoWire {

@@ -193,6 +193,21 @@ impl Fake {
         self.write(|state| state.denied = denied);
     }
 
+    /// Confirms every send still pending.
+    pub fn finish_all(&self) {
+        let waiting: Vec<i64> = self
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        for id in waiting {
+            self.finish(id);
+        }
+    }
+
     pub fn finish(&self, temporary_id: i64) -> Option<RemoteLocator> {
         self.write(|state| {
             let index = state

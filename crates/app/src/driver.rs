@@ -7,9 +7,10 @@
 //! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
+use crate::recovery::{CheckpointJob, CheckpointStep};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
-use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault};
+use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, checkpoint_json};
 use gramvault_domain::{JobId, NodeId, VaultId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
@@ -295,6 +296,26 @@ pub enum Command {
     Close,
     /// Logs out and removes the protected session key.
     Logout,
+}
+
+impl Command {
+    /// Whether an automatic checkpoint in progress cannot go on past it.
+    fn ends_checkpoint(&self) -> bool {
+        matches!(
+            self,
+            Self::Start { .. }
+                | Self::CreateArchive { .. }
+                | Self::InitializeChannel { .. }
+                | Self::SelectChannel { .. }
+                | Self::OpenVault
+                | Self::AdoptVault { .. }
+                | Self::RealignVault { .. }
+                | Self::UnlockArchive { .. }
+                | Self::CreateCheckpoint
+                | Self::Close
+                | Self::Logout
+        )
+    }
 }
 
 impl fmt::Debug for Command {
@@ -1211,6 +1232,15 @@ fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, Us
     Ok(all)
 }
 
+struct Publishing {
+    job: CheckpointJob,
+    /// Not before this: an unconfirmed send is looked for now and then.
+    resume_at: Instant,
+}
+
+/// The pause between two looks for a checkpoint document not yet confirmed.
+const CONFIRM_INTERVAL: Duration = Duration::from_secs(2);
+
 /// The next command, or None when the periodic work is due. The deadline
 /// stays where it is while commands arrive (a shorter `tick` only brings it
 /// closer), so a caller asking often cannot keep the queue from moving.
@@ -1281,6 +1311,8 @@ async fn drive<I>(
     let mut checks = ChannelCheck::default();
     let mut sweep = CopySweep::default();
     let mut auto_checkpoint = AutoCheckpoint::default();
+    // The automatic checkpoint being published, a document at a time.
+    let mut publishing = None::<Publishing>;
     // The archive's channel as opened in TDLib, so that its new messages
     // arrive as updates (STORAGE-02), and the read-only state last reported.
     let mut open_chat = None::<i64>;
@@ -1400,6 +1432,33 @@ async fn drive<I>(
                 }
                 continue;
             }
+            // One send or one look, then on with everything else.
+            if let Some(open) = vault.as_ref()
+                && publishing.as_ref().is_some_and(|p| now >= p.resume_at)
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+                && let Some(mut current) = publishing.take()
+            {
+                match open.step_checkpoint(live, &mut current.job).await {
+                    Ok(CheckpointStep::Done(report)) => {
+                        auto_checkpoint.created();
+                        tracing::info!(event = "auto_checkpoint", seq = report.seq);
+                        sink.background(AUTO_CHECKPOINT, Ok(checkpoint_json(&report)));
+                    }
+                    Ok(step) => {
+                        current.resume_at = match step {
+                            CheckpointStep::Waiting => Instant::now() + CONFIRM_INTERVAL,
+                            _ => Instant::now(),
+                        };
+                        publishing = Some(current);
+                    }
+                    Err(error) => {
+                        open.abandon_checkpoint(&mut current.job).await;
+                        auto_checkpoint.failed(Instant::now());
+                        tracing::warn!(event = "auto_checkpoint_failed", error = %error);
+                    }
+                }
+            }
             // Once per opened archive, and again after the connection was
             // lost and came back, when the connection is ready and no
             // download is running: resolve uncertain sends, apply confirmed
@@ -1513,6 +1572,7 @@ async fn drive<I>(
                 }
             } else if quiet
                 && let Some(open) = vault.as_ref()
+                && publishing.is_none()
                 && let Some(every) = auto_checkpoint.due_to_look(now)
                 && work.total() == Some(0)
                 && reads.is_empty()
@@ -1525,11 +1585,18 @@ async fn drive<I>(
                 auto_checkpoint.looked(now);
                 match open.changes_since_checkpoint().await {
                     Ok((since, balanced)) if auto_checkpoint.wanted(since, every.max(balanced)) => {
-                        match open.checkpoint(live).await {
-                            Ok(report) => {
-                                auto_checkpoint.created();
-                                tracing::info!(event = "auto_checkpoint", since, every, balanced);
-                                sink.background(AUTO_CHECKPOINT, Ok(report));
+                        match open.begin_checkpoint(live).await {
+                            Ok(job) => {
+                                tracing::info!(
+                                    event = "auto_checkpoint_started",
+                                    since,
+                                    every,
+                                    balanced
+                                );
+                                publishing = Some(Publishing {
+                                    job,
+                                    resume_at: now,
+                                });
                             }
                             Err(error) => {
                                 auto_checkpoint.failed(Instant::now());
@@ -1544,6 +1611,7 @@ async fn drive<I>(
                 }
             } else if quiet
                 && let Some(open) = vault.as_ref()
+                && publishing.is_none()
                 && auto_checkpoint.prune_wanted(now)
                 && work.total() == Some(0)
                 && reads.is_empty()
@@ -1592,6 +1660,7 @@ async fn drive<I>(
                 }
             } else if quiet
                 && let Some(open) = vault.as_ref()
+                && publishing.is_none()
                 && now.saturating_duration_since(trimmed) >= TRIM_EVERY
                 && !offline(live.session().connection())
                 && live.transfer_progress().is_none()
@@ -1619,6 +1688,14 @@ async fn drive<I>(
         if command.needs_connection() && offline(live.session().connection()) {
             sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
             continue;
+        }
+        // Another archive, a checkpoint on command or the end of the session:
+        // the one being published is given up, its root never sent.
+        if command.ends_checkpoint()
+            && let Some(mut current) = publishing.take()
+            && let Some(open) = vault.as_ref()
+        {
+            open.abandon_checkpoint(&mut current.job).await;
         }
         match command {
             Command::Close => {

@@ -11,7 +11,8 @@ pub use reference::{
 };
 
 pub use checkpoint::{
-    CheckpointOptions, CheckpointReport, KEEP_CHECKPOINTS, PruneReport, RestoreReport,
-    RestoreSource, create_checkpoint, prune_checkpoints, restore, restore_with_progress,
+    CheckpointJob, CheckpointOptions, CheckpointReport, CheckpointStep, KEEP_CHECKPOINTS,
+    PruneReport, RestoreReport, RestoreSource, create_checkpoint, prune_checkpoints, restore,
+    restore_with_progress,
 };
 pub use history::{HistoryScanner, Lookup, RecoveryError, ReplayReport, ScanProgress};
