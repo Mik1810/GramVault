@@ -23,6 +23,7 @@ import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
+import { checkpointButton } from './checkpointButton';
 
 /** The app's language; the choice is kept between launches. */
 function LanguageCard() {
@@ -225,10 +226,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
-  const making = busy === 'create_checkpoint' || !!live.status?.snapshot?.checkpointing;
-  // Only the latest answer counts: a success clears an earlier failure.
-  const answered = live.results.find((item) => item.command === 'create_checkpoint');
-  const failed = answered && !answered.ok ? answered : undefined;
+  const { making, failed } = checkpointButton(busy, live.status?.snapshot?.checkpointing, live.results);
 
   // Read the status when the page opens, and again after a checkpoint.
   const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done', 'checkpoints_pruned'].includes(item.command));
