@@ -507,14 +507,12 @@ impl UploadTransport for TdDocuments<'_> {
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
                     let wait = waits_to_verify(self.wait, self.wait_to_verify, expected.bytes);
-                    match verify_remote(state.live, file, &expected, &self.staging, wait).await {
-                        // Not waiting here: a download that did not move while
-                        // nobody looked (offline) is not a failure of the check.
-                        Err(RemoteError::Unavailable) if !wait && !self.wait_to_verify => {
-                            return Err(RemoteError::InProgress);
-                        }
-                        outcome => outcome?,
-                    }
+                    let left_to_queue = !wait && !self.wait_to_verify;
+                    let back = ReadBack {
+                        wait,
+                        left_to_queue,
+                    };
+                    verify_remote(state.live, file, &expected, &self.staging, back).await?;
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,
@@ -1196,17 +1194,29 @@ fn waits_to_verify(wait: bool, wait_to_verify: bool, bytes: u64) -> bool {
     wait && (wait_to_verify || bytes <= SMALL_READ_BACK)
 }
 
+/// How a sent document is read back.
+#[derive(Clone, Copy)]
+struct ReadBack {
+    wait: bool,
+    /// By a channel check: a download that did not move while nobody looked
+    /// (offline) is not a failure, the queue goes on with it.
+    left_to_queue: bool,
+}
+
 async fn verify_remote(
     live: &mut LiveSession,
     file: i32,
     expected: &ExpectedDocument,
     staging: &Path,
-    wait: bool,
+    back: ReadBack,
 ) -> Result<(), RemoteError> {
     crate::debug_marks::mark("verify_remote", file);
     let held = hold_upload_copy(live, file, staging).await?;
     let result = async {
-        let path = download_cached(live, file, expected.bytes, 0, wait).await?;
+        let path = match download_cached(live, file, expected.bytes, 0, back.wait).await {
+            Err(RemoteError::Unavailable) if back.left_to_queue => Err(RemoteError::InProgress),
+            path => path,
+        }?;
         let (bytes, hash) = (expected.bytes, expected.sha256);
         let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
         live.wait_for_input(verify)
