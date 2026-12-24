@@ -882,3 +882,30 @@ fn a_light_recheck_waits_for_the_file_being_sent() {
         assert!(!kind.waits_for(moving(Direction::Upload)));
     }
 }
+
+/// Commands already waiting, taken faster than one tick apart, still leave
+/// the periodic work its turn, and then go on being served.
+#[tokio::test]
+async fn frequent_commands_do_not_starve_the_periodic_work() {
+    let (sender, mut commands) = tokio::sync::mpsc::channel(100);
+    for n in 0..100 {
+        sender.try_send(n).unwrap();
+    }
+    let tick = Duration::from_millis(30);
+    let mut due = None;
+    let mut served = 0;
+    while super::next_command(&mut due, tick, &mut commands)
+        .await
+        .is_some()
+    {
+        served += 1;
+        assert!(served < 100, "the work never got its turn");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(served > 0);
+    assert!(
+        super::next_command(&mut due, tick, &mut commands)
+            .await
+            .is_some()
+    );
+}

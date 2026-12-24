@@ -1211,6 +1211,28 @@ fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, Us
     Ok(all)
 }
 
+/// The next command, or None when the periodic work is due. The deadline
+/// stays where it is while commands arrive (a shorter `tick` only brings it
+/// closer), so a caller asking often cannot keep the queue from moving.
+async fn next_command<T>(
+    due: &mut Option<tokio::time::Instant>,
+    tick: Duration,
+    commands: &mut mpsc::Receiver<T>,
+) -> Option<Option<T>> {
+    let now = tokio::time::Instant::now();
+    let deadline = due.map_or(now + tick, |at| at.min(now + tick));
+    *due = Some(deadline);
+    // Checked first: a command already waiting would win over the timeout.
+    if now < deadline
+        && let Ok(next) = tokio::time::timeout_at(deadline, commands.recv()).await
+    {
+        return Some(next);
+    }
+    // The next deadline is counted from after the work.
+    *due = None;
+    None
+}
+
 /// Runs the session until a `Close`/`Logout` command, the end of the queue
 /// or TDLib closing. The open vault is closed before returning, so the caller
 /// only has to close or log out the session according to [`Exit`].
@@ -1245,6 +1267,7 @@ async fn drive<I>(
         .checked_sub(TRIM_EVERY - Duration::from_secs(30))
         .unwrap_or_else(Instant::now);
     let mut step_wait = Duration::from_secs(1);
+    let mut work_due = None;
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
@@ -1310,8 +1333,8 @@ async fn drive<I>(
         } else {
             REFRESH
         };
-        let next = tokio::time::timeout(tick, commands.recv());
-        let Ok(next) = live.wait_for_input(next).await? else {
+        let next = next_command(&mut work_due, tick, commands);
+        let Some(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
             if queue_ready
                 && reads.is_empty()

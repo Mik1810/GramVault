@@ -6,6 +6,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Fixed
 
+- Queued uploads and downloads keep moving while the window asks the app for
+  something often.
 - After a large upload, the periodic channel check no longer keeps the app
   waiting while it reads the whole file back; the queue verifies it in the
   background.
