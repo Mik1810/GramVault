@@ -909,3 +909,14 @@ async fn frequent_commands_do_not_starve_the_periodic_work() {
             .is_some()
     );
 }
+
+/// Whoever asked for a checkpoint is answered when it cannot go on, not
+/// while it is only waiting for its next look.
+#[test]
+fn a_checkpoint_asked_for_does_not_wait_for_ever() {
+    let start = std::time::Instant::now();
+    let limit = super::STEP_LIMIT;
+    assert!(!super::overdue(start, start, start + limit / 2));
+    assert!(super::overdue(start, start, start + limit));
+    assert!(!super::overdue(start + limit * 2, start, start + limit));
+}

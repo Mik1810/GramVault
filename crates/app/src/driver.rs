@@ -1239,11 +1239,25 @@ struct Publishing<I> {
     job: CheckpointJob,
     /// Not before this: an unconfirmed send is looked for now and then.
     resume_at: Instant,
+    /// The last step that went through.
+    stepped: Instant,
     /// The commands that asked for it; none for an automatic one.
     waiters: Vec<I>,
 }
 
+/// How long a checkpoint asked for may stay unable to take a step.
+const STEP_LIMIT: Duration = Duration::from_secs(120);
+
+/// A step was due, and none has gone through for the limit.
+fn overdue(resume_at: Instant, stepped: Instant, now: Instant) -> bool {
+    now >= resume_at && now.saturating_duration_since(stepped) >= STEP_LIMIT
+}
+
 impl<I> Publishing<I> {
+    fn kept_waiting(&self, now: Instant) -> bool {
+        !self.waiters.is_empty() && overdue(self.resume_at, self.stepped, now)
+    }
+
     fn answer(&mut self, sink: &mut dyn DriverSink<I>, outcome: Result<Value, UserError>) {
         for id in self.waiters.drain(..) {
             sink.finished(id, "create_checkpoint", outcome.clone());
@@ -1336,6 +1350,7 @@ async fn drive<I>(
     let mirror = sink.mirror();
     let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
+    let mut reauthorize_refused = None::<UserError>;
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
     let mut checks = ChannelCheck::default();
@@ -1446,6 +1461,21 @@ async fn drive<I>(
                 open_chat = wanted;
                 continue;
             }
+            // Nor for an authority that does not come back (rights removed,
+            // the channel no longer the archive, a connection stuck).
+            if publishing
+                .as_ref()
+                .is_some_and(|current| current.kept_waiting(Instant::now()))
+                && let Some(mut current) = publishing.take()
+            {
+                if let Some(open) = vault.as_ref() {
+                    open.abandon_checkpoint(&mut current.job).await;
+                }
+                let refused = reauthorize_refused
+                    .clone()
+                    .unwrap_or_else(|| UserError::from(CommandError::Offline));
+                current.answer(sink, Err(refused));
+            }
             // The connection is back but the write authority is not: get it
             // back now (one bootstrap check), at most every few seconds.
             if let Some(open) = vault.as_ref()
@@ -1456,8 +1486,10 @@ async fn drive<I>(
                 })
             {
                 reauthorized_at = Some(now);
+                reauthorize_refused = None;
                 if let Err(error) = open.reauthorize(live).await {
                     tracing::warn!(event = "reauthorize_failed", error = %error);
+                    reauthorize_refused = Some(UserError::from(error));
                 }
                 continue;
             }
@@ -1490,6 +1522,7 @@ async fn drive<I>(
                         }
                     }
                     Ok(step) => {
+                        current.stepped = Instant::now();
                         // Uploads of the queue share the line: look less
                         // often, so that the limit of looks lasts longer.
                         let pause = if work.total().unwrap_or(0) > 0 {
@@ -1652,6 +1685,7 @@ async fn drive<I>(
                                 *publishing = Some(Publishing {
                                     job,
                                     resume_at: now,
+                                    stepped: now,
                                     waiters: Vec::new(),
                                 });
                             }
@@ -1801,6 +1835,7 @@ async fn drive<I>(
                         *publishing = Some(Publishing {
                             job,
                             resume_at: Instant::now(),
+                            stepped: Instant::now(),
                             waiters: vec![id],
                         });
                     }

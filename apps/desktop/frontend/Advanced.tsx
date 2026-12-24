@@ -226,7 +226,9 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
   const making = busy === 'create_checkpoint' || !!live.status?.snapshot?.checkpointing;
-  const failed = live.results.find((item) => item.command === 'create_checkpoint' && !item.ok);
+  // Only the latest answer counts: a success clears an earlier failure.
+  const answered = live.results.find((item) => item.command === 'create_checkpoint');
+  const failed = answered && !answered.ok ? answered : undefined;
 
   // Read the status when the page opens, and again after a checkpoint.
   const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done', 'checkpoints_pruned'].includes(item.command));

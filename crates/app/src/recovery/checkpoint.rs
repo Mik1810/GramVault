@@ -217,6 +217,8 @@ pub struct CheckpointJob {
     in_flight: Option<InFlight>,
     /// The document in flight is the root.
     root_sent: bool,
+    /// Encoded once: sealing again would give other bytes for the same file.
+    root_bytes: Option<Vec<u8>>,
     refused: u32,
     total: u64,
 }
@@ -325,6 +327,7 @@ impl CheckpointJob {
             unsent: closed.into(),
             in_flight: None,
             root_sent: false,
+            root_bytes: None,
             refused: 0,
             total: 0,
         };
@@ -375,23 +378,26 @@ impl CheckpointJob {
             .caption(encrypted);
             (caption, *size, DocumentSource::StagedFile(path.clone()))
         } else {
-            let root = self.root.clone();
-            let root = match &self.key {
-                Some(key) => root.seal(key),
-                None => root.encode(),
-            }
-            .map_err(|_| CatalogError::Corrupt)?;
+            let bytes = match &self.root_bytes {
+                Some(bytes) => bytes.clone(),
+                None => {
+                    let root = self.root.clone();
+                    let root = match &self.key {
+                        Some(key) => root.seal(key),
+                        None => root.encode(),
+                    }
+                    .map_err(|_| CatalogError::Corrupt)?;
+                    self.root_bytes = Some(root.bytes.clone());
+                    root.bytes
+                }
+            };
             let caption = Marker::Checkpoint {
                 vault_id: self.root.vault_id,
                 checkpoint_id: self.root.checkpoint_id,
             }
             .caption(encrypted);
             self.root_sent = true;
-            (
-                caption,
-                root.bytes.len() as u64,
-                DocumentSource::Control(root.bytes),
-            )
+            (caption, bytes.len() as u64, DocumentSource::Control(bytes))
         };
         let outcome = backend
             .send_document(Document {

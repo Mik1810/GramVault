@@ -1453,3 +1453,42 @@ async fn a_look_ends_at_the_start_of_the_channel_and_a_refused_send_is_retried()
         }
     }
 }
+
+/// The root of an encrypted archive is sealed once: a send that did not leave
+/// is tried again with the same bytes, which the staging directory accepts.
+#[tokio::test]
+async fn a_refused_encrypted_root_is_sent_again_with_the_same_bytes() {
+    let key = Arc::new(ArchiveKey::generate());
+    let rig = Rig::with_recipient(Some(key.recipient_sha256().into())).await;
+    let catalog = rig.catalog.handle();
+    catalog
+        .unlock(rig.seed.vault_id, key.clone())
+        .await
+        .unwrap();
+    let options = CheckpointOptions {
+        key: Some(key),
+        ..CheckpointOptions::default()
+    };
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &options,
+    )
+    .await
+    .unwrap();
+    // The only part goes through; the root is refused once.
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Sent
+    ));
+    rig.fake.script([Mode::Reject]);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    let CheckpointStep::Done(report) = job.step(&catalog, &rig.fake).await.unwrap() else {
+        panic!("the root was accepted");
+    };
+    assert_eq!(report.parts, 1);
+}
