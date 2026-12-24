@@ -150,6 +150,8 @@ const CONFIRM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 /// Pages of 50 messages read back by one look: other sends may land meanwhile.
 const CONFIRM_PAGES: usize = 10;
 const DEEP_LOOK_EVERY: u32 = 5;
+/// A send that did not leave (network) is tried again this many times.
+const SEND_RETRIES: u32 = 3;
 
 fn now() -> Result<Timestamp, RecoveryError> {
     Timestamp::from_system_time(SystemTime::now()).ok_or(RecoveryError::Io)
@@ -215,6 +217,7 @@ pub struct CheckpointJob {
     in_flight: Option<InFlight>,
     /// The document in flight is the root.
     root_sent: bool,
+    refused: u32,
     total: u64,
 }
 
@@ -322,6 +325,7 @@ impl CheckpointJob {
             unsent: closed.into(),
             in_flight: None,
             root_sent: false,
+            refused: 0,
             total: 0,
         };
         job.entry.state = "sending".into();
@@ -409,6 +413,12 @@ impl CheckpointJob {
             // A first look at once: a small document may be there already.
             SendOutcome::Pending { .. } | SendOutcome::Ambiguous => {
                 self.look(catalog, backend).await
+            }
+            // Known not sent: sending it again cannot make a second one.
+            SendOutcome::KnownFailure { .. } if self.refused < SEND_RETRIES => {
+                self.refused += 1;
+                self.in_flight = None;
+                Ok(CheckpointStep::Waiting)
             }
             _ => Err(RecoveryError::Unavailable),
         }

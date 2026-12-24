@@ -225,7 +225,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
-  const making = busy === 'create_checkpoint';
+  const making = busy === 'create_checkpoint' || !!live.status?.snapshot?.checkpointing;
   const failed = live.results.find((item) => item.command === 'create_checkpoint' && !item.ok);
 
   // Read the status when the page opens, and again after a checkpoint.

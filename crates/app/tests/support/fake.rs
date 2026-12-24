@@ -34,6 +34,14 @@ impl Clock {
 }
 
 impl Fake {
+    pub fn inclusive_history(&self) {
+        self.state.lock().unwrap().inclusive = true;
+    }
+
+    pub fn history_requests(&self) -> u64 {
+        self.state.lock().unwrap().history_requests
+    }
+
     /// A sent document is found, but its bytes are still being read back.
     pub fn verification_running(&self, running: bool) {
         self.state.lock().unwrap().verifying = running;
@@ -101,6 +109,11 @@ struct State {
     denied: bool,
     #[serde(default)]
     verifying: bool,
+    /// The history cursor gives its own message again, as TDLib may.
+    #[serde(default)]
+    inclusive: bool,
+    #[serde(default)]
+    history_requests: u64,
     requests: i64,
     last_message: i64,
     pending: Vec<Pending>,
@@ -179,6 +192,10 @@ impl Fake {
         file.persist(&self.path).unwrap();
         *current = next;
         result
+    }
+
+    pub fn clear_script(&self) {
+        self.write(|state| state.script.clear());
     }
 
     pub fn script(&self, modes: impl IntoIterator<Item = Mode>) {
@@ -320,8 +337,10 @@ impl RemoteBackend for Fake {
         before: Option<MessageId>,
         limit: u16,
     ) -> Result<Vec<RemoteMessage>, RemoteError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.history_requests += 1;
         state.check_access()?;
+        let inclusive = u64::from(state.inclusive);
         Ok(state
             .stored
             .iter()
@@ -329,7 +348,9 @@ impl RemoteBackend for Fake {
             .map(|entry| &entry.message)
             .filter(|message| {
                 message.locator.chat_id == chat
-                    && before.is_none_or(|id| message.locator.message_id.get() < id.get())
+                    && before.is_none_or(|id| {
+                        message.locator.message_id.get() < id.get() + inclusive as i64
+                    })
             })
             .take(usize::from(limit))
             .cloned()

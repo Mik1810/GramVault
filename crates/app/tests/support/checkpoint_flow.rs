@@ -291,15 +291,23 @@ async fn encrypted_checkpoint_and_later_event_restore_through_gv2_history() {
         .await,
         Err(RecoveryError::Catalog(CatalogError::WrongKey))
     ));
-    let checkpoint = create_checkpoint(
-        &catalog,
-        vault,
-        &rig.fake,
-        &work,
-        &make_options(Some(key.clone())),
-    )
-    .await
-    .unwrap();
+    // Published in steps, with every confirmation late.
+    let checkpoint = {
+        let options = make_options(Some(key.clone()));
+        let mut job = CheckpointJob::prepare(&catalog, vault, &work, &options)
+            .await
+            .unwrap();
+        loop {
+            rig.fake.script([Mode::Pending]);
+            match job.step(&catalog, &rig.fake).await.unwrap() {
+                CheckpointStep::Waiting => rig.fake.finish_all(),
+                CheckpointStep::Sent => {}
+                CheckpointStep::Done(report) => break report,
+            }
+        }
+    };
+    // A pause left over from the last step must not catch the next send.
+    rig.fake.clear_script();
     assert_eq!(checkpoint.seq, 1);
     let root_doc = rig.fake.fetch_message(checkpoint.root).await.unwrap();
     assert!(root_doc.caption.starts_with("GV2 CHECKPOINT "));
@@ -1404,4 +1412,44 @@ async fn a_history_not_read_for_a_moment_keeps_the_checkpoint_going() {
         }
     }
     assert!(rig.fake.requests() > sent);
+}
+
+/// A cursor that gives its own message again must not be asked over and over,
+/// and a send that did not leave is tried again.
+#[tokio::test]
+async fn a_look_ends_at_the_start_of_the_channel_and_a_refused_send_is_retried() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    rig.fake.inclusive_history();
+    rig.fake.script([Mode::Reject]);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    rig.fake.script([Mode::Pending]);
+    let before = rig.fake.history_requests();
+    for _ in 0..5 {
+        assert!(matches!(
+            job.step(&catalog, &rig.fake).await.unwrap(),
+            CheckpointStep::Waiting
+        ));
+    }
+    // Five looks, one of them further back: not ten pages each.
+    assert!(rig.fake.history_requests() - before <= 12);
+    rig.fake.finish_all();
+    loop {
+        match job.step(&catalog, &rig.fake).await.unwrap() {
+            CheckpointStep::Done(report) => break assert!(report.parts > 1),
+            step => assert!(matches!(step, CheckpointStep::Sent)),
+        }
+    }
 }

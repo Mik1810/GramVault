@@ -13,6 +13,8 @@ export type Snapshot = {
   state: string; generation: number; code_delivery: string | null; account_verified: boolean;
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
+  /** A checkpoint asked for is being published; other commands go on. */
+  checkpointing?: boolean;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
   /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */
