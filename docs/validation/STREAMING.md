@@ -71,7 +71,7 @@ Un file di 200 MB caricato come voce dell'archivio di prova (poi nel cestino), m
 
 **La coda si fermava con richieste frequenti.** Il driver lavorava sulla coda solo quando per un intervallo (al più 1 s) non arrivava alcun comando: con una richiesta ogni 500 ms un'operazione è rimasta in coda per 10 minuti con zero tentativi. Corretto il 24 dicembre: la scadenza del lavoro resta fissa mentre arrivano comandi; controlli e pulizie aspettano ancora una pausa. Le letture di un player conviene comunque che non passino dai comandi del driver.
 
-**Resta:** il checkpoint automatico aspetta i propri caricamenti e in quel tempo il driver non risponde. Trovato leggendo il codice, non misurato.
+**Checkpoint automatico, corretto il 24 dicembre.** Aspettava i propri caricamenti senza servire comandi. Ora avanza di un invio o di un controllo per volta. Con l’app vera, sull’archivio di prova (517 KB, una parte): pubblicato in 5 s, richieste entro 12 ms. Su archivi con molte parti è coperto solo dai test. Il checkpoint chiesto a mano aspetta ancora il risultato.
 
 ### Come leggere un file cifrato in streaming
 
