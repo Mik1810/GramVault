@@ -4,7 +4,7 @@
 
 ## In breve
 
-TDLib e Telegram reggono lo streaming: la velocità è circa sette volte quella che serve al video, i byte sono sempre corretti e il file si completa anche dopo molti salti. I tempi dopo un salto a freddo e all'avvio sono al limite delle soglie. Si può passare al progetto, tenendo conto di tre punti emersi nel secondo giro: i file cifrati sono più lenti (3,6-4,2 s per salto, fino a 8), un controllo del canale faceva aspettare le richieste per 35 s dopo un caricamento (corretto), e richieste ravvicinate ne fermano la coda.
+TDLib e Telegram reggono lo streaming: la velocità è circa sette volte quella che serve al video, i byte sono sempre corretti e il file si completa anche dopo molti salti. I tempi dopo un salto a freddo e all'avvio sono al limite delle soglie, anche per i file cifrati, dove la decifratura non pesa. Si può passare al progetto. I due problemi del driver emersi nel secondo giro (richieste ferme per 35 s dopo un caricamento, coda bloccata da richieste ravvicinate) sono corretti.
 
 ## Player con un file locale (protocollo personalizzato di Tauri)
 
@@ -39,7 +39,7 @@ Il protocollo e il player non sono quindi il collo di bottiglia. Nessun server l
 
 ## File cifrati, senza Telegram
 
-`crates/protocol/tests/seek.rs`: con `age` il salto funziona. L'intestazione è di 1761 byte; il primo salto lontano dall'inizio legge anche l'ultimo blocco, poi ogni piccola lettura chiede al massimo due blocchi (128 KiB). Un documento troncato dà errore, e dopo una lettura fallita un lettore nuovo riprende.
+`crates/protocol/tests/seek.rs`: con `age` il salto funziona. L'intestazione è di 1761 byte; un salto a un multiplo esatto di 64 KiB legge anche l'ultimo blocco, e ogni piccola lettura chiede al massimo due blocchi (128 KiB). Un documento troncato dà errore, e dopo una lettura fallita un lettore nuovo riprende.
 
 ## Cosa ne segue per il progetto
 
@@ -57,8 +57,8 @@ Il primo tentativo è stato interrotto perché l'utente stava guardando un film 
 | Salto a freddo durante un caricamento e un altro download (40 prove) | mediana 2,3 s, 95° 4,1 s, max 4,4 s | 2 s / 5 s: **mediana oltre** |
 | Salti senza cancellare la copia locale (30) | mediana 2,6 s, 95° 4,2 s | come sopra |
 | Seconda sessione (30) | mediana 2,5 s, 95° 5,0 s, max 6,8 s | come sopra |
-| Cifrato: apertura e primo salto, 1 MB decifrato (20) | mediana 4,2 s, max 8,0 s | **oltre** |
-| Cifrato: secondo salto (20) | mediana 3,6 s, max 6,6 s | **oltre** |
+| Cifrato: apertura, sola intestazione (10) | mediana 2,7 s, max 4,3 s | una volta per file |
+| Cifrato: salto, un solo intervallo, 1 MB decifrato (40) | mediana 3,0 s, 95° 4,2 s; decifratura 1 ms | mediana 2 s: **oltre**, come i file normali |
 | File in parti, parte successiva chiesta al confine / in anticipo (5) | mediana 0,6 s / 7 ms | chiederla in anticipo |
 | Player alimentato da Telegram, MP4: avvio; salti (30) | 2,1 s; mediana 2,0 s, 95° 5,2 s, max 7,0 s | nessuna pausa in 60 s |
 | Player alimentato da Telegram, MKV: avvio; salti (30) | 1,2 s; mediana 0,2 s, 95° 3,9 s, max 6,5 s | 2 fotogrammi persi su 2587 |
@@ -67,15 +67,19 @@ Il primo tentativo è stato interrotto perché l'utente stava guardando un film 
 
 ### App sotto carico (driver vero, senza finestra)
 
-Un file di 200 MB caricato come voce dell'archivio di prova (poi nel cestino), mentre ogni 1,3 s si chiedeva lo stato. A riposo una richiesta costa 11-12 ms. Durante i 405 s del caricamento: mediana 9 ms, 95° 14 ms, ma **una richiesta ha atteso 35 s**, verso la fine. Il responsabile, dal registro dell’archivio (`channel_recheck`, `elapsed_ms` 35383), era il controllo periodico del canale: per risolvere l’invio appena fatto riscaricava l’intero documento e aspettava. Corretto il 24 dicembre: i controlli avviati dal driver lasciano la rilettura alla coda (`without_waiting_to_verify`). Coperto da un test con il backend finto, non rimisurato con l’app vera.
+Un file di 200 MB caricato come voce dell'archivio di prova (poi nel cestino), mentre ogni 1,3 s si chiedeva lo stato. A riposo una richiesta costa 11-12 ms. Durante i 405 s del caricamento: mediana 9 ms, 95° 14 ms, ma **una richiesta ha atteso 35 s**, verso la fine. Il responsabile, dal registro dell’archivio (`channel_recheck`, `elapsed_ms` 35383), era il controllo periodico del canale: per risolvere l’invio appena fatto riscaricava l’intero documento e aspettava. Corretto il 24 dicembre: i controlli avviati dal driver lasciano la rilettura alla coda (`without_waiting_to_verify`). Coperto da un test con il backend finto. Rimisurato con l’app vera: nella stessa situazione (un invio in sospeso) il controllo è durato 0,28 s e nessuna richiesta ha atteso più di 0,2 s.
 
-**La coda si ferma con richieste frequenti.** Il driver lavora sulla coda solo quando per un intervallo (al più 1 s) non arriva alcun comando: con una richiesta ogni 500 ms un'operazione è rimasta in coda per 10 minuti con zero tentativi. Con l'app di oggi non risulta un caso d'uso che lo provochi; le letture di un player **non devono passare da quella strada**, oppure il ciclo va cambiato.
+**La coda si fermava con richieste frequenti.** Il driver lavorava sulla coda solo quando per un intervallo (al più 1 s) non arrivava alcun comando: con una richiesta ogni 500 ms un'operazione è rimasta in coda per 10 minuti con zero tentativi. Corretto il 24 dicembre: la scadenza del lavoro resta fissa mentre arrivano comandi; controlli e pulizie aspettano ancora una pausa. Le letture di un player conviene comunque che non passino dai comandi del driver.
+
+**Resta:** il checkpoint automatico aspetta i propri caricamenti e in quel tempo il driver non risponde. Trovato leggendo il codice, non misurato.
+
+### Come leggere un file cifrato in streaming
+
+Un salto si fa con un solo intervallo di testo cifrato: intestazione (circa 1,7 KB, diversa da file a file, da tenere in memoria) più i blocchi da 65552 byte che coprono i byte richiesti. Con `age` l'ultimo blocco serve solo per salti a multipli esatti di 64 KiB o dalla fine.
 
 ## Non misurato
 
 - Linux (serve un accesso a Telegram fatto dall'utente).
 - Archivio cifrato o file in parti con il player vero.
 
-- I tempi dei file cifrati vanno rimisurati: lo strumento chiedeva il file a blocchi da 256 KiB e ripeteva il salto a ogni blocco mancante.
-
-Sul canale di test restano, come documenti con didascalia e non come file dell'archivio, i video di prova e i due file cifrati (il primo non è più decifrabile). Lo strumento di misura è conservato fuori da Git in `target/stream-test/probe-code/`.
+Sul canale di test restano, come documenti con didascalia e non come file dell'archivio, i video di prova e tre file cifrati di prova. Lo strumento di misura è conservato fuori da Git in `target/stream-test/probe-code/`.
