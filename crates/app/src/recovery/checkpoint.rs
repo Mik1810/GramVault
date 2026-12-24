@@ -10,7 +10,7 @@ use super::history::{HistoryScanner, RecoveryError, ReplayReport, ScanProgress};
 use crate::{
     committer::SendOutcome,
     rebuild_progress::{RebuildPhase, RebuildReporter},
-    remote::{Document, DocumentSource, RemoteBackend},
+    remote::{Document, DocumentSource, RemoteBackend, RemoteError},
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle, VaultSeed,
@@ -28,7 +28,7 @@ use gramvault_protocol::{
     },
     crypto::{ArchiveKey, SEAL_OVERHEAD},
     limits::{CheckpointBudget, MAX_CHECKPOINT_PART_BYTES, MAX_CONTROL_DOCUMENT_BYTES},
-    scalars::{ChatId, RemoteLocator, Timestamp, WireId, WireInt},
+    scalars::{ChatId, MessageId, RemoteLocator, Timestamp, WireId, WireInt},
 };
 use std::{
     fs::{self, File},
@@ -149,6 +149,7 @@ const BYTES_PER_EXTRA_LOOK: u64 = 128 * 1024;
 const CONFIRM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 /// Pages of 50 messages read back by one look: other sends may land meanwhile.
 const CONFIRM_PAGES: usize = 10;
+const DEEP_LOOK_EVERY: u32 = 5;
 
 fn now() -> Result<Timestamp, RecoveryError> {
     Timestamp::from_system_time(SystemTime::now()).ok_or(RecoveryError::Io)
@@ -212,7 +213,7 @@ pub struct CheckpointJob {
     root: CheckpointRoot,
     unsent: std::collections::VecDeque<(PathBuf, u64, gramvault_protocol::Hash256)>,
     in_flight: Option<InFlight>,
-    /// Size of the root document, once it is the one in flight.
+    /// The document in flight is the root.
     root_sent: bool,
     total: u64,
 }
@@ -357,26 +358,8 @@ impl CheckpointJob {
         catalog: &CatalogHandle,
         backend: &impl RemoteBackend,
     ) -> Result<CheckpointStep, RecoveryError> {
-        if let Some(sent) = &mut self.in_flight {
-            let mut from = None;
-            for _ in 0..CONFIRM_PAGES {
-                let page = backend.history_page(self.chat, from, 50).await?;
-                if let Some(message) = page
-                    .iter()
-                    .find(|message| message.caption == sent.caption && message.size == sent.size)
-                {
-                    let remote = message.locator;
-                    return self.confirmed(catalog, remote).await;
-                }
-                let Some(oldest) = page.last() else { break };
-                from = Some(oldest.locator.message_id);
-            }
-            sent.looks += 1;
-            let extra = u32::try_from(sent.size / BYTES_PER_EXTRA_LOOK).unwrap_or(u32::MAX);
-            if sent.looks >= CONFIRM_LOOKS.saturating_add(extra) {
-                return Err(RecoveryError::Unavailable);
-            }
-            return Ok(CheckpointStep::Waiting);
+        if self.in_flight.is_some() {
+            return self.look(catalog, backend).await;
         }
         let encrypted = self.key.is_some();
         let (caption, size, source) = if let Some((path, size, _)) = self.unsent.front() {
@@ -423,9 +406,60 @@ impl CheckpointJob {
             SendOutcome::Confirmed(remote) if remote.chat_id == self.chat => {
                 self.confirmed(catalog, remote).await
             }
-            SendOutcome::Pending { .. } | SendOutcome::Ambiguous => Ok(CheckpointStep::Waiting),
+            // A first look at once: a small document may be there already.
+            SendOutcome::Pending { .. } | SendOutcome::Ambiguous => {
+                self.look(catalog, backend).await
+            }
             _ => Err(RecoveryError::Unavailable),
         }
+    }
+
+    /// Looks for the document in flight among the newest messages, further
+    /// back every few looks. A history not read now (connection, authority)
+    /// is only a look lost: the parts already sent are not thrown away.
+    async fn look(
+        &mut self,
+        catalog: &CatalogHandle,
+        backend: &impl RemoteBackend,
+    ) -> Result<CheckpointStep, RecoveryError> {
+        let Some(sent) = &mut self.in_flight else {
+            return Ok(CheckpointStep::Sent);
+        };
+        let pages = if sent.looks % DEEP_LOOK_EVERY == DEEP_LOOK_EVERY - 1 {
+            CONFIRM_PAGES
+        } else {
+            1
+        };
+        let mut from = None;
+        for _ in 0..pages {
+            let page = match backend.history_page(self.chat, from, 50).await {
+                Ok(page) => page,
+                Err(RemoteError::Denied | RemoteError::Unavailable) => break,
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(message) = page
+                .iter()
+                .find(|message| message.caption == sent.caption && message.size == sent.size)
+            {
+                let remote = message.locator;
+                return self.confirmed(catalog, remote).await;
+            }
+            // TDLib may give the cursor's own message again: stop when a
+            // page goes no further back.
+            let oldest = page.last().map(|message| message.locator.message_id);
+            if oldest.is_none()
+                || from.is_some_and(|f: MessageId| oldest.is_some_and(|o| o.get() >= f.get()))
+            {
+                break;
+            }
+            from = oldest;
+        }
+        sent.looks += 1;
+        let extra = u32::try_from(sent.size / BYTES_PER_EXTRA_LOOK).unwrap_or(u32::MAX);
+        if sent.looks >= CONFIRM_LOOKS.saturating_add(extra) {
+            return Err(RecoveryError::Unavailable);
+        }
+        Ok(CheckpointStep::Waiting)
     }
 
     /// The document in flight is on the channel: a part joins the root, the

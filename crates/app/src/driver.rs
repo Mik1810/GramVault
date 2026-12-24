@@ -1446,8 +1446,15 @@ async fn drive<I>(
                         sink.background(AUTO_CHECKPOINT, Ok(checkpoint_json(&report)));
                     }
                     Ok(step) => {
+                        // Uploads of the queue share the line: look less
+                        // often, so that the limit of looks lasts longer.
+                        let pause = if work.total().unwrap_or(0) > 0 {
+                            CONFIRM_INTERVAL * 5
+                        } else {
+                            CONFIRM_INTERVAL
+                        };
                         current.resume_at = match step {
-                            CheckpointStep::Waiting => Instant::now() + CONFIRM_INTERVAL,
+                            CheckpointStep::Waiting => Instant::now() + pause,
                             _ => Instant::now(),
                         };
                         publishing = Some(current);
@@ -1690,7 +1697,7 @@ async fn drive<I>(
             continue;
         }
         // Another archive, a checkpoint on command or the end of the session:
-        // the one being published is given up, its root never sent.
+        // the one being published is given up.
         if command.ends_checkpoint()
             && let Some(mut current) = publishing.take()
             && let Some(open) = vault.as_ref()

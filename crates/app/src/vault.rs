@@ -1706,6 +1706,10 @@ impl LiveVault {
         live: &mut LiveSession,
         job: &mut CheckpointJob,
     ) -> Result<CheckpointStep, VaultError> {
+        // A fork found meanwhile: the root of the losing side is never sent.
+        if self.handle().vault(self.vault()).await?.read_only.is_some() {
+            return Err(VaultError::Pending);
+        }
         let docs = self.documents(live).await?;
         Ok(job.step(&self.handle(), &docs).await?)
     }

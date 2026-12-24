@@ -1369,3 +1369,39 @@ async fn a_checkpoint_never_confirmed_fails_and_leaves_no_files() {
     drop(job);
     assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
 }
+
+/// Losing the channel for a moment costs a look, not the parts already sent.
+#[tokio::test]
+async fn a_history_not_read_for_a_moment_keeps_the_checkpoint_going() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    rig.fake.script([Mode::Pending]);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    rig.fake.deny(true);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    rig.fake.deny(false);
+    rig.fake.finish_all();
+    let sent = rig.fake.requests();
+    loop {
+        match job.step(&catalog, &rig.fake).await.unwrap() {
+            CheckpointStep::Done(report) => break assert!(report.parts > 1),
+            step => assert!(matches!(step, CheckpointStep::Sent)),
+        }
+    }
+    assert!(rig.fake.requests() > sent);
+}
