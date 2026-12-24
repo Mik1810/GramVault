@@ -1239,8 +1239,8 @@ struct Publishing<I> {
     job: CheckpointJob,
     /// Not before this: an unconfirmed send is looked for now and then.
     resume_at: Instant,
-    /// The last step that went through.
-    stepped: Instant,
+    /// Since when no step can be taken (connection, write authority).
+    blocked_since: Option<Instant>,
     /// The commands that asked for it; none for an automatic one.
     waiters: Vec<I>,
 }
@@ -1248,14 +1248,13 @@ struct Publishing<I> {
 /// How long a checkpoint asked for may stay unable to take a step.
 const STEP_LIMIT: Duration = Duration::from_secs(120);
 
-/// A step was due, and none has gone through for the limit.
-fn overdue(resume_at: Instant, stepped: Instant, now: Instant) -> bool {
-    now >= resume_at && now.saturating_duration_since(stepped) >= STEP_LIMIT
+fn overdue(blocked_since: Option<Instant>, now: Instant) -> bool {
+    blocked_since.is_some_and(|since| now.saturating_duration_since(since) >= STEP_LIMIT)
 }
 
 impl<I> Publishing<I> {
     fn kept_waiting(&self, now: Instant) -> bool {
-        !self.waiters.is_empty() && overdue(self.resume_at, self.stepped, now)
+        !self.waiters.is_empty() && overdue(self.blocked_since, now)
     }
 
     fn answer(&mut self, sink: &mut dyn DriverSink<I>, outcome: Result<Value, UserError>) {
@@ -1463,6 +1462,15 @@ async fn drive<I>(
             }
             // Nor for an authority that does not come back (rights removed,
             // the channel no longer the archive, a connection stuck).
+            // Time spent busy elsewhere does not count.
+            if let Some(current) = publishing.as_mut() {
+                let able = live.session().connection() == crate::session::Connection::Ready
+                    && live.session().destination().is_ok();
+                current.blocked_since = match able {
+                    true => None,
+                    false => current.blocked_since.or(Some(Instant::now())),
+                };
+            }
             if publishing
                 .as_ref()
                 .is_some_and(|current| current.kept_waiting(Instant::now()))
@@ -1522,7 +1530,6 @@ async fn drive<I>(
                         }
                     }
                     Ok(step) => {
-                        current.stepped = Instant::now();
                         // Uploads of the queue share the line: look less
                         // often, so that the limit of looks lasts longer.
                         let pause = if work.total().unwrap_or(0) > 0 {
@@ -1685,7 +1692,7 @@ async fn drive<I>(
                                 *publishing = Some(Publishing {
                                     job,
                                     resume_at: now,
-                                    stepped: now,
+                                    blocked_since: None,
                                     waiters: Vec::new(),
                                 });
                             }
@@ -1835,7 +1842,7 @@ async fn drive<I>(
                         *publishing = Some(Publishing {
                             job,
                             resume_at: Instant::now(),
-                            stepped: Instant::now(),
+                            blocked_since: None,
                             waiters: vec![id],
                         });
                     }

@@ -2,6 +2,10 @@
 
 Aggiornato il 23 dicembre 2026 per la versione 1.7.1, preparata lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
+## Su dev, dopo la 1.7.1
+
+- L’app non resta più ferma per la rilettura di un file grande dopo il caricamento, né mentre pubblica un checkpoint; la coda avanza anche con richieste frequenti. Misure in docs/validation/STREAMING.md.
+
 ## Lavoro integrato su main
 
 | Issue | Consegna | Evidenze |
