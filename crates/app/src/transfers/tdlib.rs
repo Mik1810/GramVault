@@ -42,6 +42,9 @@ pub struct TdDocuments<'a> {
     /// False in the desktop: downloads are started and checked again later
     /// (`RemoteError::InProgress`) instead of waiting inside the call.
     wait: bool,
+    /// False in the channel checks the driver starts: only the read back of a
+    /// sent document is not waited for.
+    wait_to_verify: bool,
     /// An encrypted archive (#90): `GV2` captions only, and control
     /// documents sent only once opened with `key`, so without it none is.
     encrypted: bool,
@@ -122,9 +125,18 @@ impl<'a> TdDocuments<'a> {
                 pending_files: BTreeMap::new(),
             }),
             wait: true,
+            wait_to_verify: true,
             encrypted,
             key: None,
         })
+    }
+
+    /// Only the read back of a sent document does not wait: it returns
+    /// `RemoteError::InProgress` while TDLib fetches the bytes. For the
+    /// channel checks, which must not hold the session for a whole file.
+    pub fn without_waiting_to_verify(mut self) -> Self {
+        self.wait_to_verify = false;
+        self
     }
 
     /// Starts downloads and returns `RemoteError::InProgress` until TDLib
@@ -493,7 +505,8 @@ impl UploadTransport for TdDocuments<'_> {
                 if let Some(Message::Final { id, file }) =
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
-                    verify_remote(state.live, file, &expected, &self.staging, self.wait).await?;
+                    let wait = self.wait && self.wait_to_verify;
+                    verify_remote(state.live, file, &expected, &self.staging, wait).await?;
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,

@@ -4,6 +4,12 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- After a large upload, the periodic channel check no longer keeps the app
+  waiting while it reads the whole file back; the queue verifies it in the
+  background.
+
 ## [1.7.1] - 2026-12-23
 
 ### Added

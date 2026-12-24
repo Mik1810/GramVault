@@ -33,6 +33,13 @@ impl Clock {
     }
 }
 
+impl Fake {
+    /// A sent document is found, but its bytes are still being read back.
+    pub fn verification_running(&self, running: bool) {
+        self.state.lock().unwrap().verifying = running;
+    }
+}
+
 impl UploadTransport for Fake {
     async fn send_data(&self, document: Document) -> SendOutcome {
         self.send_document(document).await
@@ -44,6 +51,9 @@ impl UploadTransport for Fake {
     ) -> Result<Option<RemoteLocator>, RemoteError> {
         let state = self.state.lock().unwrap();
         state.check_access()?;
+        if state.verifying {
+            return Err(RemoteError::InProgress);
+        }
         Ok(state
             .stored
             .iter()
@@ -89,6 +99,8 @@ struct Pending {
 struct State {
     script: VecDeque<Mode>,
     denied: bool,
+    #[serde(default)]
+    verifying: bool,
     requests: i64,
     last_message: i64,
     pending: Vec<Pending>,

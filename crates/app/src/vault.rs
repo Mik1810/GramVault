@@ -1850,7 +1850,10 @@ impl LiveVault {
         reason: &str,
     ) -> Result<Value, VaultError> {
         let started = Instant::now();
-        let outcome = self.reconcile_report(live, copy_checks).await;
+        // A check the driver starts by itself never holds the session to read
+        // a whole file back; one asked for by command waits for the answer.
+        let wait = reason == "command";
+        let outcome = self.reconcile_report(live, copy_checks, wait).await;
         let mut detail = match &outcome {
             Ok(report) => report.clone(),
             Err(error) => json!({ "error": error.to_string() }),
@@ -1888,11 +1891,15 @@ impl LiveVault {
         &self,
         live: &mut LiveSession,
         copy_checks: u64,
+        wait: bool,
     ) -> Result<Value, VaultError> {
         let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
         let work = work_dir(&self.paths, "reconcile")?;
         let report = {
-            let docs = self.documents(live).await?;
+            let mut docs = self.documents(live).await?;
+            if !wait {
+                docs = docs.without_waiting_to_verify();
+            }
             Reconciler::new(self.handle(), chat, self.uploads()?)
                 .reconcile(&docs, &work, copy_checks)
                 .await

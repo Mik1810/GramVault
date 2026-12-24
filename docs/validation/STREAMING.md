@@ -4,7 +4,7 @@
 
 ## In breve
 
-TDLib e Telegram reggono lo streaming: la velocità è circa sette volte quella che serve al video, i byte sono sempre corretti e il file si completa anche dopo molti salti. I tempi dopo un salto a freddo e all'avvio sono al limite delle soglie. Si può passare al progetto, tenendo conto dei punti non misurati.
+TDLib e Telegram reggono lo streaming: la velocità è circa sette volte quella che serve al video, i byte sono sempre corretti e il file si completa anche dopo molti salti. I tempi dopo un salto a freddo e all'avvio sono al limite delle soglie. Si può passare al progetto, tenendo conto di tre punti emersi nel secondo giro: i file cifrati sono più lenti (3,6-4,2 s per salto, fino a 8), un controllo del canale faceva aspettare le richieste per 35 s dopo un caricamento (corretto), e richieste ravvicinate ne fermano la coda.
 
 ## Player con un file locale (protocollo personalizzato di Tauri)
 
@@ -48,20 +48,34 @@ Il protocollo e il player non sono quindi il collo di bottiglia. Nessun server l
 - Non serve memorizzare il messaggio per velocizzare i salti.
 - Il protocollo di Tauri basta; il server su loopback resta solo per un eventuale player esterno.
 
-## Secondo giro, interrotto su richiesta
+## Secondo giro (23 e 24 dicembre 2026)
 
-- **Salti sotto carico** (un caricamento di 200 MB e un altro download insieme, 40 prove): primo MiB in mediana 2,6 s, 95° 5,2 s, max 7,2 s, byte corretti. Poco peggio che a linea libera (2,5 e 4,5 s): il 95° percentile supera di poco la soglia di 5 s. Durante i 104 s delle prove sono passati 70 MB di download e 48 MB di caricamento.
-- Caricati sul canale l'MKV di prova e un file cifrato di 200 MB. Le prove sul cifrato non sono partite: TDLib considerava ancora locale il file appena caricato, e la chiave di prova era solo in memoria, quindi quel file non è più decifrabile.
-- Non eseguite: salti senza cancellare la copia locale, seconda sessione, confine tra due parti, player vero alimentato da Telegram, dieci minuti continui, chiusura forzata, app sotto carico. Il film che l'utente stava guardando in streaming avrebbe falsato le misure.
+Il primo tentativo è stato interrotto perché l'utente stava guardando un film in streaming; il 24 dicembre le prove sono state completate. Tutti i byte confrontati erano corretti.
 
-**Per riprendere:** lo strumento è salvato fuori da Git in `target/stream-test/probe-code/`. Prima di rilanciarlo: cercare i documenti con `documents()` (la prima pagina della cronologia può essere incompleta), salvare la chiave del file cifrato e spostare la sorgente prima di avviare il caricamento successivo. Linux richiede un accesso a Telegram fatto dall'utente.
+| Misura | Risultato | Soglia |
+| --- | --- | --- |
+| Salto a freddo durante un caricamento e un altro download (40 prove) | mediana 2,3 s, 95° 4,1 s, max 4,4 s | 2 s / 5 s: **mediana oltre** |
+| Salti senza cancellare la copia locale (30) | mediana 2,6 s, 95° 4,2 s | come sopra |
+| Seconda sessione (30) | mediana 2,5 s, 95° 5,0 s, max 6,8 s | come sopra |
+| Cifrato: apertura e primo salto, 1 MB decifrato (20) | mediana 4,2 s, max 8,0 s | **oltre** |
+| Cifrato: secondo salto (20) | mediana 3,6 s, max 6,6 s | **oltre** |
+| File in parti, parte successiva chiesta al confine / in anticipo (5) | mediana 0,6 s / 7 ms | chiederla in anticipo |
+| Player alimentato da Telegram, MP4: avvio; salti (30) | 2,1 s; mediana 2,0 s, 95° 5,2 s, max 7,0 s | nessuna pausa in 60 s |
+| Player alimentato da Telegram, MKV: avvio; salti (30) | 1,2 s; mediana 0,2 s, 95° 3,9 s, max 6,5 s | 2 fotogrammi persi su 2587 |
+| Dieci minuti continui | 3270 MB, tra 5,0 e 5,8 MB/s al minuto, attesa massima 4,0 s | nessuna oltre 5 s |
+| Chiusura forzata a metà download | restano 142 MB; `deleteFile` al riavvio li rimuove | pulizia da prevedere |
+
+### App sotto carico (driver vero, senza finestra)
+
+Un file di 200 MB caricato come voce dell'archivio di prova (poi nel cestino), mentre ogni 1,3 s si chiedeva lo stato. A riposo una richiesta costa 11-12 ms. Durante i 405 s del caricamento: mediana 9 ms, 95° 14 ms, ma **una richiesta ha atteso 35 s**, verso la fine. Il responsabile, dal registro dell’archivio (`channel_recheck`, `elapsed_ms` 35383), era il controllo periodico del canale: per risolvere l’invio appena fatto riscaricava l’intero documento e aspettava. Corretto il 24 dicembre: i controlli avviati dal driver lasciano la rilettura alla coda (`without_waiting_to_verify`). Coperto da un test con il backend finto, non rimisurato con l’app vera.
+
+**La coda si ferma con richieste frequenti.** Il driver lavora sulla coda solo quando per un intervallo (al più 1 s) non arriva alcun comando: con una richiesta ogni 500 ms un'operazione è rimasta in coda per 10 minuti con zero tentativi. Con l'app di oggi non risulta un caso d'uso che lo provochi; le letture di un player **non devono passare da quella strada**, oppure il ciclo va cambiato.
 
 ## Non misurato
 
-- Lettura attraverso il driver dell'app con caricamenti e download in corso.
-- Player vero alimentato da Telegram: avvio e salti sono stati misurati separatamente.
-- Archivio cifrato su Telegram, file in più parti, MKV sul canale.
-- Lettura continua di 10 minuti: il file si scarica in circa 90 s. Una seconda sessione per i salti.
-- Residui dopo una chiusura forzata. Linux.
+- Linux (serve un accesso a Telegram fatto dall'utente).
+- Archivio cifrato o file in parti con il player vero.
 
-Sul canale di test restano, come documenti con didascalia e non come file dell'archivio, il video di prova, l'MKV e il file cifrato.
+- I tempi dei file cifrati vanno rimisurati: lo strumento chiedeva il file a blocchi da 256 KiB e ripeteva il salto a ogni blocco mancante.
+
+Sul canale di test restano, come documenti con didascalia e non come file dell'archivio, i video di prova e i due file cifrati (il primo non è più decifrabile). Lo strumento di misura è conservato fuori da Git in `target/stream-test/probe-code/`.

@@ -775,3 +775,53 @@ async fn copies_deletions_altered_bytes_orphans_and_lost_access_are_reported() {
     assert_eq!(denied.head_seq, report.head_seq);
     assert_eq!(denied.counts.blobs, 5);
 }
+
+/// A check must not wait for, nor give up over, a send still being verified:
+/// the queue owns that read.
+#[tokio::test]
+async fn a_send_still_being_verified_does_not_stop_the_check() {
+    let rig = Rig::new().await;
+    let source = rig.path("large.txt");
+    fs::write(&source, b"still being read back").unwrap();
+    let upload = uploads(&rig);
+    let intention = Intention::new(
+        Command {
+            operation_id: OperationId::new_random(),
+            vault_id: rig.seed.vault_id,
+            action: Action::CreateFile {
+                node_id: NodeId::new_random(),
+                parent_id: rig.seed.root_id,
+                name: LogicalName::new("large.txt").unwrap(),
+                version_id: VersionId::new_random(),
+                blob_id: BlobId::new_random(),
+            },
+        },
+        DataPlan::Upload { source },
+    );
+    let id = intention.command.operation_id;
+    upload.submit(intention).await.unwrap();
+    // Stage, then send without a confirmation yet.
+    upload.advance(id, 0, &rig.fake).await.unwrap();
+    rig.fake.script([Mode::Pending]);
+    upload.advance(id, 0, &rig.fake).await.unwrap();
+    assert_eq!(rig.operation(id).await.next_step(), NextStep::ReconcileData);
+
+    rig.fake.verification_running(true);
+    let report = reconciler(&rig)
+        .reconcile(&rig.fake, &rig.path("reconcile-work"), 100)
+        .await
+        .unwrap();
+    assert_eq!(report.access, Access::Ok);
+    assert!(report.scan.is_some());
+    assert_eq!(report.still_ambiguous, 1);
+    assert_eq!(rig.operation(id).await.next_step(), NextStep::ReconcileData);
+
+    rig.fake.verification_running(false);
+    let sent = rig.operation(id).await.transfer.unwrap();
+    rig.fake.finish(sent.temporary_message_id.unwrap()).unwrap();
+    let report = reconciler(&rig)
+        .reconcile(&rig.fake, &rig.path("reconcile-work"), 100)
+        .await
+        .unwrap();
+    assert_eq!(report.resolved_operations, 1);
+}
