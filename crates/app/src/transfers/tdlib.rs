@@ -131,9 +131,10 @@ impl<'a> TdDocuments<'a> {
         })
     }
 
-    /// Only the read back of a sent document does not wait: it returns
+    /// The read back of a large sent document does not wait: it returns
     /// `RemoteError::InProgress` while TDLib fetches the bytes. For the
     /// channel checks, which must not hold the session for a whole file.
+    /// Events and other small documents are still waited for.
     pub fn without_waiting_to_verify(mut self) -> Self {
         self.wait_to_verify = false;
         self
@@ -505,8 +506,15 @@ impl UploadTransport for TdDocuments<'_> {
                 if let Some(Message::Final { id, file }) =
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
-                    let wait = self.wait && self.wait_to_verify;
-                    verify_remote(state.live, file, &expected, &self.staging, wait).await?;
+                    let wait = waits_to_verify(self.wait, self.wait_to_verify, expected.bytes);
+                    match verify_remote(state.live, file, &expected, &self.staging, wait).await {
+                        // Not waiting here: a download that did not move while
+                        // nobody looked (offline) is not a failure of the check.
+                        Err(RemoteError::Unavailable) if !wait && !self.wait_to_verify => {
+                            return Err(RemoteError::InProgress);
+                        }
+                        outcome => outcome?,
+                    }
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,
@@ -1181,6 +1189,13 @@ async fn query(live: &mut LiveSession, value: Value) -> Result<Response, RemoteE
     })
 }
 
+/// A document up to this size is read back in about a second.
+const SMALL_READ_BACK: u64 = 4 * 1024 * 1024;
+
+fn waits_to_verify(wait: bool, wait_to_verify: bool, bytes: u64) -> bool {
+    wait && (wait_to_verify || bytes <= SMALL_READ_BACK)
+}
+
 async fn verify_remote(
     live: &mut LiveSession,
     file: i32,
@@ -1683,5 +1698,20 @@ mod tests {
         assert!(parse_message(&message, ChatId::new(-10043).unwrap(), "test", 9).is_none());
         message["is_outgoing"] = json!(false);
         assert!(parse_message(&message, chat, "test", 9).is_none());
+    }
+}
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{SMALL_READ_BACK, waits_to_verify};
+
+    #[test]
+    fn a_channel_check_waits_only_for_small_documents() {
+        // An event of a few hundred bytes resolves in the check itself.
+        assert!(waits_to_verify(true, false, 600));
+        assert!(!waits_to_verify(true, false, SMALL_READ_BACK + 1));
+        // A command waits; the queue never does.
+        assert!(waits_to_verify(true, true, u64::MAX));
+        assert!(!waits_to_verify(false, true, 600));
     }
 }

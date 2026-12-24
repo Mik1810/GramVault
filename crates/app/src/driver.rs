@@ -1268,6 +1268,7 @@ async fn drive<I>(
         .unwrap_or_else(Instant::now);
     let mut step_wait = Duration::from_secs(1);
     let mut work_due = None;
+    let mut asked = Instant::now();
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
@@ -1298,7 +1299,10 @@ async fn drive<I>(
         // (every connection change) and would otherwise starve the queue.
         while let Some(effect) = live.take_effect() {
             match effect {
-                crate::session::SessionEffect::StopJobs => step_wait = STOP_PAUSE,
+                crate::session::SessionEffect::StopJobs => {
+                    step_wait = STOP_PAUSE;
+                    work_due = None;
+                }
                 crate::session::SessionEffect::ChannelActivity => checks.activity(Instant::now()),
                 _ => {}
             }
@@ -1360,6 +1364,9 @@ async fn drive<I>(
                 hydrating = still;
             }
             let now = Instant::now();
+            // Checks and housekeeping wait for a pause in the commands, as the
+            // queue no longer does.
+            let quiet = now.saturating_duration_since(asked) >= REFRESH;
             let wanted = vault.as_ref().map(|open| open.chat_id());
             if wanted != open_chat
                 && live.session().connection() == crate::session::Connection::Ready
@@ -1397,7 +1404,8 @@ async fn drive<I>(
             // lost and came back, when the connection is ready and no
             // download is running: resolve uncertain sends, apply confirmed
             // events, check a few remote copies, and report what was found.
-            if let Some(open) = vault.as_ref()
+            if quiet
+                && let Some(open) = vault.as_ref()
                 && let Some(kind) = checks.due(open.vault(), now)
                 && !kind.waits_for(live.transfer_progress())
                 && reads.is_empty()
@@ -1405,7 +1413,8 @@ async fn drive<I>(
                 && live.session().destination().is_ok()
             {
                 match open
-                    .reconcile(live, STARTUP_COPY_CHECKS, kind.label())
+                    // Never holds the session to read a large file back.
+                    .reconcile(live, STARTUP_COPY_CHECKS, kind.label(), false)
                     .await
                 {
                     // Our own sends in flight can make the history look
@@ -1502,7 +1511,8 @@ async fn drive<I>(
                         sink.background(BACKGROUND_DRAIN, Err(UserError::from(error)));
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
                 && let Some(every) = auto_checkpoint.due_to_look(now)
                 && work.total() == Some(0)
                 && reads.is_empty()
@@ -1532,7 +1542,8 @@ async fn drive<I>(
                         tracing::warn!(event = "auto_checkpoint_look_failed", error = %error)
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
                 && auto_checkpoint.prune_wanted(now)
                 && work.total() == Some(0)
                 && reads.is_empty()
@@ -1555,7 +1566,8 @@ async fn drive<I>(
                         tracing::warn!(event = "checkpoint_prune_failed", error = %error);
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
                 && checks.due(open.vault(), now).is_none()
                 && sweep.due(now)
                 && work.total() == Some(0)
@@ -1578,7 +1590,8 @@ async fn drive<I>(
                         tracing::warn!(event = "copy_sweep_failed", error = %error);
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
                 && now.saturating_duration_since(trimmed) >= TRIM_EVERY
                 && !offline(live.session().connection())
                 && live.transfer_progress().is_none()
@@ -1595,6 +1608,7 @@ async fn drive<I>(
         let Some((id, command)) = next else {
             return Ok(Exit::Close);
         };
+        asked = Instant::now();
         let label = command.label();
         if let Err(error) = command.validate() {
             sink.finished(id, label, Err(UserError::from(error)));
@@ -1951,7 +1965,7 @@ async fn execute(
                 Command::CheckCatalog => open.check_catalog().await,
                 Command::StorageSpace => open.storage_space().await,
                 Command::Reconcile { copy_checks } => {
-                    open.reconcile(live, copy_checks, "command").await
+                    open.reconcile(live, copy_checks, "command", true).await
                 }
                 _ => return Err(UserError::from(CommandError::NotAsked)),
             }

@@ -813,15 +813,13 @@ async fn a_send_still_being_verified_does_not_stop_the_check() {
         .unwrap();
     assert_eq!(report.access, Access::Ok);
     assert!(report.scan.is_some());
-    assert_eq!(report.still_ambiguous, 1);
+    assert_eq!(report.still_ambiguous, 0);
     assert_eq!(rig.operation(id).await.next_step(), NextStep::ReconcileData);
 
+    // The queue takes it from there.
     rig.fake.verification_running(false);
     let sent = rig.operation(id).await.transfer.unwrap();
     rig.fake.finish(sent.temporary_message_id.unwrap()).unwrap();
-    let report = reconciler(&rig)
-        .reconcile(&rig.fake, &rig.path("reconcile-work"), 100)
-        .await
-        .unwrap();
-    assert_eq!(report.resolved_operations, 1);
+    settle(&rig).await;
+    assert_eq!(rig.operation(id).await.state, State::Complete);
 }

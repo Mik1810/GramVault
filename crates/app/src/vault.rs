@@ -1848,11 +1848,9 @@ impl LiveVault {
         live: &mut LiveSession,
         copy_checks: u64,
         reason: &str,
+        wait: bool,
     ) -> Result<Value, VaultError> {
         let started = Instant::now();
-        // A check the driver starts by itself never holds the session to read
-        // a whole file back; one asked for by command waits for the answer.
-        let wait = reason == "command";
         let outcome = self.reconcile_report(live, copy_checks, wait).await;
         let mut detail = match &outcome {
             Ok(report) => report.clone(),
