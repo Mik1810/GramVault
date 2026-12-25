@@ -110,7 +110,7 @@ impl LiveVault {
             return Ok(false);
         };
         if runner.job != Some(job.id) {
-            // The job before was cancelled: its bar goes with it.
+            // The job before is no longer the first: its bar goes with it.
             if runner.job.is_some() {
                 live.set_download_frame(None);
             }

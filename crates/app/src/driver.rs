@@ -2052,6 +2052,8 @@ async fn drive<I>(
                         | Command::UnlockArchive { .. }
                 ) {
                     download_runner = DownloadRunner::default();
+                    // Its bar too: the download goes on when the vault is back.
+                    live.set_download_frame(None);
                     for read in reads.drain(..) {
                         sink.finished(
                             read.id,

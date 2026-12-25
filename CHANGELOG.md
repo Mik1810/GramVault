@@ -24,6 +24,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   window opens larger than its screen.
 - Downloading a file stored in parts, the bar no longer jumps to 100% and back
   between two parts.
+- Opening another archive during a download no longer leaves its progress
+  behind; the download goes on when its archive opens again.
 
 ## [1.8.0] - 2026-12-25
 
