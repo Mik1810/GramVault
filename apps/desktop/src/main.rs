@@ -234,6 +234,7 @@ fn main() -> tauri::Result<()> {
             ipc::explorer_pane_status,
             ipc::explorer_pane_set,
             ipc::tray_labels,
+            ipc::catalog_versions,
             ipc::restore_version,
             ipc::sync_list,
             ipc::sync_add,

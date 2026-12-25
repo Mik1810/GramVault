@@ -2,11 +2,20 @@
 //! to content already on the channel.
 use super::*;
 use gramvault_app::{
+    cache::ExportOutcome,
     recovery::{CheckpointOptions, create_checkpoint, restore},
-    transfers::{Clock as SchedulerClock, Limits, RetryPolicy, Scheduler, Stager, UploadService},
+    transfers::{
+        Clock as SchedulerClock, DownloadError, Limits, RetryPolicy, Scheduler, Stager,
+        UploadService,
+    },
     usecases::{FileOps, OpsError},
 };
-use gramvault_catalog::{CatalogError, content::ContentRef, queries::RemoteAvailability};
+use gramvault_catalog::{
+    CatalogError, CatalogReader,
+    content::{ContentRef, FileVersions},
+    downloads::DownloadChange,
+    queries::RemoteAvailability,
+};
 use gramvault_domain::{DomainError, Node, Revision};
 use gramvault_protocol::{crypto::ArchiveKey, limits::CheckpointBudget};
 use std::sync::Arc;
@@ -563,4 +572,218 @@ async fn deleting_a_restored_file_for_good_keeps_content_other_files_use() {
         .unwrap();
     bench.settle().await;
     assert_eq!(bench.content(twin).await.blob_id, a.blob_id);
+}
+
+fn listed(bench: &Bench, node: NodeId) -> Result<FileVersions, CatalogError> {
+    CatalogReader::open(&bench.rig.path("catalog.sqlite3"))
+        .unwrap()
+        .file_versions(bench.vault(), node)
+}
+
+#[tokio::test]
+async fn the_versions_of_a_file_are_listed_with_what_can_be_done() {
+    let bench = Bench::new().await;
+    let (node, first, a) = bench.two_versions(b"content A", b"longer content B").await;
+    let second = bench.current(node);
+    bench.mark(&a, RemoteAvailability::Missing).await;
+    let list = listed(&bench, node).unwrap();
+    assert_eq!(list.revision, bench.node(node).await.revision);
+    let shown = |list: &FileVersions| {
+        list.versions
+            .iter()
+            .map(|v| (v.version, v.size, v.current, v.same_as_current, v.usable))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(&list),
+        [
+            (second, 16, true, true, true),
+            (first, 9, false, false, false)
+        ]
+    );
+
+    // Restored: three versions, two of them the same content.
+    bench.mark(&a, RemoteAvailability::Available).await;
+    let added = VersionId::new_random();
+    bench
+        .ops()
+        .restore_version(node, first, list.revision, added)
+        .await
+        .unwrap();
+    bench.settle().await;
+    // Dates come from the clocks of the PCs: the current one stays first.
+    Connection::open(bench.rig.path("catalog.sqlite3"))
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE versions SET created_at='2026-01-03T00:00:00Z';
+             UPDATE versions SET created_at='2026-01-03T00:00:00.5Z' WHERE version_id=x'{}';
+             UPDATE versions SET created_at='2026-01-01T00:00:00Z' WHERE version_id=x'{}'",
+            first.as_uuid().simple(),
+            added.as_uuid().simple()
+        ))
+        .unwrap();
+    assert_eq!(
+        shown(&listed(&bench, node).unwrap()),
+        [
+            (added, 9, true, true, true),
+            (first, 9, false, true, true),
+            (second, 16, false, false, true)
+        ]
+    );
+    for not_a_file in [bench.rig.seed.root_id, NodeId::new_random()] {
+        assert!(matches!(
+            listed(&bench, not_a_file),
+            Err(CatalogError::NotFound)
+        ));
+    }
+}
+
+/// Takes the first waiting download as the runner does, under the name it
+/// finds free, and writes it.
+async fn save_next(bench: &Bench, out: &Path) -> Result<PathBuf, DownloadError> {
+    let catalog = bench.rig.catalog.handle();
+    let vault = bench.vault();
+    let next = async || catalog.downloads(vault, true, 1).await.unwrap().remove(0);
+    let job = next().await;
+    for change in [
+        DownloadChange::Start(job.id),
+        DownloadChange::Target(job.id, job.name.clone()),
+    ] {
+        catalog.change_download(vault, change).await.unwrap();
+    }
+    let mut downloads = download_flow::service(&bench.rig);
+    if let Some(key) = &bench.key {
+        downloads = downloads.with_archive_key(key.clone());
+    }
+    let saved = downloads
+        .export_queued(&next().await, &bench.rig.fake)
+        .await;
+    catalog
+        .change_download(
+            vault,
+            DownloadChange::Finish {
+                job: job.id,
+                ok: saved.is_ok(),
+                result: serde_json::json!({}),
+                at: time(),
+            },
+        )
+        .await
+        .unwrap();
+    saved.map(|outcome| match outcome {
+        ExportOutcome::Written(path) => {
+            assert_eq!(path.parent(), Some(out));
+            path
+        }
+        ExportOutcome::Skipped(path) => panic!("{path:?} was free"),
+    })
+}
+
+const LABEL: &str = "versione 2026-12-24 18.30";
+
+#[tokio::test]
+async fn an_earlier_version_is_saved_beside_the_file_under_its_own_name() {
+    let large = |byte: u8| vec![byte; 220 << 10];
+    for (bench, a, b) in [
+        (Bench::new().await, b"content A".to_vec(), b"B".to_vec()),
+        (Bench::encrypted().await, large(1), large(2)),
+    ] {
+        let node = bench.upload("notes.txt", &a).await;
+        let first = bench.current(node);
+        let out = bench.rig.path("Downloads");
+        fs::create_dir_all(&out).unwrap();
+        let catalog = bench.rig.catalog.handle();
+        let version = async |id| {
+            bench
+                .ops()
+                .download_version(node, id, LABEL, out.clone(), time())
+                .await
+        };
+        // Queued while its content was the current one, and still waiting.
+        let plain = DownloadChange::Enqueue {
+            nodes: vec![node],
+            destination: out.clone(),
+            at: time(),
+        };
+        catalog.change_download(bench.vault(), plain).await.unwrap();
+        bench.new_version(node, &b).await;
+        assert!(version(first).await.unwrap());
+        assert!(!version(first).await.unwrap(), "the same one waits already");
+        let jobs = catalog.downloads(bench.vault(), true, 9).await.unwrap();
+        assert_eq!(
+            jobs.iter().map(|job| job.earlier).collect::<Vec<_>>(),
+            [false, true]
+        );
+
+        let saved = save_next(&bench, &out).await.unwrap();
+        assert_eq!(saved, out.join("notes.txt"));
+        let saved = save_next(&bench, &out).await.unwrap();
+        assert_eq!(saved, out.join(format!("notes ({LABEL}).txt")));
+        assert_eq!(fs::read(saved).unwrap(), a);
+        // The file itself is as it was.
+        assert_ne!(bench.current(node), first);
+    }
+}
+
+#[tokio::test]
+async fn a_version_that_is_not_there_is_not_queued() {
+    let bench = Bench::new().await;
+    let (node, first, a) = bench.two_versions(b"content A", b"content B").await;
+    let other = bench.upload("other.txt", b"other").await;
+    let out = bench.rig.path("Downloads");
+    let ask = async |node, version| {
+        bench
+            .ops()
+            .download_version(node, version, LABEL, out.clone(), time())
+            .await
+    };
+    assert!(matches!(
+        ask(other, first).await,
+        Err(OpsError::VersionChanged)
+    ));
+    assert!(matches!(
+        ask(NodeId::new_random(), first).await,
+        Err(OpsError::MissingNode)
+    ));
+    bench.mark(&a, RemoteAvailability::Missing).await;
+    assert!(matches!(
+        ask(node, first).await,
+        Err(OpsError::VersionUnavailable)
+    ));
+    let catalog = bench.rig.catalog.handle();
+    assert_eq!(catalog.download_count(bench.vault()).await.unwrap(), 0);
+}
+
+/// Deleted for good while its download waits: that download fails and the
+/// next goes on; content another file uses is still saved.
+#[tokio::test]
+async fn a_file_deleted_for_good_fails_only_its_own_downloads() {
+    let bench = Bench::new().await;
+    let (node, first, _) = bench.two_versions(b"content A", b"content B").await;
+    let second = bench.current(node);
+    let twin = bench.upload("twin.txt", b"content B").await;
+    let out = bench.rig.path("Downloads");
+    fs::create_dir_all(&out).unwrap();
+    for (node, version) in [(node, first), (node, second), (twin, bench.current(twin))] {
+        bench
+            .ops()
+            .download_version(node, version, LABEL, out.clone(), time())
+            .await
+            .unwrap();
+    }
+    bench.ops().trash(node).await.unwrap();
+    bench.settle().await;
+    bench.ops().purge(Some(vec![node]), false).await.unwrap();
+    bench.settle().await;
+    assert!(matches!(listed(&bench, node), Err(CatalogError::NotFound)));
+
+    assert!(matches!(
+        save_next(&bench, &out).await,
+        Err(DownloadError::Catalog(CatalogError::NotFound))
+    ));
+    for name in ["notes", "twin"] {
+        let saved = save_next(&bench, &out).await.unwrap();
+        assert_eq!(saved, out.join(format!("{name} ({LABEL}).txt")));
+        assert_eq!(fs::read(saved).unwrap(), b"content B");
+    }
 }

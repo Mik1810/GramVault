@@ -1,10 +1,10 @@
 //! One catalog per schema is kept in the repository, in
 //! tests/fixtures/catalog/schema-<N>: schema 11 made by GramVault 0.3.0,
 //! schemas 12 (files in parts) and 13 (their upload one part at a time, #87)
-//! by the versions that introduced them, and schemas 14 through 20
+//! by the versions that introduced them, and schemas 14 through 21
 //! (encrypted archives, key observations, the download queue, Unicode search,
-//! no local cache, the fork rule and the changes left out) with a protocol 1
-//! archive. Every later version must open each one, migrate it when its
+//! no local cache, the fork rule, the changes left out and the downloads of
+//! earlier versions) with a protocol 1 archive. Every later version must open each one, migrate it when its
 //! schema is newer and find the same archive (#83).
 //!
 //! A file is made once, by the ignored test below, and never regenerated
@@ -19,7 +19,7 @@ use gramvault_app::usecases::JobProgress;
 use gramvault_catalog::FileMetadata;
 
 /// The schemas a fixture was made with, oldest first.
-const FIXTURE_SCHEMAS: &[u32] = &[11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+const FIXTURE_SCHEMAS: &[u32] = &[11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
 
 fn fixture(schema: u32) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -176,6 +176,13 @@ async fn opens_migrates_and_keeps_the_archive(schema: u32, current: u32) {
     assert_eq!(made_with, schema);
     let dir = tempfile::tempdir().unwrap();
     fs::copy(fixture(schema), dir.path().join("catalog.sqlite3")).unwrap();
+    // Looked at before it is migrated.
+    let listed = gramvault_catalog::CatalogReader::open(&dir.path().join("catalog.sqlite3"))
+        .unwrap()
+        .file_versions(VaultId::from_uuid(uuid(1)).unwrap(), id(2))
+        .unwrap();
+    assert_eq!(listed.versions.len(), 1);
+    assert!(listed.versions[0].current);
     let catalog = Rig::open_catalog(dir.path());
     let handle = catalog.handle();
     assert_eq!(handle.info().await.unwrap().schema_version, current);

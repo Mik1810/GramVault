@@ -3,14 +3,15 @@ use crate::{
     cache::{self, CacheError, ExportOutcome},
     live_session::LiveSession,
     transfers::{DownloadError, discard_queued_assembly, queued_directory},
+    usecases::{FileOps, OpsError},
     user_error::UserError,
 };
 use gramvault_catalog::{
-    CatalogError,
+    CatalogError, CatalogHandle,
     content::ContentRef,
     downloads::{DownloadChange, DownloadJob, MAX_DOWNLOAD_BATCH},
 };
-use gramvault_domain::{JobId, LogicalName, NodeId};
+use gramvault_domain::{JobId, LogicalName, NodeId, VaultId, VersionId};
 use gramvault_protocol::scalars::Timestamp;
 use serde_json::{Value, json};
 use std::{
@@ -52,6 +53,22 @@ impl LiveVault {
             )
             .await?;
         Ok(json!({ "queued": queued }))
+    }
+
+    pub(crate) async fn enqueue_version(
+        &self,
+        node: NodeId,
+        version: VersionId,
+        label: &str,
+        destination: PathBuf,
+    ) -> Result<Value, VaultError> {
+        if !destination.is_absolute() || !destination.is_dir() {
+            return Err(CatalogError::InvalidOptions.into());
+        }
+        let queued = FileOps::new(self.handle(), self.vault())
+            .download_version(node, version, label, destination, timestamp()?)
+            .await?;
+        Ok(json!({ "queued": u8::from(queued) }))
     }
 
     pub(crate) async fn cancel_download(&self, job: JobId) -> Result<Value, VaultError> {
@@ -115,6 +132,11 @@ impl LiveVault {
                 runner.retry_at = Some(Instant::now() + Duration::from_secs(2));
                 return Ok(false);
             }
+            // Deleted for good while it waited: the destination, there or not,
+            // changes nothing, and the next downloads go on.
+            Err(error @ VaultError::Ops(OpsError::VersionUnavailable)) => {
+                (false, json!({ "error": UserError::from(error) }))
+            }
             Err(_)
                 if matches!(
                     queued_directory(&job.destination),
@@ -148,22 +170,23 @@ impl LiveVault {
         job: &DownloadJob,
         runner: &mut DownloadRunner,
     ) -> Result<Option<PathBuf>, VaultError> {
+        let content = queued_content(&self.handle(), self.vault(), job).await?;
         let io_dir = queued_directory(&job.destination)?;
-        let content = self.handle().blob_content(self.vault(), job.blob).await?;
         let copies = LocalCopies::new(&self.paths.config);
         let target = match &job.target {
             None => {
-                if let Some(path) = runner
-                    .copy
-                    .poll(
-                        &copies,
-                        job.node,
-                        &content,
-                        &job.name,
-                        &job.destination,
-                        false,
-                    )
-                    .await?
+                if stands_for_the_file(job)
+                    && let Some(path) = runner
+                        .copy
+                        .poll(
+                            &copies,
+                            job.node,
+                            &content,
+                            &job.name,
+                            &job.destination,
+                            false,
+                        )
+                        .await?
                 {
                     return Ok(Some(path));
                 }
@@ -178,7 +201,7 @@ impl LiveVault {
             match runner.verify_target(path.clone(), &content).await? {
                 None => return Ok(None),
                 Some(true) => {
-                    copies.remember(job.node, job.blob, &job.name, &path);
+                    remember(&copies, job, &path);
                     return Ok(Some(path));
                 }
                 Some(false) => {
@@ -192,7 +215,7 @@ impl LiveVault {
         let docs = self.queue_documents(live).await?;
         match downloads.export_queued(job, &docs).await? {
             ExportOutcome::Written(path) => {
-                copies.remember(job.node, job.blob, &job.name, &path);
+                remember(&copies, job, &path);
                 Ok(Some(path))
             }
             ExportOutcome::Skipped(_) => Ok(None), // Reconcile the race on the next step.
@@ -234,6 +257,29 @@ impl DownloadRunner {
     }
 }
 
+/// What a queued job must write; gone when its file was deleted for good.
+async fn queued_content(
+    catalog: &CatalogHandle,
+    vault: VaultId,
+    job: &DownloadJob,
+) -> Result<ContentRef, VaultError> {
+    match catalog.blob_content(vault, job.blob).await {
+        Err(CatalogError::NotFound) => Err(OpsError::VersionUnavailable.into()),
+        content => Ok(content?),
+    }
+}
+
+/// An earlier version is never the copy of its file on this PC (#115).
+fn stands_for_the_file(job: &DownloadJob) -> bool {
+    !job.earlier
+}
+
+fn remember(copies: &LocalCopies, job: &DownloadJob, path: &Path) {
+    if stands_for_the_file(job) {
+        copies.remember(job.node, job.blob, &job.name, path);
+    }
+}
+
 fn path_exists(path: &Path) -> Result<bool, CacheError> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -262,6 +308,34 @@ fn available_name(directory: &Path, name: &LogicalName) -> Result<LogicalName, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_earlier_version_is_not_remembered_as_the_copy_of_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, b"notes").unwrap();
+        let mut job = DownloadJob {
+            id: JobId::new_random(),
+            node: NodeId::new_random(),
+            blob: gramvault_domain::BlobId::new_random(),
+            name: LogicalName::new("notes.txt").unwrap(),
+            bytes: 5,
+            destination: dir.path().to_owned(),
+            target: None,
+            parts_done: 0,
+            earlier: true,
+            state: "running".into(),
+            at: String::new(),
+            result: None,
+        };
+        let copies = LocalCopies::new(dir.path());
+        let registry = dir.path().join("local-copies.json");
+        remember(&copies, &job, &path);
+        assert!(!registry.exists());
+        job.earlier = false;
+        remember(&copies, &job, &path);
+        assert!(registry.exists());
+    }
 
     #[test]
     fn a_queued_download_picks_an_available_shortened_name() {

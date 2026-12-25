@@ -7,6 +7,8 @@ use crate::{
 use gramvault_domain::*;
 use gramvault_protocol::scalars::{ChatId, MessageId, RemoteLocator, Timestamp};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCopy {
@@ -142,6 +144,81 @@ pub(crate) fn version_content(
         .optional()?
         .ok_or(CatalogError::NotFound)?;
     blob_content(conn, vault, blob(id)?)
+}
+
+/// One version of a file, for the list the user chooses from (#115).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileVersion {
+    pub version: VersionId,
+    pub current: bool,
+    /// By the clock of the PC that added it: an indication, not an order.
+    pub added_at: String,
+    pub size: u64,
+    /// It has the content the file has now: restoring it changes nothing.
+    pub same_as_current: bool,
+    /// See [`ContentRef::usable`].
+    pub usable: bool,
+}
+
+/// The versions of a file: the current one first, then the latest added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileVersions {
+    /// What a restore chosen from this list must still find.
+    pub revision: Revision,
+    pub versions: Vec<FileVersion>,
+}
+
+/// `NotFound` when `node` is not a file of the vault. To be read in one
+/// transaction.
+pub(crate) fn file_versions(
+    conn: &Connection,
+    vault: VaultId,
+    node: NodeId,
+) -> Result<FileVersions, CatalogError> {
+    let file = queries::get_node(conn, vault, node)?
+        .filter(|node| node.kind == NodeKind::File)
+        .ok_or(CatalogError::NotFound)?;
+    let mut statement = conn.prepare_cached(
+        "SELECT v.version_id,v.blob_id,v.created_at,b.size,v.version_id=n.current_version_id,
+                v.blob_id=(SELECT c.blob_id FROM versions c WHERE c.vault_id=n.vault_id AND c.version_id=n.current_version_id)
+         FROM nodes n JOIN versions v ON v.vault_id=n.vault_id AND v.node_id=n.node_id
+         JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id
+         WHERE n.vault_id=?1 AND n.node_id=?2
+         ORDER BY 5 DESC,substr(v.created_at,1,19) DESC,rtrim(substr(v.created_at,20),'Z') DESC,v.version_id",
+    )?;
+    let mut rows = statement.query(params![vault.as_bytes(), node.as_bytes()])?;
+    // A catalog only looked at, older than sealed content (schema 14), is not
+    // asked: nothing can be restored or downloaded before it is migrated.
+    let schema: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // A content restored more than once is looked up once.
+    let mut usable: HashMap<BlobId, bool> = HashMap::new();
+    let mut versions = Vec::new();
+    while let Some(row) = rows.next()? {
+        let content = blob(row.get(1)?)?;
+        let usable = match usable.get(&content) {
+            Some(known) => *known,
+            None => {
+                let known = schema < 14 || blob_usable(conn, vault, content)?;
+                usable.insert(content, known);
+                known
+            }
+        };
+        versions.push(FileVersion {
+            version: VersionId::from_bytes(queries::bytes16(row.get(0)?)?)?,
+            current: row.get(4)?,
+            added_at: row.get(2)?,
+            size: unsigned(row.get(3)?)?,
+            same_as_current: row.get(5)?,
+            usable,
+        });
+    }
+    if versions.first().is_none_or(|version| !version.current) {
+        return Err(CatalogError::Corrupt);
+    }
+    Ok(FileVersions {
+        revision: file.revision,
+        versions,
+    })
 }
 
 /// Current version of an active or trashed file node.

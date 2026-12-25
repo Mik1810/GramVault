@@ -1,12 +1,12 @@
 //! Local download jobs. A row pins the content and destination at enqueue time.
 use crate::{CatalogError, queries};
-use gramvault_domain::{BlobId, JobId, LogicalName, NodeId, VaultId};
+use gramvault_domain::{BlobId, JobId, LogicalName, NodeId, VaultId, VersionId};
 use gramvault_protocol::scalars::Timestamp;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-const COLUMNS: &str = "job_id,node_id,blob_id,name,size,destination,target,state,coalesce(finished_at,created_at),result,parts_done";
+const COLUMNS: &str = "job_id,node_id,blob_id,name,size,destination,target,state,coalesce(finished_at,created_at),result,parts_done,earlier";
 const ACTIVE: &str = "state IN ('queued','running')";
 const KEEP_RECENT: u16 = 30;
 pub const MAX_DOWNLOAD_BATCH: usize = 1000;
@@ -26,6 +26,9 @@ pub struct DownloadJob {
     pub target: Option<LogicalName>,
     #[serde(skip)]
     pub parts_done: usize,
+    /// An earlier version chosen by the user (#115), under a name of its own.
+    #[serde(skip)]
+    pub earlier: bool,
     pub state: String,
     pub at: String,
     pub result: Option<serde_json::Value>,
@@ -34,6 +37,14 @@ pub struct DownloadJob {
 pub enum DownloadChange {
     Enqueue {
         nodes: Vec<NodeId>,
+        destination: PathBuf,
+        at: Timestamp,
+    },
+    /// One version of a file, current or not, saved as `name`.
+    EnqueueVersion {
+        node: NodeId,
+        version: VersionId,
+        name: LogicalName,
         destination: PathBuf,
         at: Timestamp,
     },
@@ -65,6 +76,7 @@ fn row(raw: &rusqlite::Row<'_>) -> Result<DownloadJob, CatalogError> {
         state: raw.get(7)?,
         at: raw.get(8)?,
         parts_done: usize::try_from(raw.get::<_, i64>(10)?).map_err(|_| CatalogError::Corrupt)?,
+        earlier: raw.get(11)?,
         result: result
             .map(|value| serde_json::from_str(&value))
             .transpose()
@@ -113,6 +125,9 @@ pub(crate) fn change(
         DownloadChange::Enqueue { nodes, destination, at } => {
             enqueue(&tx, vault, &nodes, &destination, &at)?
         }
+        DownloadChange::EnqueueVersion { node, version, name, destination, at } => {
+            enqueue_version(&tx, vault, node, version, &name, &destination, &at)?
+        }
         DownloadChange::Start(job) => tx.execute(
             "UPDATE downloads SET state='running' WHERE vault_id=?1 AND job_id=?2 AND state='queued'",
             params![vault.as_bytes(), job.as_bytes()],
@@ -145,6 +160,40 @@ pub(crate) fn change(
     Ok(changed)
 }
 
+fn absolute(destination: &Path) -> Result<&str, CatalogError> {
+    destination
+        .to_str()
+        .filter(|_| destination.is_absolute())
+        .ok_or(CatalogError::InvalidOptions)
+}
+
+fn enqueue_version(
+    conn: &Connection,
+    vault: VaultId,
+    node: NodeId,
+    version: VersionId,
+    name: &LogicalName,
+    destination: &Path,
+    at: &Timestamp,
+) -> Result<usize, CatalogError> {
+    Ok(conn.execute(
+        "INSERT INTO downloads(job_id,vault_id,node_id,version_id,blob_id,name,size,destination,state,created_at,earlier)
+         SELECT ?1,v.vault_id,v.node_id,v.version_id,b.blob_id,?5,b.size,?6,'queued',?7,1
+         FROM versions v JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id
+         WHERE v.vault_id=?2 AND v.node_id=?3 AND v.version_id=?4
+         ON CONFLICT(vault_id,node_id,version_id,destination,earlier) WHERE state IN ('queued','running') DO NOTHING",
+        params![
+            JobId::new_random().as_bytes(),
+            vault.as_bytes(),
+            node.as_bytes(),
+            version.as_bytes(),
+            name.as_str(),
+            absolute(destination)?,
+            at.as_str()
+        ],
+    )?)
+}
+
 fn enqueue(
     conn: &Connection,
     vault: VaultId,
@@ -152,10 +201,7 @@ fn enqueue(
     destination: &Path,
     at: &Timestamp,
 ) -> Result<usize, CatalogError> {
-    let destination = destination
-        .to_str()
-        .filter(|_| destination.is_absolute())
-        .ok_or(CatalogError::InvalidOptions)?;
+    let destination = absolute(destination)?;
     if nodes.is_empty() || nodes.len() > MAX_DOWNLOAD_BATCH {
         return Err(CatalogError::InvalidOptions);
     }
@@ -165,7 +211,7 @@ fn enqueue(
          FROM nodes n JOIN versions v ON v.vault_id=n.vault_id AND v.version_id=n.current_version_id
          JOIN blobs b ON b.vault_id=v.vault_id AND b.blob_id=v.blob_id
          WHERE n.vault_id=?2 AND n.node_id=?3 AND n.kind='file'
-         ON CONFLICT(vault_id,node_id,version_id,destination) WHERE state IN ('queued','running') DO NOTHING",
+         ON CONFLICT(vault_id,node_id,version_id,destination,earlier) WHERE state IN ('queued','running') DO NOTHING",
     )?;
     let mut changed = 0;
     for node in nodes {
@@ -178,4 +224,70 @@ fn enqueue(
         ])?;
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        connection, migrations,
+        tests::{metadata, seed},
+        transactions,
+    };
+    use std::time::Duration;
+
+    /// Downloads waiting when the catalog gets schema 21 are still there, and
+    /// still the ones a second request finds.
+    #[test]
+    fn waiting_downloads_survive_the_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = connection::open(
+            &dir.path().join("catalog.sqlite3"),
+            Duration::from_millis(30),
+        )
+        .unwrap();
+        let to = |conn: &mut Connection, schema| {
+            let backups = dir.path().join("backups");
+            migrations::migrate_to(conn, &backups, Duration::from_secs(10), 0, schema, None)
+                .unwrap();
+        };
+        to(&mut conn, 20);
+        let seed = seed();
+        transactions::create_vault(&mut conn, &seed).unwrap();
+        let mut files = ["one.txt", "two.txt"].map(|name| metadata(&seed, name));
+        files[1].size += 1;
+        let out = dir.path().to_str().unwrap();
+        for (n, file) in files.iter().enumerate() {
+            transactions::file(&mut conn, file).unwrap();
+            conn.execute(
+                "INSERT INTO downloads(job_id,vault_id,node_id,version_id,blob_id,name,size,destination,target,parts_done,state,created_at)
+                 VALUES(?1,?2,?3,?4,?5,'n',1,?6,'t',?7,?8,'2026-01-01T00:00:00Z')",
+                params![
+                    JobId::new_random().as_bytes(),
+                    seed.vault_id.as_bytes(),
+                    file.node_id.as_bytes(),
+                    file.version_id.as_bytes(),
+                    file.blob_id.as_bytes(),
+                    out,
+                    n as i64,
+                    ["queued", "running"][n]
+                ],
+            )
+            .unwrap();
+        }
+        to(&mut conn, migrations::SCHEMA_VERSION);
+        let jobs = list(&conn, seed.vault_id, true, 9).unwrap();
+        let kept: Vec<_> = jobs
+            .iter()
+            .map(|job| (job.state.as_str(), job.parts_done, job.earlier))
+            .collect();
+        assert_eq!(kept, [("queued", 0, false), ("running", 1, false)]);
+        let at = Timestamp::parse("2026-01-02T00:00:00Z").unwrap();
+        let again = DownloadChange::Enqueue {
+            nodes: files.iter().map(|file| file.node_id).collect(),
+            destination: dir.path().to_owned(),
+            at,
+        };
+        assert_eq!(change(&mut conn, seed.vault_id, again).unwrap(), 0);
+    }
 }

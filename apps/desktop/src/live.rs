@@ -682,7 +682,10 @@ impl LiveCore {
 
     /// Returns only after the driver has committed or rejected the batch.
     pub async fn queue_download_batch(&self, command: Command) -> CommandResult {
-        if !matches!(command, Command::QueueDownloads { .. }) {
+        if !matches!(
+            command,
+            Command::QueueDownloads { .. } | Command::DownloadVersion { .. }
+        ) {
             return Err(UserError::new(Code::Unexpected));
         }
         self.request(command).await

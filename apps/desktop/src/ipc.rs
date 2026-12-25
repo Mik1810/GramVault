@@ -743,6 +743,25 @@ pub async fn sync_apply(
     Ok(())
 }
 
+/// The versions of a file (#115). A local read, also of an archive open
+/// read-only.
+#[tauri::command]
+pub async fn catalog_versions(
+    state: tauri::State<'_, CatalogState>,
+    // Text, as in `Source`: the whole number does not fit in JavaScript.
+    account: String,
+    vault: gramvault_domain::VaultId,
+    node: gramvault_domain::NodeId,
+) -> Result<gramvault_catalog::content::FileVersions, UserError> {
+    let account = account
+        .parse()
+        .map_err(|_| UserError::new(Code::InvalidRequest))?;
+    read(&state, move |browser| {
+        browser.file_versions(account, vault, node)
+    })
+    .await
+}
+
 /// Makes an earlier version of a file current again (#115), if the file is
 /// still at the revision the user saw. The synced folders are told first: if
 /// that cannot be written down, nothing is restored.

@@ -9,6 +9,8 @@ pub use jobs::{JobProgress, JobRunner};
 use crate::operations::OperationService;
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
+    content::ContentRef,
+    downloads::DownloadChange,
     jobs::{Job, JobKind, NewJob},
     outbox::{DataPlan, Intention, OperationSnapshot, RequiredRevision},
 };
@@ -17,7 +19,7 @@ use gramvault_domain::{
     commands::{Action, Command},
 };
 use gramvault_protocol::scalars::Timestamp;
-use std::time::SystemTime;
+use std::{path::PathBuf, time::SystemTime};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpsError {
@@ -189,17 +191,48 @@ impl FileOps {
         added: VersionId,
     ) -> Result<OperationSnapshot, OpsError> {
         self.unchanged(node, seen).await?;
-        let content = match self
+        let content = self.version(node, version).await?;
+        self.restore_content(node, content.blob_id, added, seen)
+            .await
+    }
+
+    async fn version(&self, node: NodeId, version: VersionId) -> Result<ContentRef, OpsError> {
+        match self
             .catalog
             .version_content(self.vault, node, version)
             .await
         {
-            Err(CatalogError::NotFound) => return Err(OpsError::VersionChanged),
-            Err(CatalogError::Corrupt) => return Err(OpsError::VersionUnavailable),
-            content => content?,
+            Err(CatalogError::NotFound) => Err(OpsError::VersionChanged),
+            Err(CatalogError::Corrupt) => Err(OpsError::VersionUnavailable),
+            content => Ok(content?),
+        }
+    }
+
+    /// Queues the download of an earlier `version` of `node` into
+    /// `destination`, with `label` in its name. False when the same one is
+    /// already waiting.
+    pub async fn download_version(
+        &self,
+        node: NodeId,
+        version: VersionId,
+        label: &str,
+        destination: PathBuf,
+        at: Timestamp,
+    ) -> Result<bool, OpsError> {
+        let name = self.node(node).await?.name.ok_or(OpsError::MissingNode)?;
+        if !self.version(node, version).await?.usable() {
+            return Err(OpsError::VersionUnavailable);
+        }
+        let name = LogicalName::new(crate::folders::paths::labelled(name.as_str(), label))
+            .map_err(CatalogError::from)?;
+        let change = DownloadChange::EnqueueVersion {
+            node,
+            version,
+            name,
+            destination,
+            at,
         };
-        self.restore_content(node, content.blob_id, added, seen)
-            .await
+        Ok(self.catalog.change_download(self.vault, change).await? > 0)
     }
 
     /// Queues `content`, already on the channel, as the version `added` of

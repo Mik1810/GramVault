@@ -27,6 +27,8 @@ use uuid::Uuid;
 pub const MAX_COPY_CHECKS: u64 = 10_000;
 /// Upper bound for the automatic checkpoint frequency, in changes.
 pub const MAX_CHECKPOINT_EVERY: u64 = 100_000;
+/// Longest text in the name of a downloaded version, in bytes.
+pub const MAX_VERSION_LABEL: usize = 64;
 /// Upper bound for one page of the channel list.
 pub const MAX_CHANNEL_PAGE: usize = 1000;
 /// Telegram's limit for a channel title, in characters.
@@ -208,6 +210,16 @@ pub enum Command {
     QueueDownloads {
         vault_id: VaultId,
         nodes: Vec<NodeId>,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+    },
+    /// Queues an earlier version of a file for download (#115). `label` is what
+    /// its name gets, with the date as the window shows it.
+    DownloadVersion {
+        vault_id: VaultId,
+        node: NodeId,
+        version: VersionId,
+        label: String,
         #[serde(default)]
         destination: Option<PathBuf>,
     },
@@ -450,6 +462,7 @@ impl Command {
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
             Self::QueueDownloads { .. } => "queue_downloads",
+            Self::DownloadVersion { .. } => "download_version",
             Self::OpenStream { .. } => "open_stream",
             Self::CloseStream { .. } => "close_stream",
             Self::CancelDownload { .. } => "cancel_download",
@@ -600,6 +613,10 @@ impl Command {
                 destination: Some(path),
                 ..
             }
+            | Self::DownloadVersion {
+                destination: Some(path),
+                ..
+            }
             | Self::OpenFile {
                 destination: Some(path),
                 ..
@@ -608,6 +625,11 @@ impl Command {
                 if operations.is_empty() || operations.len() > 1000 =>
             {
                 Err(CommandError::NoSelection)
+            }
+            Self::DownloadVersion { label, .. }
+                if label.trim().is_empty() || label.len() > MAX_VERSION_LABEL =>
+            {
+                Err(CommandError::Name)
             }
             Self::CreateFolder { name, .. } | Self::Rename { name, .. }
                 if name.trim().is_empty() || name.len() > 1024 =>
@@ -628,6 +650,7 @@ impl Command {
                 | Self::Transfers
                 | Self::LeftOut
                 | Self::QueueDownloads { .. }
+                | Self::DownloadVersion { .. }
                 | Self::CancelDownload { .. }
                 | Self::CloseStream { .. }
                 | Self::AutoCheckpoint { .. }
@@ -2253,6 +2276,22 @@ async fn execute(
                         .or_else(downloads_dir)
                         .ok_or_else(|| UserError::from(CommandError::NoDownloads))?;
                     open.enqueue_downloads(nodes, destination).await
+                }
+                Command::DownloadVersion {
+                    vault_id,
+                    node,
+                    version,
+                    label,
+                    destination,
+                } => {
+                    if open.vault() != vault_id {
+                        return Err(UserError::from(CommandError::VaultChanged));
+                    }
+                    let destination = destination
+                        .or_else(downloads_dir)
+                        .ok_or_else(|| UserError::from(CommandError::NoDownloads))?;
+                    open.enqueue_version(node, version, &label, destination)
+                        .await
                 }
                 Command::CancelDownload { job } => open.cancel_download(job).await,
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
