@@ -127,3 +127,26 @@ Da tenere presente nei passi successivi: la coda dei download lavora un elemento
 | Dopo la chiusura | nessun file rimasto nella cartella di TDLib |
 
 Il salto a freddo resta sopra la soglia di 2 s. Non provati dal vivo: un file appena caricato nella stessa sessione, il lettore insieme a coda ed Esplora file sullo stesso file, la rete che cade. Chi apre deve chiudere il lettore a cambio di archivio, blocco e permessi persi: è il passo 5.
+
+## Passo 5 del piano: player su Windows (25 dicembre 2026)
+
+La finestra apre un file con `stream_open` e riceve un identificativo casuale; l’elemento video legge da `http://gvstream.localhost/<identificativo>`, servito dall’app a pezzi di 512 KiB. Un solo file aperto per volta. Si chiude cambiando selezione, archivio o account, uscendo, e dopo tre controlli di accesso rifiutati di fila.
+
+- Un errore chiude subito il file, così non trattiene la coda dei download.
+- Un contenuto diverso dall’impronta dell’archivio ferma la riproduzione, anche se era già arrivato tutto.
+- Con la finestra nell’area di notifica la riproduzione va in pausa.
+- Un aggiornamento dell’elenco non ferma ciò che si sta guardando.
+- Su Linux il pulsante non c’è: serve il server su loopback.
+
+**App vera, compilazione di rilascio, canale di prova, file sintetici caricati nella stessa sessione (MP4 H.264 da 61 MB e 150 s, MP3 da 2,9 MB e 180 s):**
+
+| Prova | Risultato |
+| --- | --- |
+| Da «Guarda» alla prima immagine | 2,1 s |
+| Sei salti | da 0,1 a 4,0 s |
+| 15 s di seguito | nessuna attesa, 0 fotogrammi persi su 412 |
+| Da «Ascolta» al suono | 1,5 s |
+| «Scarica» durante la riproduzione | 7,9 s, file identico all’originale, il film continua |
+| Chiusura, cambio di file, uscita dall’app a film aperto | nessun file rimasto nella cartella di TDLib |
+
+Non provati dal vivo: rete che cade, permessi tolti, contenuto alterato, chiusura forzata dell’app, film più grandi o con bitrate più alto, Esplora file sullo stesso file.

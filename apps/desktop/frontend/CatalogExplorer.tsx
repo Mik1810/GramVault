@@ -10,6 +10,7 @@ import { ForkNotice, queuedTotal } from './ForkNotice';
 import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
+import { isWindows } from './platform';
 import { downloadItem } from './EditBar';
 import { blocking, connectionLabel, editable, openCommand, type Live } from './live';
 import type { MenuItem, MenuKind } from './listMenu';
@@ -367,6 +368,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       const entry = shown.find((item) => item.id === id);
       if (entry) void startDownloads(live, [downloadItem(entry)]);
     } : undefined}
+    // On Linux the window cannot read them yet.
+    playFrom={canEdit && live && isWindows ? source.vault : undefined}
     dropTarget={dropTarget}
     archives={archives}
     transfers={live && canEdit ? {

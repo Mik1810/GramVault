@@ -47,14 +47,14 @@ struct State {
 
 /// TDLib as far as one file goes: one range, filled from its start.
 #[derive(Clone)]
-struct Fake {
+pub(super) struct Fake {
     bytes: Arc<Vec<u8>>,
     state: Arc<Mutex<State>>,
     stuck: Arc<AtomicBool>,
 }
 
 impl Fake {
-    fn new(size: u64, speed: u64) -> Self {
+    pub(super) fn new(size: u64, speed: u64) -> Self {
         let bytes = (0..size).map(|n| (n * 31 % 251) as u8).collect();
         Self {
             bytes: Arc::new(bytes),
@@ -67,7 +67,7 @@ impl Fake {
         }
     }
 
-    fn reader(&self) -> Arc<StreamFile<Fake>> {
+    pub(super) fn reader(&self) -> Arc<StreamFile<Fake>> {
         let mut file = StreamFile::new(self.clone(), 7, self.bytes.len() as u64);
         file.timing = Timing {
             look: Duration::from_millis(1),
@@ -78,7 +78,7 @@ impl Fake {
         Arc::new(file)
     }
 
-    fn at(&self, offset: u64, length: u64) -> &[u8] {
+    pub(super) fn at(&self, offset: u64, length: u64) -> &[u8] {
         &self.bytes[offset as usize..(offset + length) as usize]
     }
 

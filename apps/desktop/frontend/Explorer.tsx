@@ -1,11 +1,13 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, Loader2, PanelRight, RotateCw,
-  Search, Settings, Share2, Trash2, Upload, X,
+  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, Loader2, PanelRight, Play, RotateCw,
+  Search, Settings, Share2, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
+import { mediaKind } from './media';
+import { Player } from './Player';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
 import { dateFormat, language, numberFormat, t } from './i18n';
 import type { ReadFolderPage } from './sidebarPages';
@@ -244,16 +246,34 @@ function FolderBranch({ folder, ...tree }: TreeProps) {
 
 /** The narrowest the file list gets when the Details pane widens (#102); matches styles.css. */
 const LIST_MIN_WIDTH = 240;
+/** The Details pane with a film in it, unless it is wider already. */
+const FILM_WIDTH = 440;
 
-function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void }) {
+type DetailsProps = {
+  entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void;
+  /** The archive whose files can be played now (#117). */
+  playFrom?: string;
+  /** What is playing in the pane; a film needs more room. */
+  onPlayer: (kind: 'video' | 'audio' | null) => void;
+};
+
+function Details({ entry, many = 0, clear, locate, download, playFrom, onPlayer }: DetailsProps) {
+  const [playing, setPlaying] = useState<string | null>(null);
+  const kind = entry?.kind === 'file' && playFrom && many <= 1 ? mediaKind(entry.name) : null;
+  const player = kind && kind !== 'unsupported' && entry && playing === entry.id ? kind : null;
+  // Another file, or none: what was playing is not taken up again later.
+  useEffect(() => { if (playing && playing !== entry?.id) setPlaying(null); }, [entry?.id, playing]);
+  useEffect(() => { onPlayer(player); return () => onPlayer(null); }, [player, onPlayer]);
   return (
-    <aside className="details" aria-label={t('explorer.details')}>
+    <aside className={`details${player ? ' with-player' : ''}`} aria-label={t('explorer.details')}>
       {many > 1 ? <div className="detail-empty"><File aria-hidden="true" /><p>{t('explorer.selected', { count: many })}</p>
         <button className="action" onClick={clear}>{t('explorer.deselect')}</button></div> : entry ? <>
         <div className="detail-top">
           <EntryIcon entry={entry} />
           <button className="icon-button" aria-label={t('explorer.deselect')} onClick={clear}><X aria-hidden="true" /></button>
         </div>
+        {player && <Player key={entry.id} vault={playFrom!} node={entry.id} name={entry.name} kind={player}
+          download={download ? () => download(entry.id) : undefined} close={() => setPlaying(null)} />}
         <h2 title={entry.name}>{entry.name}</h2>
         <dl>
           <div><dt>{t('explorer.columns.type')}</dt><dd>{kindLabel(entry)}</dd></div>
@@ -264,6 +284,9 @@ function Details({ entry, many = 0, clear, locate, download }: { entry: Entry | 
           </>}
         </dl>
         {locate && <button className="action wide" onClick={locate}><FolderOpen aria-hidden="true" />{t('explorer.goToFolder')}</button>}
+        {kind === 'unsupported' && <p className="player-note"><VideoOff aria-hidden="true" />{t('player.format')}</p>}
+        {(kind === 'video' || kind === 'audio') && !player && <button className="action primary wide" onClick={() => setPlaying(entry.id)}>
+          <Play aria-hidden="true" />{t(kind === 'video' ? 'player.watch' : 'player.listen')}</button>}
         {entry.kind === 'file' && <button className="action wide" disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />{t('explorer.download')}</button>}
       </> : <div className="detail-empty"><File aria-hidden="true" /><p>{t('explorer.selectHint')}</p></div>}
     </aside>
@@ -323,6 +346,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   activate?: (id: string) => void;
   /** Saves a verified copy of a file. */
   download?: (id: string) => void;
+  /** The archive whose files the Details pane can play now (#117). */
+  playFrom?: string;
   /** Moves an entry into a folder (by dragging). */
   moveTo?: Move;
   /** Files from the system are being dragged over this folder. */
@@ -484,7 +509,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -498,6 +523,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     setDetailsWidth(width);
     if (keep) saveWidth(DETAILS, width);
   };
+  // A film widens the pane while it is there; that width is not kept.
+  const [player, setPlayer] = useState<'video' | 'audio' | null>(null);
+  const film = player === 'video';
+  const [filmWidth, setFilmWidth] = useState(FILM_WIDTH);
+  const paneWidth = film ? Math.max(detailsWidth, filmWidth) : detailsWidth;
+  const resizePane = film ? (width: number) => setFilmWidth(width) : resizeDetails;
   const rows = useWindow(layout.rows, listDensity().height, more, !transfers?.active);
   const { rowHeight } = rows;
   const entryStart = layout.entryAt(rows.start);
@@ -518,7 +549,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const current = path.at(-1)!;
   const root = path[0];
   const navigate = tree.navigate;
-  const picked = shown.find((entry) => entry.id === selectedId);
+  const listed = shown.find((entry) => entry.id === selectedId);
+  // The list reloads from its first page at every change: a file further on
+  // that is playing stays, as long as it is the one selected.
+  const kept = useRef<Entry | undefined>(undefined);
+  if (listed) kept.current = listed;
+  const picked = listed ?? (player && kept.current?.id === selectedId ? kept.current : undefined);
   const isSelected = (id: string) => (selectedIds ? selectedIds.has(id) : id === selectedId);
   const count = selectedIds ? shown.filter((entry) => selectedIds.has(entry.id)).length : picked ? 1 : 0;
   const [details, setDetails] = useState(false);
@@ -528,7 +564,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     : contextMenu('empty')) : null;
   /** The Details pane on screen and the room the file list can still give it (#102). */
   const detailsRoom = () => {
-    const shown = document.querySelector('.details')?.getBoundingClientRect().width ?? detailsWidth;
+    const shown = document.querySelector('.details')?.getBoundingClientRect().width ?? paneWidth;
     const list = document.querySelector('.file-pane')?.getBoundingClientRect().width ?? 0;
     return { shown: Math.round(shown), spare: Math.max(0, Math.floor(list - LIST_MIN_WIDTH)) };
   };
@@ -804,7 +840,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const searchLabel = live ? t('explorer.searchArchive') : t('explorer.searchIn', { folder: folderName(current) });
   const SortIcon = ascending ? ArrowUp : ArrowDown;
   return (
-    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`} style={{ '--side': `${sideWidth}px`, '--details': `${detailsWidth}px` } as CSSProperties}>
+    <div className={`app-shell${details ? ' with-details' : ''}${drag ? ' dragging' : ''}`} style={{ '--side': `${sideWidth}px`, '--details': `${paneWidth}px` } as CSSProperties}>
       <header className="addressbar">
         <Tooltips />
         <button className="icon-button" aria-label={t('explorer.back')} data-tip={t('explorer.backTip')} disabled={!history.current.back.length && !((trashView || transfers?.active) && history.current.last)} onClick={() => go('back')}><ArrowLeft aria-hidden="true" /></button>
@@ -1016,9 +1052,9 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         </div>}
       </main>
 
-      {details && <PaneResize pane={DETAILS} width={detailsWidth} resize={resizeDetails} className="details-resize"
+      {details && <PaneResize pane={DETAILS} width={paneWidth} resize={resizePane} className="details-resize"
         label={t('explorer.detailsWidth')} tip={t('explorer.detailsWidthTip')} room={detailsRoom} />}
-      {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download}
+      {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download} playFrom={playFrom} onPlayer={setPlayer}
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">

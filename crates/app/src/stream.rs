@@ -53,6 +53,21 @@ pub enum StreamError {
     AlreadyOpen,
 }
 
+impl StreamError {
+    /// For the window, which has a text for each.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Range => "range",
+            Self::Timeout => "timeout",
+            Self::Revoked => "revoked",
+            Self::Mismatch => "mismatch",
+            Self::Unavailable => "unavailable",
+            Self::Unsupported => "unsupported",
+            Self::AlreadyOpen => "already_open",
+        }
+    }
+}
+
 /// Where the requests go: TDLib, or a simulation in the tests.
 pub trait Source: Send + Sync {
     fn ask(&self, request: Value) -> impl Future<Output = Result<Value, Error>> + Send;
@@ -164,6 +179,11 @@ impl<S: Source> StreamFile<S> {
     /// Ends the reads under way and refuses new ones.
     pub fn revoke(&self) {
         self.end(StreamError::Revoked);
+    }
+
+    /// Why it answers nothing any more, if so.
+    pub(crate) fn ended(&self) -> Option<StreamError> {
+        *self.ended.borrow()
     }
 
     /// The first reason stays.
@@ -390,7 +410,7 @@ impl OpenStream {
     }
 
     /// For the reads of the player: they fail once this is closed.
-    pub fn reader(&self) -> Arc<StreamFile<Requests>> {
+    pub(crate) fn reader(&self) -> Arc<StreamFile<Requests>> {
         self.reader.clone()
     }
 
@@ -402,6 +422,9 @@ impl OpenStream {
         close_reader_copy(live, self.reader.file, unwanted).await;
     }
 }
+
+mod serve;
+pub use serve::{Answer, Player};
 
 #[cfg(test)]
 mod tests;

@@ -8,6 +8,7 @@
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
 use crate::recovery::{CheckpointJob, CheckpointStep};
+use crate::stream::{OpenStream, Player};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
 use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, checkpoint_json};
@@ -213,6 +214,17 @@ pub enum Command {
     CancelDownload {
         job: JobId,
     },
+    /// Opens a file for the player of the window (#117), in place of the one
+    /// open before; the answer has the address of its bytes.
+    OpenStream {
+        vault_id: VaultId,
+        node: NodeId,
+    },
+    /// Closes it, unless another took its place; what was downloaded of it is
+    /// deleted.
+    CloseStream {
+        token: String,
+    },
     /// Disk used by GramVault's cache and by TDLib's own files.
     CacheUsage,
     /// Deletes TDLib's copies of files already verified or copied (files used
@@ -299,8 +311,9 @@ pub enum Command {
 }
 
 impl Command {
-    /// Whether an automatic checkpoint in progress cannot go on past it.
-    fn ends_checkpoint(&self) -> bool {
+    /// Whether it leaves the open archive: a checkpoint in progress or a file
+    /// in the player cannot go on past it.
+    fn leaves_archive(&self) -> bool {
         matches!(
             self,
             Self::Start { .. }
@@ -427,6 +440,8 @@ impl Command {
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
             Self::QueueDownloads { .. } => "queue_downloads",
+            Self::OpenStream { .. } => "open_stream",
+            Self::CloseStream { .. } => "close_stream",
             Self::CancelDownload { .. } => "cancel_download",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
@@ -603,6 +618,7 @@ impl Command {
                 | Self::LeftOut
                 | Self::QueueDownloads { .. }
                 | Self::CancelDownload { .. }
+                | Self::CloseStream { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
                 | Self::CheckCatalog
@@ -808,6 +824,10 @@ pub trait DriverSink<I> {
     /// File content requested from outside the window (the File Explorer
     /// folder, #52), served by the driver with the session. None without it.
     fn mirror(&self) -> Option<crate::mirror::Hydrations> {
+        None
+    }
+    /// Where the file open for the window's player is offered (#117).
+    fn player(&self) -> Option<Player> {
         None
     }
     /// STORAGE-03: a realignment is about to rebuild and replace the catalog
@@ -1235,6 +1255,25 @@ fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, Us
     Ok(all)
 }
 
+/// Refused reauthorizations in a row, some seconds apart and with the
+/// connection there, after which the player is closed.
+const REFUSALS_TO_STOP: u32 = 3;
+
+/// The file open in the window's player (#117), and where it is offered.
+struct Watching {
+    player: Player,
+    open: Option<OpenStream>,
+}
+
+impl Watching {
+    async fn close(&mut self, live: &mut LiveSession) {
+        self.player.withdraw();
+        if let Some(open) = self.open.take() {
+            open.close(live).await;
+        }
+    }
+}
+
 struct Publishing<I> {
     job: CheckpointJob,
     /// Not before this: an unconfirmed send is looked for now and then.
@@ -1306,7 +1345,21 @@ pub async fn run<I>(
 ) -> Result<Exit, LiveError> {
     let mut vault: Option<LiveVault> = None;
     let mut publishing = None;
-    let exit = drive(live, data_root, commands, sink, &mut vault, &mut publishing).await;
+    let mut watching = Watching {
+        player: sink.player().unwrap_or_default(),
+        open: None,
+    };
+    let exit = drive(
+        live,
+        data_root,
+        commands,
+        sink,
+        &mut vault,
+        &mut publishing,
+        &mut watching,
+    )
+    .await;
+    watching.close(live).await;
     // However the session ends, a checkpoint in progress is given up and
     // whoever asked for it is told.
     if let Some(mut current) = publishing.take() {
@@ -1331,6 +1384,7 @@ async fn drive<I>(
     vault: &mut Option<LiveVault>,
     // The checkpoint being published, a document at a time.
     publishing: &mut Option<Publishing<I>>,
+    watching: &mut Watching,
 ) -> Result<Exit, LiveError> {
     let mut last = None::<Snapshot>;
     let mut work = Work::default();
@@ -1350,6 +1404,7 @@ async fn drive<I>(
     let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
     let mut reauthorize_refused = None::<UserError>;
+    let mut refusals = 0_u32;
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
     let mut checks = ChannelCheck::default();
@@ -1498,6 +1553,14 @@ async fn drive<I>(
                 if let Err(error) = open.reauthorize(live).await {
                     tracing::warn!(event = "reauthorize_failed", error = %error);
                     reauthorize_refused = Some(UserError::from(error));
+                    refusals += 1;
+                    // The archive is not ours to read any more, or not the
+                    // same: no film from it goes on.
+                    if refusals == REFUSALS_TO_STOP {
+                        watching.close(live).await;
+                    }
+                } else {
+                    refusals = 0;
                 }
                 continue;
             }
@@ -1790,7 +1853,10 @@ async fn drive<I>(
         }
         // Another archive, a checkpoint on command or the end of the session:
         // the one being published is given up.
-        if command.ends_checkpoint()
+        if command.leaves_archive() {
+            watching.close(live).await;
+        }
+        if command.leaves_archive()
             && let Some(mut current) = publishing.take()
         {
             if let Some(open) = vault.as_ref() {
@@ -1849,6 +1915,32 @@ async fn drive<I>(
                     }
                     Err(error) => sink.finished(id, label, Err(UserError::from(error))),
                 }
+            }
+            Command::OpenStream { vault_id, node } => {
+                watching.close(live).await;
+                let Some(open) = vault.as_ref().filter(|open| open.vault() == vault_id) else {
+                    sink.finished(id, label, Err(UserError::from(CommandError::NoVault)));
+                    continue;
+                };
+                // Waiting for the connection would hold every other command.
+                if live.session().destination().is_err()
+                    && live.session().connection() != crate::session::Connection::Ready
+                {
+                    sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
+                    continue;
+                }
+                let outcome = open.open_stream(live, node).await.map(|(stream, name)| {
+                    let token = watching.player.offer(stream.reader(), &name);
+                    watching.open = Some(stream);
+                    json!({ "token": token })
+                });
+                sink.finished(id, label, outcome.map_err(UserError::from));
+            }
+            Command::CloseStream { token } => {
+                if watching.player.is(&token) {
+                    watching.close(live).await;
+                }
+                sink.finished(id, label, Ok(Value::Null));
             }
             Command::DownloadFile { node, destination }
             | Command::OpenFile { node, destination } => {

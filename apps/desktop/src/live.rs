@@ -393,6 +393,8 @@ pub struct LiveCore {
     status: Arc<Mutex<LiveStatus>>,
     /// File content asked from File Explorer (#52), served by the session.
     pub mirror: gramvault_app::mirror::Hydrations,
+    /// The file open in the player of the window (#117).
+    pub player: gramvault_app::stream::Player,
     /// Told when a realignment starts and ends (STORAGE-03).
     rebuilding: Option<RebuildingHook>,
 }
@@ -405,6 +407,7 @@ struct ThreadSink<E> {
     emit: Arc<E>,
     status: Arc<Mutex<LiveStatus>>,
     mirror: gramvault_app::mirror::Hydrations,
+    player: gramvault_app::stream::Player,
     replies: Arc<CommandReplies>,
     rebuilding: Option<RebuildingHook>,
 }
@@ -469,6 +472,10 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
         Some(self.mirror.clone())
     }
 
+    fn player(&self) -> Option<gramvault_app::stream::Player> {
+        Some(self.player.clone())
+    }
+
     fn rebuilding(&mut self, vault: Option<Uuid>) {
         if let Some(hook) = &self.rebuilding {
             hook(vault);
@@ -520,6 +527,7 @@ impl LiveCore {
             running: Mutex::new(None),
             status: Arc::new(Mutex::new(LiveStatus::default())),
             mirror: gramvault_app::mirror::Hydrations::default(),
+            player: gramvault_app::stream::Player::default(),
             rebuilding: None,
         }
     }
@@ -612,6 +620,7 @@ impl LiveCore {
             emit,
             status: self.status.clone(),
             mirror: self.mirror.clone(),
+            player: self.player.clone(),
             replies: replies.clone(),
             rebuilding: self.rebuilding.clone(),
         };

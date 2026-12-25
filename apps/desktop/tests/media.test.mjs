@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { clock, loadedUntil, mediaKind } from '../frontend/media.ts';
+
+test('files are told apart by the end of their name', () => {
+  assert.equal(mediaKind('Vacanze.2026.MP4'), 'video');
+  assert.equal(mediaKind('brano.flac'), 'audio');
+  assert.equal(mediaKind('filmino.avi'), 'unsupported');
+  for (const name of ['tesi.pdf', 'mp4', '.mp3', 'senza punto', 'a.']) assert.equal(mediaKind(name), null, name);
+});
+
+test('times are short, with hours only when there are some', () => {
+  assert.equal(clock(0), '0:00');
+  assert.equal(clock(187.9), '3:07');
+  assert.equal(clock(3753), '1:02:33');
+  // The length is unknown until the file has started to arrive.
+  assert.equal(clock(NaN), '0:00');
+  assert.equal(clock(Infinity), '0:00');
+});
+
+test('only what arrived without a gap from here counts', () => {
+  const ranges = (...list) => ({ length: list.length, start: (n) => list[n][0], end: (n) => list[n][1] });
+  assert.equal(loadedUntil(ranges([0, 20], [60, 90]), 10), 20);
+  assert.equal(loadedUntil(ranges([0, 20], [60.2, 90]), 60), 90);
+  assert.equal(loadedUntil(ranges([0, 20], [60, 90]), 40), 40);
+  assert.equal(loadedUntil(ranges(), 5), 5);
+});

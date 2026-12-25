@@ -48,14 +48,20 @@ fn skipped(path: &Path, reason: &str) -> Value {
 
 impl LiveVault {
     /// Opens the current content of `node` for a player (#117), which reads
-    /// it by ranges while this session does other things. For now a plain
-    /// file in one document.
+    /// it by ranges while this session does other things; also its name. For
+    /// now a plain file in one document.
     pub async fn open_stream(
         &self,
         live: &mut LiveSession,
         node: NodeId,
-    ) -> Result<OpenStream, VaultError> {
+    ) -> Result<(OpenStream, String), VaultError> {
         let content = self.handle().node_content(self.vault(), node).await?;
+        let name = self
+            .handle()
+            .node(self.vault(), node)
+            .await?
+            .and_then(|node| node.name)
+            .ok_or(CatalogError::NotFound)?;
         if !content.parts.is_empty() || content.stored.is_some() || content.size == 0 {
             return Err(StreamError::Unsupported.into());
         }
@@ -72,13 +78,9 @@ impl LiveVault {
             match reader_file(live, copy.locator, content.size, &self.paths.staging).await {
                 Ok((file, lease)) => {
                     let requests = live.reader_requests().ok_or(StreamError::Revoked)?;
-                    return Ok(OpenStream::new(
-                        requests,
-                        file,
-                        content.size,
-                        content.sha256,
-                        lease,
-                    ));
+                    let stream =
+                        OpenStream::new(requests, file, content.size, content.sha256, lease);
+                    return Ok((stream, name.as_str().to_owned()));
                 }
                 Err(RemoteError::InProgress) => return Err(StreamError::AlreadyOpen.into()),
                 Err(error) => failure = error,

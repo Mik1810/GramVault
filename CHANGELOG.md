@@ -4,6 +4,13 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Watch and listen without downloading first** (Windows): select a video or a
+  piece of music and press Watch or Listen in the Details pane. The film can fill
+  the window, and nothing is kept on the PC afterwards. Not yet for encrypted
+  archives and files stored in parts.
+
 ### Fixed
 
 - A checkpoint, automatic or asked for, no longer keeps the app waiting while
