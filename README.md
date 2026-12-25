@@ -52,6 +52,7 @@ GramVault puts a real file system on top of that channel:
 | ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload files and Upload folder |
 | 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs, leaving out the subfolders and extensions you choose; nothing is ever deleted |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
+| 🎬 **Watch and listen** | Play films and music from the archive without downloading them first (Windows, and Linux with the .deb) |
 | ✏️ **Reorganize** | Rename and move without uploading anything again: only the catalog changes |
 | 🔎 **Search** | Instant search by name prefix across the whole archive |
 | ♻️ **No duplicates** | The same content uploaded twice takes space on Telegram only once |
@@ -104,7 +105,7 @@ Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share
 | What | Space |
 | --- | --- |
 | Catalog (folders, names, state) | about 1 MB per 1,000 items |
-| Downloaded and verified files, reopened without downloading again | up to 1 GB; the least used go first |
+| A film or music playing | what has arrived so far, up to the whole file; deleted when you close it |
 | Telegram's temporary copies | about 256 MB, cleaned every 10 minutes; "Free up space" in Settings empties them |
 | Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; free space at least equal to the file is needed |
 

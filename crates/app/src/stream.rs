@@ -13,6 +13,7 @@
 
 use crate::live_session::LiveSession;
 use crate::transfers::{FileLease, close_reader_copy};
+use crate::vault::watched::{Watched, WatchedDocument};
 use gramvault_domain::Hash256;
 use gramvault_protocol::crypto::{ArchiveKey, SealedLayout};
 use gramvault_telegram::{
@@ -169,6 +170,11 @@ impl Piece {
             }),
             ..Self::plain(file, layout.plain())
         }
+    }
+
+    /// Something of it may have been downloaded: closing looks at it.
+    pub(crate) fn touch(&self) {
+        self.touched.store(true, Ordering::Relaxed);
     }
 
     fn begin(&self) {
@@ -678,6 +684,10 @@ pub struct OpenStream {
     reader: Arc<StreamFile<Requests>>,
     /// One for each document, in their order.
     leases: Vec<FileLease>,
+    /// The note that survives a crash, and for each document whether an
+    /// earlier crash had left it there.
+    watched: Watched,
+    noted: Vec<(WatchedDocument, bool)>,
     company: JoinHandle<()>,
 }
 
@@ -690,17 +700,28 @@ impl Drop for OpenStream {
 }
 
 /// A document ready to be read: its bytes, the SHA-256 of what is stored,
-/// and the lease on TDLib's file.
-pub(crate) type Document = (Piece, Hash256, FileLease);
+/// the lease on TDLib's file, and what to note of it.
+pub(crate) type Document = (Piece, Hash256, FileLease, WatchedDocument);
 
 impl OpenStream {
-    pub(crate) fn new(requests: Requests, documents: Vec<Document>) -> Self {
+    /// `noted` holds, for each document, whether an earlier crash had left it
+    /// in the note.
+    pub(crate) fn new(
+        requests: Requests,
+        documents: Vec<Document>,
+        watched: Watched,
+        noted: &[(WatchedDocument, bool)],
+    ) -> Self {
         let (mut pieces, mut hashes, mut leases) = (Vec::new(), Vec::new(), Vec::new());
-        for (piece, hash, lease) in documents {
+        let mut names = Vec::new();
+        for (piece, hash, lease, document) in documents {
             pieces.push(piece);
             hashes.push(hash);
             leases.push(lease);
+            names.push(document);
         }
+        let left = |document: &WatchedDocument| noted.contains(&(*document, true));
+        let noted = names.iter().map(|one| (*one, left(one))).collect();
         let reader = Arc::new(StreamFile::new(requests, pieces));
         let names: Vec<_> = leases.iter().map(FileLease::name).collect();
         let accompanied = reader.clone();
@@ -711,6 +732,8 @@ impl OpenStream {
         Self {
             reader,
             leases,
+            watched,
+            noted,
             company,
         }
     }
@@ -727,20 +750,36 @@ impl OpenStream {
         self.company.abort();
         // It could still be asking for something.
         let _ = (&mut self.company).await;
-        for (piece, lease) in self.reader.pieces.iter().zip(self.leases.drain(..)) {
+        let mut gone = Vec::new();
+        let documents = self.reader.pieces.iter().zip(&self.noted);
+        for ((piece, (document, already)), lease) in documents.zip(self.leases.drain(..)) {
             // Most parts of a large file were never looked at.
-            if piece.touched.load(Ordering::Relaxed) {
-                close_reader_copy(live, piece.file, lease.release()).await;
+            let done = if piece.touched.load(Ordering::Relaxed) {
+                close_reader_copy(live, piece.file, lease.release()).await
+            } else {
+                !already
+            };
+            if done {
+                gone.push(*document);
             }
         }
+        self.watched.forget(&gone);
     }
 }
 
 /// Lets go of documents opened for a player that will not start.
-pub(crate) async fn close_documents(documents: Vec<Document>, live: &mut LiveSession) {
-    for (piece, _, lease) in documents {
-        close_reader_copy(live, piece.file, lease.release()).await;
+/// Returns those of which nothing is left.
+pub(crate) async fn close_documents(
+    documents: Vec<Document>,
+    live: &mut LiveSession,
+) -> Vec<WatchedDocument> {
+    let mut gone = Vec::new();
+    for (piece, _, lease, document) in documents {
+        if close_reader_copy(live, piece.file, lease.release()).await {
+            gone.push(document);
+        }
     }
+    gone
 }
 
 pub mod loopback;

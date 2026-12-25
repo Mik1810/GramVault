@@ -1259,6 +1259,9 @@ fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, Us
 /// connection there, after which the player is closed.
 const REFUSALS_TO_STOP: u32 = 3;
 
+/// Between two looks at what a player left when the app was stopped.
+const TIDY_EVERY: Duration = Duration::from_secs(60);
+
 /// The file open in the window's player (#117), and where it is offered.
 struct Watching {
     player: Player,
@@ -1390,6 +1393,7 @@ async fn drive<I>(
     let mut work = Work::default();
     let mut background = Background::default();
     // First housekeeping shortly after start, then every TRIM_EVERY.
+    let mut tidied = None::<Instant>;
     let mut trimmed = Instant::now()
         .checked_sub(TRIM_EVERY - Duration::from_secs(30))
         .unwrap_or_else(Instant::now);
@@ -1819,6 +1823,24 @@ async fn drive<I>(
                         sweep.record(Instant::now(), None);
                         tracing::warn!(event = "copy_sweep_failed", error = %error);
                     }
+                }
+            } else if quiet
+                && let Some(open) = vault.as_ref()
+                && watching.open.is_none()
+                && tidied.is_none_or(|at| now.saturating_duration_since(at) >= TIDY_EVERY)
+                // The total leaves the downloads out.
+                && work.downloads == Some(0)
+                && work.total() == Some(0)
+                && reads.is_empty()
+                && hydrating.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                // What a film open at a crash or a power cut left on the disk.
+                let cleared = open.clear_watched(live).await;
+                tidied = Some(Instant::now());
+                if cleared > 0 {
+                    tracing::info!(event = "watched_copies_cleared", cleared);
                 }
             } else if quiet
                 && let Some(open) = vault.as_ref()

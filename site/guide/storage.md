@@ -29,6 +29,7 @@ Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share
 | --- | --- |
 | Catalog: folders, names and states | about 1 MB per 1,000 items |
 | Telegram's temporary copies | about 256 MB, trimmed every 10 minutes; **Free up space** in [Settings](./settings#disk-space) empties them |
+| A film or music playing | what has arrived so far, up to the whole file; deleted when you close it |
 | Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; for a file in parts, one part at a time |
 | A file being downloaded | rebuilt in the folder it goes to, plus the document or part being fetched; nothing is kept afterwards |
 

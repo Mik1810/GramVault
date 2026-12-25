@@ -194,3 +194,9 @@ WebKitGTK riproduce solo da HTTP: per ogni file aperto l'app ascolta su una port
 | Librerie dell'AppImage 1.7.1 con l'app nuova | il messaggio per l'AppImage |
 
 Non provati: un archivio vero nella finestra Linux (il portachiavi di WSL era bloccato), Flatpak, installazione del `.deb` nuovo, altre versioni di WebKitGTK.
+
+## Passo 7 del piano: pulizia dopo un blocco (25 dicembre 2026)
+
+Prima, dopo una chiusura forzata restava solo il limite della cache di TDLib: ogni 10 minuti, sopra 256 MiB e solo per i file fermi da un'ora. Ora i documenti aperti sono annotati e le loro copie si cancellano alla riapertura ([CACHE.md](../CACHE.md)).
+
+Coperto dai test: la nota, che sopravvive a chi l'ha scritta e si ripara se è rovinata. **Non provato:** la chiusura forzata con l'app vera. In particolare va visto se TDLib, dopo il blocco, ricorda ancora il file parziale: se lo dimenticasse, `deleteFile` non lo troverebbe e resterebbe il solo limite generale.

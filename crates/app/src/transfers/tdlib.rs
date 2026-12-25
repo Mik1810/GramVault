@@ -1286,23 +1286,41 @@ pub(crate) fn restore_holds(staging: &Path) {
 /// Deletes TDLib's local copy of a file after its bytes were verified or
 /// copied. Only a copy inside TDLib's own files directory is deleted, never
 /// a staged copy or a user file; a failure only leaves the copy to the cache
-/// limit.
-async fn release_tdlib_copy(live: &mut LiveSession, file: i32) {
+/// limit. False when the copy may still be there.
+async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
     let Ok(response) = query(live, json!({"@type":"getFile","file_id":file})).await else {
-        return;
+        return false;
     };
     // Somebody is reading it: they delete it when done.
     if leases::held(response.payload()) {
-        return;
+        return false;
     }
-    let inside = response.payload()["local"]["path"]
-        .as_str()
-        .and_then(|path| fs::canonicalize(path).ok())
-        .zip(live.files_directory().canonicalize().ok())
-        .is_some_and(|(path, root)| path.starts_with(root));
-    if inside {
-        let _ = query(live, documents::delete_file(file)).await;
+    let path = response.payload()["local"]["path"].as_str();
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return true;
+    };
+    let path = match fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Ok(root) = live.files_directory().canonicalize() else {
+        return false;
+    };
+    if !path.starts_with(root) {
+        return true;
     }
+    if query(live, documents::delete_file(file)).await.is_err() {
+        return false;
+    }
+    // TDLib forgets the file even when the system refuses to delete it, for
+    // instance while an antivirus reads it.
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(event = "tdlib_copy_not_deleted", error = %error);
+        }
+        _ => {}
+    }
+    true
 }
 
 /// Has TDLib fetch many messages at once: asking then for each is quick.
@@ -1319,13 +1337,15 @@ pub(crate) async fn fetch_messages(live: &mut LiveSession, locators: &[RemoteLoc
 ///
 /// TDLib may record as its complete copy a file of ours just uploaded, or one
 /// deleted behind its back: it would call every byte present and then refuse
-/// to read them. Asking for the download makes it look, and forget it.
+/// to read them. Asking for the download makes it look, and forget it. Tells
+/// also whether it had to, as some bytes may have come.
 pub(crate) async fn reader_file(
     live: &mut LiveSession,
     locator: RemoteLocator,
     size: u64,
     staging: &Path,
-) -> Result<(i32, crate::transfers::FileLease), RemoteError> {
+) -> Result<(i32, crate::transfers::FileLease, bool), RemoteError> {
+    let mut begun = false;
     let file = mirror_file(live, locator, size).await?;
     let response = query(live, documents::get_file(file)).await?;
     let state = response.payload();
@@ -1349,6 +1369,7 @@ pub(crate) async fn reader_file(
                 .canonicalize()
                 .map_err(|_| RemoteError::Unavailable)?;
             let held = hold_upload_copy(live, file, &staging).await?;
+            begun = true;
             let looked = query(live, documents::download_from(file, 0)).await;
             if let Some(held) = held {
                 held.restore();
@@ -1365,15 +1386,34 @@ pub(crate) async fn reader_file(
     if queued {
         lease.keep_copy();
     }
-    Ok((file, lease))
+    Ok((file, lease, begun))
 }
 
 /// The end of a reader's use of `file` (#117): its download stops, and its
-/// copy goes when nobody else is waiting for it.
-pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwanted: bool) {
+/// copy goes when nobody else is waiting for it. False when it may still be
+/// there: whoever was waiting can also give up.
+pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwanted: bool) -> bool {
     let _ = query(live, documents::cancel_download(file)).await;
-    if unwanted {
-        release_tdlib_copy(live, file).await;
+    unwanted && release_tdlib_copy(live, file).await
+}
+
+/// Deletes what a reader left of a document when the app was stopped. A file
+/// being downloaded now is somebody else's: asked again later, it is gone or
+/// they have given it up.
+pub(crate) async fn clear_reader_copy(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    size: u64,
+) -> Result<(), RemoteError> {
+    let file = mirror_file(live, locator, size).await?;
+    let state = query(live, documents::get_file(file)).await?;
+    if state.payload()["local"]["is_downloading_active"] == true {
+        return Err(RemoteError::InProgress);
+    }
+    if release_tdlib_copy(live, file).await {
+        Ok(())
+    } else {
+        Err(RemoteError::Unavailable)
     }
 }
 

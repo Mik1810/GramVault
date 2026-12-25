@@ -52,6 +52,7 @@ mod left_out;
 mod queued_download;
 pub(crate) use queued_download::DownloadRunner;
 mod transfer;
+pub(crate) mod watched;
 pub use transfer::MAX_DROPPED;
 
 /// Staging budget for one vault: enough for the test folders, bounded.

@@ -31,6 +31,11 @@ The keyring is locked: unlock it with its password when the system asks. If it a
 - It needs FUSE to run (`fusermount3`, from the `fuse3` package). Without it, start it with `--appimage-extract-and-run`.
 - It needs glibc 2.35 or newer. On an older system use the `.deb` or the Flatpak.
 
+### A film does not play
+
+- With the `.deb`, install the decoders with `sudo apt install gstreamer1.0-libav`, then reopen GramVault.
+- The AppImage carries its own older libraries and cannot use the decoders of the system: use the `.deb`, or download the file.
+
 ### The Flatpak cannot see a file or a folder
 
 The Flatpak runs in a sandbox: it reaches your Downloads folder directly and any other file through the system's file picker, so pick files with **Upload files** or drag them into the window. For downloads in another folder, choose it in [Settings](./settings#downloads) with the picker.
