@@ -37,6 +37,8 @@ export type SyncStatus = {
   queued: number;
   ignored: number;
   excluded: number;
+  /** Left as they are after an earlier version was restored. */
+  held: number;
   bytes: number;
   skipped: number;
   uploaded: number;
@@ -62,7 +64,7 @@ export type SyncRow = { path: string; kind: string; size: number | null };
 
 export const idle: SyncStatus = {
   folder: null, preview: 0, phase: 'idle', seen: 0, new: 0, modified: 0, unchanged: 0, queued: 0,
-  ignored: 0, excluded: 0, bytes: 0, skipped: 0, uploaded: 0, files: 0, folders: 0, stopped: false, renamed: 0, moved: 0,
+  ignored: 0, excluded: 0, held: 0, bytes: 0, skipped: 0, uploaded: 0, files: 0, folders: 0, stopped: false, renamed: 0, moved: 0,
   automatic: false, uploaded_bytes: 0, current: null, pending_bytes: 0, waiting: 0, results: 0, error: null,
 };
 

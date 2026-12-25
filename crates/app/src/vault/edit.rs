@@ -103,6 +103,21 @@ impl LiveVault {
         self.edited(json!({})).await
     }
 
+    /// Makes `version` of a file current again as the new version `added`
+    /// (#115), if the file is still as `seen`.
+    pub async fn restore_version(
+        &self,
+        node: NodeId,
+        version: VersionId,
+        seen: Revision,
+        added: VersionId,
+    ) -> Result<Value, VaultError> {
+        self.ops()
+            .restore_version(node, version, seen, added)
+            .await?;
+        self.edited(json!({})).await
+    }
+
     /// A restored version that was not confirmed, queued again as it was
     /// (#115): refused when the file changed since.
     pub(super) async fn restore_version_again(
@@ -112,6 +127,13 @@ impl LiveVault {
         version: VersionId,
         seen: Revision,
     ) -> Result<Value, VaultError> {
+        // The folders were told the first time; if that was lost, the version
+        // is to be chosen anew.
+        if !crate::sync::SyncConfig::holds(&self.paths.vault_root, version)
+            .map_err(|_| VaultError::Io)?
+        {
+            return Err(crate::usecases::OpsError::VersionChanged.into());
+        }
         self.ops()
             .restore_content(node, content, version, seen)
             .await?;

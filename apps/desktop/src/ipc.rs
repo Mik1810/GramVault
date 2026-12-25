@@ -738,11 +738,42 @@ pub async fn sync_apply(
         folder,
         run,
         stop,
+        true,
     ));
     Ok(())
 }
 
-/// Sends a confirmed run to the driver and records how it ended.
+/// Makes an earlier version of a file current again (#115), if the file is
+/// still at the revision the user saw. The synced folders are told first: if
+/// that cannot be written down, nothing is restored.
+#[tauri::command]
+pub async fn restore_version(
+    state: tauri::State<'_, LiveState>,
+    catalog: tauri::State<'_, CatalogState>,
+    node: gramvault_domain::NodeId,
+    version: gramvault_domain::VersionId,
+    seen: gramvault_domain::Revision,
+) -> Result<serde_json::Value, UserError> {
+    let archive = sync_archive(&state)?;
+    let view = sync_view(&catalog, &archive).await?;
+    let added = gramvault_domain::VersionId::new_random();
+    let vault_id = archive.vault.as_uuid();
+    blocking(move || crate::sync::hold_restored(&archive, &view, node, seen, added)).await?;
+    state
+        .core
+        .request(gramvault_app::driver::Command::RestoreVersion {
+            vault_id,
+            node,
+            version,
+            seen,
+            added,
+        })
+        .await
+}
+
+/// Sends a confirmed run to the driver and records how it ended. `reviewed`:
+/// the user confirmed its preview.
+#[allow(clippy::too_many_arguments)]
 async fn upload(
     app: tauri::AppHandle,
     archive: crate::sync::Archive,
@@ -751,6 +782,7 @@ async fn upload(
     folder: uuid::Uuid,
     run: gramvault_app::sync::Run,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    reviewed: bool,
 ) {
     use tauri::Manager;
     // Kept aside as it goes: a session that ends loses the run.
@@ -790,7 +822,7 @@ async fn upload(
     if let Ok(run) = &result {
         let ended = {
             let (archive, run) = (archive.clone(), run.settled());
-            blocking(move || crate::sync::remember(&archive, folder, &run)).await
+            blocking(move || crate::sync::remember(&archive, folder, &run, reviewed)).await
         };
         if let Err(error) = ended {
             // The folder says so, and no later step clears it.
@@ -911,6 +943,7 @@ async fn check_and_upload(
         folder,
         run,
         stop,
+        false,
     )
     .await;
     Ok(())

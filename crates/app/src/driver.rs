@@ -12,7 +12,7 @@ use crate::stream::{OpenStream, Player};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
 use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, checkpoint_json};
-use gramvault_domain::{JobId, NodeId, VaultId};
+use gramvault_domain::{JobId, NodeId, Revision, VaultId, VersionId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
 use serde::{Deserialize, Serialize};
@@ -240,6 +240,16 @@ pub enum Command {
         node: NodeId,
         name: String,
     },
+    /// Makes an earlier version of a file current again (#115), if the file
+    /// is still at revision `seen`. Sent only once the synced folders hold
+    /// the content that `added`, the version it makes, takes the place of.
+    RestoreVersion {
+        vault_id: Uuid,
+        node: NodeId,
+        version: VersionId,
+        seen: Revision,
+        added: VersionId,
+    },
     /// Moves nodes below another folder of the vault: `node`, or the
     /// selected `nodes`.
     Move {
@@ -445,6 +455,7 @@ impl Command {
             Self::CancelDownload { .. } => "cancel_download",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
+            Self::RestoreVersion { .. } => "restore_version",
             Self::Move { .. } => "move",
             Self::Trash { .. } => "trash",
             Self::Purge { .. } => "purge",
@@ -661,6 +672,7 @@ impl Command {
                 | Self::SyncStop { .. }
                 | Self::CreateFolder { .. }
                 | Self::Rename { .. }
+                | Self::RestoreVersion { .. }
                 | Self::Move { .. }
                 | Self::Trash { .. }
                 | Self::Purge { .. }
@@ -2253,6 +2265,18 @@ async fn execute(
                 }
                 Command::CreateFolder { parent, name } => open.create_folder(parent, &name).await,
                 Command::Rename { node, name } => open.rename(node, &name).await,
+                Command::RestoreVersion {
+                    vault_id,
+                    node,
+                    version,
+                    seen,
+                    added,
+                } => {
+                    if open.vault().as_uuid() != vault_id {
+                        return Err(UserError::from(CommandError::VaultChanged));
+                    }
+                    open.restore_version(node, version, seen, added).await
+                }
                 Command::Move {
                     node,
                     nodes,

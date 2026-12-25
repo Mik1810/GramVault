@@ -978,6 +978,7 @@ export const it: Messages = {
       relocated: { one: '{count} file rinominato o spostato, senza ricaricarlo.', other: '{count} file rinominati o spostati, senza ricaricarli.' },
       modifiedNote: 'I file modificati vengono caricati di nuovo nell’archivio.',
       excluded: { one: '{count} elemento escluso da te.', other: '{count} elementi esclusi da te.' },
+      held: { one: '{count} file ripristinato a una versione precedente nell’archivio: viene caricato solo quando cambia su questo PC.', other: '{count} file ripristinati a una versione precedente nell’archivio: vengono caricati solo quando cambiano su questo PC.' },
     },
     changes: { new: 'nuovo', modified: 'modificato', trashed: 'era nel cestino', renamed: 'rinominato', moved: 'spostato' },
     reasons: {

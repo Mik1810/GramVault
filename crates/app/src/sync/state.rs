@@ -5,7 +5,7 @@ use super::{
     auto::{Memory, Paused},
     exclude::Exclusions,
 };
-use gramvault_domain::{Hash256, NodeId};
+use gramvault_domain::{Hash256, NodeId, VersionId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
@@ -117,6 +117,39 @@ impl SyncConfig {
         write(folder, MEMORY, &all)
     }
 
+    /// Gives a folder just added what is held in this archive, and whether
+    /// that was lost: taken off the list and added again, or added after a
+    /// restore, it must not undo one either.
+    pub fn inherit_holds(folder: &Path, id: Uuid) -> io::Result<()> {
+        let mut memory = Memory::default();
+        match read::<BTreeMap<Uuid, Memory>>(&folder.join(MEMORY)) {
+            Err(error) if damaged(&error) => memory.lost = Some(Uuid::new_v4()),
+            all => {
+                for other in all?.into_values() {
+                    memory.lost = memory.lost.or(other.lost);
+                    for hold in other.holds {
+                        if !memory.holds.iter().any(|own| own.version == hold.version) {
+                            memory.holds.push(hold);
+                        }
+                    }
+                }
+            }
+        }
+        if memory == Memory::default() {
+            return Ok(());
+        }
+        Self::save_memory(folder, id, memory)
+    }
+
+    /// Whether the synced folders were told of the restored `version`: what
+    /// is kept for folders added later has every hold not lost.
+    pub fn holds(folder: &Path, version: VersionId) -> io::Result<bool> {
+        Ok(Self::load_memory(folder, Uuid::nil())?
+            .holds
+            .iter()
+            .any(|hold| hold.version == version))
+    }
+
     pub fn save_cache(folder: &Path, id: Uuid, cache: HashCache) -> io::Result<()> {
         let mut all = read::<BTreeMap<Uuid, HashCache>>(&folder.join(CACHE)).unwrap_or_default();
         all.insert(id, cache);
@@ -124,16 +157,28 @@ impl SyncConfig {
     }
 }
 
-/// What is remembered of every folder; a damaged file is started again.
+fn damaged(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// What is remembered of every folder. A damaged file is started again, but
+/// every folder knows it: the files held after a restore (#115) are no longer
+/// known, and uploading them would undo it.
 fn memories(folder: &Path) -> io::Result<BTreeMap<Uuid, Memory>> {
     match read(&folder.join(MEMORY)) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-            ) =>
-        {
-            Ok(BTreeMap::new())
+        Err(error) if damaged(&error) => {
+            let lost = Memory {
+                lost: Some(Uuid::new_v4()),
+                ..Memory::default()
+            };
+            Ok(SyncConfig::load(folder)?
+                .folders
+                .iter()
+                .map(|folder| (folder.id, lost.clone()))
+                .collect())
         }
         other => other,
     }
@@ -238,6 +283,38 @@ mod tests {
         SyncConfig::save_cache(dir.path(), id, cache.clone()).unwrap();
         assert_eq!(SyncConfig::load_cache(dir.path(), id), cache);
         assert!(SyncConfig::load_cache(dir.path(), Uuid::from_u128(2)).is_empty());
+    }
+
+    #[test]
+    fn a_damaged_memory_is_told_to_every_folder_until_each_is_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut other = folder(dir.path().join("other"));
+        other.id = Uuid::from_u128(2);
+        let (one, two) = (Uuid::from_u128(1), other.id);
+        SyncConfig {
+            folders: vec![folder(dir.path().join("one")), other],
+        }
+        .save(dir.path())
+        .unwrap();
+        let load = |id| SyncConfig::load_memory(dir.path(), id).unwrap();
+        assert!(load(one).lost.is_none(), "none written yet");
+        for damaged in ["", "{", "[1]"] {
+            fs::write(dir.path().join(MEMORY), damaged).unwrap();
+            assert!(load(one).lost.is_some(), "{damaged:?}");
+            assert!(load(two).lost.is_some(), "{damaged:?}");
+        }
+        // Settling one folder does not settle the other.
+        SyncConfig::save_memory(dir.path(), one, Memory::default()).unwrap();
+        assert!(load(one).lost.is_none());
+        assert!(load(two).lost.is_some());
+
+        // Written before the holds: nothing was lost.
+        fs::write(
+            dir.path().join(MEMORY),
+            format!(r#"{{"{one}":{{"seen":{{}}}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(load(one), Memory::default());
     }
 
     #[test]

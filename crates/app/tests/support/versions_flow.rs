@@ -211,7 +211,7 @@ async fn an_earlier_version_is_restored_without_sending_its_data_again() {
     let seen = bench.node(node).await.revision;
     let queued = bench
         .ops()
-        .restore_version(node, first, seen)
+        .restore_version(node, first, seen, VersionId::new_random())
         .await
         .unwrap();
     assert!(!queued.intention.data.requires_upload());
@@ -293,18 +293,24 @@ async fn a_restore_is_refused_when_the_file_is_not_as_the_user_saw_it() {
     // The content it already has, and the version of another file.
     let current = bench.current(node);
     assert!(matches!(
-        bench.ops().restore_version(node, current, seen).await,
+        bench
+            .ops()
+            .restore_version(node, current, seen, VersionId::new_random())
+            .await,
         Err(OpsError::VersionCurrent)
     ));
     let foreign = bench.current(other);
     assert!(matches!(
-        bench.ops().restore_version(node, foreign, seen).await,
+        bench
+            .ops()
+            .restore_version(node, foreign, seen, VersionId::new_random())
+            .await,
         Err(OpsError::VersionChanged)
     ));
     assert!(matches!(
         bench
             .ops()
-            .restore_version(NodeId::new_random(), first, seen)
+            .restore_version(NodeId::new_random(), first, seen, VersionId::new_random())
             .await,
         Err(OpsError::MissingNode)
     ));
@@ -317,12 +323,18 @@ async fn a_restore_is_refused_when_the_file_is_not_as_the_user_saw_it() {
         .await
         .unwrap();
     assert!(matches!(
-        bench.ops().restore_version(node, first, seen).await,
+        bench
+            .ops()
+            .restore_version(node, first, seen, VersionId::new_random())
+            .await,
         Err(OpsError::Unconfirmed)
     ));
     bench.settle().await;
     assert!(matches!(
-        bench.ops().restore_version(node, first, seen).await,
+        bench
+            .ops()
+            .restore_version(node, first, seen, VersionId::new_random())
+            .await,
         Err(OpsError::VersionChanged)
     ));
 
@@ -331,7 +343,10 @@ async fn a_restore_is_refused_when_the_file_is_not_as_the_user_saw_it() {
     bench.settle().await;
     let seen = bench.node(node).await.revision;
     assert!(matches!(
-        bench.ops().restore_version(node, first, seen).await,
+        bench
+            .ops()
+            .restore_version(node, first, seen, VersionId::new_random())
+            .await,
         Err(OpsError::Catalog(CatalogError::Domain(
             DomainError::Conflict { .. }
         )))
@@ -361,7 +376,10 @@ async fn a_restore_waits_for_the_job_on_the_folder_of_the_file() {
     let seen = bench.node(node).await.revision;
     bench.ops().trash(folder).await.unwrap();
     assert!(matches!(
-        bench.ops().restore_version(node, first, seen).await,
+        bench
+            .ops()
+            .restore_version(node, first, seen, VersionId::new_random())
+            .await,
         Err(OpsError::Leased { .. })
     ));
 }
@@ -376,7 +394,7 @@ async fn content_gone_from_the_channel_closes_the_restore_and_the_queue_goes_on(
         let seen: Revision = bench.node(node).await.revision;
         let restored = bench
             .ops()
-            .restore_version(node, first, seen)
+            .restore_version(node, first, seen, VersionId::new_random())
             .await
             .unwrap();
         let id = restored.intention.command.operation_id;
@@ -412,7 +430,10 @@ async fn content_gone_from_the_channel_closes_the_restore_and_the_queue_goes_on(
         // Asked again it is refused at once; once the content is back, the
         // same version and content are queued again.
         assert!(matches!(
-            bench.ops().restore_version(node, first, seen).await,
+            bench
+                .ops()
+                .restore_version(node, first, seen, VersionId::new_random())
+                .await,
             Err(OpsError::VersionUnavailable)
         ));
         let Action::AddFileVersion {
@@ -470,14 +491,17 @@ async fn files_in_parts_and_encrypted_archives_restore_the_same_content() {
         // One part missing is enough to refuse it.
         bench.mark(&a, RemoteAvailability::Inaccessible).await;
         assert!(matches!(
-            bench.ops().restore_version(node, first, seen).await,
+            bench
+                .ops()
+                .restore_version(node, first, seen, VersionId::new_random())
+                .await,
             Err(OpsError::VersionUnavailable)
         ));
         bench.mark(&a, RemoteAvailability::Available).await;
         let sent = bench.rig.fake.requests();
         bench
             .ops()
-            .restore_version(node, first, seen)
+            .restore_version(node, first, seen, VersionId::new_random())
             .await
             .unwrap();
         bench.settle().await;
@@ -512,7 +536,7 @@ async fn deleting_a_restored_file_for_good_keeps_content_other_files_use() {
     let seen = bench.node(node).await.revision;
     bench
         .ops()
-        .restore_version(node, first, seen)
+        .restore_version(node, first, seen, VersionId::new_random())
         .await
         .unwrap();
     // Not while the restore waits.
@@ -534,7 +558,7 @@ async fn deleting_a_restored_file_for_good_keeps_content_other_files_use() {
     let seen = bench.node(twin).await.revision;
     bench
         .ops()
-        .restore_version(twin, twin_first, seen)
+        .restore_version(twin, twin_first, seen, VersionId::new_random())
         .await
         .unwrap();
     bench.settle().await;

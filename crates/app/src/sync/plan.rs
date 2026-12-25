@@ -2,7 +2,7 @@
 //! archive. The archive is the truth: a file is new when nothing is at its
 //! path, modified when the size or the SHA-256 differ.
 use super::{
-    auto::{Fingerprint, fingerprint},
+    auto::{Fingerprint, Hold, fingerprint},
     exclude::{Exclusions, Matcher},
     state::{CachedHash, HashCache},
 };
@@ -12,7 +12,7 @@ use gramvault_catalog::{
     queries::{sync::SyncView, tree::TreeEntry},
 };
 use gramvault_domain::{
-    Hash256, LogicalName, NameKey, NodeId, NodeKind, OperationId, nodes::Revision,
+    Hash256, LogicalName, NameKey, NodeId, NodeKind, OperationId, VersionId, nodes::Revision,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +23,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::UNIX_EPOCH,
 };
+use uuid::Uuid;
 
 /// Where a file or folder goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +139,14 @@ pub struct Plan {
     /// each.
     pub creating: HashMap<NodeId, OperationId>,
     pub unchanged: u64,
+    /// Files still with the content an earlier version was restored over
+    /// (#115): left as they are, here and in the archive.
+    pub held: Vec<String>,
+    /// Restored versions whose file here surely changed or went away since:
+    /// their holds are over.
+    pub released: Vec<VersionId>,
+    /// The loss of the folder's holds not made up for when it was checked.
+    pub lost: Option<Uuid>,
     /// Already waiting to be uploaded.
     pub queued: u64,
     /// Temporary, hidden and system files, left out by rule.
@@ -255,6 +264,7 @@ fn modified(metadata: &Metadata) -> u64 {
 struct Scan<'a> {
     archive: Archive<'a>,
     old: &'a HashCache,
+    holds: HashMap<VersionId, &'a Hold>,
     exclude: Matcher,
     cache: HashCache,
     plan: Plan,
@@ -336,16 +346,18 @@ impl Scan<'_> {
     }
 
     /// The SHA-256 of a file, from the cache while size and time are those
-    /// remembered. None when it cannot be read.
+    /// remembered, unless `fresh`. None when it cannot be read.
     fn hash(
         &mut self,
+        fresh: bool,
         relative: &str,
         path: &Path,
         metadata: &Metadata,
     ) -> Result<Option<Hash256>, ScanError> {
         let size = metadata.len();
         let time = modified(metadata);
-        if let Some(cached) = self.old.get(relative)
+        if !fresh
+            && let Some(cached) = self.old.get(relative)
             && cached.size == size
             && cached.modified == time
         {
@@ -382,6 +394,14 @@ impl Scan<'_> {
         Ok(Some(sha256))
     }
 
+    /// The hold in force on an archive file, if any.
+    fn hold(&self, entry: &TreeEntry) -> Option<&'_ Hold> {
+        self.holds
+            .get(&entry.version_id?)
+            .copied()
+            .filter(|hold| hold.node == entry.node.id)
+    }
+
     fn file(&mut self, relative: String, local: Local, parent: ParentRef) -> Result<(), ScanError> {
         if online_only(&local.metadata) {
             self.skip(relative, Skip::OnlineOnly);
@@ -415,18 +435,36 @@ impl Scan<'_> {
                     self.plan.queued += 1;
                     return Ok(());
                 }
-                // Another size needs no hash to differ.
-                if entry.size == Some(size) {
-                    let Some(sha256) = self.hash(&relative, &local.path, &local.metadata)? else {
+                let hold = self.hold(entry).cloned();
+                // Another size needs no hash to differ, but a held file must be
+                // readable and still for that to be sure.
+                if entry.size == Some(size) || hold.is_some() {
+                    let held = hold.is_some();
+                    let sha256 = self.hash(held, &relative, &local.path, &local.metadata)?;
+                    // A held file that changed while it was read is not
+                    // surely another one: it is remembered only if it did not.
+                    let Some(sha256) =
+                        sha256.filter(|_| !held || self.cache.contains_key(&relative))
+                    else {
                         self.skip(relative, Skip::Unreadable);
                         return Ok(());
                     };
+                    if entry.sha256 != Some(sha256)
+                        && hold
+                            .iter()
+                            .any(|hold| hold.replaced.contains(&(size, sha256)))
+                    {
+                        self.plan.held.push(relative);
+                        return Ok(());
+                    }
                     if entry.sha256 == Some(sha256) {
+                        self.plan.released.extend(hold.map(|hold| hold.version));
                         self.plan.seen.insert(relative, (entry.node.id, sha256));
                         self.plan.unchanged += 1;
                         return Ok(());
                     }
                 }
+                self.plan.released.extend(hold.map(|hold| hold.version));
                 change = Change::Modified {
                     node: entry.node.id,
                     revision: entry.node.revision,
@@ -561,6 +599,67 @@ fn count<T>(by: &mut ByContent<T>, key: (u64, Hash256), value: T) {
 }
 
 impl Scan<'_> {
+    /// Which holds are over: those of the files found changed, and of those
+    /// surely gone from this PC, so neither left out by the user nor below a
+    /// folder that was not looked at. Only where the file was when restored.
+    fn end_holds(
+        &mut self,
+        source: &Path,
+        target: NodeId,
+        view: &SyncView,
+        parents: &HashMap<NodeId, &TreeEntry>,
+    ) {
+        let changed: HashSet<VersionId> = self.plan.released.drain(..).collect();
+        for entry in &view.tree {
+            let Some(hold) = self.hold(entry) else {
+                continue;
+            };
+            let version = hold.version;
+            let mut names = Vec::new();
+            let mut looked_at = true;
+            // How many names are below the nearest folder that is here.
+            let mut matched = None;
+            let mut current = entry;
+            let below = loop {
+                let (Some(name), Some(parent)) = (&current.node.name, current.node.parent_id)
+                else {
+                    break false;
+                };
+                names.push(name.as_str());
+                if parent == target {
+                    break true;
+                }
+                // Here, but left out: nothing below it is known to be gone.
+                // Nor below one spelled otherwise here, where it is not looked
+                // for.
+                if self.matched.contains(&parent) {
+                    looked_at &= self.walked.contains(&parent);
+                    matched = matched.or(Some(names.len()));
+                }
+                match parents.get(&parent) {
+                    Some(above) if names.len() <= view.tree.len() => current = above,
+                    _ => break false,
+                }
+            };
+            names.reverse();
+            let relative = names.join("/");
+            if let Some(under) = matched {
+                looked_at &= !absent(&source.join(names[..names.len() - under].join("/")));
+            }
+            if !below || hold.path != path_in(view, parents, entry.node.id) {
+                continue;
+            }
+            let gone = looked_at
+                && !self.matched.contains(&entry.node.id)
+                && !self.archive.edited.contains(&entry.node.id)
+                && !self.exclude.excludes(&relative, false)
+                && surely_gone(source, &relative);
+            if gone || changed.contains(&version) {
+                self.plan.released.push(version);
+            }
+        }
+    }
+
     /// The files of the archive folder that are gone from this PC. Only one
     /// whose own content was last seen at that very path counts: a file that
     /// was never there, or differed, was not renamed from it.
@@ -662,7 +761,7 @@ impl Scan<'_> {
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            let Some(sha256) = self.hash(&relative, &path, &metadata)? else {
+            let Some(sha256) = self.hash(false, &relative, &path, &metadata)? else {
                 continue;
             };
             // Changed while it was read: not known to be the same file.
@@ -723,6 +822,39 @@ pub(super) fn absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// The path of `node` from the root of the archive.
+pub fn path_in(
+    view: &SyncView,
+    entries: &HashMap<NodeId, &TreeEntry>,
+    node: NodeId,
+) -> Option<String> {
+    let mut names = Vec::new();
+    let mut current = node;
+    while current != view.root {
+        let entry = entries
+            .get(&current)
+            .filter(|_| names.len() < entries.len())?;
+        names.push(entry.node.name.as_ref()?.as_str());
+        current = entry.node.parent_id?;
+    }
+    names.reverse();
+    Some(names.join("/"))
+}
+
+/// Whether a file is gone from a folder that is there. An empty folder may be
+/// a disk that is not mounted.
+fn surely_gone(source: &Path, relative: &str) -> bool {
+    let path = source.join(relative);
+    absent(&path)
+        && path
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| folder.starts_with(source))
+            .find(|folder| !absent(folder))
+            .and_then(|folder| fs::read_dir(folder).ok())
+            .is_some_and(|mut entries| entries.next().is_some())
+}
+
 fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_owned()
@@ -733,7 +865,8 @@ fn join(folder: &str, name: &str) -> String {
 
 /// Compares `source` with the archive folder `target` of `view`, but for what
 /// `exclude` leaves out. `seen` is
-/// what the last check found equal, to tell a renamed file from one never here.
+/// what the last check found equal, to tell a renamed file from one never here;
+/// `holds` the files restored in the archive since (#115).
 /// Returns the plan and the hashes to remember. Blocks while it reads the
 /// files; `progress` receives the number of files looked at.
 #[allow(clippy::too_many_arguments)]
@@ -743,6 +876,7 @@ pub fn build(
     view: &SyncView,
     cache: &HashCache,
     seen: &Seen,
+    holds: &[Hold],
     exclude: &Exclusions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
@@ -795,6 +929,7 @@ pub fn build(
     let mut scan = Scan {
         archive,
         old: cache,
+        holds: holds.iter().map(|hold| (hold.version, hold)).collect(),
         exclude: exclude.matcher(),
         cache: HashCache::new(),
         plan,
@@ -809,6 +944,7 @@ pub fn build(
         relative: String::new(),
         parent: root,
     })?;
+    scan.end_holds(source, target, view, &parents);
     scan.relocate(source, target, view, &parents, seen)?;
     Ok((scan.plan, scan.cache))
 }

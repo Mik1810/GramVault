@@ -8,6 +8,7 @@ use super::{
 };
 use gramvault_domain::{NodeId, OperationId};
 use std::collections::{HashMap, HashSet, VecDeque};
+use uuid::Uuid;
 
 /// More is queued only while fewer operations than this are on their way. A
 /// queued file is soon being sent, and "Stop" does not cancel those, so the
@@ -55,6 +56,9 @@ pub struct Run {
     pub files: u64,
     /// After "Stop" what did not finish is not a failure.
     stopped: bool,
+    /// The loss of holds its plan makes up for: all the files they may have
+    /// protected were shown.
+    pub shows_lost: Option<Uuid>,
 }
 
 /// The folders of the archive from `node` upwards, as the plan saw them.
@@ -77,6 +81,16 @@ impl Run {
         let mut run = Self {
             files: plan.items.len() as u64,
             bytes: plan.bytes,
+            // Not those that could not be read, or with an edit on its way.
+            shows_lost: plan.lost.filter(|_| {
+                plan.queued == 0
+                    && !plan.skipped.iter().any(|item| {
+                        matches!(
+                            item.reason,
+                            super::plan::Skip::Unreadable | super::plan::Skip::Busy
+                        )
+                    })
+            }),
             ..Self::default()
         };
         // Folders first, parents before children, as the plan lists them.
@@ -334,6 +348,7 @@ impl Run {
             left: self.left.clone(),
             confirmed: self.confirmed.clone(),
             stopped: self.stopped,
+            shows_lost: self.shows_lost,
             ..Run::default()
         }
     }

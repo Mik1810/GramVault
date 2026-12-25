@@ -412,6 +412,10 @@ impl LiveVault {
         // into its creation) follows that creation: the window ticks both.
         if created.contains(&node_id) {
             return Ok(match &change.action {
+                // Its version went with the file.
+                Action::AddFileVersion { .. } if change.restored().is_some() => {
+                    Blocked("not_repeatable")
+                }
                 Action::AddFileVersion { .. } => placed(self.version_blocked(change).await?),
                 _ => Ready,
             });
@@ -429,6 +433,13 @@ impl LiveVault {
                     Some("in_trash")
                 } else if self.already_restored(changes, change, node_id).await? {
                     Some("already")
+                } else if change.restored().is_some()
+                    && (node.revision != *expected_revision
+                        || content_changes_before(changes, change, node_id))
+                {
+                    // The synced folders hold the content it was restored
+                    // over, not what the file has now: to be chosen anew.
+                    Some("changed")
                 } else {
                     self.version_blocked(change).await?
                 },
@@ -679,15 +690,19 @@ impl LiveVault {
             }
             Action::AddFileVersion {
                 node_id,
+                expected_revision,
                 version_id,
                 ..
             } => {
-                // A restored version keeps its content and its id.
-                let restored = change.restored();
-                let source = match restored {
-                    Some(_) => None,
-                    None => Some(self.source(change).ok_or(VaultError::SourceMissing)?),
-                };
+                // A restored version keeps its content and its id, which the
+                // synced folders already hold.
+                if let Some(content) = change.restored() {
+                    return self
+                        .restore_version_again(*node_id, content, *version_id, *expected_revision)
+                        .await
+                        .map(drop);
+                }
+                let source = Some(self.source(change).ok_or(VaultError::SourceMissing)?);
                 let (node, revision, after) = match made.get(node_id) {
                     Some(m) => (m.node, m.revision, vec![m.last]),
                     None => {
@@ -703,23 +718,13 @@ impl LiveVault {
                 let command = self.command(Action::AddFileVersion {
                     node_id: node,
                     expected_revision: revision,
-                    version_id: match restored {
-                        Some(_) => *version_id,
-                        None => gramvault_domain::VersionId::new_random(),
-                    },
-                    blob_id: restored.unwrap_or_else(BlobId::new_random),
+                    version_id: gramvault_domain::VersionId::new_random(),
+                    blob_id: BlobId::new_random(),
                 });
                 if after.is_empty() {
                     // Refused now, while the change is still in the list:
                     // queued, it would fail once an earlier edit is confirmed.
                     let ops = FileOps::new(self.handle(), self.vault());
-                    if let Some(content) = restored {
-                        return ops
-                            .restore_content(node, content, *version_id, revision)
-                            .await
-                            .map(drop)
-                            .map_err(VaultError::from);
-                    }
                     ops.editable(node).await?;
                     self.handle().validate(command.clone()).await?;
                 }

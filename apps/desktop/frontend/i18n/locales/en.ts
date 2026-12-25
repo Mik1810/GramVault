@@ -1000,6 +1000,7 @@ export const en = {
       relocated: { one: '{count} file renamed or moved, without uploading it again.', other: '{count} files renamed or moved, without uploading them again.' },
       modifiedNote: 'Modified files are uploaded to the archive again.',
       excluded: { one: '{count} item excluded by you.', other: '{count} items excluded by you.' },
+      held: { one: '{count} file restored to an earlier version in the archive: it is uploaded only when it changes on this PC.', other: '{count} files restored to an earlier version in the archive: they are uploaded only when they change on this PC.' },
     },
     changes: { new: 'new', modified: 'modified', trashed: 'was in the trash', renamed: 'renamed', moved: 'moved' },
     reasons: {

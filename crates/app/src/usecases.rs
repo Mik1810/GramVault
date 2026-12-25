@@ -178,12 +178,15 @@ impl FileOps {
     /// Makes the content of an earlier `version` of `node` current again
     /// (#115): a new version that refers to the content already on the
     /// channel, so no data is sent and the history is kept. `seen` is the
-    /// revision the user chose from: any change since then refuses it.
+    /// revision the user chose from: any change since then refuses it. The
+    /// caller chooses the id of the version `added`, to hold the synced
+    /// folders before the restore is queued.
     pub async fn restore_version(
         &self,
         node: NodeId,
         version: VersionId,
         seen: Revision,
+        added: VersionId,
     ) -> Result<OperationSnapshot, OpsError> {
         self.unchanged(node, seen).await?;
         let content = match self
@@ -195,7 +198,7 @@ impl FileOps {
             Err(CatalogError::Corrupt) => return Err(OpsError::VersionUnavailable),
             content => content?,
         };
-        self.restore_content(node, content.blob_id, VersionId::new_random(), seen)
+        self.restore_content(node, content.blob_id, added, seen)
             .await
     }
 

@@ -12,7 +12,7 @@ use gramvault_app::{
     user_error::{Code, UserError},
 };
 use gramvault_catalog::queries::sync::SyncView;
-use gramvault_domain::{LogicalName, NodeId, NodeKind, OperationId, VaultId};
+use gramvault_domain::{LogicalName, NodeId, NodeKind, OperationId, Revision, VaultId, VersionId};
 use gramvault_platform::paths::AppPaths;
 use gramvault_protocol::scalars::Timestamp;
 use serde::Serialize;
@@ -177,35 +177,43 @@ fn failures(beside: &Path, id: Uuid) -> BTreeMap<String, Failed> {
     SyncConfig::load_memory(beside, id).map_or_else(|_| BTreeMap::new(), |memory| memory.failed)
 }
 
-/// Whether two synced folders would write below the same archive folder.
-/// Synced by themselves, they would replace each other's files for ever.
-fn shares_target(view: &SyncView, folders: &[SyncFolder], id: Uuid) -> bool {
-    let parents: HashMap<NodeId, NodeId> = view
-        .tree
+/// The folder of each file and folder of the archive.
+fn parents(view: &SyncView) -> HashMap<NodeId, NodeId> {
+    view.tree
         .iter()
         .filter_map(|entry| Some((entry.node.id, entry.node.parent_id?)))
         .chain(view.pending.iter().filter_map(|claim| {
             let (node, _) = claim.created?;
             Some((node, claim.place.as_ref()?.0))
         }))
-        .collect();
-    let below = |mut node: NodeId, above: NodeId| {
-        for _ in 0..=parents.len() {
-            if node == above {
-                return true;
-            }
-            match parents.get(&node) {
-                Some(parent) => node = *parent,
-                None => return false,
-            }
+        .collect()
+}
+
+/// Whether `node` is `above`, or is somewhere below it.
+fn below(parents: &HashMap<NodeId, NodeId>, mut node: NodeId, above: NodeId) -> bool {
+    for _ in 0..=parents.len() {
+        if node == above {
+            return true;
         }
-        false
-    };
+        match parents.get(&node) {
+            Some(parent) => node = *parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Whether two synced folders would write below the same archive folder.
+/// Synced by themselves, they would replace each other's files for ever.
+fn shares_target(view: &SyncView, folders: &[SyncFolder], id: Uuid) -> bool {
+    let parents = parents(view);
     let Some(own) = folders.iter().find(|folder| folder.id == id) else {
         return false;
     };
     folders.iter().any(|other| {
-        other.id != id && (below(own.target, other.target) || below(other.target, own.target))
+        other.id != id
+            && (below(&parents, own.target, other.target)
+                || below(&parents, other.target, own.target))
     })
 }
 
@@ -312,6 +320,9 @@ pub fn add(archive: &Archive, source: PathBuf, target: NodeId) -> Result<Uuid, U
         error: None,
         exclude: Exclusions::default(),
     });
+    // First: without it the folder could undo a restore.
+    SyncConfig::inherit_holds(&archive.folder()?, id)
+        .map_err(|error| UserError::new(Code::LocalFiles).detail(error))?;
     archive.save(&config)?;
     Ok(id)
 }
@@ -460,7 +471,11 @@ pub fn unattended(
     if !still_excludes(archive, id, &plan.exclusions) {
         return Ok(false);
     }
-    if let Some(paused) = pause_needed(plan) {
+    let lost = SyncConfig::load_memory(&archive.folder()?, id)
+        .map_err(|error| UserError::new(Code::LocalFiles).detail(error))?
+        .lost
+        .is_some();
+    if let Some(paused) = pause_needed(plan, lost) {
         change(archive, id, |folder| {
             if folder.exclude == plan.exclusions {
                 folder.paused = Some(paused);
@@ -482,12 +497,62 @@ fn update_memory(
     edit: impl FnOnce(&mut Memory),
 ) -> Result<(), UserError> {
     let _settings = settings();
+    edit_memory(archive, id, edit)
+}
+
+/// The same, with the settings already held.
+fn edit_memory(
+    archive: &Archive,
+    id: Uuid,
+    edit: impl FnOnce(&mut Memory),
+) -> Result<(), UserError> {
     let beside = archive.folder()?;
     let mut memory = SyncConfig::load_memory(&beside, id)
         .map_err(|error| UserError::new(Code::LocalFiles).detail(error))?;
     edit(&mut memory);
     SyncConfig::save_memory(&beside, id, memory)
         .map_err(|error| UserError::new(Code::LocalFiles).detail(error))
+}
+
+/// Before an earlier version of `node` is restored as the version `added`
+/// (#115): the synced folders will not upload the content it has now over it.
+/// All of them are told, as the file may be moved below another, and so are
+/// those added later (the nil folder). An error means the restore must not
+/// start.
+pub fn hold_restored(
+    archive: &Archive,
+    view: &SyncView,
+    node: NodeId,
+    seen: Revision,
+    added: VersionId,
+) -> Result<(), UserError> {
+    let entry = view
+        .tree
+        .iter()
+        .find(|entry| entry.node.id == node)
+        .ok_or_else(|| UserError::new(Code::EditMissing))?;
+    let (Some(current), Some(size), Some(sha256)) = (entry.version_id, entry.size, entry.sha256)
+    else {
+        return Err(UserError::new(Code::EditMissing));
+    };
+    // The content to hold is the one of the revision the user chose from.
+    if entry.node.revision != seen {
+        return Err(UserError::new(Code::VersionChanged));
+    }
+    let entries: HashMap<NodeId, _> = view
+        .tree
+        .iter()
+        .map(|entry| (entry.node.id, entry))
+        .collect();
+    let path = gramvault_app::sync::path_in(view, &entries, node);
+    let _settings = settings();
+    let folders = archive.config()?.folders;
+    for id in folders.iter().map(|folder| folder.id).chain([Uuid::nil()]) {
+        edit_memory(archive, id, |memory| {
+            memory.hold(node, added, current, (size, sha256), path.clone());
+        })?;
+    }
+    Ok(())
 }
 
 /// What a run settled: failed uploads are remembered, with the file as it was
@@ -518,11 +583,18 @@ pub fn note(
 }
 
 /// After a run that ended. The pause is over only if all the user confirmed
-/// was gone through: "Stop" leaves it.
-pub fn remember(archive: &Archive, id: Uuid, run: &Run) -> Result<(), UserError> {
+/// was gone through: "Stop" leaves it. `reviewed`: the user saw the changes and
+/// confirmed them, which also makes up for lost holds.
+pub fn remember(archive: &Archive, id: Uuid, run: &Run, reviewed: bool) -> Result<(), UserError> {
     note(archive, id, &run.left, &run.confirmed)?;
     if run.stopped() {
         return Ok(());
+    }
+    if reviewed && run.shows_lost.is_some() {
+        update_memory(archive, id, |memory| {
+            // Not a later loss: its preview was not seen.
+            memory.lost = memory.lost.filter(|lost| run.shows_lost != Some(*lost));
+        })?;
     }
     change(archive, id, |folder| folder.paused = None)
 }
@@ -555,25 +627,34 @@ pub fn scan(
     let cache = SyncConfig::load_cache(&beside, id);
     let memory = SyncConfig::load_memory(&beside, id)
         .map_err(|error| UserError::new(Code::LocalFiles).detail(error))?;
-    let (plan, cache) = build(
+    let (mut plan, cache) = build(
         &folder.source,
         folder.target,
         view,
         &cache,
         &memory.seen,
+        &memory.holds,
         &folder.exclude,
         cancel,
         &mut |count| seen.store(count, Ordering::Relaxed),
     )
     .map_err(scan_error)?;
-    // Losing this only means a rename is uploaded as a new file.
+    // Losing this only means a rename is uploaded as a new file, and that a
+    // file held after a restore is let go at a later check.
+    let mut lost = None;
     let _ = update_memory(archive, id, |memory| {
+        // The loss as it is written down now.
+        lost = memory.lost;
         // Under the settings lock: a check made with other exclusions would
         // forget what it did not look at.
         if still_excludes(archive, id, &plan.exclusions) {
             memory.seen.clone_from(&plan.seen);
+            memory
+                .holds
+                .retain(|hold| !plan.released.contains(&hold.version));
         }
     });
+    plan.lost = lost;
     // Losing the cache only means reading the files again.
     let _ = SyncConfig::save_cache(&beside, id, cache);
     Ok(plan)
@@ -712,6 +793,8 @@ pub struct Status {
     pub queued: u64,
     pub ignored: u64,
     pub excluded: u64,
+    /// Left as they are after an earlier version was restored.
+    pub held: u64,
     pub bytes: u64,
     pub skipped: u64,
     pub uploaded: u64,
@@ -1030,6 +1113,7 @@ impl Jobs {
                 status.queued = plan.queued;
                 status.ignored = plan.ignored;
                 status.excluded = plan.excluded;
+                status.held = plan.held.len() as u64;
                 status.bytes = plan.bytes;
                 status.skipped = plan.skipped.len() as u64;
                 status.files = plan.items.len() as u64;
