@@ -93,6 +93,6 @@ Sul canale di test restano, come documenti con didascalia e non come file dell'a
 | Via | WebM (VP8) | MP3 | MP4 (H.264) |
 | --- | --- | --- | --- |
 | Protocollo personalizzato | non parte (errore 4) | non parte | non parte |
-| Server su 127.0.0.1 | parte in 0,2 s, salti circa 0,1 s | parte, salti immediati | non parte: manca `gstreamer1.0-libav` |
+| Server su 127.0.0.1 | parte in 0,2 s, salti circa 0,1 s | parte, salti immediati | parte in 0,2 s, salti entro 0,1 s, con `gstreamer1.0-libav` |
 
-Su Linux serve quindi il server su loopback con identificativo casuale. Da decidere come fornire il decodificatore H.264 in AppImage e deb; non provato con `gstreamer1.0-libav` installato né dentro l’app Tauri.
+Su Linux serve quindi il server su loopback con identificativo casuale. Da decidere come fornire il decodificatore H.264 in AppImage e deb; non provato dentro l’app Tauri. L’MP4 è stato provato con il pacchetto estratto in una cartella temporanea, non installato; senza, non parte.
