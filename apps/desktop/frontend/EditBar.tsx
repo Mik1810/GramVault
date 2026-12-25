@@ -68,7 +68,7 @@ function outcome(item: Finished): string {
     }
     case 'apply_left_out': {
       const put = (item.result ?? {}) as { applied?: number; failed?: { reason: string }[] };
-      if (put.failed?.length) return t('leftOut.partial', { done: put.applied ?? 0, refused: put.failed.map((entry) => reasonText(entry.reason)).join(' · ') });
+      if (put.failed?.length) return t('leftOut.partial', { done: put.applied ?? 0, refused: put.failed.map((entry) => reasonText(entry.reason)).join(' - ') });
       return t('leftOut.applied', { count: put.applied ?? 0 });
     }
     case 'queue_downloads': return t('toast.downloadsQueued');
@@ -95,7 +95,7 @@ function outcome(item: Finished): string {
       const files = result.files ? t('toast.files', { count: result.files }) : '';
       const folders = result.folders ? t('toast.folders', { count: result.folders }) : '';
       const items = files && folders ? t('toast.both', { files, folders }) : files || folders;
-      const skipped = (result.skipped ?? []).map((entry) => itemReason(entry.name, skipReason(entry.reason))).join(' · ');
+      const skipped = (result.skipped ?? []).map((entry) => itemReason(entry.name, skipReason(entry.reason))).join(' - ');
       if (!items && skipped) return t('toast.notUploaded', { skipped });
       return [t('toast.queuedUpload', { items }), skipped ? t('toast.skippedList', { list: skipped }) : ''].filter(Boolean).join(' ');
     }
@@ -106,7 +106,7 @@ function outcome(item: Finished): string {
     }
     case 'startup_check': case 'reconnect_check': {
       const check = (item.result ?? {}) as Check;
-      const problems = checkProblems(item.result).join(' · ');
+      const problems = checkProblems(item.result).join(' - ');
       const after = item.command === 'reconnect_check';
       const line = problems ? t(after ? 'toast.checkProblemsAfter' : 'toast.checkProblems', { problems }) : t(after ? 'toast.checkOkAfter' : 'toast.checkOk');
       return [line, check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : ''].filter(Boolean).join(' ');
@@ -114,7 +114,7 @@ function outcome(item: Finished): string {
     case 'channel_recheck': {
       // Shown only when something is new: a block, lost access or changes applied.
       const check = (item.result ?? {}) as Check;
-      const problems = checkProblems(item.result).join(' · ');
+      const problems = checkProblems(item.result).join(' - ');
       const applied = check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : '';
       return [problems ? t('toast.checkProblems', { problems }) : '', applied].filter(Boolean).join(' ') || t('toast.checkOk');
     }
@@ -126,7 +126,7 @@ function outcome(item: Finished): string {
       // A selection: some elements may be refused while the others go ahead.
       const batch = item.result as { done?: number; failed?: { name: string | null; reason: string }[] } | null;
       if (batch?.failed?.length) {
-        const refused = batch.failed.map((entry) => itemReason(entry.name, failureReason(entry.reason))).join(' · ');
+        const refused = batch.failed.map((entry) => itemReason(entry.name, failureReason(entry.reason))).join(' - ');
         return t('toast.partial', { title, done: batch.done ?? 0, refused });
       }
       if (batch?.done && batch.done > 1) return t('toast.queuedMany', { title, count: batch.done });
@@ -186,7 +186,7 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
     </div>
     <p className="hint">{!shown ? (wanted === 'upload' ? t('progress.preparing') : t('progress.starting'))
       : finishing ? t('progress.finishing', { size: megabytes(shown.total) })
-        : [t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) }), rate > 0 ? t('progress.rate', { rate: megabytes(rate) }) : '', eta].filter(Boolean).join(' · ')}</p>
+        : [t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) }), rate > 0 ? t('progress.rate', { rate: megabytes(rate) }) : '', eta].filter(Boolean).join(' - ')}</p>
   </div>;
 }
 type Failure = { name: string | null; kind: string; reason: string | null };

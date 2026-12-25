@@ -86,7 +86,7 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   if (sent && percent !== null) {
     const eta = left === null ? '' : remaining(left);
     const part = entry.parts && entry.part ? t('transfers.part', { part: entry.part, parts: entry.parts }) : '';
-    detail = [detail, part, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) }), eta].filter(Boolean).join(' · ');
+    detail = [detail, part, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) }), eta].filter(Boolean).join(' - ');
   }
   if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = t('transfers.retryIn', { seconds: Math.ceil(entry.retry_in_ms / 1000) });
   if (entry.stage === 'failed' && entry.reason) detail = t('transfers.failedReason', { reason: failureReason(entry.reason) });
@@ -130,7 +130,7 @@ function DownloadRow({ item, live, received }: {
           : running ? t('transfers.downloading') : t('transfers.downloadQueued');
   if (percent !== null && received) {
     const eta = left === null ? '' : remaining(left);
-    detail = [detail, t('transfers.sizeOf', { done: size(received.done), total: size(received.total) }), eta].filter(Boolean).join(' · ');
+    detail = [detail, t('transfers.sizeOf', { done: size(received.done), total: size(received.total) }), eta].filter(Boolean).join(' - ');
   }
   return <li className="transfer-row" data-state={state === 'complete' ? 'done' : ended ? 'failed' : 'active'}>
     <span className="transfer-kind" title={t('transfers.download')} aria-label={t('transfers.download')} role="img"><Download aria-hidden="true" /></span>

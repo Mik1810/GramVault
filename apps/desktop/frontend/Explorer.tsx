@@ -1082,7 +1082,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">
-        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{t('explorer.items', { count: total ?? shown.length })}{count > 0 && ` · ${t('explorer.selected', { count })}`}</>}</span>
+        <span aria-live="polite">{!loading && !error && !transfers?.active && <>{t('explorer.items', { count: total ?? shown.length })}{count > 0 && ` - ${t('explorer.selected', { count })}`}</>}</span>
         {loadingMore && <span role="status">{t('explorer.readingMore')}</span>}
       </footer>
 
@@ -1092,7 +1092,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           if (restoreFocus) rows.frame.current?.querySelector<HTMLElement>('[data-row-index][tabindex="0"]')?.focus({ preventScroll: true });
         }} />}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
-        {drag.over && !drag.ids.includes(drag.over) ? t('explorer.moveTo') : t('explorer.move')} · {drag.name}
+        {drag.over && !drag.ids.includes(drag.over) ? t('explorer.moveTo') : t('explorer.move')} - {drag.name}
       </div>}
     </div>
   );

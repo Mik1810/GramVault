@@ -37,6 +37,6 @@ export function readCatalogCheck(result: unknown): CatalogCheck {
 
 /** A problem's count and the first examples, as one line. */
 export function findingValue(finding: CatalogFinding, format: (value: number) => string): string {
-  const examples = finding.examples.length ? ` · ${finding.examples.join(', ')}${finding.count > finding.examples.length ? '…' : ''}` : '';
+  const examples = finding.examples.length ? ` - ${finding.examples.join(', ')}${finding.count > finding.examples.length ? '…' : ''}` : '';
   return `${format(finding.count)}${examples}`;
 }

@@ -69,7 +69,7 @@ function rows(check: Check): Row[] {
   if (n(check.copies_inaccessible)) copies.push(t('check.inaccessibleCount', { count: n(check.copies_inaccessible) }));
   list.push({
     label: t('check.files'),
-    value: [copies.join(' · '), n(check.copies_checked) ? t('check.rechecked', { count: n(check.copies_checked) }) : ''].filter(Boolean).join(' '),
+    value: [copies.join(' - '), n(check.copies_checked) ? t('check.rechecked', { count: n(check.copies_checked) }) : ''].filter(Boolean).join(' '),
     bad: n(check.copies_missing) + n(check.copies_inaccessible) > 0,
   });
   list.push({ label: t('check.queued'), value: count.format(n(check.pending_operations)) });

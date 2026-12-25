@@ -342,7 +342,7 @@ const tools: Tool[] = [...checkTools, ...technicalTools];
 function restoreSummary(check: RestoreCheck, t: ReturnType<typeof useI18n>['t']): string {
   if (check.problems.length) {
     const problems = check.problems.map(({ code, count }) => t(`settings.maintenance.restoreProblems.${code}`, { count }));
-    return t('settings.maintenance.restoreDiffers', { problems: problems.join(' · ') });
+    return t('settings.maintenance.restoreDiffers', { problems: problems.join(' - ') });
   }
   return check.checkpoint === null
     ? t('settings.maintenance.restoreSameFromStart', { count: check.replayed })
@@ -379,7 +379,7 @@ function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: str
       <span>{!outcome.ok ? errorText(outcome.error)
         : restore ? restoreSummary(restore, t)
         : !checks ? t('settings.maintenance.done')
-          : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
+          : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' - ') }) : t('settings.maintenance.allGood')}</span>
       {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
         ? <CheckReport result={outcome.result} />
         : tool.command === 'check_catalog' ? <CatalogCheckReport result={outcome.result} />
