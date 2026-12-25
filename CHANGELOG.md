@@ -2,7 +2,7 @@
 
 All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
-## [Unreleased]
+## [1.8.0] - 2026-12-25
 
 ### Added
 
