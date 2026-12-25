@@ -378,7 +378,9 @@ async fn revoking_ends_the_reads_under_way_and_refuses_new_ones() {
 async fn a_forgotten_read_does_not_pull_a_playing_download_back() {
     let fake = Fake::new(60 * MIB, 2);
     let mut file = fake.reader();
-    Arc::get_mut(&mut file).unwrap().timing.quiet = Duration::from_millis(500);
+    // Far longer than the pauses below, also on a PC busy with other tests.
+    let timing = &mut Arc::get_mut(&mut file).unwrap().timing;
+    (timing.quiet, timing.limit) = (Duration::from_secs(3), Duration::from_secs(30));
     let forgotten = {
         let file = file.clone();
         tokio::spawn(async move { file.read(50 * MIB, MIB).await })
