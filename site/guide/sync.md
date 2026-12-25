@@ -21,11 +21,15 @@ Open a folder's row and turn on **Sync automatically**. While GramVault is runni
 - If an automatic sync could not happen, the folder says why.
 - A mark on the **Settings** button says that a sync is running or paused.
 
-A modified file replaces the one in the archive, and the app cannot yet bring the earlier version back. Turn automatic sync on only for folders where that is what you want.
+A modified file replaces the one in the archive. The earlier one stays among its [versions](./files#earlier-versions), and you can restore it.
 
 ## Renamed and moved files
 
 A file you rename, or move to a folder the archive already has, is renamed or moved there without being uploaded again. This needs one earlier check of the folder, and works when its content matches exactly one file. In the other cases, such as a renamed folder, or a file both renamed and moved, the file is uploaded under its new place and the old one stays in the archive.
+
+## Restored files
+
+When you [restore an earlier version](./files#earlier-versions) of a synced file, the copy on the PC stays as it is. The PC where you restore does not upload the replaced content again, and the preview says so; syncing that file resumes when you change it. Another PC that syncs the same file does not know, and can upload its own copy again. If you rename the file on the PC after restoring, it is uploaded as a new file.
 
 ## What is never deleted
 

@@ -48,6 +48,17 @@ Drag files and folders onto another folder, in the list or in the tree. Moving w
 
 Renaming and moving change only the catalog: nothing is uploaded again. GramVault records the change in the channel in the background.
 
+## Earlier versions
+
+When a file is replaced by a newer one, from a synced folder or from [File Explorer](./file-explorer), the archive keeps the earlier contents. Select the file and click the clock icon in **Details**, or right-click it and choose **Versions**: the window lists every version with its date and size. Dates come from the clock of the PC that uploaded each version.
+
+- **Restore** makes an earlier version current again, after asking. Nothing is uploaded again and nothing is lost: the version you replace stays in the list.
+- **Download** saves a copy of that version, with its date in the name, for example `Report (version 2026-12-24 18.30).docx`.
+
+A version marked **same as current** has the content the file has now, so there is nothing to restore. One marked **no longer available** has lost its document in the channel.
+
+If the file is in a [synced folder](./sync), the copy on the PC is not touched: see [Restored files](./sync#restored-files).
+
 ## The Status column
 
 The **Status** column tells you where each file's bytes stand:

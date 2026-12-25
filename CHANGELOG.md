@@ -2,6 +2,25 @@
 
 All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Earlier versions of a file**: the clock icon in the Details pane, or Versions
+  in the right-click menu, lists them with date and size. Restore one without
+  uploading it again, or download a copy with its date in the name. Synced
+  folders on this PC do not upload the replaced content again.
+
+### Changed
+
+- The catalog on this PC moves to a new format when the archive opens: an
+  earlier GramVault can no longer open it.
+
+### Fixed
+
+- In File Explorer, a downloaded file follows a newer version of the same size,
+  and one that is only renamed is no longer downloaded or uploaded again.
+
 ## [1.8.0] - 2026-12-25
 
 ### Added
