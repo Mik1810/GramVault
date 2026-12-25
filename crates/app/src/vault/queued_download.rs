@@ -103,10 +103,17 @@ impl LiveVault {
     ) -> Result<bool, VaultError> {
         let catalog = self.handle();
         let Some(job) = catalog.downloads(self.vault(), true, 1).await?.pop() else {
+            if runner.job.is_some() {
+                live.set_download_frame(None);
+            }
             *runner = DownloadRunner::default();
             return Ok(false);
         };
         if runner.job != Some(job.id) {
+            // The job before was cancelled: its bar goes with it.
+            if runner.job.is_some() {
+                live.set_download_frame(None);
+            }
             *runner = DownloadRunner {
                 job: Some(job.id),
                 ..DownloadRunner::default()

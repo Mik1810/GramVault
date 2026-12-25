@@ -53,6 +53,13 @@ pub struct Frame {
     pub whole: u64,
 }
 
+impl Frame {
+    /// Whether `file` is the part this frame is about.
+    fn counts(&self, file: &FileState) -> bool {
+        file.direction == Direction::Download && file.total == self.stored_part.unwrap_or(self.part)
+    }
+}
+
 /// Control documents (events, bootstrap, checkpoint roots) are a few KiB;
 /// below this size a file is not shown, so the bar follows the user's files.
 pub const MIN_SHOWN: u64 = 64 * 1024;
@@ -60,9 +67,14 @@ pub const MIN_SHOWN: u64 = 64 * 1024;
 #[derive(Default)]
 pub struct Transfers {
     files: BTreeMap<i64, FileState>,
+    /// What is moving now: decisions such as whether to wait read this.
     last: Option<TransferProgress>,
+    /// What the hook was told: also a file in parts between two parts.
+    told: Option<TransferProgress>,
     hook: Option<ProgressHook>,
     frame: Option<Frame>,
+    /// Bytes of the framed part TDLib has downloaded so far.
+    reached: u64,
 }
 
 impl Transfers {
@@ -72,6 +84,9 @@ impl Transfers {
 
     /// Sets or clears the frame of a file in parts being downloaded.
     pub fn set_frame(&mut self, frame: Option<Frame>) {
+        if self.frame != frame {
+            self.reached = 0;
+        }
         self.frame = frame;
         self.publish();
     }
@@ -113,20 +128,43 @@ impl Transfers {
         };
         match state {
             Some(state) => {
+                self.reach(&state);
                 self.files.insert(id, state);
             }
             None => {
-                self.files.remove(&id);
+                // The last report of a download says how far it got.
+                if let Some(ended) = self.files.remove(&id) {
+                    let done = file["local"]["downloaded_size"].as_u64().unwrap_or(0);
+                    self.reach(&FileState { done, ..ended });
+                }
             }
         }
         self.publish();
     }
 
-    /// Hands a changed summary to the hook.
+    /// Notes how far the framed part is, when `file` is that part.
+    fn reach(&mut self, file: &FileState) {
+        if let Some(frame) = self.frame
+            && frame.counts(file)
+        {
+            self.reached = self.reached.max(file.done.min(frame.part));
+        }
+    }
+
+    /// Hands a changed summary to the hook. Between two parts of a file
+    /// nothing moves, which is not the end: the hook keeps the last value.
     fn publish(&mut self) {
-        let next = self.summary();
-        if next != self.last {
-            self.last = next;
+        self.last = self.summary();
+        let next = self.last.or_else(|| {
+            self.frame.map(|frame| TransferProgress {
+                direction: Direction::Download,
+                done: (frame.before + self.reached).min(frame.whole),
+                total: frame.whole,
+                files: 1,
+            })
+        });
+        if next != self.told {
+            self.told = next;
             if let Some(hook) = self.hook.as_mut() {
                 hook(next);
             }
@@ -168,10 +206,7 @@ impl Transfers {
                 file.total.max(file.done),
             );
             // A part of the file in parts being rebuilt counts as the file.
-            if let Some(frame) = self.frame.filter(|frame| {
-                direction == Direction::Download
-                    && file.total == frame.stored_part.unwrap_or(frame.part)
-            }) {
+            if let Some(frame) = self.frame.filter(|frame| frame.counts(file)) {
                 done = (frame.before + done.min(frame.part)).min(frame.whole);
                 total = frame.whole;
             }
@@ -293,6 +328,53 @@ mod tests {
         stopped["file"]["local"]["is_downloading_active"] = json!(false);
         transfers.observe(&stopped);
         assert_eq!(transfers.current().map(|p| p.files), Some(1));
+    }
+
+    /// Between two parts the bar jumped to 100% and came back: the window
+    /// was told that nothing was moving, as at the end.
+    #[test]
+    fn between_two_parts_the_bar_keeps_its_value() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut transfers = Transfers::default();
+        let sink = seen.clone();
+        transfers.set_hook(Some(Box::new(move |progress: Option<TransferProgress>| {
+            sink.lock().unwrap().push(progress.map(|p| p.done))
+        })));
+        let frame = |before| {
+            Some(Frame {
+                before,
+                part: 400_000,
+                stored_part: Some(400_500),
+                whole: 800_000,
+            })
+        };
+        let stop = |id, done| {
+            let mut update = download(id, done, 400_500);
+            update["file"]["local"]["is_downloading_active"] = json!(false);
+            update
+        };
+        transfers.set_frame(frame(0));
+        transfers.observe(&download(1, 100_000, 400_500));
+        transfers.observe(&stop(1, 400_500));
+        // Nothing moves, and decisions still see that.
+        assert_eq!(transfers.current(), None);
+        // The copy of a finished part goes: not the next part's bytes.
+        transfers.set_frame(frame(400_000));
+        transfers.observe(&stop(1, 0));
+        transfers.observe(&download(2, 50_000, 400_500));
+        transfers.observe(&stop(2, 400_500));
+        transfers.set_frame(None);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                Some(0),
+                Some(100_000),
+                Some(400_000),
+                Some(450_000),
+                Some(800_000),
+                None
+            ]
+        );
     }
 
     /// A file in parts (#87): the part TDLib downloads counts with the bytes

@@ -10,6 +10,7 @@ import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { finished, line } from './progressText';
 import { nextScope, shownOutcome, type Scope } from './toastScope';
 import { reasonText } from './LeftOutDialog';
 import { UpdateNotice } from './UpdateNotice';
@@ -173,7 +174,7 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
   const first = sticky.current.samples[0];
   const rate = fresh && first && now - first.at > 1000 ? (fresh.done - first.done) / ((now - first.at) / 1000) : 0;
   const percent = shown && shown.total > 0 ? Math.min(100, Math.floor((shown.done / shown.total) * 100)) : null;
-  const finishing = shown !== null && !fresh;
+  const finishing = shown !== null && finished(wanted, fresh);
   const eta = fresh && rate > 0 ? remaining((fresh.total - fresh.done) / rate) : '';
   const title = wanted === 'upload' ? t('progress.upload') : busy === 'open_file' ? t('progress.open') : t('progress.download');
   return <div className="progress">
@@ -185,8 +186,9 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
       <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${finishing ? 100 : percent}%` }} />
     </div>
     <p className="hint">{!shown ? (wanted === 'upload' ? t('progress.preparing') : t('progress.starting'))
-      : finishing ? t('progress.finishing', { size: megabytes(shown.total) })
-        : [t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) }), rate > 0 ? t('progress.rate', { rate: megabytes(rate) }) : '', eta].filter(Boolean).join(' - ')}</p>
+      : finishing ? t(wanted === 'upload' ? 'progress.finishing' : 'progress.saving', { size: megabytes(shown.total) })
+        : line('', [rate > 0 ? t('progress.ofAt', { done: megabytes(shown.done), total: megabytes(shown.total), rate: megabytes(rate) })
+          : t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) })], eta)}</p>
   </div>;
 }
 type Failure = { name: string | null; kind: string; reason: string | null };

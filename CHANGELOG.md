@@ -22,6 +22,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   and one that is only renamed is no longer downloaded or uploaded again.
 - On Linux the window no longer grows a little each time it opens, and no
   window opens larger than its screen.
+- Downloading a file stored in parts, the bar no longer jumps to 100% and back
+  between two parts.
 
 ## [1.8.0] - 2026-12-25
 

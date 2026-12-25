@@ -539,7 +539,8 @@ export const en = {
     starting: 'Starting the download…',
     finishing: '{size} transferred - confirming on Telegram…',
     of: '{done} of {total}',
-    rate: '{rate}/s',
+    ofAt: '{done} of {total} at {rate}/s',
+    saving: '{size} downloaded - saving the file…',
     about: 'about {time}',
   },
   /** The progress of a catalog rebuild from the channel (UI-03). */

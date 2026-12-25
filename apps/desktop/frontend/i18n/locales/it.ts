@@ -527,7 +527,8 @@ export const it: Messages = {
     starting: 'Avvio del download…',
     finishing: '{size} trasferiti - conferma su Telegram…',
     of: '{done} di {total}',
-    rate: '{rate}/s',
+    ofAt: '{done} di {total} a {rate}/s',
+    saving: '{size} scaricati - salvataggio del file…',
     about: 'circa {time}',
   },
   rebuild: {
