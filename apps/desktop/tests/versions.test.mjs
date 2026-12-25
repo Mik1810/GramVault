@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chosenVersion, firstChoice, restorable, versionNote, versionStamp } from '../frontend/versions.ts';
+import { chosenVersion, firstChoice, needsSeconds, restorable, versionNote, versionStamp } from '../frontend/versions.ts';
 
 const item = (version, over = {}) => ({
   version, current: false, added_at: '2026-12-22T08:12:00Z', size: 1, same_as_current: false, usable: true, ...over,
@@ -35,4 +35,10 @@ test('a pick never moves to another version by itself', () => {
 test('the date in a file name is local and has no forbidden character', () => {
   const local = new Date(2026, 0, 5, 8, 7).toISOString();
   assert.equal(versionStamp(local), '2026-01-05 08.07');
+  assert.equal(versionStamp(new Date(2026, 0, 5, 8, 7, 3).toISOString(), true), '2026-01-05 08.07.03');
+});
+
+test('seconds are shown only to tell versions of the same minute apart', () => {
+  const list = ['20:07:10', '20:07:51', '20:08:24'].map((time) => item(time, { added_at: `2026-12-25T${time}Z` }));
+  assert.deepEqual(list.map((entry) => needsSeconds(list, entry)), [true, true, false]);
 });

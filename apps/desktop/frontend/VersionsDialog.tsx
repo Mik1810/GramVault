@@ -4,9 +4,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { size } from './Explorer';
 import { dateFormat, t } from './i18n';
 import { ErrorMessage, toUserError, type UserError } from './i18n/errors';
-import { chosenVersion, firstChoice, restorable, versionNote, versionStamp, type FileVersion, type FileVersions } from './versions';
+import { chosenVersion, firstChoice, needsSeconds, restorable, versionNote, versionStamp, type FileVersion, type FileVersions } from './versions';
 
-const moment = dateFormat({ dateStyle: 'medium', timeStyle: 'short' });
+const minute = dateFormat({ dateStyle: 'medium', timeStyle: 'short' });
+const second = dateFormat({ dateStyle: 'medium', timeStyle: 'medium' });
 
 /**
  * The versions of a file (#115): pick one, then restore it or save a copy.
@@ -61,6 +62,7 @@ export function VersionsDialog({ source, node, name, generation, blocked, close,
   }, [account, vault, node, generation]);
 
   const versions = list?.versions ?? [];
+  const when = (item: FileVersion) => (needsSeconds(versions, item) ? second : minute).format(new Date(item.added_at));
   // The question goes away with what it was asked about.
   const question = asking && (working || (list?.revision === asking.seen
     && restorable(versions.find((item) => item.version === asking.item.version)))) ? asking : null;
@@ -87,7 +89,7 @@ export function VersionsDialog({ source, node, name, generation, blocked, close,
     setFailure(null);
     try {
       await invoke('restore_version', { node, version: item.version, seen });
-      restored(moment.format(new Date(item.added_at)));
+      restored(when(item));
       close();
     } catch (reason) {
       setFailure(toUserError(reason));
@@ -111,7 +113,7 @@ export function VersionsDialog({ source, node, name, generation, blocked, close,
             <label data-on={chosen?.version === item.version ? '' : undefined} data-off={item.usable ? undefined : ''}>
               <input type="radio" name="version" checked={chosen?.version === item.version} disabled={!item.usable || !!question}
                 onChange={() => { setPicked(item.version); setFailure(null); }} />
-              <span className="versions-date">{moment.format(new Date(item.added_at))}</span>
+              <span className="versions-date">{when(item)}</span>
               {note && <span className={note === 'current' ? 'versions-current' : 'hint'}>{t(`versions.${note}`)}</span>}
               <span className="hint">{size(String(item.size))}</span>
             </label>
@@ -120,7 +122,7 @@ export function VersionsDialog({ source, node, name, generation, blocked, close,
       {!error && versions.length === 1 && <p className="hint">{t('versions.only')}</p>}
       {failure && <ErrorMessage error={failure} />}
       {question ? <div className="versions-ask" role="group" aria-labelledby="versions-ask">
-        <strong id="versions-ask">{t('versions.ask', { date: moment.format(new Date(question.item.added_at)) })}</strong>
+        <strong id="versions-ask">{t('versions.ask', { date: when(question.item) })}</strong>
         <p className="hint">{t('versions.askText')}</p>
         <div className="dialog-actions">
           <button type="button" className="action" autoFocus disabled={working} onClick={() => setAsking(null)}>{t('common.cancel')}</button>
@@ -129,7 +131,7 @@ export function VersionsDialog({ source, node, name, generation, blocked, close,
       </div> : <div className="dialog-actions">
         <button type="button" className="action" onClick={close}>{t('common.close')}</button>
         <button type="button" className="action" disabled={!!error || !chosen || blocked} onClick={() => {
-          download(chosen!.version, chosen!.current ? null : t('versions.fileLabel', { date: versionStamp(chosen!.added_at) }));
+          download(chosen!.version, chosen!.current ? null : t('versions.fileLabel', { date: versionStamp(chosen!.added_at, needsSeconds(versions, chosen!)) }));
           close();
         }}><Download aria-hidden="true" />{t('explorer.download')}</button>
         <button type="button" className="action primary" disabled={!!error || !restorable(chosen) || blocked}

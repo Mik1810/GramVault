@@ -37,9 +37,14 @@ export function chosenVersion(versions: readonly FileVersion[], picked: string |
   return versions.find((item) => item.version === picked && item.usable);
 }
 
+/** Another version was added in the same minute: only the seconds tell them apart. */
+export function needsSeconds(versions: readonly FileVersion[], item: FileVersion): boolean {
+  return versions.some((other) => other.version !== item.version && versionStamp(other.added_at) === versionStamp(item.added_at));
+}
+
 /** The local date and time for a file name: no colon, which Windows forbids. */
-export function versionStamp(addedAt: string): string {
+export function versionStamp(addedAt: string, seconds = false): string {
   const at = new Date(addedAt);
   const two = (value: number) => String(value).padStart(2, '0');
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}.${two(at.getMinutes())}`;
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}.${two(at.getMinutes())}${seconds ? `.${two(at.getSeconds())}` : ''}`;
 }
