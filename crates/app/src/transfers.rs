@@ -19,6 +19,7 @@ pub use scheduler::{
 };
 pub use staging::{PartedFile, Prepared, StagedFile, Stager, StagingError};
 pub(crate) use staging::{is_link, open_regular, read_stable, stream, verify_download};
+pub(crate) use tdlib::abandon_download;
 pub(crate) use tdlib::control_name;
 pub(crate) use tdlib::download_cached;
 pub(crate) use tdlib::restore_holds;

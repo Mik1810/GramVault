@@ -678,6 +678,35 @@ async fn resume_queued_download(uncommitted_bytes: usize, encrypted: bool) {
         .await
         .unwrap();
     assert_eq!(catalog.download_count(vault).await.unwrap(), 1);
+    // The one running can be cancelled too, once, and does not come back.
+    for changed in [1, 0] {
+        assert_eq!(
+            catalog
+                .change_download(vault, DownloadChange::Cancel(job.id, time()))
+                .await
+                .unwrap(),
+            changed
+        );
+    }
+    assert_eq!(
+        catalog
+            .change_download(vault, DownloadChange::Start(job.id))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(catalog.download_count(vault).await.unwrap(), 0);
+    let ended = catalog.downloads(vault, false, 10).await.unwrap();
+    assert!(ended.iter().all(|job| job.state == "cancelled"));
+    // The same file can be asked for again, from the beginning.
+    let again = DownloadChange::Enqueue {
+        nodes: vec![node],
+        destination,
+        at: time(),
+    };
+    assert_eq!(catalog.change_download(vault, again).await.unwrap(), 1);
+    let again = catalog.downloads(vault, true, 1).await.unwrap().remove(0);
+    assert_eq!((again.state.as_str(), again.parts_done), ("queued", 0));
 }
 
 /// Records the progress frames; with `slow`, answers `InProgress` once per

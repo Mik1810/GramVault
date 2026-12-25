@@ -147,7 +147,7 @@ function DownloadRow({ item, live, received }: {
     </div>
     <div className="transfer-side">
       {at && <time className="transfer-time" dateTime={at}>{when.format(new Date(at))}</time>}
-      {state === 'queued' && <button className="action" onClick={() => void live.send({ command: 'cancel_download', job: item.id })} title={t('transfers.removeTip')}>{t('transfers.cancel')}</button>}
+      {(state === 'queued' || state === 'running') && <button className="action" onClick={() => void live.send({ command: 'cancel_download', job: item.id })} title={t(state === 'queued' ? 'transfers.removeTip' : 'transfers.stopTip')}>{t('transfers.cancel')}</button>}
     </div>
   </li>;
 }

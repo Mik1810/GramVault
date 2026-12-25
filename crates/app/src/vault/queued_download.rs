@@ -2,7 +2,7 @@ use super::{CopyCheck, LiveVault, VaultError, copies::LocalCopies};
 use crate::{
     cache::{self, CacheError, ExportOutcome},
     live_session::LiveSession,
-    transfers::{DownloadError, discard_queued_assembly, queued_directory},
+    transfers::{DownloadError, abandon_download, discard_queued_assembly, queued_directory},
     usecases::{FileOps, OpsError},
     user_error::UserError,
 };
@@ -71,15 +71,60 @@ impl LiveVault {
         Ok(json!({ "queued": u8::from(queued) }))
     }
 
-    pub(crate) async fn cancel_download(&self, job: JobId) -> Result<Value, VaultError> {
-        let cancelled = self
-            .handle()
+    /// Takes a download off the queue. One already running stops, and what it
+    /// had fetched is deleted; `shared` as in `abandon_download`. The answer
+    /// is `cancelled: false` when it had already ended.
+    pub(crate) async fn cancel_download(
+        &self,
+        live: &mut LiveSession,
+        job: JobId,
+        shared: bool,
+    ) -> Result<Value, VaultError> {
+        let catalog = self.handle();
+        // Only the first of the queue can be running.
+        let running = catalog
+            .downloads(self.vault(), true, 1)
+            .await?
+            .pop()
+            .filter(|first| first.id == job && first.state == "running");
+        // Recorded first: whatever happens next, it does not start again.
+        let changed = catalog
             .change_download(self.vault(), DownloadChange::Cancel(job, timestamp()?))
             .await?;
-        if cancelled == 0 {
-            return Err(CatalogError::InvalidTransition.into());
+        if changed == 0 {
+            let ended = catalog
+                .downloads(self.vault(), false, 30)
+                .await?
+                .into_iter()
+                .find(|ended| ended.id == job)
+                .ok_or(CatalogError::InvalidTransition)?;
+            // Asked twice, it is still cancelled.
+            return Ok(json!({ "cancelled": ended.state == "cancelled" }));
+        }
+        if let Some(job) = running {
+            live.set_download_frame(None);
+            discard_queued_assembly(&job);
+            if let Ok(content) = catalog.blob_content(self.vault(), job.blob).await {
+                let parts = content.parts.iter().map(|part| part.locator);
+                for document in content.copies.iter().map(|copy| copy.locator).chain(parts) {
+                    abandon_download(live, document, shared).await;
+                }
+            }
         }
         Ok(json!({ "cancelled": true }))
+    }
+
+    /// Deletes what cancelled downloads left in a folder that was away, such
+    /// as on a USB drive. Not waited for: a network folder can take long.
+    pub(super) async fn clear_cancelled_downloads(&self) {
+        let Ok(ended) = self.handle().downloads(self.vault(), false, 30).await else {
+            return;
+        };
+        drop(tokio::task::spawn_blocking(move || {
+            for job in ended.iter().filter(|job| job.state == "cancelled") {
+                discard_queued_assembly(job);
+            }
+        }));
     }
 
     pub(crate) async fn pending_downloads(&self) -> Result<u64, CatalogError> {
@@ -342,6 +387,40 @@ mod tests {
         job.earlier = false;
         remember(&copies, &job, &path);
         assert!(registry.exists());
+    }
+
+    #[test]
+    fn a_cancelled_download_leaves_only_whole_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = DownloadJob {
+            id: JobId::new_random(),
+            node: NodeId::new_random(),
+            blob: gramvault_domain::BlobId::new_random(),
+            name: LogicalName::new("film.mp4").unwrap(),
+            bytes: 5,
+            destination: dir.path().to_owned(),
+            target: Some(LogicalName::new("film.mp4").unwrap()),
+            parts_done: 1,
+            earlier: false,
+            state: "cancelled".into(),
+            at: String::new(),
+            result: None,
+        };
+        let part = dir.path().join(format!(".gramvault-{}.part", job.id));
+        let others = [
+            dir.path().join("film.mp4"),
+            dir.path()
+                .join(format!(".gramvault-{}.part", JobId::new_random())),
+        ];
+        for path in others.iter().chain([&part]) {
+            std::fs::write(path, b"bytes").unwrap();
+        }
+        discard_queued_assembly(&job);
+        assert!(!part.exists());
+        assert!(others.iter().all(|path| path.exists()));
+        // The folder is away: nothing to do, and nothing goes wrong.
+        job.destination = dir.path().join("away");
+        discard_queued_assembly(&job);
     }
 
     #[test]

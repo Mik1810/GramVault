@@ -145,7 +145,7 @@ pub(crate) fn change(
             params![vault.as_bytes(), job.as_bytes(), if ok { "complete" } else { "failed" }, at.as_str(), result.to_string()],
         )?,
         DownloadChange::Cancel(job, at) => tx.execute(
-            "UPDATE downloads SET state='cancelled',finished_at=?3 WHERE vault_id=?1 AND job_id=?2 AND state='queued'",
+            &format!("UPDATE downloads SET state='cancelled',finished_at=?3 WHERE vault_id=?1 AND job_id=?2 AND {ACTIVE}"),
             params![vault.as_bytes(), job.as_bytes(), at.as_str()],
         )?,
     };

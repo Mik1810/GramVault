@@ -930,6 +930,8 @@ impl RemoteBackend for TdDocuments<'_> {
         }
         .await;
         settle_hold(held, &self.staging, &result);
+        let going = matches!(result, Err(RemoteError::InProgress)).then_some(file_id);
+        state.live.set_fetching(locator, going);
         // The verified bytes now live in GramVault's cache: drop TDLib's copy.
         if result.is_ok() {
             release_tdlib_copy(state.live, file_id).await;
@@ -1395,6 +1397,28 @@ pub(crate) async fn reader_file(
 pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwanted: bool) -> bool {
     let _ = query(live, documents::cancel_download(file)).await;
     unwanted && release_tdlib_copy(live, file).await
+}
+
+/// Ends the download of a document the queue gave up (#87), if TDLib was left
+/// going on with it. The part it had fetched is deleted too, unless `shared`:
+/// another path fetching the same document asks again, and goes on from there.
+/// A player reading it keeps both. Nothing here waits for the network.
+pub(crate) async fn abandon_download(live: &mut LiveSession, locator: RemoteLocator, shared: bool) {
+    let Some(file) = live.take_fetching(locator) else {
+        return;
+    };
+    forget_stall(file);
+    let Ok(state) = query(live, documents::get_file(file)).await else {
+        tracing::warn!(event = "download_not_stopped");
+        return;
+    };
+    if leases::held(state.payload()) {
+        return;
+    }
+    let _ = query(live, documents::cancel_download(file)).await;
+    if !shared {
+        release_tdlib_copy(live, file).await;
+    }
 }
 
 /// Deletes what a reader left of a document when the app was stopped. A file

@@ -10,6 +10,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   in the right-click menu, lists them with date and size. Restore one without
   uploading it again, or download a copy with its date in the name. Synced
   folders on this PC do not upload the replaced content again.
+- **Cancel a running download** from Transfers, not only one that is waiting:
+  it stops at once and the part already downloaded is deleted.
 
 ### Changed
 

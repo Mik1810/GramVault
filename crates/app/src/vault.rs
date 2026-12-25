@@ -448,6 +448,7 @@ impl LiveVault {
         // Downloads go straight to their folder: the copies earlier versions
         // kept, and whatever a crash left, are deleted.
         vault.clear_download_area();
+        vault.clear_cancelled_downloads().await;
         Ok(vault)
     }
 

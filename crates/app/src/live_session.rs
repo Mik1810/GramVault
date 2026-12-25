@@ -9,13 +9,14 @@ use crate::session::{
     SessionError,
 };
 use gramvault_platform::credentials::Credentials;
+use gramvault_protocol::scalars::RemoteLocator;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge, Parameters};
 use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary};
 use gramvault_telegram::client::{Client, Options};
 use gramvault_telegram::requests::{Error, Request, Response};
 use gramvault_telegram::updates::{Observation, ObservationKind, ObservationSink};
 use serde_json::json;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -45,6 +46,7 @@ pub struct LiveSession {
     effects: VecDeque<SessionEffect>,
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
+    fetching: BTreeMap<RemoteLocator, i32>,
 }
 
 fn consume(
@@ -92,6 +94,7 @@ impl LiveSession {
             effects: VecDeque::new(),
             transfers: Default::default(),
             rebuild: Default::default(),
+            fetching: BTreeMap::new(),
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -155,6 +158,20 @@ impl LiveSession {
     /// The frame of a file in parts being downloaded (#87), for the bar.
     pub fn set_download_frame(&mut self, frame: Option<crate::transfer_progress::Frame>) {
         self.transfers.set_frame(frame);
+    }
+
+    /// Remembers the TDLib file of a document it goes on downloading after
+    /// the call that asked for it; None once it is over.
+    pub(crate) fn set_fetching(&mut self, document: RemoteLocator, file: Option<i32>) {
+        match file {
+            Some(file) => self.fetching.insert(document, file),
+            None => self.fetching.remove(&document),
+        };
+    }
+
+    /// The file of `document` when its download was left going.
+    pub(crate) fn take_fetching(&mut self, document: RemoteLocator) -> Option<i32> {
+        self.fetching.remove(&document)
     }
 
     /// Requests for a reader that must go on while this session is busy.

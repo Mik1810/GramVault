@@ -73,7 +73,7 @@ function outcome(item: Finished): string {
       return t('leftOut.applied', { count: put.applied ?? 0 });
     }
     case 'queue_downloads': return t('toast.downloadsQueued');
-    case 'cancel_download': return t('toast.downloadCancelled');
+    case 'cancel_download': return t((item.result as { cancelled?: boolean } | null)?.cancelled === false ? 'toast.downloadEnded' : 'toast.downloadCancelled');
     case 'retry_operation': return t('toast.requeued');
     case 'cancel_operation': {
       const outcome = (item.result as { outcome?: string } | null)?.outcome;
