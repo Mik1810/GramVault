@@ -8,10 +8,17 @@ on:
       - 'site/**'
       - 'apps/desktop/package.json'
       - '.github/workflows/site.yml'
-  # The Download page lists the releases read at build time.
+  # The Download page lists the releases read at build time. A release only
+  # starts this workflow again on main: deployed from its tag, GitHub Pages
+  # reported success for 1.8.0 and went on serving the page of main.
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      expected:
+        description: Release tag the Download page must list (vX.Y.Z)
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -23,7 +30,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  again:
+    name: Start on main
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start this workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ !github.event.release.prerelease && github.event.release.tag_name || '' }}
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main -f "expected=$TAG"
+
   build:
+    if: github.event_name != 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -47,7 +69,7 @@ jobs:
           # Reads the published releases for the Download page.
           GITHUB_TOKEN: ${{ github.token }}
           # The release that started this run, waited for until it is listed.
-          EXPECTED_TAG: ${{ !github.event.release.prerelease && github.event.release.tag_name || '' }}
+          EXPECTED_TAG: ${{ inputs.expected }}
         run: npm run build
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
@@ -63,3 +85,19 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # A deployment can succeed while the old page is still served.
+      - name: Check that the release is on the Download page
+        if: inputs.expected != ''
+        env:
+          TAG: ${{ inputs.expected }}
+          PAGE: ${{ steps.deployment.outputs.page_url }}download.html
+        run: |
+          for _ in $(seq 1 24); do
+            if curl -fsS "$PAGE" | grep -qF "/releases/download/$TAG/"; then
+              echo "$PAGE lists $TAG"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::$PAGE does not list $TAG: run this workflow again on main"
+          exit 1

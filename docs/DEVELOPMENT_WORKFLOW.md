@@ -35,7 +35,7 @@ Per produrre gli EXE Windows da WSL usare scripts/build-windows-from-wsl.sh con 
 | `packages.yml` | Packages | PR verso `main`, a mano (Run workflow), richiamato dalla release | costruisce e verifica MSI, `.deb`, AppImage e Flatpak e li conserva come artefatti per 7 giorni |
 | `release.yml` | Release | tag `v*.*.*` su `main` | controlla tag e versioni, richiama Packages con l'attestazione di provenienza, crea la release in bozza |
 | `tdlib.yml` | TDLib | modifiche al pin, agli script nativi o al codice che parla con TDLib, anche sulle PR; lunedì e giovedì su `main`; a mano | compila la TDLib fissata nella cache, smoke nativo su Windows, issue quando esce una TDLib più recente |
-| `site.yml` | Site | push su `main` in `site/` | pubblica la guida su GitHub Pages |
+| `site.yml` | Site | push su `main` in `site/`; una release pubblicata lo riavvia su `main` | pubblica la guida su GitHub Pages; dopo una release controlla che la pagina Download la elenchi |
 
 Un pacchetto nuovo (macOS, per esempio) è un job in più in `packages.yml`, con il suo file aggiunto all'elenco di `release.yml`, come è stato per AppImage e Flatpak.
 
