@@ -157,6 +157,14 @@ impl LiveSession {
         self.transfers.set_frame(frame);
     }
 
+    /// Keeps the TDLib file `unique_id` for a reader, such as a player (#117):
+    /// no other path of this session replaces its download or deletes it.
+    /// Taking the session itself, no path can be between its check and its
+    /// request meanwhile.
+    pub fn lease_file(&mut self, unique_id: &str) -> Option<crate::transfers::FileLease> {
+        crate::transfers::FileLease::new(unique_id)
+    }
+
     pub fn take_effect(&mut self) -> Option<SessionEffect> {
         self.effects.pop_front()
     }

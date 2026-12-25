@@ -96,3 +96,9 @@ Sul canale di test restano, come documenti con didascalia e non come file dell'a
 | Server su 127.0.0.1 | parte in 0,2 s, salti circa 0,1 s | parte, salti immediati | parte in 0,2 s, salti entro 0,1 s, con `gstreamer1.0-libav` |
 
 Su Linux serve quindi il server su loopback con identificativo casuale. Da decidere come fornire il decodificatore H.264 in AppImage e deb; non provato dentro l’app Tauri. L’MP4 è stato provato con il pacchetto estratto in una cartella temporanea, non installato; senza, non parte.
+
+## Passo 3 del piano: file in uso (25 dicembre 2026)
+
+Un lettore prenota un file di TDLib con `LiveSession::lease_file` (per `remote.unique_id`). Finché è prenotato, coda, Esplora file e verifiche non ne spostano l’intervallo di download né la copia, rispondono «in corso» invece di aspettare, non lo cancellano, e la cache non si ottimizza. Senza prenotazioni non cambia nessuna richiesta a TDLib. Coperto da test sul registro; i punti che lo consultano non si possono provare senza TDLib e andranno provati con il player.
+
+Da tenere presente nei passi successivi: la coda dei download lavora un elemento alla volta, quindi un elemento prenotato in testa ferma quelli dietro; alla chiusura il lettore deve cancellare lui la copia (`release` dice se può), e `Drop` non può farlo.

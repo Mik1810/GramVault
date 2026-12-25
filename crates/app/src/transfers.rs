@@ -1,5 +1,6 @@
 mod cancel;
 mod download;
+mod leases;
 mod retry;
 mod scheduler;
 mod staging;
@@ -9,6 +10,7 @@ mod upload;
 pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
 pub use download::{DownloadError, DownloadService, DownloadTransport};
 pub(crate) use download::{append_part, discard_queued_assembly, queued_directory};
+pub use leases::FileLease;
 pub use retry::{FailureClass, RetryDecision, RetryPolicy, classify};
 pub use scheduler::{
     Clock, JobKey, Lane, Limits, ParkReason, Placement, ReadyQueue, Scheduler, SchedulerHandle,

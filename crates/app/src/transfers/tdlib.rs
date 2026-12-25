@@ -1,3 +1,4 @@
+use super::leases;
 use super::{
     ExpectedDocument, UploadTransport,
     staging::{is_link, verify_download},
@@ -560,7 +561,9 @@ impl TdDocuments<'_> {
         max_bytes: u64,
         transfers_active: bool,
     ) -> Result<TdCacheLimit, RemoteError> {
-        if transfers_active {
+        // A leased file may be older than the immunity: nothing is optimized
+        // while somebody reads one.
+        if transfers_active || leases::any() {
             return Ok(TdCacheLimit::Deferred);
         }
         let size = i64::try_from(max_bytes).map_err(|_| RemoteError::Budget)?;
@@ -727,6 +730,9 @@ impl TdDocuments<'_> {
             .and_then(|id| i32::try_from(id).ok())
             .filter(|id| *id > 0)
             .ok_or(RemoteError::Unavailable)?;
+        if leases::taken(file) {
+            return Err(RemoteError::InProgress);
+        }
         let held = hold_upload_copy(live, file_id, &self.staging).await?;
         let started = query(live, json!({"@type":"downloadFile","file_id":file_id,"priority":1,"offset":0,"limit":0,"synchronous":false})).await;
         if let Err(error) = started {
@@ -1285,6 +1291,10 @@ async fn release_tdlib_copy(live: &mut LiveSession, file: i32) {
     let Ok(response) = query(live, json!({"@type":"getFile","file_id":file})).await else {
         return;
     };
+    // Somebody is reading it: they delete it when done.
+    if leases::held(response.payload()) {
+        return;
+    }
     let inside = response.payload()["local"]["path"]
         .as_str()
         .and_then(|path| fs::canonicalize(path).ok())
@@ -1338,6 +1348,10 @@ async fn hold_upload_copy(
     let metadata = fs::symlink_metadata(&path).map_err(|_| RemoteError::Unavailable)?;
     if !metadata.is_file() || is_link(&metadata) {
         return Err(RemoteError::Unavailable);
+    }
+    // Its reader may have this very file open: it is not moved.
+    if leases::taken(response.payload()) {
+        return Err(RemoteError::InProgress);
     }
     let mut hold = path.clone().into_os_string();
     hold.push(".verify-hold");
@@ -1467,6 +1481,19 @@ pub(crate) async fn download_cached(
     limit: u64,
     wait: bool,
 ) -> Result<PathBuf, RemoteError> {
+    // A request of ours would replace the range a leased file's holder reads:
+    // what is already whole can be used, the rest is asked again later,
+    // without holding the session meanwhile.
+    if leases::any() {
+        let data = query(live, json!({"@type":"getFile","file_id":file})).await?;
+        if leases::taken(data.payload()) {
+            forget_stall(file);
+            return match fetch_state(live, file, bytes).await? {
+                Fetch::Done(path) => Ok(path),
+                Fetch::Running(_) => Err(RemoteError::InProgress),
+            };
+        }
+    }
     query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":limit,"synchronous":false})).await?;
     // Large files take minutes: give up only when nothing arrives for a while.
     let mut deadline = Instant::now() + DOWNLOAD_STALL;
