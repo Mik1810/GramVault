@@ -173,7 +173,7 @@ Il lettore vede un file come un elenco di documenti, ciascuno cifrato o no, e ne
 | Confronto con l’originale | nessuna differenza |
 | Dopo la chiusura (56 ms) | nessun file rimasto nella cartella di TDLib |
 
-Non provati dal vivo: un video cifrato o in parti nel player, un file cifrato in parti, la coda che aspetta una parte aperta. Coperti dai test con un TDLib simulato.
+Non provati dal vivo in questo passo: un video in parti nel player, un file cifrato in parti, la coda che aspetta una parte aperta (video cifrato e coda: vedi il passo 7). Coperti dai test con un TDLib simulato.
 
 ## Passo 6 del piano: Linux (25 dicembre 2026)
 
@@ -215,4 +215,16 @@ Coperto dai test: la nota, che sopravvive a chi l'ha scritta, si ripara se è ro
 | Dopo la chiusura forzata | resta | resta |
 | 9 s dopo la riapertura | sparita | sparita |
 
-TDLib ricorda quindi il file parziale anche dopo un blocco. Non provati: spegnimento del PC, copia già completa, film in più parti, Linux.
+TDLib ricorda quindi il file parziale anche dopo un blocco. Lo stesso, con la copia già completa in `files/documents`: resta dopo la chiusura forzata, sparisce alla riapertura.
+
+**Altre prove con l'app vera, stesso giorno:**
+
+| Prova | Risultato |
+| --- | --- |
+| `prova-film` in coda mentre si guarda, player chiuso dopo 0,7 s | download finito in 17 s, SHA-256 uguale all'originale |
+| `prova-film` in un archivio cifrato: avvio | 3,2 s |
+| Salti a 120, 30, 140 e 10 s | 1,5 / 4,4 / 1,1 / 0,2 s |
+| 12 s di riproduzione | nessuna attesa, 0 fotogrammi persi su 333 |
+| Chiusura forzata durante il video cifrato | la copia rimasta è quella cifrata (`.age`); sparita alla riapertura |
+
+Non provati: spegnimento del PC, film in più parti nel player, connessione che cade, archivio vero su Linux.
