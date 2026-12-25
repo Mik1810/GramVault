@@ -2,7 +2,25 @@
 
 All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
-## [Unreleased]
+## [1.8.0] - 2026-12-25
+
+### Added
+
+- **Watch and listen without downloading first** (Windows, and Linux with the
+  .deb or the Flatpak; the AppImage only downloads): select a video or a
+  piece of music and press Watch or Listen in the Details pane. The film can fill
+  the window, and nothing is kept on the PC afterwards. Files stored in parts
+  and encrypted archives too.
+
+### Fixed
+
+- A checkpoint, automatic or asked for, no longer keeps the app waiting while
+  it is uploaded, and a slow connection gets longer to finish a large one.
+- Queued uploads and downloads keep moving while the window asks the app for
+  something often.
+- After a large upload, the periodic channel check no longer keeps the app
+  waiting while it reads the whole file back; the queue verifies it in the
+  background.
 
 ## [1.7.1] - 2026-12-23
 

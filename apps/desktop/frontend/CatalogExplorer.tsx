@@ -367,6 +367,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       const entry = shown.find((item) => item.id === id);
       if (entry) void startDownloads(live, [downloadItem(entry)]);
     } : undefined}
+    playFrom={canEdit && live ? source.vault : undefined}
     dropTarget={dropTarget}
     archives={archives}
     transfers={live && canEdit ? {

@@ -291,7 +291,7 @@ async fn vault_command(
                 LocalCommand::PruneCheckpoints => open.prune_checkpoints(live).await,
                 LocalCommand::VerifyRestore => open.verify_restore(live).await,
                 LocalCommand::Reconcile { copy_checks } => {
-                    open.reconcile(live, *copy_checks, "cli").await
+                    open.reconcile(live, *copy_checks, "cli", true).await
                 }
                 _ => return None,
             }

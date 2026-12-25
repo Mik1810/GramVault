@@ -6,18 +6,25 @@
 //! the driver's background steps upload and confirm. A download writes a
 //! verified copy into the destination folder and never replaces a file
 //! already there.
+use super::watched::{Watched, WatchedDocument};
 use super::{CopyCheck, LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
+use crate::remote::RemoteError;
+use crate::stream::{Document, OpenStream, Piece, StreamError, close_documents};
+use crate::transfers::{clear_reader_copy, fetch_messages, reader_file};
 use gramvault_catalog::{
     CatalogError,
+    content::ContentRef,
     outbox::{DataPlan, Intention},
+    queries::RemoteAvailability,
 };
 use gramvault_domain::{
-    BlobId, LogicalName, NodeId, NodeKind, OperationId, VersionId,
+    BlobId, Hash256, LogicalName, NodeId, NodeKind, OperationId, VersionId,
     commands::{Action, Command},
 };
+use gramvault_protocol::{crypto::SealedLayout, scalars::RemoteLocator};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +41,13 @@ fn quick_open(open: bool, size: u64) -> bool {
     open && size > QUICK_OPEN_ABOVE
 }
 
+fn gone(availability: RemoteAvailability) -> bool {
+    matches!(
+        availability,
+        RemoteAvailability::Missing | RemoteAvailability::Inaccessible
+    )
+}
+
 /// Why a dropped path was not queued; shown next to its name.
 fn skipped(path: &Path, reason: &str) -> Value {
     json!({
@@ -42,7 +56,177 @@ fn skipped(path: &Path, reason: &str) -> Value {
     })
 }
 
+/// Between two commands: a large film can be in hundreds of parts.
+const CLEARED_AT_ONCE: usize = 8;
+
+/// Every document that opening `content` may ask for.
+fn to_watch(content: &ContentRef) -> Vec<WatchedDocument> {
+    if content.parts.is_empty() {
+        let bytes = content.stored.map_or(content.size, |(bytes, _)| bytes);
+        let copies = content.copies.iter().map(|copy| copy.locator);
+        copies
+            .map(|locator| WatchedDocument { locator, bytes })
+            .collect()
+    } else {
+        let parts = content.parts.iter();
+        parts
+            .map(|part| WatchedDocument {
+                locator: part.locator,
+                bytes: part.stored.map_or(part.size, |(bytes, _)| bytes),
+            })
+            .collect()
+    }
+}
+
 impl LiveVault {
+    /// Opens the current content of `node` for a player (#117), which reads
+    /// it by ranges while this session does other things; also its name.
+    pub async fn open_stream(
+        &self,
+        live: &mut LiveSession,
+        node: NodeId,
+    ) -> Result<(OpenStream, String), VaultError> {
+        let content = self.handle().node_content(self.vault(), node).await?;
+        let name = self
+            .handle()
+            .node(self.vault(), node)
+            .await?
+            .and_then(|node| node.name)
+            .ok_or(CatalogError::NotFound)?;
+        if content.size == 0 {
+            return Err(StreamError::Unsupported.into());
+        }
+        let sealed = content.stored.is_some() || content.parts.iter().any(|p| p.stored.is_some());
+        if sealed {
+            // The same check as a download.
+            let key = self.archive_key.as_ref().ok_or(CatalogError::Locked)?;
+            let expected = self.handle().vault(self.vault()).await?.recipient_sha256;
+            if expected != Some(key.recipient_sha256().into()) {
+                return Err(CatalogError::WrongKey.into());
+            }
+        }
+        // The same authority as a download, verified now.
+        drop(self.documents(live).await?);
+        // Before anything is asked for: a crash can come at any moment.
+        let watched = self.watched();
+        let all = to_watch(&content);
+        let noted: Vec<_> = all.iter().copied().zip(watched.note(&all)).collect();
+        let mut documents = Vec::new();
+        let opened = self.open_documents(live, &content, &mut documents).await;
+        match (opened, live.reader_requests()) {
+            (Ok(()), Some(requests)) => {
+                let stream = OpenStream::new(requests, documents, watched, &noted);
+                Ok((stream, name.as_str().to_owned()))
+            }
+            (opened, _) => {
+                // The rest, as the copies only tried, is looked at again later.
+                watched.forget(&close_documents(documents, live).await);
+                Err(opened.err().unwrap_or(StreamError::Revoked.into()))
+            }
+        }
+    }
+
+    /// Finds and leases the documents that hold `content`, in order: one copy
+    /// of a file in one document, or all its parts.
+    async fn open_documents(
+        &self,
+        live: &mut LiveSession,
+        content: &ContentRef,
+        documents: &mut Vec<Document>,
+    ) -> Result<(), VaultError> {
+        if content.parts.is_empty() {
+            let mut failure = VaultError::Remote(RemoteError::Missing);
+            for copy in &content.copies {
+                let what = (content.size, content.sha256, content.stored);
+                match self
+                    .open_document(live, copy.locator, copy.availability, what)
+                    .await
+                {
+                    Ok(document) => {
+                        documents.push(document);
+                        return Ok(());
+                    }
+                    Err(error @ VaultError::Remote(_)) => failure = error,
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(failure);
+        }
+        // Nothing is asked when one is known to be missing.
+        if content.parts.iter().any(|part| gone(part.availability)) {
+            return Err(VaultError::Remote(RemoteError::Missing));
+        }
+        let locators: Vec<_> = content.parts.iter().map(|part| part.locator).collect();
+        fetch_messages(live, &locators).await;
+        for part in &content.parts {
+            let what = (part.size, part.sha256, part.stored);
+            let document = self
+                .open_document(live, part.locator, part.availability, what)
+                .await?;
+            documents.push(document);
+        }
+        Ok(())
+    }
+
+    async fn open_document(
+        &self,
+        live: &mut LiveSession,
+        locator: RemoteLocator,
+        availability: RemoteAvailability,
+        (size, sha256, stored): (u64, Hash256, Option<(u64, Hash256)>),
+    ) -> Result<Document, VaultError> {
+        if gone(availability) {
+            return Err(VaultError::Remote(RemoteError::Missing));
+        }
+        let (bytes, hash) = stored.unwrap_or((size, sha256));
+        // Before anything is asked of Telegram.
+        let seal = match stored {
+            None => None,
+            Some(_) => Some((
+                SealedLayout::new(size, bytes).ok_or(StreamError::Mismatch)?,
+                self.archive_key.clone().ok_or(CatalogError::Locked)?,
+            )),
+        };
+        let (file, lease, begun) = reader_file(live, locator, bytes, &self.paths.staging)
+            .await
+            .map_err(|error| match error {
+                RemoteError::InProgress => StreamError::AlreadyOpen.into(),
+                error => VaultError::Remote(error),
+            })?;
+        let piece = match seal {
+            None => Piece::plain(file, size),
+            Some((layout, key)) => Piece::sealed(file, layout, key),
+        };
+        if begun {
+            piece.touch();
+        }
+        Ok((piece, hash, lease, WatchedDocument { locator, bytes }))
+    }
+
+    fn watched(&self) -> Watched {
+        Watched::new(&self.paths.config)
+    }
+
+    /// Deletes the copies a player left when the app was stopped with a film
+    /// open. Only for when no player is open and no download is queued: one
+    /// may be of the same file, and would start again. Returns how many
+    /// documents need no more looking after.
+    pub(crate) async fn clear_watched(&self, live: &mut LiveSession) -> usize {
+        let mut gone = Vec::new();
+        for document in self.watched().next(CLEARED_AT_ONCE) {
+            match clear_reader_copy(live, document.locator, document.bytes).await {
+                // A message no longer there: its file cannot be found again.
+                Ok(()) | Err(RemoteError::Missing) => gone.push(document),
+                // Perhaps no answer: the commands must not wait for more. The
+                // others come first the next time.
+                Err(RemoteError::Unavailable) => break,
+                Err(_) => {}
+            }
+        }
+        self.watched().forget(&gone);
+        gone.len()
+    }
+
     /// Uploads dropped files and folders below `parent` (the root by default).
     pub async fn import_paths(
         &self,

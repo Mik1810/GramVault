@@ -9,6 +9,12 @@
 
 ## Install on Windows
 
+There are two ways. Use one of them, not both.
+
+**From the Microsoft Store.** Open [GramVault in the Store](https://apps.microsoft.com/detail/9N2B5MHZ2V0S) and select **Get**. Microsoft signs the package, so there is no SmartScreen warning, and the Store keeps GramVault up to date. It gets the releases that add features (1.7.0, 1.8.0); small fixes in between reach it with the next one. On a PC that never had the installer, uninstalling the Store copy also deletes its data on the PC: your files stay on Telegram, and you sign in again after reinstalling.
+
+**With the installer**, always the newest version:
+
 1. Open the [Releases page](https://github.com/Mik1810/GramVault/releases) and download `gramvault-<version>-x64.msi`.
 2. Open the file. GramVault installs for every user of the PC, in `Program Files\GramVault`, and Windows asks once for administrator rights.
 3. At the end, leave **Launch GramVault** ticked and click **Finish**. The installer is in English; the app follows the language of Windows.

@@ -6,7 +6,7 @@ Installing, starting and the system around GramVault. For problems with the arch
 
 ### SmartScreen says the publisher is unknown
 
-The installer is not signed yet. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, [verify it](./getting-started#verify-the-installer) with the GitHub CLI.
+The installer is not signed yet. Click **More info**, then **Run anyway**. To check first that the file really comes from this project, [verify it](./getting-started#verify-the-installer) with the GitHub CLI. The copy in the [Microsoft Store](https://apps.microsoft.com/detail/9N2B5MHZ2V0S) is signed and shows no warning.
 
 ### The installer asks to download WebView2
 
@@ -30,6 +30,11 @@ The keyring is locked: unlock it with its password when the system asks. If it a
 - Make it executable: `chmod +x gramvault-<version>-x86_64.AppImage`, or tick "Allow executing file as program" in the file's properties.
 - It needs FUSE to run (`fusermount3`, from the `fuse3` package). Without it, start it with `--appimage-extract-and-run`.
 - It needs glibc 2.35 or newer. On an older system use the `.deb` or the Flatpak.
+
+### A film does not play
+
+- With the `.deb`, install the decoders with `sudo apt install gstreamer1.0-libav`, then reopen GramVault.
+- The AppImage carries its own older libraries and cannot use the decoders of the system: use the `.deb`, or download the file.
 
 ### The Flatpak cannot see a file or a folder
 

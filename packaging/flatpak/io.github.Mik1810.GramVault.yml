@@ -13,6 +13,9 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # The sound of Watch and Listen (#117). Flatpak has no permission for
+  # playing alone: this one covers the microphone too, which is never used.
+  - --socket=pulseaudio
   # Session key and API credentials, sealed with a key in the system keyring.
   - --talk-name=org.freedesktop.secrets
   # Read-only: whether the network is back, forwarded to TDLib.

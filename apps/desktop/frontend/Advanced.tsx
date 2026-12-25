@@ -23,6 +23,7 @@ import {
   autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
+import { checkpointButton } from './checkpointButton';
 
 /** The app's language; the choice is kept between launches. */
 function LanguageCard() {
@@ -225,8 +226,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
   const [setting, setSetting] = useState<AutoCheckpointSetting>(autoCheckpoint);
   const send = live.send;
   const status = live.lastOk.checkpoint_status?.result as CheckpointStatus | undefined;
-  const making = busy === 'create_checkpoint';
-  const failed = live.results.find((item) => item.command === 'create_checkpoint' && !item.ok);
+  const { making, failed } = checkpointButton(busy, live.status?.snapshot?.checkpointing, live.results);
 
   // Read the status when the page opens, and again after a checkpoint.
   const latest = live.results.find((item) => ['create_checkpoint', 'auto_checkpoint_done', 'checkpoints_pruned'].includes(item.command));
@@ -268,7 +268,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
               : status.last_at ? t('settings.checkpoint.lastAt', { age: age ?? '', date: when.format(new Date(status.last_at)) })
                 : t('settings.checkpoint.last', { age: age ?? '' })}
       </span>
-      <button className="action" disabled={!open || (!!busy && !making && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
+      <button className="action" disabled={!open || making || (!!busy && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
         {making ? t('settings.checkpoint.running') : t('settings.checkpoint.now')}
       </button>
     </div>

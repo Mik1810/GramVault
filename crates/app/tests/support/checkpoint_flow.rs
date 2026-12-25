@@ -1,7 +1,10 @@
 use super::*;
 use gramvault_app::{
     folders::ImportService,
-    recovery::{CheckpointOptions, RecoveryError, RestoreSource, create_checkpoint, restore},
+    recovery::{
+        CheckpointJob, CheckpointOptions, CheckpointStep, RecoveryError, RestoreSource,
+        create_checkpoint, restore,
+    },
     transfers::{Clock as SchedulerClock, Limits, RetryPolicy, Scheduler, Stager, UploadService},
     usecases::{FileOps, Started},
 };
@@ -288,15 +291,23 @@ async fn encrypted_checkpoint_and_later_event_restore_through_gv2_history() {
         .await,
         Err(RecoveryError::Catalog(CatalogError::WrongKey))
     ));
-    let checkpoint = create_checkpoint(
-        &catalog,
-        vault,
-        &rig.fake,
-        &work,
-        &make_options(Some(key.clone())),
-    )
-    .await
-    .unwrap();
+    // Published in steps, with every confirmation late.
+    let checkpoint = {
+        let options = make_options(Some(key.clone()));
+        let mut job = CheckpointJob::prepare(&catalog, vault, &work, &options)
+            .await
+            .unwrap();
+        loop {
+            rig.fake.script([Mode::Pending]);
+            match job.step(&catalog, &rig.fake).await.unwrap() {
+                CheckpointStep::Waiting => rig.fake.finish_all(),
+                CheckpointStep::Sent => {}
+                CheckpointStep::Done(report) => break report,
+            }
+        }
+    };
+    // A pause left over from the last step must not catch the next send.
+    rig.fake.clear_script();
     assert_eq!(checkpoint.seq, 1);
     let root_doc = rig.fake.fetch_message(checkpoint.root).await.unwrap();
     assert!(root_doc.caption.starts_with("GV2 CHECKPOINT "));
@@ -1279,4 +1290,205 @@ async fn a_checkpoint_on_the_losing_branch_is_refused() {
         record.head_hash,
         Hash256::from(other.encode().unwrap().event_hash)
     );
+}
+
+/// The driver publishes one document at a time: nothing is sent twice while a
+/// confirmation is missing, and changes made in between stay after the
+/// checkpoint's head.
+#[tokio::test]
+async fn a_checkpoint_published_in_steps_waits_and_keeps_its_snapshot() {
+    let rig = Rig::new().await;
+    let folder = archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let seq = head(&rig).await;
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    let (mut renamed, mut waits) = (false, 0);
+    let report = loop {
+        rig.fake.script([Mode::Pending]);
+        let sent = rig.fake.requests();
+        match job.step(&catalog, &rig.fake).await.unwrap() {
+            CheckpointStep::Waiting => {
+                waits += 1;
+                assert!(matches!(
+                    job.step(&catalog, &rig.fake).await.unwrap(),
+                    CheckpointStep::Waiting
+                ));
+                assert_eq!(rig.fake.requests(), sent + 1, "sent once");
+                rig.fake.finish_all();
+            }
+            CheckpointStep::Sent if !renamed => {
+                renamed = true;
+                FileOps::new(rig.catalog.handle(), rig.seed.vault_id)
+                    .rename(folder, LogicalName::new("Renamed meanwhile").unwrap())
+                    .await
+                    .unwrap();
+                // A scripted pause left over from a step may catch the rename.
+                settle(&rig).await;
+                rig.fake.finish_all();
+                settle(&rig).await;
+            }
+            CheckpointStep::Sent => {}
+            CheckpointStep::Done(report) => break report,
+        }
+    };
+    assert!(renamed && waits > 2 && report.parts > 1);
+    assert_eq!(report.seq, seq);
+    assert!(head(&rig).await > seq);
+
+    let restored = target();
+    let outcome = restored.restore_from(&rig, &[report.root]).await;
+    assert!(outcome.rejected.is_empty());
+    assert_eq!(outcome.head_seq, head(&rig).await);
+    assert_eq!(
+        restored.snapshot(),
+        snapshot_of(&rig.path("catalog.sqlite3"))
+    );
+}
+
+#[tokio::test]
+async fn a_checkpoint_never_confirmed_fails_and_leaves_no_files() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let work = rig.path("checkpoint-work");
+    let mut job = CheckpointJob::prepare(&catalog, rig.seed.vault_id, &work, &small_parts())
+        .await
+        .unwrap();
+    rig.fake.script([Mode::Pending]);
+    let mut looks = 0;
+    let error = loop {
+        match job.step(&catalog, &rig.fake).await {
+            Ok(CheckpointStep::Waiting) => looks += 1,
+            Ok(step) => panic!("{step:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(error, RecoveryError::Unavailable));
+    assert!(looks >= 59);
+    let recorded = catalog.checkpoints(rig.seed.vault_id).await.unwrap();
+    assert_eq!(recorded[0].state, "failed");
+    drop(job);
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
+}
+
+/// Losing the channel for a moment costs a look, not the parts already sent.
+#[tokio::test]
+async fn a_history_not_read_for_a_moment_keeps_the_checkpoint_going() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    rig.fake.script([Mode::Pending]);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    rig.fake.deny(true);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    rig.fake.deny(false);
+    rig.fake.finish_all();
+    let sent = rig.fake.requests();
+    loop {
+        match job.step(&catalog, &rig.fake).await.unwrap() {
+            CheckpointStep::Done(report) => break assert!(report.parts > 1),
+            step => assert!(matches!(step, CheckpointStep::Sent)),
+        }
+    }
+    assert!(rig.fake.requests() > sent);
+}
+
+/// A cursor that gives its own message again must not be asked over and over,
+/// and a send that did not leave is tried again.
+#[tokio::test]
+async fn a_look_ends_at_the_start_of_the_channel_and_a_refused_send_is_retried() {
+    let rig = Rig::new().await;
+    archive(&rig).await;
+    let catalog = rig.catalog.handle();
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &small_parts(),
+    )
+    .await
+    .unwrap();
+    rig.fake.inclusive_history();
+    rig.fake.script([Mode::Reject]);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    rig.fake.script([Mode::Pending]);
+    let before = rig.fake.history_requests();
+    for _ in 0..5 {
+        assert!(matches!(
+            job.step(&catalog, &rig.fake).await.unwrap(),
+            CheckpointStep::Waiting
+        ));
+    }
+    // Five looks, one of them further back: not ten pages each.
+    assert!(rig.fake.history_requests() - before <= 12);
+    rig.fake.finish_all();
+    loop {
+        match job.step(&catalog, &rig.fake).await.unwrap() {
+            CheckpointStep::Done(report) => break assert!(report.parts > 1),
+            step => assert!(matches!(step, CheckpointStep::Sent)),
+        }
+    }
+}
+
+/// The root of an encrypted archive is sealed once: a send that did not leave
+/// is tried again with the same bytes, which the staging directory accepts.
+#[tokio::test]
+async fn a_refused_encrypted_root_is_sent_again_with_the_same_bytes() {
+    let key = Arc::new(ArchiveKey::generate());
+    let rig = Rig::with_recipient(Some(key.recipient_sha256().into())).await;
+    let catalog = rig.catalog.handle();
+    catalog
+        .unlock(rig.seed.vault_id, key.clone())
+        .await
+        .unwrap();
+    let options = CheckpointOptions {
+        key: Some(key),
+        ..CheckpointOptions::default()
+    };
+    let mut job = CheckpointJob::prepare(
+        &catalog,
+        rig.seed.vault_id,
+        &rig.path("checkpoint-work"),
+        &options,
+    )
+    .await
+    .unwrap();
+    // The only part goes through; the root is refused once.
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Sent
+    ));
+    rig.fake.script([Mode::Reject]);
+    assert!(matches!(
+        job.step(&catalog, &rig.fake).await.unwrap(),
+        CheckpointStep::Waiting
+    ));
+    let CheckpointStep::Done(report) = job.step(&catalog, &rig.fake).await.unwrap() else {
+        panic!("the root was accepted");
+    };
+    assert_eq!(report.parts, 1);
 }

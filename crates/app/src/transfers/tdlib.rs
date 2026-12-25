@@ -1,3 +1,4 @@
+use super::leases;
 use super::{
     ExpectedDocument, UploadTransport,
     staging::{is_link, verify_download},
@@ -42,6 +43,9 @@ pub struct TdDocuments<'a> {
     /// False in the desktop: downloads are started and checked again later
     /// (`RemoteError::InProgress`) instead of waiting inside the call.
     wait: bool,
+    /// False in the channel checks the driver starts: only the read back of a
+    /// sent document is not waited for.
+    wait_to_verify: bool,
     /// An encrypted archive (#90): `GV2` captions only, and control
     /// documents sent only once opened with `key`, so without it none is.
     encrypted: bool,
@@ -122,9 +126,19 @@ impl<'a> TdDocuments<'a> {
                 pending_files: BTreeMap::new(),
             }),
             wait: true,
+            wait_to_verify: true,
             encrypted,
             key: None,
         })
+    }
+
+    /// The read back of a large sent document does not wait: it returns
+    /// `RemoteError::InProgress` while TDLib fetches the bytes. For the
+    /// channel checks, which must not hold the session for a whole file.
+    /// Events and other small documents are still waited for.
+    pub fn without_waiting_to_verify(mut self) -> Self {
+        self.wait_to_verify = false;
+        self
     }
 
     /// Starts downloads and returns `RemoteError::InProgress` until TDLib
@@ -493,7 +507,13 @@ impl UploadTransport for TdDocuments<'_> {
                 if let Some(Message::Final { id, file }) =
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
-                    verify_remote(state.live, file, &expected, &self.staging, self.wait).await?;
+                    let wait = waits_to_verify(self.wait, self.wait_to_verify, expected.bytes);
+                    let left_to_queue = !wait && !self.wait_to_verify;
+                    let back = ReadBack {
+                        wait,
+                        left_to_queue,
+                    };
+                    verify_remote(state.live, file, &expected, &self.staging, back).await?;
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,
@@ -541,7 +561,9 @@ impl TdDocuments<'_> {
         max_bytes: u64,
         transfers_active: bool,
     ) -> Result<TdCacheLimit, RemoteError> {
-        if transfers_active {
+        // A leased file may be older than the immunity: nothing is optimized
+        // while somebody reads one.
+        if transfers_active || leases::any() {
             return Ok(TdCacheLimit::Deferred);
         }
         let size = i64::try_from(max_bytes).map_err(|_| RemoteError::Budget)?;
@@ -708,6 +730,9 @@ impl TdDocuments<'_> {
             .and_then(|id| i32::try_from(id).ok())
             .filter(|id| *id > 0)
             .ok_or(RemoteError::Unavailable)?;
+        if leases::taken(file) {
+            return Err(RemoteError::InProgress);
+        }
         let held = hold_upload_copy(live, file_id, &self.staging).await?;
         let started = query(live, json!({"@type":"downloadFile","file_id":file_id,"priority":1,"offset":0,"limit":0,"synchronous":false})).await;
         if let Err(error) = started {
@@ -1168,17 +1193,36 @@ async fn query(live: &mut LiveSession, value: Value) -> Result<Response, RemoteE
     })
 }
 
+/// A document up to this size is read back in about a second.
+const SMALL_READ_BACK: u64 = 4 * 1024 * 1024;
+
+fn waits_to_verify(wait: bool, wait_to_verify: bool, bytes: u64) -> bool {
+    wait && (wait_to_verify || bytes <= SMALL_READ_BACK)
+}
+
+/// How a sent document is read back.
+#[derive(Clone, Copy)]
+struct ReadBack {
+    wait: bool,
+    /// By a channel check: a download that did not move while nobody looked
+    /// (offline) is not a failure, the queue goes on with it.
+    left_to_queue: bool,
+}
+
 async fn verify_remote(
     live: &mut LiveSession,
     file: i32,
     expected: &ExpectedDocument,
     staging: &Path,
-    wait: bool,
+    back: ReadBack,
 ) -> Result<(), RemoteError> {
     crate::debug_marks::mark("verify_remote", file);
     let held = hold_upload_copy(live, file, staging).await?;
     let result = async {
-        let path = download_cached(live, file, expected.bytes, 0, wait).await?;
+        let path = match download_cached(live, file, expected.bytes, 0, back.wait).await {
+            Err(RemoteError::Unavailable) if back.left_to_queue => Err(RemoteError::InProgress),
+            path => path,
+        }?;
         let (bytes, hash) = (expected.bytes, expected.sha256);
         let verify = tokio::task::spawn_blocking(move || verify_download(&path, bytes, hash));
         live.wait_for_input(verify)
@@ -1242,18 +1286,134 @@ pub(crate) fn restore_holds(staging: &Path) {
 /// Deletes TDLib's local copy of a file after its bytes were verified or
 /// copied. Only a copy inside TDLib's own files directory is deleted, never
 /// a staged copy or a user file; a failure only leaves the copy to the cache
-/// limit.
-async fn release_tdlib_copy(live: &mut LiveSession, file: i32) {
+/// limit. False when the copy may still be there.
+async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
     let Ok(response) = query(live, json!({"@type":"getFile","file_id":file})).await else {
+        return false;
+    };
+    // Somebody is reading it: they delete it when done.
+    if leases::held(response.payload()) {
+        return false;
+    }
+    let path = response.payload()["local"]["path"].as_str();
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return true;
+    };
+    let path = match fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Ok(root) = live.files_directory().canonicalize() else {
+        return false;
+    };
+    if !path.starts_with(root) {
+        return true;
+    }
+    if query(live, documents::delete_file(file)).await.is_err() {
+        return false;
+    }
+    // TDLib forgets the file even when the system refuses to delete it, for
+    // instance while an antivirus reads it.
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(event = "tdlib_copy_not_deleted", error = %error);
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Has TDLib fetch many messages at once: asking then for each is quick.
+pub(crate) async fn fetch_messages(live: &mut LiveSession, locators: &[RemoteLocator]) {
+    let Some(first) = locators.first() else {
         return;
     };
-    let inside = response.payload()["local"]["path"]
-        .as_str()
-        .and_then(|path| fs::canonicalize(path).ok())
-        .zip(live.files_directory().canonicalize().ok())
-        .is_some_and(|(path, root)| path.starts_with(root));
-    if inside {
-        let _ = query(live, documents::delete_file(file)).await;
+    let ids: Vec<i64> = locators.iter().map(|one| one.message_id.get()).collect();
+    let request = json!({"@type":"getMessages","chat_id":first.chat_id.get(),"message_ids":ids});
+    let _ = query(live, request).await;
+}
+
+/// Leases the TDLib file of a data document for a reader.
+///
+/// TDLib may record as its complete copy a file of ours just uploaded, or one
+/// deleted behind its back: it would call every byte present and then refuse
+/// to read them. Asking for the download makes it look, and forget it. Tells
+/// also whether it had to, as some bytes may have come.
+pub(crate) async fn reader_file(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    size: u64,
+    staging: &Path,
+) -> Result<(i32, crate::transfers::FileLease, bool), RemoteError> {
+    let mut begun = false;
+    let file = mirror_file(live, locator, size).await?;
+    let response = query(live, documents::get_file(file)).await?;
+    let state = response.payload();
+    let local = &state["local"];
+    let queued = local["is_downloading_active"] == true;
+    let id = state["remote"]["unique_id"].as_str().unwrap_or_default();
+    if leases::held_by_reader(id) {
+        return Err(RemoteError::InProgress);
+    }
+    if local["is_downloading_completed"] == true {
+        let root = live
+            .files_directory()
+            .canonicalize()
+            .map_err(|_| RemoteError::Unavailable)?;
+        let usable = local["path"]
+            .as_str()
+            .and_then(|path| fs::canonicalize(path).ok())
+            .is_some_and(|path| path.starts_with(root));
+        if !usable {
+            let staging = staging
+                .canonicalize()
+                .map_err(|_| RemoteError::Unavailable)?;
+            let held = hold_upload_copy(live, file, &staging).await?;
+            begun = true;
+            let looked = query(live, documents::download_from(file, 0)).await;
+            if let Some(held) = held {
+                held.restore();
+            }
+            if looked?.payload()["local"]["is_downloading_completed"] == true {
+                return Err(RemoteError::Unavailable);
+            }
+            // The reader says where to begin, and in which document.
+            let _ = query(live, documents::cancel_download(file)).await;
+        }
+    }
+    let lease = live.lease_file(id).ok_or(RemoteError::Unavailable)?;
+    // The queue or Explorer had begun: what we add serves them too.
+    if queued {
+        lease.keep_copy();
+    }
+    Ok((file, lease, begun))
+}
+
+/// The end of a reader's use of `file` (#117): its download stops, and its
+/// copy goes when nobody else is waiting for it. False when it may still be
+/// there: whoever was waiting can also give up.
+pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwanted: bool) -> bool {
+    let _ = query(live, documents::cancel_download(file)).await;
+    unwanted && release_tdlib_copy(live, file).await
+}
+
+/// Deletes what a reader left of a document when the app was stopped. A file
+/// being downloaded now is somebody else's: asked again later, it is gone or
+/// they have given it up.
+pub(crate) async fn clear_reader_copy(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    size: u64,
+) -> Result<(), RemoteError> {
+    let file = mirror_file(live, locator, size).await?;
+    let state = query(live, documents::get_file(file)).await?;
+    if state.payload()["local"]["is_downloading_active"] == true {
+        return Err(RemoteError::InProgress);
+    }
+    if release_tdlib_copy(live, file).await {
+        Ok(())
+    } else {
+        Err(RemoteError::Unavailable)
     }
 }
 
@@ -1300,6 +1460,10 @@ async fn hold_upload_copy(
     let metadata = fs::symlink_metadata(&path).map_err(|_| RemoteError::Unavailable)?;
     if !metadata.is_file() || is_link(&metadata) {
         return Err(RemoteError::Unavailable);
+    }
+    // Its reader may have this very file open: it is not moved.
+    if leases::taken(response.payload()) {
+        return Err(RemoteError::InProgress);
     }
     let mut hold = path.clone().into_os_string();
     hold.push(".verify-hold");
@@ -1429,6 +1593,19 @@ pub(crate) async fn download_cached(
     limit: u64,
     wait: bool,
 ) -> Result<PathBuf, RemoteError> {
+    // A request of ours would replace the range a leased file's holder reads:
+    // what is already whole can be used, the rest is asked again later,
+    // without holding the session meanwhile.
+    if leases::any() {
+        let data = query(live, json!({"@type":"getFile","file_id":file})).await?;
+        if leases::taken(data.payload()) {
+            forget_stall(file);
+            return match fetch_state(live, file, bytes).await? {
+                Fetch::Done(path) => Ok(path),
+                Fetch::Running(_) => Err(RemoteError::InProgress),
+            };
+        }
+    }
     query(live, json!({"@type":"downloadFile","file_id":file,"priority":1,"offset":0,"limit":limit,"synchronous":false})).await?;
     // Large files take minutes: give up only when nothing arrives for a while.
     let mut deadline = Instant::now() + DOWNLOAD_STALL;
@@ -1670,5 +1847,20 @@ mod tests {
         assert!(parse_message(&message, ChatId::new(-10043).unwrap(), "test", 9).is_none());
         message["is_outgoing"] = json!(false);
         assert!(parse_message(&message, chat, "test", 9).is_none());
+    }
+}
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{SMALL_READ_BACK, waits_to_verify};
+
+    #[test]
+    fn a_channel_check_waits_only_for_small_documents() {
+        // An event of a few hundred bytes resolves in the check itself.
+        assert!(waits_to_verify(true, false, 600));
+        assert!(!waits_to_verify(true, false, SMALL_READ_BACK + 1));
+        // A command waits; the queue never does.
+        assert!(waits_to_verify(true, true, u64::MAX));
+        assert!(!waits_to_verify(false, true, 600));
     }
 }

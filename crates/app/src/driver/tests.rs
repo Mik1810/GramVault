@@ -882,3 +882,41 @@ fn a_light_recheck_waits_for_the_file_being_sent() {
         assert!(!kind.waits_for(moving(Direction::Upload)));
     }
 }
+
+/// Commands already waiting, taken faster than one tick apart, still leave
+/// the periodic work its turn, and then go on being served.
+#[tokio::test]
+async fn frequent_commands_do_not_starve_the_periodic_work() {
+    let (sender, mut commands) = tokio::sync::mpsc::channel(100);
+    for n in 0..100 {
+        sender.try_send(n).unwrap();
+    }
+    let tick = Duration::from_millis(30);
+    let mut due = None;
+    let mut served = 0;
+    while super::next_command(&mut due, tick, &mut commands)
+        .await
+        .is_some()
+    {
+        served += 1;
+        assert!(served < 100, "the work never got its turn");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(served > 0);
+    assert!(
+        super::next_command(&mut due, tick, &mut commands)
+            .await
+            .is_some()
+    );
+}
+
+/// Whoever asked for a checkpoint is answered when it cannot go on for the
+/// limit, not while it only waits for a look or for other work.
+#[test]
+fn a_checkpoint_asked_for_does_not_wait_for_ever() {
+    let start = std::time::Instant::now();
+    let limit = super::STEP_LIMIT;
+    assert!(!super::overdue(None, start + limit * 3));
+    assert!(!super::overdue(Some(start), start + limit / 2));
+    assert!(super::overdue(Some(start), start + limit));
+}

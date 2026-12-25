@@ -123,7 +123,11 @@ fn main() -> tauri::Result<()> {
     // it may keep open (STORAGE-03).
     let catalog = ipc::CatalogState::new();
     let live = ipc::LiveState::new(&catalog);
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // WebKitGTK does not play media from such a protocol (#117).
+    #[cfg(windows)]
+    let builder = builder.register_asynchronous_uri_scheme_protocol("gvstream", ipc::serve_stream);
+    let app = builder
         .setup(|app| {
             // Size, place and maximized state of the last session, before
             // the window is shown.
@@ -186,6 +190,10 @@ fn main() -> tauri::Result<()> {
                 {
                     api.prevent_close();
                     let _ = window.hide();
+                    // A film must not go on unseen.
+                    if let Some(main) = window.app_handle().get_webview_window(window.label()) {
+                        let _ = main.eval("window.dispatchEvent(new Event('gramvault-hidden'))");
+                    }
                 }
                 // Linux: the X closes GramVault; a launch from now on waits.
                 #[cfg(target_os = "linux")]
@@ -212,6 +220,10 @@ fn main() -> tauri::Result<()> {
             ipc::open_about,
             ipc::live_submit,
             ipc::live_queue_download_batch,
+            ipc::packaged_as,
+            ipc::stream_open,
+            ipc::stream_close,
+            ipc::stream_problem,
             ipc::new_archive_recovery_key,
             ipc::default_download_dir,
             ipc::pick_upload,

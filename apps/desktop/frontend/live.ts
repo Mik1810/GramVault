@@ -13,6 +13,8 @@ export type Snapshot = {
   state: string; generation: number; code_delivery: string | null; account_verified: boolean;
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
+  /** A checkpoint asked for is being published; other commands go on. */
+  checkpointing?: boolean;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
   /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */
@@ -269,7 +271,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
+const lightReads = new Set(['open_stream', 'close_stream', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

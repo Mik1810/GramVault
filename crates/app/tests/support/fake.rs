@@ -33,6 +33,21 @@ impl Clock {
     }
 }
 
+impl Fake {
+    pub fn inclusive_history(&self) {
+        self.state.lock().unwrap().inclusive = true;
+    }
+
+    pub fn history_requests(&self) -> u64 {
+        self.state.lock().unwrap().history_requests
+    }
+
+    /// A sent document is found, but its bytes are still being read back.
+    pub fn verification_running(&self, running: bool) {
+        self.state.lock().unwrap().verifying = running;
+    }
+}
+
 impl UploadTransport for Fake {
     async fn send_data(&self, document: Document) -> SendOutcome {
         self.send_document(document).await
@@ -44,6 +59,9 @@ impl UploadTransport for Fake {
     ) -> Result<Option<RemoteLocator>, RemoteError> {
         let state = self.state.lock().unwrap();
         state.check_access()?;
+        if state.verifying {
+            return Err(RemoteError::InProgress);
+        }
         Ok(state
             .stored
             .iter()
@@ -89,6 +107,13 @@ struct Pending {
 struct State {
     script: VecDeque<Mode>,
     denied: bool,
+    #[serde(default)]
+    verifying: bool,
+    /// The history cursor gives its own message again, as TDLib may.
+    #[serde(default)]
+    inclusive: bool,
+    #[serde(default)]
+    history_requests: u64,
     requests: i64,
     last_message: i64,
     pending: Vec<Pending>,
@@ -169,6 +194,10 @@ impl Fake {
         result
     }
 
+    pub fn clear_script(&self) {
+        self.write(|state| state.script.clear());
+    }
+
     pub fn script(&self, modes: impl IntoIterator<Item = Mode>) {
         self.write(|state| state.script.extend(modes));
     }
@@ -179,6 +208,21 @@ impl Fake {
 
     pub fn deny(&self, denied: bool) {
         self.write(|state| state.denied = denied);
+    }
+
+    /// Confirms every send still pending.
+    pub fn finish_all(&self) {
+        let waiting: Vec<i64> = self
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        for id in waiting {
+            self.finish(id);
+        }
     }
 
     pub fn finish(&self, temporary_id: i64) -> Option<RemoteLocator> {
@@ -293,8 +337,10 @@ impl RemoteBackend for Fake {
         before: Option<MessageId>,
         limit: u16,
     ) -> Result<Vec<RemoteMessage>, RemoteError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.history_requests += 1;
         state.check_access()?;
+        let inclusive = u64::from(state.inclusive);
         Ok(state
             .stored
             .iter()
@@ -302,7 +348,9 @@ impl RemoteBackend for Fake {
             .map(|entry| &entry.message)
             .filter(|message| {
                 message.locator.chat_id == chat
-                    && before.is_none_or(|id| message.locator.message_id.get() < id.get())
+                    && before.is_none_or(|id| {
+                        message.locator.message_id.get() < id.get() + inclusive as i64
+                    })
             })
             .take(usize::from(limit))
             .cloned()

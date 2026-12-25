@@ -13,7 +13,8 @@ use crate::{
     },
     live_session::{LiveError, LiveSession},
     recovery::{
-        CheckpointOptions, Reconciler, RecoveryError, create_checkpoint, restore_with_progress,
+        CheckpointJob, CheckpointOptions, CheckpointReport, CheckpointStep, Reconciler,
+        RecoveryError, create_checkpoint, restore_with_progress,
     },
     session::{Connection, SessionError},
     transfers::{
@@ -21,7 +22,9 @@ use crate::{
         TdDocuments, UploadService,
     },
 };
-use gramvault_catalog::{Catalog, CatalogError, CatalogHandle, CatalogOptions, VaultSeed};
+use gramvault_catalog::{
+    Catalog, CatalogError, CatalogHandle, CatalogOptions, VaultSeed, checkpoint::CheckpointRecord,
+};
 use gramvault_domain::VaultId;
 use gramvault_platform::{
     lock::{LockError, WriterLock},
@@ -49,6 +52,7 @@ mod left_out;
 mod queued_download;
 pub(crate) use queued_download::DownloadRunner;
 mod transfer;
+pub(crate) mod watched;
 pub use transfer::MAX_DROPPED;
 
 /// Staging budget for one vault: enough for the test folders, bounded.
@@ -121,6 +125,8 @@ pub enum VaultError {
     Ops(#[from] crate::usecases::OpsError),
     #[error(transparent)]
     Download(#[from] crate::transfers::DownloadError),
+    #[error(transparent)]
+    Stream(#[from] crate::stream::StreamError),
     #[error("Telegram request failed: {0:?}")]
     Remote(crate::remote::RemoteError),
     #[error("local vault files are not usable")]
@@ -1678,13 +1684,43 @@ impl LiveVault {
             .await
         };
         let _ = std::fs::remove_dir_all(&work);
-        let report = report?;
-        Ok(json!({
-            "seq": report.seq,
-            "parts": report.parts,
-            "bytes": report.bytes,
-            "root_message_id": report.root.message_id.get(),
-        }))
+        Ok(checkpoint_json(&report?))
+    }
+
+    /// The automatic checkpoint, published by [`Self::step_checkpoint`] one
+    /// document at a time so that the session keeps serving commands.
+    pub async fn begin_checkpoint(
+        &self,
+        live: &mut LiveSession,
+    ) -> Result<CheckpointJob, VaultError> {
+        // One at a time: whatever is here was left by a stopped one.
+        let work = self.paths.staging.join("checkpoint-job");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|_| VaultError::Io)?;
+        // The write authority first, as for a checkpoint on command.
+        drop(self.documents(live).await?);
+        let options = CheckpointOptions {
+            key: self.archive_key.clone(),
+            ..CheckpointOptions::default()
+        };
+        Ok(CheckpointJob::prepare(&self.handle(), self.vault(), &work, &options).await?)
+    }
+
+    pub async fn step_checkpoint(
+        &self,
+        live: &mut LiveSession,
+        job: &mut CheckpointJob,
+    ) -> Result<CheckpointStep, VaultError> {
+        // A fork found meanwhile: the root of the losing side is never sent.
+        if self.handle().vault(self.vault()).await?.read_only.is_some() {
+            return Err(VaultError::Pending);
+        }
+        let docs = self.documents(live).await?;
+        Ok(job.step(&self.handle(), &docs).await?)
+    }
+
+    pub async fn abandon_checkpoint(&self, job: &mut CheckpointJob) {
+        job.abandon(&self.handle()).await;
     }
 
     /// Deletes superseded checkpoints from the channel, keeping the two
@@ -1727,7 +1763,7 @@ impl LiveVault {
         let superseded = complete
             .len()
             .saturating_sub(crate::recovery::KEEP_CHECKPOINTS);
-        let last = complete.into_iter().max_by_key(|c| c.seq);
+        let last = newest(complete);
         let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
         // #65: how large a checkpoint made now would be, and the frequency
         // that size calls for; Settings shows it when above the slider.
@@ -1848,9 +1884,10 @@ impl LiveVault {
         live: &mut LiveSession,
         copy_checks: u64,
         reason: &str,
+        wait: bool,
     ) -> Result<Value, VaultError> {
         let started = Instant::now();
-        let outcome = self.reconcile_report(live, copy_checks).await;
+        let outcome = self.reconcile_report(live, copy_checks, wait).await;
         let mut detail = match &outcome {
             Ok(report) => report.clone(),
             Err(error) => json!({ "error": error.to_string() }),
@@ -1888,11 +1925,15 @@ impl LiveVault {
         &self,
         live: &mut LiveSession,
         copy_checks: u64,
+        wait: bool,
     ) -> Result<Value, VaultError> {
         let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
         let work = work_dir(&self.paths, "reconcile")?;
         let report = {
-            let docs = self.documents(live).await?;
+            let mut docs = self.documents(live).await?;
+            if !wait {
+                docs = docs.without_waiting_to_verify();
+            }
             Reconciler::new(self.handle(), chat, self.uploads()?)
                 .reconcile(&docs, &work, copy_checks)
                 .await
@@ -1959,5 +2000,55 @@ mod tests {
             precondition_cause(&DomainError::RemoteUnavailable),
             "folder_changed"
         );
+    }
+}
+
+/// The checkpoint of the latest state and, among those of the same state, the
+/// one made last: a new one with no change in between moves the date.
+fn newest(checkpoints: Vec<CheckpointRecord>) -> Option<CheckpointRecord> {
+    checkpoints
+        .into_iter()
+        .max_by(|a, b| (a.seq, a.created_at.as_str()).cmp(&(b.seq, b.created_at.as_str())))
+}
+
+/// What a completed checkpoint reports to the window.
+pub(crate) fn checkpoint_json(report: &CheckpointReport) -> Value {
+    json!({
+        "seq": report.seq,
+        "parts": report.parts,
+        "bytes": report.bytes,
+        "root_message_id": report.root.message_id.get(),
+    })
+}
+
+#[cfg(test)]
+mod newest_tests {
+    use super::{CheckpointRecord, newest};
+    use gramvault_domain::{CheckpointId, Hash256};
+    use gramvault_protocol::scalars::Timestamp;
+
+    fn record(seq: u64, at: &str) -> CheckpointRecord {
+        CheckpointRecord {
+            checkpoint_id: CheckpointId::new_random(),
+            seq,
+            head_hash: Hash256::from_bytes([0; 32]),
+            root: None,
+            state: "complete".into(),
+            created_at: Timestamp::parse(at).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_of_the_same_state_shows_the_later_date() {
+        let early = record(7, "2026-12-24T14:30:00Z");
+        let late = record(7, "2026-12-25T10:53:00Z");
+        let older_state = record(6, "2026-12-26T00:00:00Z");
+        for order in [
+            vec![late.clone(), early.clone(), older_state.clone()],
+            vec![older_state, early, late.clone()],
+        ] {
+            assert_eq!(newest(order).unwrap().checkpoint_id, late.checkpoint_id);
+        }
+        assert!(newest(Vec::new()).is_none());
     }
 }

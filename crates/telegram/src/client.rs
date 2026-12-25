@@ -9,7 +9,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 pub(crate) trait Transport {
     fn client_id(&self) -> i32;
@@ -30,7 +30,11 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             command_capacity: 64,
-            update_capacity: 256,
+            // A full queue stops the receive thread: no requests go out and no
+            // answers come back. Room for the updates of a consumer busy for
+            // minutes at a few dozen a second (tens of megabytes when full);
+            // one queue, so that what preceded an answer can be read with it.
+            update_capacity: 8192,
             max_pending: 64,
             close_timeout: Duration::from_secs(30),
         }
@@ -127,31 +131,17 @@ impl Client {
     }
 
     pub async fn request(&self, request: Request, timeout: Duration) -> Result<Response, Error> {
-        if self.stopping.load(Ordering::Acquire) {
-            return Err(Error::Closed);
+        ask(&self.commands, &self.stopping, request, timeout).await
+    }
+
+    /// A way to ask from outside the loop that owns this client, with at most
+    /// `at_once` requests under way: the limits of the queue are shared.
+    pub fn requests(&self, at_once: usize) -> Requests {
+        Requests {
+            commands: self.commands.clone(),
+            stopping: self.stopping.clone(),
+            turns: Arc::new(Semaphore::new(at_once)),
         }
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or(Error::InvalidRequest)?;
-        if timeout.is_zero() {
-            return Err(Error::Timeout);
-        }
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .try_send(Command {
-                request,
-                deadline,
-                reply,
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => Error::Backpressure,
-                mpsc::error::TrySendError::Closed(_) => Error::Closed,
-            })?;
-        // Closing this receiver never means the remote side cancelled an operation.
-        tokio::time::timeout(timeout, response)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)?
     }
 
     /// Explicit logout is distinct from close; all callers must first stop jobs.
@@ -169,6 +159,65 @@ impl Client {
         tokio::task::spawn_blocking(move || thread.join().map_err(|_| Error::Native)?)
             .await
             .map_err(|_| Error::Native)?
+    }
+}
+
+async fn ask(
+    commands: &mpsc::Sender<Command>,
+    stopping: &AtomicBool,
+    request: Request,
+    timeout: Duration,
+) -> Result<Response, Error> {
+    if stopping.load(Ordering::Acquire) {
+        return Err(Error::Closed);
+    }
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or(Error::InvalidRequest)?;
+    if timeout.is_zero() {
+        return Err(Error::Timeout);
+    }
+    let (reply, response) = oneshot::channel();
+    commands
+        .try_send(Command {
+            request,
+            deadline,
+            reply,
+        })
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => Error::Backpressure,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+    // Closing this receiver never means the remote side cancelled an operation.
+    tokio::time::timeout(timeout, response)
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Closed)?
+}
+
+/// Requests from outside the session's own loop, such as a reader that must
+/// go on while the loop is busy (#117). It does not keep the session open:
+/// once that closes, every request fails with `Closed`.
+#[derive(Clone)]
+pub struct Requests {
+    commands: mpsc::Sender<Command>,
+    stopping: Arc<AtomicBool>,
+    turns: Arc<Semaphore>,
+}
+
+impl Requests {
+    /// Waits for a turn within `timeout`, then asks. Dropping the future
+    /// abandons the answer, not what TDLib was asked to do.
+    pub async fn request(&self, request: Request, timeout: Duration) -> Result<Response, Error> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(Error::InvalidRequest)?;
+        let _turn = tokio::time::timeout(timeout, self.turns.acquire())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        ask(&self.commands, &self.stopping, request, left).await
     }
 }
 

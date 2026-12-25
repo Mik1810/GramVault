@@ -7,9 +7,11 @@
 //! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
+use crate::recovery::{CheckpointJob, CheckpointStep};
+use crate::stream::{OpenStream, Player};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
-use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault};
+use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, checkpoint_json};
 use gramvault_domain::{JobId, NodeId, VaultId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
@@ -212,6 +214,17 @@ pub enum Command {
     CancelDownload {
         job: JobId,
     },
+    /// Opens a file for the player of the window (#117), in place of the one
+    /// open before; the answer has the address of its bytes.
+    OpenStream {
+        vault_id: VaultId,
+        node: NodeId,
+    },
+    /// Closes it, unless another took its place; what was downloaded of it is
+    /// deleted.
+    CloseStream {
+        token: String,
+    },
     /// Disk used by GramVault's cache and by TDLib's own files.
     CacheUsage,
     /// Deletes TDLib's copies of files already verified or copied (files used
@@ -295,6 +308,26 @@ pub enum Command {
     Close,
     /// Logs out and removes the protected session key.
     Logout,
+}
+
+impl Command {
+    /// Whether it leaves the open archive: a checkpoint in progress or a file
+    /// in the player cannot go on past it.
+    fn leaves_archive(&self) -> bool {
+        matches!(
+            self,
+            Self::Start { .. }
+                | Self::CreateArchive { .. }
+                | Self::InitializeChannel { .. }
+                | Self::SelectChannel { .. }
+                | Self::OpenVault
+                | Self::AdoptVault { .. }
+                | Self::RealignVault { .. }
+                | Self::UnlockArchive { .. }
+                | Self::Close
+                | Self::Logout
+        )
+    }
 }
 
 impl fmt::Debug for Command {
@@ -407,6 +440,8 @@ impl Command {
             Self::FreeSpace => "free_space",
             Self::DownloadFile { .. } => "download_file",
             Self::QueueDownloads { .. } => "queue_downloads",
+            Self::OpenStream { .. } => "open_stream",
+            Self::CloseStream { .. } => "close_stream",
             Self::CancelDownload { .. } => "cancel_download",
             Self::CreateFolder { .. } => "create_folder",
             Self::Rename { .. } => "rename",
@@ -583,6 +618,7 @@ impl Command {
                 | Self::LeftOut
                 | Self::QueueDownloads { .. }
                 | Self::CancelDownload { .. }
+                | Self::CloseStream { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
                 | Self::CheckCatalog
@@ -684,6 +720,8 @@ pub struct Snapshot {
     pub vault_encrypted: bool,
     /// Label of the command being executed, if any.
     pub busy: Option<&'static str>,
+    /// A checkpoint asked for is being published; other commands go on.
+    pub checkpointing: bool,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
     pub connection: String,
     /// The signed-in Telegram account, for the File Explorer folders (#52).
@@ -738,6 +776,7 @@ impl Snapshot {
             vault_open: vault.is_some(),
             vault_encrypted: vault.is_some_and(LiveVault::encrypted),
             busy,
+            checkpointing: false,
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
             pending_operations: work.operations,
@@ -761,6 +800,7 @@ impl Snapshot {
             vault_open: false,
             vault_encrypted: false,
             busy: None,
+            checkpointing: false,
             connection: "Unknown".into(),
             account_id: None,
             pending_operations: None,
@@ -784,6 +824,10 @@ pub trait DriverSink<I> {
     /// File content requested from outside the window (the File Explorer
     /// folder, #52), served by the driver with the session. None without it.
     fn mirror(&self) -> Option<crate::mirror::Hydrations> {
+        None
+    }
+    /// Where the file open for the window's player is offered (#117).
+    fn player(&self) -> Option<Player> {
         None
     }
     /// STORAGE-03: a realignment is about to rebuild and replace the catalog
@@ -1211,6 +1255,88 @@ fn selection(node: Option<NodeId>, nodes: Vec<NodeId>) -> Result<Vec<NodeId>, Us
     Ok(all)
 }
 
+/// Refused reauthorizations in a row, some seconds apart and with the
+/// connection there, after which the player is closed.
+const REFUSALS_TO_STOP: u32 = 3;
+
+/// Between two looks at what a player left when the app was stopped.
+const TIDY_EVERY: Duration = Duration::from_secs(60);
+
+/// The file open in the window's player (#117), and where it is offered.
+struct Watching {
+    player: Player,
+    open: Option<OpenStream>,
+}
+
+impl Watching {
+    async fn close(&mut self, live: &mut LiveSession) {
+        self.player.withdraw();
+        if let Some(open) = self.open.take() {
+            open.close(live).await;
+        }
+    }
+}
+
+struct Publishing<I> {
+    job: CheckpointJob,
+    /// Not before this: an unconfirmed send is looked for now and then.
+    resume_at: Instant,
+    /// Since when no step can be taken (connection, write authority).
+    blocked_since: Option<Instant>,
+    /// The commands that asked for it; none for an automatic one.
+    waiters: Vec<I>,
+}
+
+/// How long a checkpoint asked for may stay unable to take a step.
+const STEP_LIMIT: Duration = Duration::from_secs(120);
+
+fn overdue(blocked_since: Option<Instant>, now: Instant) -> bool {
+    blocked_since.is_some_and(|since| now.saturating_duration_since(since) >= STEP_LIMIT)
+}
+
+impl<I> Publishing<I> {
+    fn kept_waiting(&self, now: Instant) -> bool {
+        !self.waiters.is_empty() && overdue(self.blocked_since, now)
+    }
+
+    fn answer(&mut self, sink: &mut dyn DriverSink<I>, outcome: Result<Value, UserError>) {
+        for id in self.waiters.drain(..) {
+            sink.finished(id, "create_checkpoint", outcome.clone());
+        }
+    }
+}
+
+fn asked_for<I>(publishing: &Option<Publishing<I>>) -> bool {
+    publishing
+        .as_ref()
+        .is_some_and(|current| !current.waiters.is_empty())
+}
+
+/// The pause between two looks for a checkpoint document not yet confirmed.
+const CONFIRM_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The next command, or None when the periodic work is due. The deadline
+/// stays where it is while commands arrive (a shorter `tick` only brings it
+/// closer), so a caller asking often cannot keep the queue from moving.
+async fn next_command<T>(
+    due: &mut Option<tokio::time::Instant>,
+    tick: Duration,
+    commands: &mut mpsc::Receiver<T>,
+) -> Option<Option<T>> {
+    let now = tokio::time::Instant::now();
+    let deadline = due.map_or(now + tick, |at| at.min(now + tick));
+    *due = Some(deadline);
+    // Checked first: a command already waiting would win over the timeout.
+    if now < deadline
+        && let Ok(next) = tokio::time::timeout_at(deadline, commands.recv()).await
+    {
+        return Some(next);
+    }
+    // The next deadline is counted from after the work.
+    *due = None;
+    None
+}
+
 /// Runs the session until a `Close`/`Logout` command, the end of the queue
 /// or TDLib closing. The open vault is closed before returning, so the caller
 /// only has to close or log out the session according to [`Exit`].
@@ -1221,7 +1347,30 @@ pub async fn run<I>(
     sink: &mut dyn DriverSink<I>,
 ) -> Result<Exit, LiveError> {
     let mut vault: Option<LiveVault> = None;
-    let exit = drive(live, data_root, commands, sink, &mut vault).await;
+    let mut publishing = None;
+    let mut watching = Watching {
+        player: sink.player().unwrap_or_default(),
+        open: None,
+    };
+    let exit = drive(
+        live,
+        data_root,
+        commands,
+        sink,
+        &mut vault,
+        &mut publishing,
+        &mut watching,
+    )
+    .await;
+    watching.close(live).await;
+    // However the session ends, a checkpoint in progress is given up and
+    // whoever asked for it is told.
+    if let Some(mut current) = publishing.take() {
+        if let Some(open) = vault.as_ref() {
+            open.abandon_checkpoint(&mut current.job).await;
+        }
+        current.answer(sink, Err(UserError::from(CommandError::VaultChanged)));
+    }
     if let Some(open) = vault.take()
         && let Err(error) = open.close(live).await
     {
@@ -1236,15 +1385,21 @@ async fn drive<I>(
     commands: &mut mpsc::Receiver<(I, Command)>,
     sink: &mut dyn DriverSink<I>,
     vault: &mut Option<LiveVault>,
+    // The checkpoint being published, a document at a time.
+    publishing: &mut Option<Publishing<I>>,
+    watching: &mut Watching,
 ) -> Result<Exit, LiveError> {
     let mut last = None::<Snapshot>;
     let mut work = Work::default();
     let mut background = Background::default();
     // First housekeeping shortly after start, then every TRIM_EVERY.
+    let mut tidied = None::<Instant>;
     let mut trimmed = Instant::now()
         .checked_sub(TRIM_EVERY - Duration::from_secs(30))
         .unwrap_or_else(Instant::now);
     let mut step_wait = Duration::from_secs(1);
+    let mut work_due = None;
+    let mut asked = Instant::now();
     let mut watched = std::collections::BTreeSet::new();
     let mut failed_in_batch = 0_usize;
     let mut reads: Vec<Read<I>> = Vec::new();
@@ -1252,6 +1407,8 @@ async fn drive<I>(
     let mirror = sink.mirror();
     let mut hydrating: Vec<crate::mirror::Hydration> = Vec::new();
     let mut reauthorized_at = None::<Instant>;
+    let mut reauthorize_refused = None::<UserError>;
+    let mut refusals = 0_u32;
     let mut network = NetworkWatch::default();
     // Channel checks: after an archive opens and after a reconnection.
     let mut checks = ChannelCheck::default();
@@ -1275,7 +1432,10 @@ async fn drive<I>(
         // (every connection change) and would otherwise starve the queue.
         while let Some(effect) = live.take_effect() {
             match effect {
-                crate::session::SessionEffect::StopJobs => step_wait = STOP_PAUSE,
+                crate::session::SessionEffect::StopJobs => {
+                    step_wait = STOP_PAUSE;
+                    work_due = None;
+                }
                 crate::session::SessionEffect::ChannelActivity => checks.activity(Instant::now()),
                 _ => {}
             }
@@ -1287,7 +1447,8 @@ async fn drive<I>(
             .first()
             .map(|read| read.label)
             .or(queue_ready.then_some("download_file"));
-        let snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
+        let mut snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
+        snapshot.checkpointing = asked_for(publishing);
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -1310,8 +1471,8 @@ async fn drive<I>(
         } else {
             REFRESH
         };
-        let next = tokio::time::timeout(tick, commands.recv());
-        let Ok(next) = live.wait_for_input(next).await? else {
+        let next = next_command(&mut work_due, tick, commands);
+        let Some(next) = live.wait_for_input(next).await? else {
             advance_reads(live, vault.as_ref(), &mut reads, sink).await;
             if queue_ready
                 && reads.is_empty()
@@ -1337,6 +1498,9 @@ async fn drive<I>(
                 hydrating = still;
             }
             let now = Instant::now();
+            // Housekeeping waits for a pause in the commands, as the queue and
+            // the channel checks do not.
+            let quiet = now.saturating_duration_since(asked) >= REFRESH;
             let wanted = vault.as_ref().map(|open| open.chat_id());
             if wanted != open_chat
                 && live.session().connection() == crate::session::Connection::Ready
@@ -1355,6 +1519,30 @@ async fn drive<I>(
                 open_chat = wanted;
                 continue;
             }
+            // Nor for an authority that does not come back (rights removed,
+            // the channel no longer the archive, a connection stuck).
+            // Time spent busy elsewhere does not count.
+            if let Some(current) = publishing.as_mut() {
+                let able = live.session().connection() == crate::session::Connection::Ready
+                    && live.session().destination().is_ok();
+                current.blocked_since = match able {
+                    true => None,
+                    false => current.blocked_since.or(Some(Instant::now())),
+                };
+            }
+            if publishing
+                .as_ref()
+                .is_some_and(|current| current.kept_waiting(Instant::now()))
+                && let Some(mut current) = publishing.take()
+            {
+                if let Some(open) = vault.as_ref() {
+                    open.abandon_checkpoint(&mut current.job).await;
+                }
+                let refused = reauthorize_refused
+                    .clone()
+                    .unwrap_or_else(|| UserError::from(CommandError::Offline));
+                current.answer(sink, Err(refused));
+            }
             // The connection is back but the write authority is not: get it
             // back now (one bootstrap check), at most every few seconds.
             if let Some(open) = vault.as_ref()
@@ -1365,15 +1553,77 @@ async fn drive<I>(
                 })
             {
                 reauthorized_at = Some(now);
+                reauthorize_refused = None;
                 if let Err(error) = open.reauthorize(live).await {
                     tracing::warn!(event = "reauthorize_failed", error = %error);
+                    reauthorize_refused = Some(UserError::from(error));
+                    refusals += 1;
+                    // The archive is not ours to read any more, or not the
+                    // same: no film from it goes on.
+                    if refusals == REFUSALS_TO_STOP {
+                        watching.close(live).await;
+                    }
+                } else {
+                    refusals = 0;
                 }
                 continue;
+            }
+            // Whoever asked for it does not wait for the network to return.
+            if asked_for(publishing)
+                && offline(live.session().connection())
+                && let Some(mut current) = publishing.take()
+            {
+                if let Some(open) = vault.as_ref() {
+                    open.abandon_checkpoint(&mut current.job).await;
+                }
+                current.answer(sink, Err(UserError::from(CommandError::Offline)));
+            }
+            // One send or one look, then on with everything else.
+            if let Some(open) = vault.as_ref()
+                && publishing.as_ref().is_some_and(|p| now >= p.resume_at)
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+                && let Some(mut current) = publishing.take()
+            {
+                match open.step_checkpoint(live, &mut current.job).await {
+                    Ok(CheckpointStep::Done(report)) => {
+                        auto_checkpoint.created();
+                        tracing::info!(event = "checkpoint", seq = report.seq);
+                        if current.waiters.is_empty() {
+                            sink.background(AUTO_CHECKPOINT, Ok(checkpoint_json(&report)));
+                        } else {
+                            current.answer(sink, Ok(checkpoint_json(&report)));
+                            sink.catalog_changed();
+                        }
+                    }
+                    Ok(step) => {
+                        // Uploads of the queue share the line: look less
+                        // often, so that the limit of looks lasts longer.
+                        let pause = if work.total().unwrap_or(0) > 0 {
+                            CONFIRM_INTERVAL * 5
+                        } else {
+                            CONFIRM_INTERVAL
+                        };
+                        current.resume_at = match step {
+                            CheckpointStep::Waiting => Instant::now() + pause,
+                            _ => Instant::now(),
+                        };
+                        *publishing = Some(current);
+                    }
+                    Err(error) => {
+                        open.abandon_checkpoint(&mut current.job).await;
+                        auto_checkpoint.failed(Instant::now());
+                        tracing::warn!(event = "checkpoint_failed", error = %error);
+                        current.answer(sink, Err(UserError::from(error)));
+                    }
+                }
             }
             // Once per opened archive, and again after the connection was
             // lost and came back, when the connection is ready and no
             // download is running: resolve uncertain sends, apply confirmed
             // events, check a few remote copies, and report what was found.
+            // Never put off by commands: after a reconnection the channel is
+            // read again before the queue writes more.
             if let Some(open) = vault.as_ref()
                 && let Some(kind) = checks.due(open.vault(), now)
                 && !kind.waits_for(live.transfer_progress())
@@ -1382,7 +1632,8 @@ async fn drive<I>(
                 && live.session().destination().is_ok()
             {
                 match open
-                    .reconcile(live, STARTUP_COPY_CHECKS, kind.label())
+                    // Never holds the session to read a large file back.
+                    .reconcile(live, STARTUP_COPY_CHECKS, kind.label(), false)
                     .await
                 {
                     // Our own sends in flight can make the history look
@@ -1434,6 +1685,10 @@ async fn drive<I>(
             }
             if let Some(open) = vault.as_ref()
                 && background.due(work.total(), live.session().connection(), now)
+                // Getting the authority back while still connecting would
+                // hold the session until the connection is there.
+                && (live.session().destination().is_ok()
+                    || live.session().connection() == crate::session::Connection::Ready)
             {
                 // One bounded step, then back to the commands: the window
                 // stays usable while a large upload runs in TDLib.
@@ -1479,7 +1734,9 @@ async fn drive<I>(
                         sink.background(BACKGROUND_DRAIN, Err(UserError::from(error)));
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
+                && publishing.is_none()
                 && let Some(every) = auto_checkpoint.due_to_look(now)
                 && work.total() == Some(0)
                 && reads.is_empty()
@@ -1492,11 +1749,20 @@ async fn drive<I>(
                 auto_checkpoint.looked(now);
                 match open.changes_since_checkpoint().await {
                     Ok((since, balanced)) if auto_checkpoint.wanted(since, every.max(balanced)) => {
-                        match open.checkpoint(live).await {
-                            Ok(report) => {
-                                auto_checkpoint.created();
-                                tracing::info!(event = "auto_checkpoint", since, every, balanced);
-                                sink.background(AUTO_CHECKPOINT, Ok(report));
+                        match open.begin_checkpoint(live).await {
+                            Ok(job) => {
+                                tracing::info!(
+                                    event = "auto_checkpoint_started",
+                                    since,
+                                    every,
+                                    balanced
+                                );
+                                *publishing = Some(Publishing {
+                                    job,
+                                    resume_at: now,
+                                    blocked_since: None,
+                                    waiters: Vec::new(),
+                                });
                             }
                             Err(error) => {
                                 auto_checkpoint.failed(Instant::now());
@@ -1509,7 +1775,9 @@ async fn drive<I>(
                         tracing::warn!(event = "auto_checkpoint_look_failed", error = %error)
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
+                && publishing.is_none()
                 && auto_checkpoint.prune_wanted(now)
                 && work.total() == Some(0)
                 && reads.is_empty()
@@ -1532,7 +1800,8 @@ async fn drive<I>(
                         tracing::warn!(event = "checkpoint_prune_failed", error = %error);
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
                 && checks.due(open.vault(), now).is_none()
                 && sweep.due(now)
                 && work.total() == Some(0)
@@ -1555,7 +1824,27 @@ async fn drive<I>(
                         tracing::warn!(event = "copy_sweep_failed", error = %error);
                     }
                 }
-            } else if let Some(open) = vault.as_ref()
+            } else if quiet
+                && let Some(open) = vault.as_ref()
+                && watching.open.is_none()
+                && tidied.is_none_or(|at| now.saturating_duration_since(at) >= TIDY_EVERY)
+                // The total leaves the downloads out.
+                && work.downloads == Some(0)
+                && work.total() == Some(0)
+                && reads.is_empty()
+                && hydrating.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                // What a film open at a crash or a power cut left on the disk.
+                let cleared = open.clear_watched(live).await;
+                tidied = Some(Instant::now());
+                if cleared > 0 {
+                    tracing::info!(event = "watched_copies_cleared", cleared);
+                }
+            } else if quiet
+                && let Some(open) = vault.as_ref()
+                && publishing.is_none()
                 && now.saturating_duration_since(trimmed) >= TRIM_EVERY
                 && !offline(live.session().connection())
                 && live.transfer_progress().is_none()
@@ -1572,6 +1861,7 @@ async fn drive<I>(
         let Some((id, command)) = next else {
             return Ok(Exit::Close);
         };
+        asked = Instant::now();
         let label = command.label();
         if let Err(error) = command.validate() {
             sink.finished(id, label, Err(UserError::from(error)));
@@ -1582,6 +1872,19 @@ async fn drive<I>(
         if command.needs_connection() && offline(live.session().connection()) {
             sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
             continue;
+        }
+        // Another archive, a checkpoint on command or the end of the session:
+        // the one being published is given up.
+        if command.leaves_archive() {
+            watching.close(live).await;
+        }
+        if command.leaves_archive()
+            && let Some(mut current) = publishing.take()
+        {
+            if let Some(open) = vault.as_ref() {
+                open.abandon_checkpoint(&mut current.job).await;
+            }
+            current.answer(sink, Err(UserError::from(CommandError::VaultChanged)));
         }
         match command {
             Command::Close => {
@@ -1595,7 +1898,71 @@ async fn drive<I>(
             Command::AutoCheckpoint { every, prune } => {
                 auto_checkpoint.set(every);
                 auto_checkpoint.set_prune(prune);
+                // Turned off: the one it started stops too.
+                if every == 0
+                    && !asked_for(publishing)
+                    && let Some(mut current) = publishing.take()
+                    && let Some(open) = vault.as_ref()
+                {
+                    open.abandon_checkpoint(&mut current.job).await;
+                }
                 sink.finished(id, label, Ok(json!({ "every": every, "prune": prune })));
+            }
+            // Published a document at a time like the automatic one, and
+            // answered when it is complete.
+            Command::CreateCheckpoint => {
+                // Asked again while one is wanted: the same answers both.
+                if let Some(current) = publishing.as_mut()
+                    && !current.waiters.is_empty()
+                {
+                    current.waiters.push(id);
+                    continue;
+                }
+                let Some(open) = vault.as_ref() else {
+                    sink.finished(id, label, Err(UserError::from(CommandError::NoVault)));
+                    continue;
+                };
+                // An automatic one is replaced: this state is the newer one.
+                if let Some(mut current) = publishing.take() {
+                    open.abandon_checkpoint(&mut current.job).await;
+                }
+                match open.begin_checkpoint(live).await {
+                    Ok(job) => {
+                        *publishing = Some(Publishing {
+                            job,
+                            resume_at: Instant::now(),
+                            blocked_since: None,
+                            waiters: vec![id],
+                        });
+                    }
+                    Err(error) => sink.finished(id, label, Err(UserError::from(error))),
+                }
+            }
+            Command::OpenStream { vault_id, node } => {
+                watching.close(live).await;
+                let Some(open) = vault.as_ref().filter(|open| open.vault() == vault_id) else {
+                    sink.finished(id, label, Err(UserError::from(CommandError::NoVault)));
+                    continue;
+                };
+                // Waiting for the connection would hold every other command.
+                if live.session().destination().is_err()
+                    && live.session().connection() != crate::session::Connection::Ready
+                {
+                    sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
+                    continue;
+                }
+                let outcome = open.open_stream(live, node).await.map(|(stream, name)| {
+                    let token = watching.player.offer(stream.reader(), &name);
+                    watching.open = Some(stream);
+                    json!({ "token": token })
+                });
+                sink.finished(id, label, outcome.map_err(UserError::from));
+            }
+            Command::CloseStream { token } => {
+                if watching.player.is(&token) {
+                    watching.close(live).await;
+                }
+                sink.finished(id, label, Ok(Value::Null));
             }
             Command::DownloadFile { node, destination }
             | Command::OpenFile { node, destination } => {
@@ -1632,7 +1999,9 @@ async fn drive<I>(
                 }
             }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
+                let mut busy =
+                    Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
+                busy.checkpointing = asked_for(publishing);
                 sink.state(&busy);
                 last = Some(busy);
                 // Reads belong to the open vault: a vault change ends them.
@@ -1664,11 +2033,7 @@ async fn drive<I>(
                 if realigning.is_some() {
                     sink.rebuilding(realigning);
                 }
-                let checkpointing = matches!(command, Command::CreateCheckpoint);
                 let outcome = execute(live, data_root, vault, challenge, command).await;
-                if checkpointing && outcome.is_ok() {
-                    auto_checkpoint.created();
-                }
                 if realigning.is_some() {
                     sink.rebuilding(None);
                     if outcome.is_ok() {
@@ -1922,13 +2287,12 @@ async fn execute(
                 }
                 Command::SyncStep { block, .. } => open.sync_step(&block).await,
                 Command::SyncStop { operations, .. } => open.sync_stop(&operations).await,
-                Command::CreateCheckpoint => open.checkpoint(live).await,
                 Command::CheckpointStatus => open.checkpoint_status().await,
                 Command::VerifyRestore => open.verify_restore(live).await,
                 Command::CheckCatalog => open.check_catalog().await,
                 Command::StorageSpace => open.storage_space().await,
                 Command::Reconcile { copy_checks } => {
-                    open.reconcile(live, copy_checks, "command").await
+                    open.reconcile(live, copy_checks, "command", true).await
                 }
                 _ => return Err(UserError::from(CommandError::NotAsked)),
             }

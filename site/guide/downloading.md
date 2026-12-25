@@ -16,6 +16,20 @@ Select a file and click **Open**, or double-click it. GramVault saves it into th
 The file that opens is a copy on your PC. Editing it does not change the archive. To keep your changes, upload the edited file again. On Windows, files opened from the [archive folders in File Explorer](./file-explorer) are different: your changes are uploaded as a new version.
 :::
 
+## Watch and listen
+
+Select a video or a piece of music: the Details pane shows **Watch** or **Listen**. It starts while the file is still arriving from Telegram, and you can jump to any point. **Maximize** gives a film the whole window. It works with files stored in parts and with encrypted archives too.
+
+What arrives is kept only while the file is open here, and deleted when you close it or choose another file. To keep the film, use **Download**. If the PC is switched off or GramVault stops suddenly, the leftovers go the next time you open that archive with a connection.
+
+It plays what the system can play: usually MP4 with H.264, WebM, MP3, M4A, FLAC and WAV. For the other formats, such as AVI, download the file and open it with your player.
+
+::: info On Linux
+- With the `.deb`, films and AAC music need `gstreamer1.0-libav`, which `apt` normally installs along with GramVault. Without it, the pane says so.
+- The Flatpak brings its own decoders. Its sound permission also covers the microphone, because Flatpak has none for playing alone: GramVault never records.
+- The AppImage cannot play files: it offers only **Download**.
+:::
+
 ## While a download runs
 
 Downloads run in the background: you can keep browsing, and you can queue more. [Transfers](./transfers) shows the download in progress and the ones waiting; you can remove a waiting download from the queue.

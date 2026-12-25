@@ -611,6 +611,9 @@ impl From<VaultError> for UserError {
             E::Ops(error) => return error.into(),
             E::Download(error) => return error.into(),
             E::Remote(error) => return error.into(),
+            // The window's player (#117) says that it cannot play the file.
+            E::Stream(crate::stream::StreamError::Unsupported) => Code::Unexpected,
+            E::Stream(_) => return crate::remote::RemoteError::Unavailable.into(),
             E::Lock(_) => Code::ArchiveInUse,
             E::Paths(_) | E::Io => Code::LocalFiles,
             E::Pending => Code::UploadsPending,

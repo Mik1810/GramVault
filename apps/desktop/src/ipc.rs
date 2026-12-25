@@ -500,6 +500,112 @@ pub async fn live_queue_download_batch(
     state.core.queue_download_batch(command).await
 }
 
+// The player in the Details pane (#117).
+
+/// Opens a file for the player and gives the token that names it, with the
+/// address of its bytes where the window's own protocol cannot carry them.
+#[tauri::command]
+pub async fn stream_open(
+    state: tauri::State<'_, LiveState>,
+    vault_id: gramvault_domain::VaultId,
+    node: gramvault_domain::NodeId,
+) -> Result<serde_json::Value, UserError> {
+    // WebKitGTK plays media only over HTTP: a server on 127.0.0.1 lives as
+    // long as the file is open.
+    #[cfg(not(windows))]
+    let listener = gramvault_app::stream::loopback::listen()
+        .await
+        .map_err(|_| UserError::new(Code::Unexpected))?;
+    let opened = state
+        .core
+        .request(Command::OpenStream { vault_id, node })
+        .await?;
+    #[cfg(not(windows))]
+    let opened = {
+        let mut opened = opened;
+        let token = opened["token"].as_str().unwrap_or_default().to_owned();
+        let player = state.core.player.clone();
+        opened["url"] = gramvault_app::stream::loopback::serve(listener, player, token)
+            .map_err(|_| UserError::new(Code::Unexpected))?
+            .into();
+        opened
+    };
+    Ok(opened)
+}
+
+/// Where the media components come from: those of the system cannot be used
+/// by an AppImage, which carries its own older libraries, nor by Flatpak.
+#[tauri::command]
+pub fn packaged_as() -> &'static str {
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        "flatpak"
+    } else if std::env::var_os("APPIMAGE").is_some() {
+        "appimage"
+    } else {
+        "system"
+    }
+}
+
+#[tauri::command]
+pub async fn stream_close(
+    state: tauri::State<'_, LiveState>,
+    token: String,
+) -> Result<(), UserError> {
+    state
+        .core
+        .request(Command::CloseStream { token })
+        .await
+        .map(|_| ())
+}
+
+/// Why the player stopped; None when the bytes arrived and the format is to
+/// blame.
+#[tauri::command]
+pub fn stream_problem(state: tauri::State<'_, LiveState>, token: String) -> Option<&'static str> {
+    state
+        .core
+        .player
+        .problem(&token)
+        .map(gramvault_app::stream::StreamError::code)
+}
+
+/// The bytes of the file in the player, for the window's own media element:
+/// `gvstream://localhost/<token>`, on Windows `http://gvstream.localhost/`.
+#[cfg(windows)]
+pub fn serve_stream(
+    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    use tauri::Manager;
+    if context.webview_label() != "main" {
+        return responder.respond(tauri::http::Response::new(Vec::new()));
+    }
+    let player = context
+        .app_handle()
+        .state::<LiveState>()
+        .core
+        .player
+        .clone();
+    tauri::async_runtime::spawn(async move {
+        let range = request
+            .headers()
+            .get("range")
+            .and_then(|range| range.to_str().ok());
+        let answer = player
+            .answer(request.method().as_str(), request.uri().path(), range)
+            .await;
+        let mut response = tauri::http::Response::builder().status(answer.status);
+        for (name, value) in answer.headers {
+            response = response.header(name, value);
+        }
+        // Only known names and numbers: it cannot be malformed.
+        if let Ok(response) = response.body(answer.body) {
+            responder.respond(response);
+        }
+    });
+}
+
 // Synced folders (#96).
 
 fn sync_archive(state: &LiveState) -> Result<crate::sync::Archive, UserError> {

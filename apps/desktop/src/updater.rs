@@ -294,10 +294,9 @@ fn is_leftover(name: &str) -> bool {
 pub fn work_running(status: &crate::live::LiveStatus) -> bool {
     status.transfer.is_some()
         || status.rebuild.is_some()
-        || status
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.busy.is_some() || snapshot.task.is_some())
+        || status.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.busy.is_some() || snapshot.task.is_some() || snapshot.checkpointing
+        })
 }
 
 #[cfg(test)]

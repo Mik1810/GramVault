@@ -164,6 +164,9 @@ impl Reconciler {
                         match self.upload.advance(id, epoch_ms(), backend).await {
                             Ok(UploadStep::ReadyToCommit) => report.resolved_operations += 1,
                             Ok(_) => report.still_ambiguous += 1,
+                            // Found, and still being read back: the queue
+                            // finishes it. Nothing uncertain to report.
+                            Err(UploadError::Remote(RemoteError::InProgress)) => {}
                             Err(UploadError::Remote(error)) => return Err(error.into()),
                             Err(UploadError::Catalog(error)) => return Err(error.into()),
                             Err(_) => report.still_ambiguous += 1,
@@ -173,6 +176,7 @@ impl Reconciler {
                         match self.upload.reconcile_event(id, backend).await {
                             Ok(Some(_)) => report.resolved_operations += 1,
                             Ok(None) => report.still_ambiguous += 1,
+                            Err(UploadError::Remote(RemoteError::InProgress)) => {}
                             Err(UploadError::Remote(error)) => return Err(error.into()),
                             Err(UploadError::Catalog(error)) => return Err(error.into()),
                             Err(_) => report.still_ambiguous += 1,

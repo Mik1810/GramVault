@@ -1,0 +1,269 @@
+// The player in the Details pane (#117): a film or a piece of music read from
+// the channel while it plays. It can fill the window. The bytes come through
+// the window's own protocol, or on Linux from a server of the app on this PC;
+// the session opens and closes the file.
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { Download, Loader2, Maximize2, Minimize2, Music, Pause, Play, RotateCw, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { t } from './i18n';
+import { errorText, toUserError } from './i18n/errors';
+import { clock, decoderMissing, decoderText, loadedUntil } from './media';
+import { isWindows, packagedAs } from './platform';
+
+type Props = {
+  vault: string; node: string; name: string; kind: 'video' | 'audio';
+  download?: () => void;
+  /** The file cannot be read any more: back to the button. */
+  close: () => void;
+};
+
+/** How long the controls stay over a film once the pointer rests. */
+const CONTROLS_MS = 2500;
+/**
+ * WebKitGTK writes the whole film to /var/tmp, readable once decrypted, when
+ * it is told to play before its source is there: only the metadata are asked
+ * for, and it starts when they have come.
+ */
+const start = isWindows ? { autoPlay: true } : { preload: 'metadata' };
+/** An arrow key moves by this many seconds. */
+const STEP = 5;
+const VOLUME = 'gramvault.volume';
+
+/** The session may be too busy to take it at once; the file must not stay open. */
+async function closeStream(token: string) {
+  for (let tries = 0; tries < 10; tries += 1) {
+    try { await invoke('stream_close', { token }); return; } catch (reason) {
+      if (toUserError(reason).code !== 'busy_retry') return;
+      await new Promise((done) => { window.setTimeout(done, 500); });
+    }
+  }
+}
+
+function savedVolume(): number {
+  try {
+    const saved = Number(window.localStorage.getItem(VOLUME) ?? '1');
+    return saved >= 0 && saved <= 1 ? saved : 1;
+  } catch { return 1; }
+}
+
+export function Player({ vault, node, name, kind, download, close }: Props) {
+  const group = useRef<HTMLDivElement>(null);
+  const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  /** The window is in the notification area: nothing starts there. */
+  const hidden = useRef(false);
+  const token = useRef<string | null>(null);
+  const [source, setSource] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  /** Where to go on from after a new attempt. */
+  const resume = useRef(0);
+  const [problem, setProblem] = useState<{ text: string; retry: boolean } | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [waiting, setWaiting] = useState(true);
+  const [time, setTime] = useState(0);
+  const [length, setLength] = useState(0);
+  const [loaded, setLoaded] = useState(0);
+  /** The place under the pointer while it drags the bar. */
+  const [dragged, setDragged] = useState<number | null>(null);
+  const [volume, setVolume] = useState(savedVolume);
+  const [muted, setMuted] = useState(() => savedVolume() === 0);
+  const [full, setFull] = useState(false);
+  const [shown, setShown] = useState(true);
+  const hide = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    let alive = true;
+    let opened: string | null = null;
+    setProblem(null);
+    setWaiting(true);
+    invoke<{ token: string; url?: string }>('stream_open', { vaultId: vault, node }).then((answer) => {
+      opened = answer.token;
+      if (!alive) { void closeStream(opened); return; }
+      token.current = opened;
+      setSource(answer.url ?? convertFileSrc(opened, 'gvstream'));
+    }, (reason: unknown) => {
+      if (!alive) return;
+      const error = toUserError(reason);
+      setProblem(error.code === 'unexpected' ? { text: t('player.notHere'), retry: false } : { text: errorText(error), retry: true });
+    });
+    return () => {
+      alive = false;
+      token.current = null;
+      setSource(undefined);
+      if (opened) void closeStream(opened);
+    };
+  }, [vault, node, attempt]);
+
+  useEffect(() => { if (media.current) { media.current.volume = volume; media.current.muted = muted; } }, [volume, muted, source]);
+
+  // The window went to the notification area.
+  useEffect(() => {
+    const pause = () => { hidden.current = true; media.current?.pause(); };
+    const back = () => { hidden.current = false; };
+    window.addEventListener('gramvault-hidden', pause);
+    window.addEventListener('focus', back);
+    return () => { window.removeEventListener('gramvault-hidden', pause); window.removeEventListener('focus', back); };
+  }, []);
+
+  // The button that opened it has gone: the keys work from here at once.
+  useEffect(() => group.current?.focus({ preventScroll: true }), []);
+
+  /** Says what went wrong and lets the file go: others may be waiting for it. */
+  const stop = (text: string, retry: boolean) => {
+    const at = token.current;
+    token.current = null;
+    resume.current = media.current?.currentTime || resume.current;
+    if (at) void closeStream(at);
+    setSource(undefined);
+    setFull(false);
+    setProblem({ text, retry });
+  };
+  const heard = useRef<(reason: string) => boolean>(() => false);
+  heard.current = (reason) => {
+    if (reason === 'revoked') close();
+    else if (reason === 'mismatch') stop(t('player.mismatch'), false);
+    else return false;
+    return true;
+  };
+  // With every byte already here the element asks for nothing more, and would
+  // not learn that they are not the archive's.
+  useEffect(() => {
+    if (!source) return;
+    const timer = window.setInterval(() => {
+      const at = token.current;
+      if (at) invoke<string | null>('stream_problem', { token: at }).then((reason) => { if (reason && token.current === at) heard.current(reason); }, () => undefined);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [source]);
+
+  useEffect(() => {
+    if (!full) return;
+    const leave = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('.dialog-backdrop')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setFull(false);
+    };
+    window.addEventListener('keydown', leave, true);
+    // What the player covers is out of reach of the keyboard too.
+    const covered = [...document.querySelectorAll<HTMLElement>('.app-shell > *')].filter((item) => !item.contains(group.current) && !item.inert);
+    covered.forEach((item) => { item.inert = true; });
+    group.current?.focus({ preventScroll: true });
+    return () => { window.removeEventListener('keydown', leave, true); covered.forEach((item) => { item.inert = false; }); };
+  }, [full]);
+
+  const wake = () => {
+    setShown(true);
+    window.clearTimeout(hide.current);
+    hide.current = window.setTimeout(() => setShown(false), CONTROLS_MS);
+  };
+  useEffect(() => { wake(); return () => window.clearTimeout(hide.current); }, [full, playing]);
+
+  const toggle = () => {
+    const element = media.current;
+    // Not before the source is there: it starts by itself then.
+    if (!element || !element.readyState) return;
+    if (element.paused) void element.play().catch(() => undefined); else element.pause();
+  };
+  const seek = (to: number) => {
+    const element = media.current;
+    if (!element || !length) return;
+    element.currentTime = Math.min(Math.max(to, 0), length);
+    setTime(element.currentTime);
+  };
+  const louder = (value: number) => {
+    setVolume(value);
+    setMuted(value === 0);
+    try { window.localStorage.setItem(VOLUME, String(value)); } catch { /* kept for this file */ }
+  };
+  const failed = () => {
+    const at = token.current;
+    if (!at) return;
+    // Code 3: the bytes came and could not be decoded.
+    const decoding = media.current?.error?.code === 3;
+    invoke<string | null>('stream_problem', { token: at }).then((reason) => {
+      if (token.current !== at || (reason && heard.current(reason))) return;
+      if (reason !== null && !decoding) { stop(t('player.failed'), true); return; }
+      // An MKV says nothing of what it holds: most often what an MP4 does.
+      const element = document.createElement('video');
+      if (isWindows || kind === 'audio' || !decoderMissing('.mp4', (type) => element.canPlayType(type))) stop(t('player.format'), false);
+      else void packagedAs().then((from) => { if (token.current === at) stop(t(decoderText(from)), false); });
+    }, () => stop(t('player.failed'), true));
+  };
+  const sound = () => {
+    if (muted && volume === 0) louder(0.5); else setMuted((value) => !value);
+  };
+  const keys = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement;
+    const bar = target.classList.contains('player-seek');
+    if (event.key === ' ' && target.tagName !== 'BUTTON') toggle();
+    else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && (bar || target.tagName !== 'INPUT')) seek(time + (event.key === 'ArrowLeft' ? -STEP : STEP));
+    else if (bar && event.key === 'Home') seek(0);
+    else if (bar && event.key === 'End') seek(length - STEP);
+    else if (bar && (event.key === 'PageUp' || event.key === 'ArrowUp')) seek(time + STEP * 6);
+    else if (bar && (event.key === 'PageDown' || event.key === 'ArrowDown')) seek(time - STEP * 6);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    wake();
+  };
+
+  if (problem) {
+    return <div className="player-note" role="alert">
+      <span>{problem.text}
+        {problem.retry && <button className="action" onClick={() => setAttempt((count) => count + 1)}><RotateCw aria-hidden="true" />{t('player.retry')}</button>}</span>
+    </div>;
+  }
+
+  const at = dragged ?? time;
+  const part = (seconds: number) => `${length ? Math.min(100, seconds / length * 100) : 0}%`;
+  const calm = kind === 'video' && playing && !waiting && !shown && dragged === null;
+  const events = {
+    onLoadedMetadata: () => {
+      const element = media.current!;
+      setLength(Number.isFinite(element.duration) ? element.duration : 0);
+      if (resume.current) { element.currentTime = resume.current; resume.current = 0; }
+      if (!isWindows && !hidden.current) void element.play().catch(() => undefined);
+    },
+    onDurationChange: () => setLength(Number.isFinite(media.current!.duration) ? media.current!.duration : 0),
+    onTimeUpdate: () => { setTime(media.current!.currentTime); setLoaded(loadedUntil(media.current!.buffered, media.current!.currentTime)); },
+    onProgress: () => setLoaded(loadedUntil(media.current!.buffered, media.current!.currentTime)),
+    onPlay: () => { if (hidden.current) media.current!.pause(); else setPlaying(true); },
+    onPause: () => setPlaying(false),
+    onWaiting: () => setWaiting(true),
+    onSeeking: () => setWaiting(true),
+    onSeeked: () => setWaiting(false),
+    onPlaying: () => setWaiting(false),
+    onCanPlay: () => setWaiting(false),
+    onError: failed,
+  };
+  return <div className={`player ${kind}${full ? ' full' : ''}${calm ? ' calm' : ''}`} role="group" aria-label={t('player.label', { name })}
+    ref={group} tabIndex={-1} onKeyDown={keys} onPointerMove={wake} onFocus={wake}>
+    {full && <header>
+      <strong>{name}</strong>
+      {download && <button className="action" onClick={download}><Download aria-hidden="true" />{t('explorer.download')}</button>}
+      <button className="action" onClick={() => setFull(false)}><Minimize2 aria-hidden="true" />{t('player.restore')}</button>
+    </header>}
+    <div className="player-screen">
+      {kind === 'video'
+        ? <video ref={media} src={source} {...start} playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
+        : <><Music aria-hidden="true" /><audio ref={media} src={source} {...start} {...events} /></>}
+      {waiting && <div className="player-waiting" role="status"><Loader2 aria-hidden="true" /><span>{t('player.arriving')}</span></div>}
+    </div>
+    <div className="player-bar" style={{ '--at': part(at), '--loaded': part(Math.max(loaded, at)) } as CSSProperties}>
+      <input className="player-seek" type="range" min={0} max={length || 1} step={0.1} value={Math.min(at, length || 1)} disabled={!length}
+        aria-label={t('player.position')} aria-valuetext={`${clock(at)} / ${clock(length)}`}
+        onChange={(event) => setDragged(Number(event.target.value))}
+        onPointerUp={() => { if (dragged !== null) { seek(dragged); setDragged(null); } }}
+        onBlur={() => setDragged(null)} />
+      <div className="player-buttons">
+        <button aria-label={t(playing ? 'player.pause' : 'player.play')} data-tip={t(playing ? 'player.pause' : 'player.play')} onClick={toggle}>{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button>
+        <span>{clock(at)} / {clock(length)}</span>
+        <button className="player-sound" aria-label={t(muted ? 'player.unmute' : 'player.mute')} data-tip={t(muted ? 'player.unmute' : 'player.mute')} onClick={sound}>{muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}</button>
+        <input className="player-volume" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label={t('player.volume')} onChange={(event) => louder(Number(event.target.value))} />
+        {kind === 'video' && <button aria-label={t(full ? 'player.restore' : 'player.maximize')} data-tip={t(full ? 'player.restore' : 'player.maximize')} onClick={() => setFull((value) => !value)}>
+          {full ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}</button>}
+      </div>
+    </div>
+  </div>;
+}
