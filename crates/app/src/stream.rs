@@ -743,6 +743,7 @@ pub(crate) async fn close_documents(documents: Vec<Document>, live: &mut LiveSes
     }
 }
 
+pub mod loopback;
 mod serve;
 pub use serve::{Answer, Player};
 

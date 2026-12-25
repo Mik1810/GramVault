@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The bytes of one answer: small enough for the first ones to be shown
 /// soon, large enough for a film to go on at its pace.
-const PIECE: u64 = 512 * 1024;
+pub(super) const PIECE: u64 = 512 * 1024;
 
 /// The file open for the player of the window, if any, under an address
 /// nobody can guess. Shared with whoever serves its bytes; the session opens
@@ -51,6 +51,22 @@ impl Answer {
     }
 }
 
+/// The file behind an address.
+pub(super) struct Found<S> {
+    pub token: String,
+    pub media: &'static str,
+    pub reader: Arc<StreamFile<S>>,
+}
+
+/// The HTTP status that says it; the window asks for the reason itself.
+pub(super) fn error_status(error: StreamError) -> u16 {
+    match error {
+        StreamError::Timeout => 504,
+        StreamError::Revoked => 410,
+        _ => 502,
+    }
+}
+
 impl<S: Source> Player<S> {
     fn playing(&self) -> MutexGuard<'_, Option<Playing<S>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -86,21 +102,42 @@ impl<S: Source> Player<S> {
         }
     }
 
+    pub(super) fn find(&self, path: &str) -> Option<Found<S>> {
+        let token = path.trim_start_matches('/');
+        let playing = self.playing();
+        let playing = playing.as_ref().filter(|playing| playing.token == token)?;
+        Some(Found {
+            token: playing.token.clone(),
+            media: playing.media,
+            reader: playing.reader.clone(),
+        })
+    }
+
+    /// Takes note of how a read went; false when the file was closed
+    /// meanwhile. An error is kept when another read then succeeds: they
+    /// overlap.
+    pub(super) fn note(&self, token: &str, problem: Option<StreamError>) -> bool {
+        match self.playing().as_mut() {
+            Some(playing) if playing.token == token => {
+                playing.problem = problem.or(playing.problem);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Answers a GET of `/<token>` with the `Range` header given. At
     /// most [`PIECE`] bytes: the element asks for the rest from there.
     pub async fn answer(&self, method: &str, path: &str, range: Option<&str>) -> Answer {
         if method != "GET" {
             return Answer::error(405);
         }
-        let found = {
-            let playing = self.playing();
-            let token = path.trim_start_matches('/');
-            playing
-                .as_ref()
-                .filter(|playing| playing.token == token)
-                .map(|playing| (playing.token.clone(), playing.media, playing.reader.clone()))
-        };
-        let Some((token, media, reader)) = found else {
+        let Some(Found {
+            token,
+            media,
+            reader,
+        }) = self.find(path)
+        else {
             return Answer::error(404);
         };
         let size = reader.size();
@@ -113,19 +150,12 @@ impl<S: Source> Player<S> {
         };
         let last = last.min(first + PIECE - 1);
         let read = reader.read(first, last - first + 1).await;
-        match self.playing().as_mut() {
-            // Kept when another read then succeeds: they overlap.
-            Some(playing) if playing.token == token => {
-                playing.problem = read.as_ref().err().copied().or(playing.problem);
-            }
-            // Closed meanwhile.
-            _ => return Answer::error(410),
+        if !self.note(&token, read.as_ref().err().copied()) {
+            return Answer::error(410);
         }
         let body = match read {
             Ok(body) => body,
-            Err(StreamError::Timeout) => return Answer::error(504),
-            Err(StreamError::Revoked) => return Answer::error(410),
-            Err(_) => return Answer::error(502),
+            Err(error) => return Answer::error(error_status(error)),
         };
         // Fewer at the end of a document: the element asks on from there.
         let last = first + body.len() as u64 - 1;
@@ -146,7 +176,7 @@ impl<S: Source> Player<S> {
 
 /// The first and last byte asked, within a file of `size` bytes. Media
 /// elements always send one range; without any, it is the whole file.
-fn asked(range: Option<&str>, size: u64) -> Option<(u64, u64)> {
+pub(super) fn asked(range: Option<&str>, size: u64) -> Option<(u64, u64)> {
     let last = size.checked_sub(1)?;
     let Some(range) = range else {
         return Some((0, last));

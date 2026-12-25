@@ -15,7 +15,7 @@
       "deb": {
         "section": "utils",
         "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libssl3 | libssl3t64", "zlib1g", "xdg-desktop-portal"],
-        "recommends": ["gnome-keyring | kwalletmanager", "xdg-desktop-portal-gtk | xdg-desktop-portal-gnome | xdg-desktop-portal-kde"],
+        "recommends": ["gstreamer1.0-libav", "gnome-keyring | kwalletmanager", "xdg-desktop-portal-gtk | xdg-desktop-portal-gnome | xdg-desktop-portal-kde"],
         "files": {
           "/usr/lib/gramvault/libtdjson.so": "../../.local/tdlib-linux/lib/libtdjson.so",
           "/usr/share/doc/gramvault/LICENSE.txt": "../../LICENSE",

@@ -502,17 +502,48 @@ pub async fn live_queue_download_batch(
 
 // The player in the Details pane (#117).
 
-/// Opens a file for the player and gives the address of its bytes.
+/// Opens a file for the player and gives the token that names it, with the
+/// address of its bytes where the window's own protocol cannot carry them.
 #[tauri::command]
 pub async fn stream_open(
     state: tauri::State<'_, LiveState>,
     vault_id: gramvault_domain::VaultId,
     node: gramvault_domain::NodeId,
 ) -> Result<serde_json::Value, UserError> {
-    state
+    // WebKitGTK plays media only over HTTP: a server on 127.0.0.1 lives as
+    // long as the file is open.
+    #[cfg(not(windows))]
+    let listener = gramvault_app::stream::loopback::listen()
+        .await
+        .map_err(|_| UserError::new(Code::Unexpected))?;
+    let opened = state
         .core
         .request(Command::OpenStream { vault_id, node })
-        .await
+        .await?;
+    #[cfg(not(windows))]
+    let opened = {
+        let mut opened = opened;
+        let token = opened["token"].as_str().unwrap_or_default().to_owned();
+        let player = state.core.player.clone();
+        opened["url"] = gramvault_app::stream::loopback::serve(listener, player, token)
+            .map_err(|_| UserError::new(Code::Unexpected))?
+            .into();
+        opened
+    };
+    Ok(opened)
+}
+
+/// Where the media components come from: those of the system cannot be used
+/// by an AppImage, which carries its own older libraries, nor by Flatpak.
+#[tauri::command]
+pub fn packaged_as() -> &'static str {
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        "flatpak"
+    } else if std::env::var_os("APPIMAGE").is_some() {
+        "appimage"
+    } else {
+        "system"
+    }
 }
 
 #[tauri::command]

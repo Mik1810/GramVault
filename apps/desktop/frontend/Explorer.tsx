@@ -3,10 +3,11 @@ import {
   File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, Loader2, PanelRight, Play, RotateCw,
   Search, Settings, Share2, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
-import { mediaKind } from './media';
+import { decoderMissing, decoderText, mediaKind, type Package } from './media';
+import { isWindows, packagedAs } from './platform';
 import { Player } from './Player';
 import { Commands, More, Tooltips, useOverflow } from './Overflow';
 import { dateFormat, language, numberFormat, t } from './i18n';
@@ -260,7 +261,20 @@ type DetailsProps = {
 function Details({ entry, many = 0, clear, locate, download, playFrom, onPlayer }: DetailsProps) {
   const [playing, setPlaying] = useState<string | null>(null);
   const kind = entry?.kind === 'file' && playFrom && many <= 1 ? mediaKind(entry.name) : null;
-  const player = kind && kind !== 'unsupported' && entry && playing === entry.id ? kind : null;
+  const media = kind === 'video' || kind === 'audio' ? entry?.name : undefined;
+  const missing = useMemo(() => {
+    if (isWindows || !media) return false;
+    const element = document.createElement('video');
+    return decoderMissing(media, (type) => element.canPlayType(type));
+  }, [media]);
+  const [from, setFrom] = useState<Package | null>(null);
+  useEffect(() => {
+    if (!missing) return;
+    let alive = true;
+    void packagedAs().then((found) => { if (alive) setFrom(found); });
+    return () => { alive = false; };
+  }, [missing]);
+  const player = kind && kind !== 'unsupported' && !missing && entry && playing === entry.id ? kind : null;
   // Another file, or none: what was playing is not taken up again later.
   useEffect(() => { if (playing && playing !== entry?.id) setPlaying(null); }, [entry?.id, playing]);
   useEffect(() => { onPlayer(player); return () => onPlayer(null); }, [player, onPlayer]);
@@ -285,7 +299,8 @@ function Details({ entry, many = 0, clear, locate, download, playFrom, onPlayer 
         </dl>
         {locate && <button className="action wide" onClick={locate}><FolderOpen aria-hidden="true" />{t('explorer.goToFolder')}</button>}
         {kind === 'unsupported' && <p className="player-note"><VideoOff aria-hidden="true" />{t('player.format')}</p>}
-        {(kind === 'video' || kind === 'audio') && !player && <button className="action primary wide" onClick={() => setPlaying(entry.id)}>
+        {missing && from && <p className="player-note"><VideoOff aria-hidden="true" />{t(decoderText(from))}</p>}
+        {(kind === 'video' || kind === 'audio') && !player && !missing && <button className="action primary wide" onClick={() => setPlaying(entry.id)}>
           <Play aria-hidden="true" />{t(kind === 'video' ? 'player.watch' : 'player.listen')}</button>}
         {entry.kind === 'file' && <button className="action wide" disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />{t('explorer.download')}</button>}
       </> : <div className="detail-empty"><File aria-hidden="true" /><p>{t('explorer.selectHint')}</p></div>}

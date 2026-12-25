@@ -174,3 +174,23 @@ Il lettore vede un file come un elenco di documenti, ciascuno cifrato o no, e ne
 | Dopo la chiusura (56 ms) | nessun file rimasto nella cartella di TDLib |
 
 Non provati dal vivo: un video cifrato o in parti nel player, un file cifrato in parti, la coda che aspetta una parte aperta. Coperti dai test con un TDLib simulato.
+
+## Passo 6 del piano: Linux (25 dicembre 2026)
+
+WebKitGTK riproduce solo da HTTP: per ogni file aperto l'app ascolta su una porta casuale di 127.0.0.1 ([loopback.rs](../../crates/app/src/stream/loopback.rs)). Risponde solo a chi conosce l'indirizzo segreto di quel file e con l'`Host` esatto, senza permessi per altre origini; finisce entro mezzo secondo dalla chiusura.
+
+- **Copia su disco evitata:** se si chiede di riprodurre prima che la sorgente sia pronta, WebKitGTK scarica l'intero file in `/var/tmp/WebKit-Media-*`, in chiaro anche per un archivio cifrato (visto: 61 MB su 61). Con `preload="metadata"` e l'avvio dopo i metadati non succede. Nessuna variabile d'ambiente di WebKitGTK lo spegne.
+- **Decodificatori:** quelli di sistema; `gstreamer1.0-libav` è tra i pacchetti consigliati del `.deb`. Se mancano, al posto di «Guarda» c'è una spiegazione.
+- **AppImage:** contiene GStreamer 1.20.3, compilata su Ubuntu 22.04, e nessun componente. Quelli di Ubuntu 26.04 e Fedora 45 (1.28) non si caricano con quella libreria (`undefined symbol: gst_vec_deque_free`, `g_once_init_leave_pointer`…). Resta solo «Scarica», con il consiglio di usare il `.deb`.
+
+**WSL, Ubuntu 26.04, WebKitGTK 2.52.6, componente vero del player, server vero, file letti dal PC e non da Telegram:**
+
+| Prova | Risultato |
+| --- | --- |
+| MP3, WebM: avvio / salti | 0,25-0,3 s / 0,1-0,3 s |
+| MP4 H.264/AAC con libav: avvio / salti | 0,3 s / 0,1-0,3 s |
+| File temporanei di WebKit durante la riproduzione | nessuno, guardando ogni 0,2 s |
+| Senza libav | MP3 e WebM si riproducono, per l'MP4 il messaggio |
+| Librerie dell'AppImage 1.7.1 con l'app nuova | il messaggio per l'AppImage |
+
+Non provati: un archivio vero nella finestra Linux (il portachiavi di WSL era bloccato), Flatpak, installazione del `.deb` nuovo, altre versioni di WebKitGTK.

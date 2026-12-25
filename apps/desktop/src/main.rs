@@ -220,6 +220,7 @@ fn main() -> tauri::Result<()> {
             ipc::open_about,
             ipc::live_submit,
             ipc::live_queue_download_batch,
+            ipc::packaged_as,
             ipc::stream_open,
             ipc::stream_close,
             ipc::stream_problem,

@@ -301,6 +301,8 @@ export const it: Messages = {
     maximize: 'Ingrandisci',
     restore: 'Riduci',
     format: 'Questo formato non si può riprodurre qui. Scaricalo per aprirlo con un altro programma.',
+    decoder: 'Su questo PC manca il componente per riprodurre questo formato (su Debian e Ubuntu è gstreamer1.0-libav). Installalo e riapri GramVault, oppure scarica il file.',
+    decoderAppImage: 'La versione AppImage di GramVault non può riprodurre questo formato: serve quella .deb. Intanto puoi scaricare il file.',
     notHere: 'Questo file non si può riprodurre qui. Scaricalo per aprirlo con un altro programma.',
     failed: 'Telegram non ha mandato il file in tempo.',
     retry: 'Riprova',

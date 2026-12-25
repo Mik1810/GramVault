@@ -307,6 +307,8 @@ export const en = {
     maximize: 'Maximize',
     restore: 'Restore',
     format: 'This format cannot be played here. Download it to open it with another program.',
+    decoderAppImage: 'The AppImage of GramVault cannot play this format: the .deb can. Meanwhile you can download the file.',
+    decoder: 'This PC lacks the component that plays this format (gstreamer1.0-libav on Debian and Ubuntu). Install it and reopen GramVault, or download the file.',
     notHere: 'This file cannot be played here. Download it to open it with another program.',
     failed: 'Telegram did not send the file in time.',
     retry: 'Try again',

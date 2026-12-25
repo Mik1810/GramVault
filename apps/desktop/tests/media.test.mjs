@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clock, loadedUntil, mediaKind } from '../frontend/media.ts';
+import { clock, decoderMissing, loadedUntil, mediaKind } from '../frontend/media.ts';
 
 test('files are told apart by the end of their name', () => {
   assert.equal(mediaKind('Vacanze.2026.MP4'), 'video');
@@ -24,4 +24,16 @@ test('only what arrived without a gap from here counts', () => {
   assert.equal(loadedUntil(ranges([0, 20], [60.2, 90]), 60), 90);
   assert.equal(loadedUntil(ranges([0, 20], [60, 90]), 40), 40);
   assert.equal(loadedUntil(ranges(), 5), 5);
+});
+
+test('a missing decoder is told apart from a format nobody plays', () => {
+  const nothing = () => '';
+  const but = (...missing) => (type) => (missing.some((part) => type.includes(part)) ? '' : 'maybe');
+  assert.equal(decoderMissing('Film.MP4', nothing), true);
+  assert.equal(decoderMissing('Film.mp4', but()), false);
+  assert.equal(decoderMissing('Film.mp4', but('avc1')), true);
+  assert.equal(decoderMissing('brano.m4a', but('mp4a')), true);
+  for (const name of ['clip.webm', 'film.mkv', 'brano.mp3', 'brano.flac']) assert.equal(decoderMissing(name, but('avc1', 'mp4a')), false, name);
+  // Without the basic part nothing plays, whatever is said of the rest.
+  assert.equal(decoderMissing('brano.mp3', but('vorbis')), true);
 });

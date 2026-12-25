@@ -1,12 +1,14 @@
 // The player in the Details pane (#117): a film or a piece of music read from
 // the channel while it plays. It can fill the window. The bytes come through
-// the window's own protocol; the session opens and closes the file.
+// the window's own protocol, or on Linux from a server of the app on this PC;
+// the session opens and closes the file.
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { Download, Loader2, Maximize2, Minimize2, Music, Pause, Play, RotateCw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
-import { clock, loadedUntil } from './media';
+import { clock, decoderMissing, decoderText, loadedUntil } from './media';
+import { isWindows, packagedAs } from './platform';
 
 type Props = {
   vault: string; node: string; name: string; kind: 'video' | 'audio';
@@ -17,6 +19,12 @@ type Props = {
 
 /** How long the controls stay over a film once the pointer rests. */
 const CONTROLS_MS = 2500;
+/**
+ * WebKitGTK writes the whole film to /var/tmp, readable once decrypted, when
+ * it is told to play before its source is there: only the metadata are asked
+ * for, and it starts when they have come.
+ */
+const start = isWindows ? { autoPlay: true } : { preload: 'metadata' };
 /** An arrow key moves by this many seconds. */
 const STEP = 5;
 const VOLUME = 'gramvault.volume';
@@ -67,11 +75,11 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     let opened: string | null = null;
     setProblem(null);
     setWaiting(true);
-    invoke<{ token: string }>('stream_open', { vaultId: vault, node }).then((answer) => {
+    invoke<{ token: string; url?: string }>('stream_open', { vaultId: vault, node }).then((answer) => {
       opened = answer.token;
       if (!alive) { void closeStream(opened); return; }
       token.current = opened;
-      setSource(convertFileSrc(opened, 'gvstream'));
+      setSource(answer.url ?? convertFileSrc(opened, 'gvstream'));
     }, (reason: unknown) => {
       if (!alive) return;
       const error = toUserError(reason);
@@ -152,7 +160,8 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
 
   const toggle = () => {
     const element = media.current;
-    if (!element) return;
+    // Not before the source is there: it starts by itself then.
+    if (!element || !element.readyState) return;
     if (element.paused) void element.play().catch(() => undefined); else element.pause();
   };
   const seek = (to: number) => {
@@ -173,8 +182,11 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     const decoding = media.current?.error?.code === 3;
     invoke<string | null>('stream_problem', { token: at }).then((reason) => {
       if (token.current !== at || (reason && heard.current(reason))) return;
-      if (reason === null || decoding) stop(t('player.format'), false);
-      else stop(t('player.failed'), true);
+      if (reason !== null && !decoding) { stop(t('player.failed'), true); return; }
+      // An MKV says nothing of what it holds: most often what an MP4 does.
+      const element = document.createElement('video');
+      if (isWindows || kind === 'audio' || !decoderMissing('.mp4', (type) => element.canPlayType(type))) stop(t('player.format'), false);
+      else void packagedAs().then((from) => { if (token.current === at) stop(t(decoderText(from)), false); });
     }, () => stop(t('player.failed'), true));
   };
   const sound = () => {
@@ -211,6 +223,7 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
       const element = media.current!;
       setLength(Number.isFinite(element.duration) ? element.duration : 0);
       if (resume.current) { element.currentTime = resume.current; resume.current = 0; }
+      if (!isWindows && !hidden.current) void element.play().catch(() => undefined);
     },
     onDurationChange: () => setLength(Number.isFinite(media.current!.duration) ? media.current!.duration : 0),
     onTimeUpdate: () => { setTime(media.current!.currentTime); setLoaded(loadedUntil(media.current!.buffered, media.current!.currentTime)); },
@@ -233,8 +246,8 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     </header>}
     <div className="player-screen">
       {kind === 'video'
-        ? <video ref={media} src={source} autoPlay playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
-        : <><Music aria-hidden="true" /><audio ref={media} src={source} autoPlay {...events} /></>}
+        ? <video ref={media} src={source} {...start} playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
+        : <><Music aria-hidden="true" /><audio ref={media} src={source} {...start} {...events} /></>}
       {waiting && <div className="player-waiting" role="status"><Loader2 aria-hidden="true" /><span>{t('player.arriving')}</span></div>}
     </div>
     <div className="player-bar" style={{ '--at': part(at), '--loaded': part(Math.max(loaded, at)) } as CSSProperties}>
