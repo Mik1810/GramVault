@@ -323,7 +323,7 @@ fn a_file_kept_on_this_device_stays_so_with_the_new_version() {
     .unwrap();
     rig.archive(rig.item(1, "a.txt", 2));
     assert!(rig.root.waiting.is_empty());
-    assert!(rig.known("a.txt").pinned);
+    assert_eq!(rig.known("a.txt").pin, CF_PIN_STATE_PINNED);
     let start = Instant::now();
     while !rig.on_disk("a.txt") {
         assert!(
@@ -333,6 +333,111 @@ fn a_file_kept_on_this_device_stays_so_with_the_new_version() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(rig.read("a.txt"), content(2));
+}
+
+/// As "Free up space" in File Explorer does.
+fn ask_free(path: &Path) {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0 | WRITE_DAC.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .unwrap();
+    pin(&file, CF_PIN_STATE_UNPINNED).unwrap();
+}
+
+fn asked(rig: &Rig) -> Vec<PathBuf> {
+    let mut asked = BTreeSet::new();
+    asked_to_free(&rig.root.folder, Path::new(""), &mut asked);
+    asked.into_iter().collect()
+}
+
+#[test]
+fn space_is_freed_once_and_only_of_what_the_archive_has() {
+    let mut rig = Rig::new();
+    let names = ["a.txt", "mine.txt", "old.txt", "open.txt"];
+    for (node, name) in names.iter().enumerate() {
+        rig.archive(rig.item(node as u128, name, 1));
+        rig.read(name);
+    }
+    let vault = rig.root.vault;
+    let try_free = |rig: &Rig, node: usize, n| {
+        let item = rig.item(node as u128, names[node], n);
+        free(vault, &item, &rig.path(names[node]))
+    };
+    // Nobody has asked for it.
+    try_free(&rig, 0, 1).unwrap();
+    assert!(rig.on_disk("a.txt"));
+    for name in names {
+        ask_free(&rig.path(name));
+    }
+    assert_eq!(asked(&rig), names.map(PathBuf::from));
+
+    try_free(&rig, 0, 1).unwrap();
+    assert!(!rig.on_disk("a.txt"));
+    assert_eq!(local_state(&rig.path("a.txt")), Some((true, true)));
+    // Opened again it is the same, and is not freed again by itself.
+    assert_eq!(rig.read("a.txt"), content(1));
+    assert!(rig.on_disk("a.txt") && asked(&rig).len() == 3);
+
+    let mine = vec![b'z'; SIZE];
+    std::fs::write(rig.path("mine.txt"), &mine).unwrap();
+    assert!(try_free(&rig, 1, 1).is_err());
+    assert_eq!(rig.read("mine.txt"), mine);
+
+    // Not the version the archive has now.
+    assert!(try_free(&rig, 2, 2).is_err());
+    assert!(rig.on_disk("old.txt"));
+
+    let open = std::fs::File::open(rig.path("open.txt")).unwrap();
+    assert!(try_free(&rig, 3, 1).is_err());
+    assert!(rig.on_disk("open.txt"));
+    drop(open);
+    try_free(&rig, 3, 1).unwrap();
+    assert!(!rig.on_disk("open.txt"));
+    // Asked of a file only online: it must not go away once opened.
+    ask_free(&rig.path("open.txt"));
+    try_free(&rig, 3, 1).unwrap();
+    assert_eq!(
+        asked(&rig),
+        ["mine.txt", "old.txt"].map(PathBuf::from),
+        "what could not be freed is tried again"
+    );
+}
+
+#[test]
+fn a_file_uploaded_from_the_folder_can_be_freed_and_a_folder_forgets_the_mark() {
+    let mut rig = Rig::new();
+    std::fs::write(rig.path("a.txt"), content(1)).unwrap();
+    rig.archive(rig.item(1, "a.txt", 1));
+    catch_up(&mut rig.root);
+    // Then changed here, and uploaded as the next version.
+    std::fs::write(rig.path("a.txt"), content(2)).unwrap();
+    rig.archive(rig.item(1, "a.txt", 2));
+    catch_up(&mut rig.root);
+    assert_eq!(local_state(&rig.path("a.txt")), Some((true, true)));
+    ask_free(&rig.path("a.txt"));
+    let item = rig.item(1, "a.txt", 2);
+    free(rig.root.vault, &item, &rig.path("a.txt")).unwrap();
+    assert!(!rig.on_disk("a.txt"));
+    assert_eq!(rig.read("a.txt"), content(2));
+
+    std::fs::create_dir(rig.path("folder")).unwrap();
+    adopt_folder(rig.root.vault, item.parent, &rig.path("folder")).unwrap();
+    ask_free(&rig.path("folder"));
+    assert_eq!(asked(&rig), [PathBuf::from("folder")]);
+    forget_free(&rig.path("folder")).unwrap();
+    assert!(asked(&rig).is_empty());
+}
+
+#[test]
+fn space_is_not_freed_without_a_catalog_saying_the_file_is_in_the_archive() {
+    let mut rig = Rig::new();
+    rig.archive(rig.item(1, "a.txt", 1));
+    rig.read("a.txt");
+    ask_free(&rig.path("a.txt"));
+    free_space(&rig.root);
+    assert!(rig.on_disk("a.txt"));
+    assert_eq!(asked(&rig).len(), 1, "tried again later");
 }
 
 #[test]

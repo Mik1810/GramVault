@@ -22,6 +22,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - In File Explorer, a downloaded file follows a newer version of the same size,
   and one that is only renamed is no longer downloaded or uploaded again.
+- "Free up space" in File Explorer now removes the file's content from this PC;
+  it stays in the archive. Files changed here are left alone.
 - On Linux the window no longer grows a little each time it opens, and no
   window opens larger than its screen.
 - Downloading a file stored in parts, the bar no longer jumps to 100% and back

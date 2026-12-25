@@ -242,10 +242,10 @@ pub fn adopt_folder(vault: VaultId, node: NodeId, full: &Path) -> io::Result<()>
 /// has it open, and the item's takes its place. Not updated in place: when
 /// the size changes Windows goes on asking for the bytes of the old one.
 fn replace(vault: VaultId, item: &Item, full: &Path) -> io::Result<()> {
-    let pinned = hold_to_look(full).and_then(|file| known(&file))?.pinned;
+    let kept = hold_to_look(full).and_then(|file| known(&file))?.pin == CF_PIN_STATE_PINNED;
     discard(None, full)?;
     super::create(vault, full, item).or_else(|_| super::create(vault, full, item))?;
-    if pinned {
+    if kept {
         // "Always keep on this device" stays, and asks for the new content.
         pin(&open_for_sync(full, false)?, CF_PIN_STATE_PINNED)?;
         keep_on_disk(full);
@@ -269,6 +269,53 @@ fn mark_untouched(file: &File, state: &State) -> io::Result<()> {
         )
     }
     .map_err(io::Error::other)
+}
+
+/// Removes the content of a file from this PC, as "Free up space" asks: it
+/// stays, only online. Fails, for another try, while a program has it open or
+/// when it does not hold the archive's version, unchanged and in sync.
+pub fn free(vault: VaultId, item: &Item, full: &Path) -> io::Result<()> {
+    let file = hold(full, 0)?;
+    // Asked of the file now held: nobody can write to it any more.
+    let size = file.metadata()?.len();
+    let known = known(&file)?;
+    if known.pin != CF_PIN_STATE_UNPINNED {
+        // The user has changed idea meanwhile.
+        return Ok(());
+    }
+    if known.on_disk > 0 {
+        if known.identity != Some(Identity::of(vault, item))
+            || !known.in_sync
+            || known.modified != 0
+            || size != item.size
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        unsafe {
+            CfDehydratePlaceholder(
+                HANDLE(file.as_raw_handle()),
+                0,
+                -1,
+                CF_DEHYDRATE_FLAG_NONE,
+                None,
+            )
+        }
+        .map_err(io::Error::other)?;
+    }
+    // Done: opened from now on, it stays on this PC.
+    pin(&file, CF_PIN_STATE_UNSPECIFIED)
+}
+
+/// Forgets that the file or folder was asked to be only online.
+pub fn forget_free(full: &Path) -> io::Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | WRITE_DAC.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(full)?;
+    if known(&file)?.pin != CF_PIN_STATE_UNPINNED {
+        return Ok(());
+    }
+    pin(&file, CF_PIN_STATE_UNSPECIFIED)
 }
 
 /// Downloads a file the user wants always on this PC, without waiting.
@@ -419,8 +466,10 @@ fn state(path: &Path) -> Option<State> {
 
 struct Known {
     identity: Option<Identity>,
-    pinned: bool,
+    pin: CF_PIN_STATE,
     in_sync: bool,
+    /// Bytes on this PC.
+    on_disk: i64,
     /// Bytes written here since it was last in sync.
     modified: i64,
 }
@@ -462,8 +511,9 @@ fn known(file: &File) -> io::Result<Known> {
         identity: bytes
             .get(start..start + info.FileIdentityLength as usize)
             .and_then(Identity::decode),
-        pinned: info.PinState == CF_PIN_STATE_PINNED,
+        pin: info.PinState,
         in_sync: info.InSyncState == CF_IN_SYNC_STATE_IN_SYNC,
+        on_disk: info.OnDiskDataSize,
         modified: info.ModifiedDataSize,
     })
 }

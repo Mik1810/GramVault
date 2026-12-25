@@ -293,6 +293,7 @@ fn keep(
                                 reconcile(root, false);
                             }
                             catch_up(root);
+                            free_space(root);
                             if writable(root.vault) {
                                 upload_local(root, &copies);
                             }
@@ -534,6 +535,67 @@ fn catch_up(root: &mut Root) {
     }
 }
 
+/// "Free up space" in File Explorer only marks the files: removing their
+/// content is left to us. One open, changed or not known yet is tried at the
+/// next looks, as what does not fit in the time of one.
+fn free_space(root: &Root) {
+    let mut asked = BTreeSet::new();
+    asked_to_free(&root.folder, Path::new(""), &mut asked);
+    if asked.is_empty() {
+        return;
+    }
+    let Ok(reader) = CatalogReader::open(&root.catalog) else {
+        return;
+    };
+    let start = Instant::now();
+    for item in root.snapshot.items.values() {
+        if !asked.contains(&item.path) {
+            continue;
+        }
+        if start.elapsed() > CATCH_UP {
+            return;
+        }
+        let full = root.folder.join(&item.path);
+        let _ = match item.version {
+            None => placeholder::forget_free(&full),
+            // Of the version the file is checked against.
+            Some(version) => match reader.version_content(root.vault, item.id, version) {
+                Ok(content) if content.usable() => placeholder::free(root.vault, item, &full),
+                // What is here may be the only copy left.
+                Ok(_) => placeholder::forget_free(&full),
+                Err(_) => continue,
+            },
+        };
+    }
+}
+
+/// The files and folders marked to be only online. Read from the folder
+/// listing, without following links to elsewhere.
+fn asked_to_free(folder: &Path, relative: &Path, asked: &mut BTreeSet<PathBuf>) {
+    /// Of the reparse tags that stand for another place (winnt.h).
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    let mut folders = Vec::new();
+    find(&folder.join(relative).join("*"), |data| {
+        let Some(name) = file_name(data) else {
+            return;
+        };
+        let has = |flag: FILE_FLAGS_AND_ATTRIBUTES| data.dwFileAttributes & flag.0 != 0;
+        if has(FILE_ATTRIBUTE_REPARSE_POINT) && data.dwReserved0 & NAME_SURROGATE != 0 {
+            return;
+        }
+        let path = relative.join(name);
+        if has(FILE_ATTRIBUTE_DIRECTORY) {
+            folders.push(path.clone());
+        }
+        if has(FILE_ATTRIBUTE_UNPINNED) && placeholder_flags(data).0 {
+            asked.insert(path);
+        }
+    });
+    for path in folders {
+        asked_to_free(folder, &path, asked);
+    }
+}
+
 /// Deletes what the archive no longer has, never what was written or added
 /// here: that stays, and with it the folders around it.
 fn remove(root: &Root, item: &Item) -> std::io::Result<()> {
@@ -696,20 +758,25 @@ fn scan(folder: &Path) -> Vec<Found> {
     found
 }
 
-fn scan_into(folder: &Path, relative: &Path, found: &mut Vec<Found>) {
+/// The name of an entry; None for the folder itself and the one above.
+fn file_name(data: &WIN32_FIND_DATAW) -> Option<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
+    let length = data
+        .cFileName
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(data.cFileName.len());
+    let name = std::ffi::OsString::from_wide(&data.cFileName[..length]);
+    (name != "." && name != "..").then_some(name)
+}
+
+fn scan_into(folder: &Path, relative: &Path, found: &mut Vec<Found>) {
     let mut folders = Vec::new();
     find(&folder.join(relative).join("*"), |data| {
-        let length = data
-            .cFileName
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(data.cFileName.len());
-        let name = std::ffi::OsString::from_wide(&data.cFileName[..length]);
-        if name == "." || name == ".." {
+        let Some(name) = file_name(data) else {
             return;
-        }
-        let path = relative.join(&name);
+        };
+        let path = relative.join(name);
         let directory = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
         let (placeholder, in_sync) = placeholder_flags(data);
         let hidden =
