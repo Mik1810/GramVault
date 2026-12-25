@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicUsize;
 const SIZE: usize = 100_000;
 
 /// Version 3 is empty.
-fn content(version: u8) -> Vec<u8> {
+pub fn content(version: u8) -> Vec<u8> {
     if version == 3 {
         return Vec::new();
     }
@@ -62,8 +62,8 @@ unsafe extern "system" fn serve(
     );
 }
 
-struct Rig {
-    root: Root,
+pub struct Rig {
+    pub root: Root,
     _dir: tempfile::TempDir,
 }
 
@@ -77,7 +77,7 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("archive");
         std::fs::create_dir(&folder).unwrap();
@@ -133,7 +133,7 @@ impl Rig {
         }
     }
 
-    fn item(&self, node: u128, name: &str, n: u8) -> Item {
+    pub fn item(&self, node: u128, name: &str, n: u8) -> Item {
         let id = |n: u128| NodeId::from_uuid(uuid::Uuid::from_u128(n)).unwrap();
         Item {
             id: id(100 + node),
@@ -149,7 +149,7 @@ impl Rig {
     }
 
     /// The archive now has `item`, and the folder is told of the change.
-    fn archive(&mut self, item: Item) {
+    pub fn archive(&mut self, item: Item) {
         let old = self.root.snapshot.clone();
         self.root.snapshot.items.insert(item.id, item);
         let changes = mirror::diff(&old, &self.root.snapshot);
@@ -162,15 +162,15 @@ impl Rig {
         reconcile(&mut self.root, true);
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub fn path(&self, name: &str) -> PathBuf {
         self.root.folder.join(name)
     }
 
-    fn read(&self, name: &str) -> Vec<u8> {
+    pub fn read(&self, name: &str) -> Vec<u8> {
         std::fs::read(self.path(name)).unwrap()
     }
 
-    fn on_disk(&self, name: &str) -> bool {
+    pub fn on_disk(&self, name: &str) -> bool {
         state(&self.path(name)).unwrap().on_disk
     }
 
@@ -324,31 +324,26 @@ fn a_file_kept_on_this_device_stays_so_with_the_new_version() {
     rig.archive(rig.item(1, "a.txt", 2));
     assert!(rig.root.waiting.is_empty());
     assert_eq!(rig.known("a.txt").pin, CF_PIN_STATE_PINNED);
-    let start = Instant::now();
-    while !rig.on_disk("a.txt") {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "downloaded alone"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(!rig.on_disk("a.txt"));
+    let marked = Marked::of(&rig.root.folder).keep;
+    assert_eq!(marked, BTreeSet::from([rig.path("a.txt")]));
+    let identity = to_keep(&rig.path("a.txt")).unwrap().unwrap();
+    assert!(fill(&rig.path("a.txt"), &identity).unwrap());
+    assert!(rig.on_disk("a.txt"));
     assert_eq!(rig.read("a.txt"), content(2));
 }
 
-/// As "Free up space" in File Explorer does.
+/// As the menu of File Explorer does.
+pub fn mark(path: &Path, state: CF_PIN_STATE) {
+    pin(&hold_to_mark(path).unwrap(), state).unwrap();
+}
+
 fn ask_free(path: &Path) {
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES.0 | WRITE_DAC.0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-        .open(path)
-        .unwrap();
-    pin(&file, CF_PIN_STATE_UNPINNED).unwrap();
+    mark(path, CF_PIN_STATE_UNPINNED);
 }
 
 fn asked(rig: &Rig) -> Vec<PathBuf> {
-    let mut asked = BTreeSet::new();
-    asked_to_free(&rig.root.folder, Path::new(""), &mut asked);
-    asked.into_iter().collect()
+    Marked::of(&rig.root.folder).free.into_iter().collect()
 }
 
 #[test]
@@ -430,12 +425,25 @@ fn a_file_uploaded_from_the_folder_can_be_freed_and_a_folder_forgets_the_mark() 
 }
 
 #[test]
+fn a_new_file_in_a_folder_to_keep_is_to_keep_too() {
+    let mut rig = Rig::new();
+    std::fs::create_dir(rig.path("folder")).unwrap();
+    let mut item = rig.item(1, "a.txt", 1);
+    adopt_folder(rig.root.vault, item.parent, &rig.path("folder")).unwrap();
+    mark(&rig.path("folder"), CF_PIN_STATE_PINNED);
+    item.path = Path::new("folder").join("a.txt");
+    rig.archive(item);
+    let full = rig.path("folder").join("a.txt");
+    assert_eq!(Marked::of(&rig.root.folder).keep, BTreeSet::from([full]));
+}
+
+#[test]
 fn space_is_not_freed_without_a_catalog_saying_the_file_is_in_the_archive() {
     let mut rig = Rig::new();
     rig.archive(rig.item(1, "a.txt", 1));
     rig.read("a.txt");
     ask_free(&rig.path("a.txt"));
-    free_space(&rig.root);
+    free_space(&rig.root, &Marked::of(&rig.root.folder).free);
     assert!(rig.on_disk("a.txt"));
     assert_eq!(asked(&rig).len(), 1, "tried again later");
 }

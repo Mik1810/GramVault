@@ -18,7 +18,8 @@ mod edits;
 mod local;
 pub use edits::{Decision, EditQueue, LocalEdit, decide};
 pub use local::{
-    Found, Upload, Watch, clean_upload_copies, same_content, temporary, upload_copies,
+    Found, Upload, Watch, clean_upload_copies, hydration_folder, same_content, temporary,
+    upload_copies,
 };
 
 /// One local archive of the signed-in account.
@@ -356,6 +357,13 @@ pub struct HydrationRequest {
     events: std::sync::mpsc::Sender<HydrationEvent>,
 }
 
+impl HydrationRequest {
+    /// False once the adapter stopped listening.
+    pub fn answer(&self, event: HydrationEvent) -> bool {
+        self.events.send(event).is_ok()
+    }
+}
+
 /// Requests from the adapter (File Explorer callbacks, any thread) to the
 /// driver, which owns the Telegram session and serves them in its loop.
 #[derive(Clone, Default)]
@@ -382,7 +390,7 @@ impl Hydrations {
         receiver
     }
 
-    pub(crate) fn take(&self) -> Vec<HydrationRequest> {
+    pub fn take(&self) -> Vec<HydrationRequest> {
         self.0
             .lock()
             .map(|mut queue| std::mem::take(&mut *queue))
@@ -405,6 +413,23 @@ pub(crate) struct Hydration {
     assembly: Option<PathBuf>,
 }
 
+/// Why a downloaded file was refused: its bytes, or this PC, as with a full
+/// disk.
+fn refusal<T, E>(
+    checked: &Result<
+        Result<Result<T, crate::transfers::StagingError>, E>,
+        crate::live_session::LiveError,
+    >,
+) -> HydrationError {
+    use crate::transfers::StagingError;
+    match checked {
+        Ok(Ok(Err(StagingError::Io | StagingError::Budget | StagingError::Full))) => {
+            HydrationError::Io
+        }
+        _ => HydrationError::Corrupt,
+    }
+}
+
 impl Hydration {
     pub(crate) fn new(request: HydrationRequest) -> Self {
         Self {
@@ -422,7 +447,7 @@ impl Hydration {
 
     /// False once the adapter stopped listening: the request is dropped.
     fn send(&self, event: HydrationEvent) -> bool {
-        self.request.events.send(event).is_ok()
+        self.request.answer(event)
     }
 
     fn finish(&mut self, event: HydrationEvent) -> bool {
@@ -434,7 +459,11 @@ impl Hydration {
                 let _ = fs::remove_file(path);
             }
         }
-        self.send(event);
+        if let Err(std::sync::mpsc::SendError(HydrationEvent::Ready(path))) =
+            self.request.events.send(event)
+        {
+            let _ = fs::remove_file(path);
+        }
         true
     }
 
@@ -491,6 +520,7 @@ impl Hydration {
                         downloaded: offset + downloaded.min(part.size),
                         total: content.size,
                     }) {
+                        crate::transfers::stop_mirror(live, file).await;
                         for path in [self.staging.take(), self.assembly.take()]
                             .into_iter()
                             .flatten()
@@ -522,7 +552,7 @@ impl Hydration {
                     self.file = None;
                     match appended {
                         Ok(Ok(Ok(true))) => self.part += 1,
-                        _ => return self.finish(HydrationEvent::Failed(HydrationError::Corrupt)),
+                        other => return self.finish(HydrationEvent::Failed(refusal(&other))),
                     }
                 }
                 Err(RemoteError::Denied) => {
@@ -540,7 +570,7 @@ impl Hydration {
                 self.assembly = None;
                 self.finish(HydrationEvent::Ready(assembly))
             }
-            _ => self.finish(HydrationEvent::Failed(HydrationError::Corrupt)),
+            other => self.finish(HydrationEvent::Failed(refusal(&other))),
         }
     }
 
@@ -593,10 +623,7 @@ impl Hydration {
             return true;
         };
         if !content.parts.is_empty() {
-            let folder = data_root
-                .join("accounts")
-                .join(account.to_string())
-                .join("mirror-staging");
+            let folder = hydration_folder(data_root, account);
             if fs::create_dir_all(&folder).is_err() {
                 return self.finish(HydrationEvent::Failed(HydrationError::Io));
             }
@@ -631,10 +658,7 @@ impl Hydration {
             let staging = match &self.staging {
                 Some(path) => path.clone(),
                 None => {
-                    let folder = data_root
-                        .join("accounts")
-                        .join(account.to_string())
-                        .join("mirror-staging");
+                    let folder = hydration_folder(data_root, account);
                     if fs::create_dir_all(&folder).is_err() {
                         return self.finish(HydrationEvent::Failed(HydrationError::Io));
                     }
@@ -649,6 +673,7 @@ impl Hydration {
                         downloaded: downloaded.min(content.size),
                         total: content.size,
                     }) {
+                        crate::transfers::stop_mirror(live, file).await;
                         let _ = fs::remove_file(&staging);
                         return true;
                     }
@@ -685,13 +710,16 @@ impl Hydration {
                             };
                             return self.finish(HydrationEvent::Ready(ready));
                         }
-                        _ => {
-                            // This copy's bytes differ: try the next one.
+                        other => {
                             let _ = fs::remove_file(&staging);
                             let _ = fs::remove_file(&output);
                             self.staging = None;
                             self.file = None;
-                            self.failure = HydrationError::Corrupt;
+                            self.failure = refusal(&other);
+                            if self.failure == HydrationError::Io {
+                                return self.finish(HydrationEvent::Failed(self.failure));
+                            }
+                            // This copy's bytes differ: try the next one.
                             self.copy += 1;
                         }
                     }

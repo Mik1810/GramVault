@@ -6,6 +6,7 @@
 //! 2); in the other archives they are refused. What to show, what to
 //! download and what a change means comes from `gramvault_app::mirror`; this
 //! module only speaks to Windows. See docs/EXPLORER_INTEGRATION.md.
+mod keeping;
 pub mod pane;
 mod placeholder;
 
@@ -16,7 +17,8 @@ use gramvault_app::mirror::{
     Snapshot, Upload, Watch,
 };
 use gramvault_catalog::CatalogReader;
-use gramvault_domain::{NodeId, NodeKind, VaultId, VersionId};
+use gramvault_domain::{NodeId, NodeKind, VaultId};
+use keeping::Keeping;
 use placeholder::{Identity, Settled, adopt_folder, settle};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
@@ -277,13 +279,16 @@ fn keep(
     unregister: Arc<AtomicBool>,
 ) {
     let mut roots: HashMap<VaultId, Root> = HashMap::new();
+    let mut keeping = Keeping::new(stop.clone());
     let copies = mirror::upload_copies(&data_root, account);
     mirror::clean_upload_copies(&copies);
+    mirror::clean_upload_copies(&mirror::hydration_folder(&data_root, account));
     while !stop.load(Ordering::Relaxed) {
         match mirror::archives(&data_root, account) {
             Ok(archives) => {
                 // Folder names: valid for Windows and unique among archives.
                 let mut names = NameMapper::new();
+                let mut to_keep = BTreeSet::new();
                 for archive in &archives {
                     let name = names.assign(&(), &archive.name);
                     match roots.get_mut(&archive.vault) {
@@ -293,7 +298,9 @@ fn keep(
                                 reconcile(root, false);
                             }
                             catch_up(root);
-                            free_space(root);
+                            let marked = Marked::of(&root.folder);
+                            free_space(root, &marked.free);
+                            to_keep.extend(marked.keep);
                             if writable(root.vault) {
                                 upload_local(root, &copies);
                             }
@@ -306,6 +313,8 @@ fn keep(
                         },
                     }
                 }
+                let hydrations = HYDRATIONS.lock().ok().and_then(|queue| queue.clone());
+                keeping.look(&to_keep, hydrations);
                 roots.retain(|vault, root| {
                     let keep = archives.iter().any(|archive| archive.vault == *vault);
                     if !keep {
@@ -322,6 +331,7 @@ fn keep(
             flush_edits();
         }
     }
+    keeping.close();
     // Closing the app: nothing to do, the process exit disconnects the folders
     // and they stay registered. Disconnecting by hand there could wait on
     // Windows and hold the exit. Turning the setting off: disconnect and
@@ -538,9 +548,7 @@ fn catch_up(root: &mut Root) {
 /// "Free up space" in File Explorer only marks the files: removing their
 /// content is left to us. One open, changed or not known yet is tried at the
 /// next looks, as what does not fit in the time of one.
-fn free_space(root: &Root) {
-    let mut asked = BTreeSet::new();
-    asked_to_free(&root.folder, Path::new(""), &mut asked);
+fn free_space(root: &Root, asked: &BTreeSet<PathBuf>) {
     if asked.is_empty() {
         return;
     }
@@ -569,30 +577,55 @@ fn free_space(root: &Root) {
     }
 }
 
-/// The files and folders marked to be only online. Read from the folder
-/// listing, without following links to elsewhere.
-fn asked_to_free(folder: &Path, relative: &Path, asked: &mut BTreeSet<PathBuf>) {
-    /// Of the reparse tags that stand for another place (winnt.h).
-    const NAME_SURROGATE: u32 = 0x2000_0000;
-    let mut folders = Vec::new();
-    find(&folder.join(relative).join("*"), |data| {
-        let Some(name) = file_name(data) else {
-            return;
-        };
-        let has = |flag: FILE_FLAGS_AND_ATTRIBUTES| data.dwFileAttributes & flag.0 != 0;
-        if has(FILE_ATTRIBUTE_REPARSE_POINT) && data.dwReserved0 & NAME_SURROGATE != 0 {
-            return;
+/// What the menu of File Explorer marked in a folder. Windows only marks:
+/// the rest is left to us.
+#[derive(Default)]
+struct Marked {
+    /// "Free up space": files and folders, below the archive's folder.
+    free: BTreeSet<PathBuf>,
+    /// "Always keep on this device": files not all here yet, in full.
+    keep: BTreeSet<PathBuf>,
+}
+
+impl Marked {
+    fn of(folder: &Path) -> Self {
+        let mut marked = Self::default();
+        marked.read(folder, Path::new(""));
+        marked
+    }
+
+    /// From the folder listing, without following links to elsewhere.
+    fn read(&mut self, folder: &Path, relative: &Path) {
+        /// Of the reparse tags that stand for another place (winnt.h).
+        const NAME_SURROGATE: u32 = 0x2000_0000;
+        let mut folders = Vec::new();
+        find(&folder.join(relative).join("*"), |data| {
+            let Some(name) = file_name(data) else {
+                return;
+            };
+            let has = |flag: FILE_FLAGS_AND_ATTRIBUTES| data.dwFileAttributes & flag.0 != 0;
+            if has(FILE_ATTRIBUTE_REPARSE_POINT) && data.dwReserved0 & NAME_SURROGATE != 0 {
+                return;
+            }
+            let path = relative.join(name);
+            let directory = has(FILE_ATTRIBUTE_DIRECTORY);
+            if directory {
+                folders.push(path.clone());
+            }
+            if !placeholder_flags(data).0 {
+                return;
+            }
+            if has(FILE_ATTRIBUTE_PINNED) {
+                if !directory && has(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) {
+                    self.keep.insert(folder.join(path));
+                }
+            } else if has(FILE_ATTRIBUTE_UNPINNED) {
+                self.free.insert(path);
+            }
+        });
+        for path in folders {
+            self.read(folder, &path);
         }
-        let path = relative.join(name);
-        if has(FILE_ATTRIBUTE_DIRECTORY) {
-            folders.push(path.clone());
-        }
-        if has(FILE_ATTRIBUTE_UNPINNED) && placeholder_flags(data).0 {
-            asked.insert(path);
-        }
-    });
-    for path in folders {
-        asked_to_free(folder, &path, asked);
     }
 }
 
@@ -1024,9 +1057,7 @@ struct Fetch {
     transfer: i64,
     offset: i64,
     length: i64,
-    vault: VaultId,
-    node: NodeId,
-    version: Option<VersionId>,
+    identity: Identity,
 }
 unsafe impl Send for Fetch {}
 
@@ -1068,20 +1099,54 @@ unsafe extern "system" fn on_fetch(
         transfer: info.TransferKey,
         offset,
         length,
-        vault: identity.vault,
-        node: identity.node,
-        version: identity.content.map(|(version, _)| version),
+        identity,
     };
     std::thread::spawn(move || serve(fetch));
 }
 
-/// Asks the driver for the file and hands it to Windows, reporting progress
-/// meanwhile so the request is not cancelled.
+/// Hands Windows a file, reporting progress meanwhile so that the request is
+/// not cancelled. One being fetched to be kept here is waited for.
 fn serve(fetch: Fetch) {
+    loop {
+        match keeping::find(&fetch.identity) {
+            keeping::Found::Ready(path) => {
+                if transfer(fetch, &path) {
+                    let _ = std::fs::remove_file(path);
+                } else {
+                    keeping::give_back(fetch.identity, path);
+                }
+                keeping::served(&fetch.identity);
+                return;
+            }
+            keeping::Found::Fetching((done, total)) => {
+                let total = total.max(fetch.offset + fetch.length);
+                let waited_for = unsafe {
+                    CfReportProviderProgress(fetch.connection, fetch.transfer, total, done)
+                };
+                if let Err(error) = waited_for {
+                    eprintln!("gramvault explorer: nobody waits for a file any more: {error}");
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            keeping::Found::Nothing => break,
+        }
+    }
+    serve_from_driver(fetch);
+    keeping::served(&fetch.identity);
+}
+
+fn serve_from_driver(fetch: Fetch) {
+    let Identity {
+        vault,
+        node,
+        content,
+    } = fetch.identity;
+    let version = content.map(|(version, _)| version);
     let Some(events) = HYDRATIONS.lock().ok().and_then(|queue| {
         queue
             .as_ref()
-            .map(|queue| queue.request(fetch.vault, fetch.node, fetch.version))
+            .map(|queue| queue.request(vault, node, version))
     }) else {
         fail(
             fetch.connection,
@@ -1145,8 +1210,8 @@ fn status(error: HydrationError) -> NTSTATUS {
     }
 }
 
-/// The verified file, whole, in chunks; stops at the first refusal.
-fn transfer(fetch: Fetch, path: &Path) {
+/// The verified file, whole, in chunks; stops at the first refusal, false.
+fn transfer(fetch: Fetch, path: &Path) -> bool {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
         fail(
@@ -1156,7 +1221,7 @@ fn transfer(fetch: Fetch, path: &Path) {
             fetch.length,
             STATUS_CLOUD_FILE_UNSUCCESSFUL,
         );
-        return;
+        return false;
     };
     let mut buffer = vec![0u8; CHUNK];
     let mut offset = 0i64;
@@ -1174,12 +1239,12 @@ fn transfer(fetch: Fetch, path: &Path) {
                         fetch.length,
                         STATUS_CLOUD_FILE_UNSUCCESSFUL,
                     );
-                    return;
+                    return false;
                 }
             }
         }
         if filled == 0 {
-            return;
+            return true;
         }
         if execute_transfer(
             fetch.connection,
@@ -1191,7 +1256,7 @@ fn transfer(fetch: Fetch, path: &Path) {
         )
         .is_err()
         {
-            return;
+            return false;
         }
         offset += filled as i64;
     }
@@ -1455,7 +1520,7 @@ mod tests {
     fn the_identity_round_trips_archive_node_and_version() {
         let vault = VaultId::from_uuid(uuid::Uuid::from_u128(7)).unwrap();
         let node = NodeId::from_uuid(uuid::Uuid::from_u128(9)).unwrap();
-        let version = VersionId::from_uuid(uuid::Uuid::from_u128(11)).unwrap();
+        let version = gramvault_domain::VersionId::from_uuid(uuid::Uuid::from_u128(11)).unwrap();
         // Without a version: folders, and files of GramVault 1.8 and earlier.
         for content in [None, Some((version, 5_000_000_000))] {
             let identity = Identity {

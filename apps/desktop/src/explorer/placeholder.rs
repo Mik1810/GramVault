@@ -17,7 +17,7 @@ use windows::Win32::Storage::CloudFilters::*;
 use windows::Win32::Storage::FileSystem::*;
 
 /// What a placeholder is, kept by Windows with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Identity {
     pub vault: VaultId,
     pub node: NodeId,
@@ -246,9 +246,8 @@ fn replace(vault: VaultId, item: &Item, full: &Path) -> io::Result<()> {
     discard(None, full)?;
     super::create(vault, full, item).or_else(|_| super::create(vault, full, item))?;
     if kept {
-        // "Always keep on this device" stays, and asks for the new content.
+        // "Always keep on this device" stays: the next look downloads it.
         pin(&open_for_sync(full, false)?, CF_PIN_STATE_PINNED)?;
-        keep_on_disk(full);
     }
     Ok(())
 }
@@ -308,32 +307,52 @@ pub fn free(vault: VaultId, item: &Item, full: &Path) -> io::Result<()> {
 
 /// Forgets that the file or folder was asked to be only online.
 pub fn forget_free(full: &Path) -> io::Result<()> {
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | WRITE_DAC.0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-        .open(full)?;
+    let file = hold_to_mark(full)?;
     if known(&file)?.pin != CF_PIN_STATE_UNPINNED {
         return Ok(());
     }
     pin(&file, CF_PIN_STATE_UNSPECIFIED)
 }
 
-/// Downloads a file the user wants always on this PC, without waiting.
-fn keep_on_disk(full: &Path) {
-    let full = full.to_owned();
-    std::thread::spawn(move || {
-        if let Ok(file) = open_for_sync(&full, false) {
-            unsafe {
-                let _ = CfHydratePlaceholder(
-                    HANDLE(file.as_raw_handle()),
-                    0,
-                    -1,
-                    CF_HYDRATE_FLAG_NONE,
-                    None,
-                );
-            }
-        }
-    });
+/// What the file stands for, when the user wants it always on this PC and it
+/// is not all here yet.
+pub fn to_keep(full: &Path) -> io::Result<Option<Identity>> {
+    let known = known(&hold_to_look(full)?)?;
+    Ok(known.identity.filter(|identity| {
+        known.pin == CF_PIN_STATE_PINNED
+            && identity
+                .content
+                .is_none_or(|(_, size)| known.on_disk < size as i64)
+    }))
+}
+
+/// Has Windows ask for the content of a file to keep, and waits for it.
+/// False when it is no longer the one to keep.
+pub fn fill(full: &Path, identity: &Identity) -> io::Result<bool> {
+    let file = hold_to_mark(full)?;
+    let known = known(&file)?;
+    if known.pin != CF_PIN_STATE_PINNED || known.identity.as_ref() != Some(identity) {
+        return Ok(false);
+    }
+    unsafe {
+        CfHydratePlaceholder(
+            HANDLE(file.as_raw_handle()),
+            0,
+            -1,
+            CF_HYDRATE_FLAG_NONE,
+            None,
+        )
+    }
+    .map_err(io::Error::other)?;
+    Ok(true)
+}
+
+/// Opens a file or folder to change its mark, while anybody uses it.
+fn hold_to_mark(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0 | WRITE_DAC.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
 }
 
 fn pin(file: &File, state: CF_PIN_STATE) -> io::Result<()> {
@@ -532,4 +551,4 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

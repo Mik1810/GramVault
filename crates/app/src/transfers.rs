@@ -23,7 +23,7 @@ pub(crate) use tdlib::abandon_download;
 pub(crate) use tdlib::control_name;
 pub(crate) use tdlib::download_cached;
 pub(crate) use tdlib::restore_holds;
-pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step};
+pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step, stop_mirror};
 pub use tdlib::{TD_CACHE_IMMUNITY_SECONDS, TdCacheLimit, TdDocuments};
 pub(crate) use tdlib::{clear_reader_copy, close_reader_copy, fetch_messages, reader_file};
 pub use upload::{ExpectedDocument, UploadError, UploadService, UploadStep, UploadTransport};

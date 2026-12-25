@@ -24,6 +24,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   and one that is only renamed is no longer downloaded or uploaded again.
 - "Free up space" in File Explorer now removes the file's content from this PC;
   it stays in the archive. Files changed here are left alone.
+- "Always keep on this device" in File Explorer now downloads the files, one at
+  a time, instead of waiting for them to be opened.
 - On Linux the window no longer grows a little each time it opens, and no
   window opens larger than its screen.
 - Downloading a file stored in parts, the bar no longer jumps to 100% and back

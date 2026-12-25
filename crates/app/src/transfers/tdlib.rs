@@ -1753,6 +1753,17 @@ pub(crate) async fn mirror_step(
     }
 }
 
+/// Nobody waits for the mirror's download any more: TDLib stops it. Another
+/// path fetching the same document asks again, and goes on from there.
+pub(crate) async fn stop_mirror(live: &mut LiveSession, file: i32) {
+    forget_stall(file);
+    if let Ok(state) = query(live, documents::get_file(file)).await
+        && !leases::held(state.payload())
+    {
+        let _ = query(live, documents::cancel_download(file)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
