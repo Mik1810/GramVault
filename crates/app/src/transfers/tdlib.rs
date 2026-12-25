@@ -1305,6 +1305,16 @@ async fn release_tdlib_copy(live: &mut LiveSession, file: i32) {
     }
 }
 
+/// Has TDLib fetch many messages at once: asking then for each is quick.
+pub(crate) async fn fetch_messages(live: &mut LiveSession, locators: &[RemoteLocator]) {
+    let Some(first) = locators.first() else {
+        return;
+    };
+    let ids: Vec<i64> = locators.iter().map(|one| one.message_id.get()).collect();
+    let request = json!({"@type":"getMessages","chat_id":first.chat_id.get(),"message_ids":ids});
+    let _ = query(live, request).await;
+}
+
 /// Leases the TDLib file of a data document for a reader.
 ///
 /// TDLib may record as its complete copy a file of ours just uploaded, or one
@@ -1346,6 +1356,8 @@ pub(crate) async fn reader_file(
             if looked?.payload()["local"]["is_downloading_completed"] == true {
                 return Err(RemoteError::Unavailable);
             }
+            // The reader says where to begin, and in which document.
+            let _ = query(live, documents::cancel_download(file)).await;
         }
     }
     let lease = live.lease_file(id).ok_or(RemoteError::Unavailable)?;

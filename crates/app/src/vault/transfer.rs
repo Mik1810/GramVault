@@ -11,17 +11,19 @@ use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
 use crate::remote::RemoteError;
-use crate::stream::{OpenStream, StreamError};
-use crate::transfers::reader_file;
+use crate::stream::{Document, OpenStream, Piece, StreamError, close_documents};
+use crate::transfers::{fetch_messages, reader_file};
 use gramvault_catalog::{
     CatalogError,
+    content::ContentRef,
     outbox::{DataPlan, Intention},
     queries::RemoteAvailability,
 };
 use gramvault_domain::{
-    BlobId, LogicalName, NodeId, NodeKind, OperationId, VersionId,
+    BlobId, Hash256, LogicalName, NodeId, NodeKind, OperationId, VersionId,
     commands::{Action, Command},
 };
+use gramvault_protocol::{crypto::SealedLayout, scalars::RemoteLocator};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +40,13 @@ fn quick_open(open: bool, size: u64) -> bool {
     open && size > QUICK_OPEN_ABOVE
 }
 
+fn gone(availability: RemoteAvailability) -> bool {
+    matches!(
+        availability,
+        RemoteAvailability::Missing | RemoteAvailability::Inaccessible
+    )
+}
+
 /// Why a dropped path was not queued; shown next to its name.
 fn skipped(path: &Path, reason: &str) -> Value {
     json!({
@@ -48,8 +57,7 @@ fn skipped(path: &Path, reason: &str) -> Value {
 
 impl LiveVault {
     /// Opens the current content of `node` for a player (#117), which reads
-    /// it by ranges while this session does other things; also its name. For
-    /// now a plain file in one document.
+    /// it by ranges while this session does other things; also its name.
     pub async fn open_stream(
         &self,
         live: &mut LiveSession,
@@ -62,31 +70,106 @@ impl LiveVault {
             .await?
             .and_then(|node| node.name)
             .ok_or(CatalogError::NotFound)?;
-        if !content.parts.is_empty() || content.stored.is_some() || content.size == 0 {
+        if content.size == 0 {
             return Err(StreamError::Unsupported.into());
+        }
+        let sealed = content.stored.is_some() || content.parts.iter().any(|p| p.stored.is_some());
+        if sealed {
+            // The same check as a download.
+            let key = self.archive_key.as_ref().ok_or(CatalogError::Locked)?;
+            let expected = self.handle().vault(self.vault()).await?.recipient_sha256;
+            if expected != Some(key.recipient_sha256().into()) {
+                return Err(CatalogError::WrongKey.into());
+            }
         }
         // The same authority as a download, verified now.
         drop(self.documents(live).await?);
-        let mut failure = RemoteError::Missing;
-        for copy in &content.copies {
-            if matches!(
-                copy.availability,
-                RemoteAvailability::Missing | RemoteAvailability::Inaccessible
-            ) {
-                continue;
+        let mut documents = Vec::new();
+        let opened = self.open_documents(live, &content, &mut documents).await;
+        match (opened, live.reader_requests()) {
+            (Ok(()), Some(requests)) => {
+                let stream = OpenStream::new(requests, documents);
+                Ok((stream, name.as_str().to_owned()))
             }
-            match reader_file(live, copy.locator, content.size, &self.paths.staging).await {
-                Ok((file, lease)) => {
-                    let requests = live.reader_requests().ok_or(StreamError::Revoked)?;
-                    let stream =
-                        OpenStream::new(requests, file, content.size, content.sha256, lease);
-                    return Ok((stream, name.as_str().to_owned()));
-                }
-                Err(RemoteError::InProgress) => return Err(StreamError::AlreadyOpen.into()),
-                Err(error) => failure = error,
+            (opened, _) => {
+                close_documents(documents, live).await;
+                Err(opened.err().unwrap_or(StreamError::Revoked.into()))
             }
         }
-        Err(VaultError::Remote(failure))
+    }
+
+    /// Finds and leases the documents that hold `content`, in order: one copy
+    /// of a file in one document, or all its parts.
+    async fn open_documents(
+        &self,
+        live: &mut LiveSession,
+        content: &ContentRef,
+        documents: &mut Vec<Document>,
+    ) -> Result<(), VaultError> {
+        if content.parts.is_empty() {
+            let mut failure = VaultError::Remote(RemoteError::Missing);
+            for copy in &content.copies {
+                let what = (content.size, content.sha256, content.stored);
+                match self
+                    .open_document(live, copy.locator, copy.availability, what)
+                    .await
+                {
+                    Ok(document) => {
+                        documents.push(document);
+                        return Ok(());
+                    }
+                    Err(error @ VaultError::Remote(_)) => failure = error,
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(failure);
+        }
+        // Nothing is asked when one is known to be missing.
+        if content.parts.iter().any(|part| gone(part.availability)) {
+            return Err(VaultError::Remote(RemoteError::Missing));
+        }
+        let locators: Vec<_> = content.parts.iter().map(|part| part.locator).collect();
+        fetch_messages(live, &locators).await;
+        for part in &content.parts {
+            let what = (part.size, part.sha256, part.stored);
+            let document = self
+                .open_document(live, part.locator, part.availability, what)
+                .await?;
+            documents.push(document);
+        }
+        Ok(())
+    }
+
+    async fn open_document(
+        &self,
+        live: &mut LiveSession,
+        locator: RemoteLocator,
+        availability: RemoteAvailability,
+        (size, sha256, stored): (u64, Hash256, Option<(u64, Hash256)>),
+    ) -> Result<Document, VaultError> {
+        if gone(availability) {
+            return Err(VaultError::Remote(RemoteError::Missing));
+        }
+        let (bytes, hash) = stored.unwrap_or((size, sha256));
+        // Before anything is asked of Telegram.
+        let seal = match stored {
+            None => None,
+            Some(_) => Some((
+                SealedLayout::new(size, bytes).ok_or(StreamError::Mismatch)?,
+                self.archive_key.clone().ok_or(CatalogError::Locked)?,
+            )),
+        };
+        let (file, lease) = reader_file(live, locator, bytes, &self.paths.staging)
+            .await
+            .map_err(|error| match error {
+                RemoteError::InProgress => StreamError::AlreadyOpen.into(),
+                error => VaultError::Remote(error),
+            })?;
+        let piece = match seal {
+            None => Piece::plain(file, size),
+            Some((layout, key)) => Piece::sealed(file, layout, key),
+        };
+        Ok((piece, hash, lease))
     }
 
     /// Uploads dropped files and folders below `parent` (the root by default).

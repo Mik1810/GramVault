@@ -4,7 +4,7 @@ Aggiornato il 23 dicembre 2026 per la versione 1.7.1, preparata lo stesso giorno
 
 ## Su dev, dopo la 1.7.1
 
-- **Riproduzione senza scaricare prima (#117), su Windows:** «Guarda» e «Ascolta» nella scheda Dettagli, per file normali in un solo documento. Mancano file in parti, archivi cifrati e Linux.
+- **Riproduzione senza scaricare prima (#117), su Windows:** «Guarda» e «Ascolta» nella scheda Dettagli, anche per file in parti e archivi cifrati. Manca Linux.
 - L’app non resta più ferma per la rilettura di un file grande dopo il caricamento, né mentre pubblica un checkpoint; la coda avanza anche con richieste frequenti. Misure in docs/validation/STREAMING.md.
 
 ## Lavoro integrato su main

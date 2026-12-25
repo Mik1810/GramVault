@@ -10,7 +10,7 @@ use crate::wire::{Bootstrap, check_size, decode, encode_json};
 use crate::{Hash256, ProtocolError, limits, sha256, strict};
 pub use age::secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::{fmt, iter};
 
 /// `encryption.format` of a v2 bootstrap.
@@ -142,6 +142,136 @@ impl ArchiveKey {
         check_size(sealed, limit.saturating_add(SEAL_OVERHEAD))?;
         let mut reader = self.open_stream(sealed)?;
         read_bounded(&mut reader, limit)
+    }
+}
+
+/// Plaintext bytes of an age chunk, and what age adds to each.
+const CHUNK: u64 = 64 * 1024;
+const TAG: u64 = 16;
+
+/// Where things are in a data document of `plain` bytes sealed into
+/// `stored`: a header, then chunks that can be opened one by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealedLayout {
+    plain: u64,
+    stored: u64,
+    header: u64,
+}
+
+impl SealedLayout {
+    /// None when no age file has these sizes, or it is empty.
+    pub fn new(plain: u64, stored: u64) -> Option<Self> {
+        let tags = plain.div_ceil(CHUNK).checked_mul(TAG)?;
+        let header = stored.checked_sub(plain)?.checked_sub(tags)?;
+        (plain > 0 && header > 0 && header <= SEAL_OVERHEAD).then_some(Self {
+            plain,
+            stored,
+            header,
+        })
+    }
+
+    pub fn plain(&self) -> u64 {
+        self.plain
+    }
+
+    pub fn stored(&self) -> u64 {
+        self.stored
+    }
+
+    /// Bytes before the first chunk: needed to open any other.
+    pub fn header(&self) -> u64 {
+        self.header
+    }
+
+    /// The start and length in the document of what opens `length` bytes of
+    /// plaintext from `offset`, all within it.
+    pub fn chunks(&self, offset: u64, length: u64) -> (u64, u64) {
+        // From the byte before: see `open_range`.
+        let first = offset.saturating_sub(1) / CHUNK;
+        let start = self.header + first * (CHUNK + TAG);
+        let end = self.header + (offset + length).div_ceil(CHUNK) * (CHUNK + TAG);
+        (start, end.min(self.stored) - start)
+    }
+}
+
+/// A sealed document of which only the header and some chunks are there.
+struct Fragment<'a> {
+    header: &'a [u8],
+    start: u64,
+    chunks: &'a [u8],
+    length: u64,
+    at: u64,
+}
+
+impl Read for Fragment<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let from = |bytes: &'_ [u8], start: u64| -> Option<usize> {
+            let skip = usize::try_from(self.at.checked_sub(start)?).ok()?;
+            (skip < bytes.len()).then_some(skip)
+        };
+        let there = if let Some(skip) = from(self.header, 0) {
+            &self.header[skip..]
+        } else if let Some(skip) = from(self.chunks, self.start) {
+            &self.chunks[skip..]
+        } else if self.at >= self.length {
+            &[]
+        } else {
+            return Err(io::Error::other("not among the chunks given"));
+        };
+        let count = there.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&there[..count]);
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for Fragment<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(by) => self.length.checked_add_signed(by),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl ArchiveKey {
+    /// Opens `length` bytes of plaintext from `offset`, given the header of
+    /// the document and what [`SealedLayout::chunks`] names. Every chunk is
+    /// authenticated, with its place in the document.
+    pub fn open_range(
+        &self,
+        layout: &SealedLayout,
+        header: &[u8],
+        chunks: &[u8],
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let outside = || sealed("range outside the document");
+        let end = offset.checked_add(length).ok_or_else(outside)?;
+        if length == 0 || end > layout.plain {
+            return Err(outside());
+        }
+        let mut plain = vec![0; usize::try_from(length).map_err(|_| outside())?];
+        let mut reader = self.open_stream(Fragment {
+            header,
+            start: layout.chunks(offset, length).0,
+            chunks,
+            length: layout.stored,
+            at: 0,
+        })?;
+        // At the exact start of a chunk age would also want the last chunk
+        // of the document, to know where it ends: it is entered from the
+        // byte before instead.
+        let before = u64::from(offset > 0 && offset.is_multiple_of(CHUNK));
+        let read = reader
+            .seek(SeekFrom::Start(offset - before))
+            .and_then(|_| reader.read_exact(&mut [0][..usize::from(before == 1)]))
+            .and_then(|()| reader.read_exact(&mut plain));
+        read.map_err(|_| sealed("damaged or truncated"))?;
+        Ok(plain)
     }
 }
 

@@ -127,6 +127,8 @@ impl<S: Source> Player<S> {
             Err(StreamError::Revoked) => return Answer::error(410),
             Err(_) => return Answer::error(502),
         };
+        // Fewer at the end of a document: the element asks on from there.
+        let last = first + body.len() as u64 - 1;
         Answer {
             status: 206,
             headers: vec![

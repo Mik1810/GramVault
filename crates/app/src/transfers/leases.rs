@@ -12,12 +12,21 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-/// The leased files, and whether somebody else was kept waiting for each:
+/// The leased files, and when somebody else last asked for each in vain:
 /// their copy is still needed afterwards.
-static LEASES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+static LEASES: Mutex<BTreeMap<String, Option<Instant>>> = Mutex::new(BTreeMap::new());
 
-fn leases() -> MutexGuard<'static, BTreeMap<String, bool>> {
+/// Whoever waits for a file asks again every few seconds. After this long it
+/// has given up, like a download cancelled by the user.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn waiting(asked: Option<Instant>) -> bool {
+    asked.is_some_and(|at| at.elapsed() < PATIENCE)
+}
+
+fn leases() -> MutexGuard<'static, BTreeMap<String, Option<Instant>>> {
     LEASES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -34,19 +43,26 @@ impl FileLease {
         if unique_id.is_empty() || all.contains_key(unique_id) {
             return None;
         }
-        all.insert(unique_id.to_owned(), false);
+        all.insert(unique_id.to_owned(), None);
         Some(Self(unique_id.to_owned()))
+    }
+
+    /// For [`wanted`].
+    pub(crate) fn name(&self) -> String {
+        self.0.clone()
     }
 
     /// Records that somebody else needs the copy after this lease.
     pub(crate) fn keep_copy(&self) {
-        leases().insert(self.0.clone(), true);
+        leases().insert(self.0.clone(), Some(Instant::now()));
     }
 
     /// Ends the lease. True when TDLib's copy is now nobody's: no other path
     /// is waiting for the file.
     pub fn release(mut self) -> bool {
-        leases().remove(&std::mem::take(&mut self.0)) == Some(false)
+        leases()
+            .remove(&std::mem::take(&mut self.0))
+            .is_some_and(|asked| !waiting(asked))
     }
 }
 
@@ -63,7 +79,7 @@ fn unique_id(file: &Value) -> Option<&str> {
 /// Whether the TDLib `file` object is leased, for a path that has finished
 /// with it and would delete it: it is not waiting for it any more.
 pub(crate) fn held(file: &Value) -> bool {
-    match unique_id(file).and_then(|id| leases().get_mut(id).map(|wanted| *wanted = false)) {
+    match unique_id(file).and_then(|id| leases().get_mut(id).map(|asked| *asked = None)) {
         Some(()) => true,
         None => false,
     }
@@ -71,10 +87,19 @@ pub(crate) fn held(file: &Value) -> bool {
 
 /// Whether the TDLib `file` object is leased; asking counts as waiting for it.
 pub(crate) fn taken(file: &Value) -> bool {
-    match unique_id(file).and_then(|id| leases().get_mut(id).map(|wanted| *wanted = true)) {
+    match unique_id(file).and_then(|id| {
+        leases()
+            .get_mut(id)
+            .map(|asked| *asked = Some(Instant::now()))
+    }) {
         Some(()) => true,
         None => false,
     }
+}
+
+/// Whether somebody is waiting for the copy of the leased file of this name.
+pub(crate) fn wanted(name: &str) -> bool {
+    leases().get(name).is_some_and(|asked| waiting(*asked))
 }
 
 /// Whether a reader has the file open; asking changes nothing.
@@ -121,6 +146,11 @@ mod tests {
         let served = lease();
         assert!(taken(&file("lease-c")) && held(&file("lease-c")));
         assert!(served.release());
+        // Or has given up, long ago.
+        let cancelled = lease();
+        let long_ago = Instant::now().checked_sub(PATIENCE);
+        leases().insert("lease-c".into(), long_ago);
+        assert!(!wanted("lease-c") && cancelled.release());
         let queued = lease();
         queued.keep_copy();
         assert!(!queued.release());

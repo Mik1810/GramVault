@@ -43,6 +43,11 @@ pub fn download_from(file_id: i32, offset: u64) -> Value {
     json!({"@type":"downloadFile","file_id":file_id,"priority":32,"offset":offset,"limit":0,"synchronous":false})
 }
 
+/// Asks only for the first `length` bytes of a file, like [`download_from`].
+pub fn download_head(file_id: i32, length: u64) -> Value {
+    json!({"@type":"downloadFile","file_id":file_id,"priority":32,"offset":0,"limit":length,"synchronous":false})
+}
+
 /// What TDLib knows of a file: ids, size and state of its local copy.
 pub fn get_file(file_id: i32) -> Value {
     json!({"@type":"getFile","file_id":file_id})

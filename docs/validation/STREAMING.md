@@ -150,3 +150,27 @@ La finestra apre un file con `stream_open` e riceve un identificativo casuale; l
 | Chiusura, cambio di file, uscita dall’app a film aperto | nessun file rimasto nella cartella di TDLib |
 
 Non provati dal vivo: rete che cade, permessi tolti, contenuto alterato, chiusura forzata dell’app, film più grandi o con bitrate più alto, Esplora file sullo stesso file.
+
+## Passo 6 del piano: file in parti e archivi cifrati (25 dicembre 2026)
+
+Il lettore vede un file come un elenco di documenti, ciascuno cifrato o no, e ne scarica uno per volta. Una risposta non attraversa mai il confine tra due documenti: il player chiede il resto da lì.
+
+- **Parti:** a meno di 32 MiB dalla fine di una parte, se il resto è già arrivato, comincia la successiva.
+- **Cifrati:** servono l’intestazione del documento e i blocchi da 64 KiB intorno ai byte chiesti; ogni blocco è autenticato con la sua posizione, prima di arrivare al player. Le intestazioni delle altre parti si prendono in anticipo.
+- **Integrità:** ogni documento completo si confronta con l’impronta di ciò che è conservato sul canale. A differenza di «Scarica» non si ricalcolano l’impronta del testo in chiaro né quella del file intero: chi guarda un film di solito non lo scarica tutto. Per i file non cifrati i byte si vedono prima del controllo, come già al passo 4.
+- **Coda:** se un download aspetta una parte che il player tiene aperta, il player la completa quando non ha altro da scaricare. Una richiesta non ripetuta per 60 s conta come abbandonata.
+
+**Canale vero, Windows, motore senza finestra, file già presenti negli archivi di prova:**
+
+| Prova | Risultato |
+| --- | --- |
+| Cifrato da 6 MB: primi byte in mezzo al file | 1,1 s |
+| Cifrato, tutto il contenuto | identico all’impronta del catalogo |
+| Due parti, 2,1 GB: apertura e primi byte | 83 ms + 0,37 s |
+| Salto dentro la prima parte / nella seconda | 0,5 s / 0,9 s |
+| Fine del file | 2,9 s |
+| Attraverso il confine, 8 MB | 4,0 s per il salto, poi al massimo 0,39 s |
+| Confronto con l’originale | nessuna differenza |
+| Dopo la chiusura (56 ms) | nessun file rimasto nella cartella di TDLib |
+
+Non provati dal vivo: un video cifrato o in parti nel player, un file cifrato in parti, la coda che aspetta una parte aperta. Coperti dai test con un TDLib simulato.
