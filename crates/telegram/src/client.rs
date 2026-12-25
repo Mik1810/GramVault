@@ -30,7 +30,11 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             command_capacity: 64,
-            update_capacity: 256,
+            // A full queue stops the receive thread: no requests go out and no
+            // answers come back. Room for the updates of a consumer busy for
+            // minutes (some megabytes at most); they stay in one queue so that
+            // what preceded an answer can be read when it arrives.
+            update_capacity: 8192,
             max_pending: 64,
             close_timeout: Duration::from_secs(30),
         }

@@ -329,3 +329,46 @@ fn early_confirmation_can_be_found_by_operation_or_marker_and_overflow_is_explic
         vec![key]
     );
 }
+
+/// A consumer busy elsewhere (the driver hashing or uploading) must not stop
+/// requests from going out and being answered: with the production queue, more
+/// updates than a busy spell brings are kept, all of them and in order.
+#[tokio::test]
+async fn requests_are_answered_while_updates_wait_to_be_read() {
+    const WAITING: u64 = 4000;
+    let capacity = Options::default().update_capacity;
+    let (client, mut updates, mut h) = Harness::start(capacity, false).await;
+    let incoming = h.incoming.clone();
+    let feed = tokio::task::spawn_blocking(move || {
+        for n in 1..=WAITING {
+            let update = json!({"@client_id":7,"@type":"updateFile","file":{"id":n}});
+            // The fake holds 64: it stays full if the client stops receiving.
+            let mut line = update.to_string().into_bytes();
+            let mut tries = 0;
+            while let Err(std::sync::mpsc::TrySendError::Full(back)) = incoming.try_send(line) {
+                line = back;
+                tries += 1;
+                assert!(tries < 400, "the client stopped receiving at update {n}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    feed.await.unwrap();
+    let client = Arc::new(client);
+    let task = {
+        let client = client.clone();
+        tokio::spawn(async move { client.request(get_version(), Duration::from_secs(3)).await })
+    };
+    let sent = tokio::time::timeout(Duration::from_secs(3), h.sent.recv())
+        .await
+        .expect("the request never went out")
+        .unwrap();
+    h.inject(json!({"@client_id":7,"@type":"ok","@extra":sent["@extra"]}));
+    task.await.unwrap().unwrap();
+    // Every update before the answer is already there to be read.
+    assert_eq!(updates.len() as u64, WAITING);
+    for n in 1..=WAITING {
+        assert_eq!(observation(&mut updates).await.sequence, n);
+    }
+    finish(Arc::try_unwrap(client).ok().unwrap(), updates).await;
+}
