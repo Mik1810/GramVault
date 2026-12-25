@@ -22,7 +22,9 @@ use crate::{
         TdDocuments, UploadService,
     },
 };
-use gramvault_catalog::{Catalog, CatalogError, CatalogHandle, CatalogOptions, VaultSeed};
+use gramvault_catalog::{
+    Catalog, CatalogError, CatalogHandle, CatalogOptions, VaultSeed, checkpoint::CheckpointRecord,
+};
 use gramvault_domain::VaultId;
 use gramvault_platform::{
     lock::{LockError, WriterLock},
@@ -1758,7 +1760,7 @@ impl LiveVault {
         let superseded = complete
             .len()
             .saturating_sub(crate::recovery::KEEP_CHECKPOINTS);
-        let last = complete.into_iter().max_by_key(|c| c.seq);
+        let last = newest(complete);
         let since = head.saturating_sub(last.as_ref().map_or(0, |c| c.seq));
         // #65: how large a checkpoint made now would be, and the frequency
         // that size calls for; Settings shows it when above the slider.
@@ -1998,6 +2000,14 @@ mod tests {
     }
 }
 
+/// The checkpoint of the latest state and, among those of the same state, the
+/// one made last: a new one with no change in between moves the date.
+fn newest(checkpoints: Vec<CheckpointRecord>) -> Option<CheckpointRecord> {
+    checkpoints
+        .into_iter()
+        .max_by(|a, b| (a.seq, a.created_at.as_str()).cmp(&(b.seq, b.created_at.as_str())))
+}
+
 /// What a completed checkpoint reports to the window.
 pub(crate) fn checkpoint_json(report: &CheckpointReport) -> Value {
     json!({
@@ -2006,4 +2016,36 @@ pub(crate) fn checkpoint_json(report: &CheckpointReport) -> Value {
         "bytes": report.bytes,
         "root_message_id": report.root.message_id.get(),
     })
+}
+
+#[cfg(test)]
+mod newest_tests {
+    use super::{CheckpointRecord, newest};
+    use gramvault_domain::{CheckpointId, Hash256};
+    use gramvault_protocol::scalars::Timestamp;
+
+    fn record(seq: u64, at: &str) -> CheckpointRecord {
+        CheckpointRecord {
+            checkpoint_id: CheckpointId::new_random(),
+            seq,
+            head_hash: Hash256::from_bytes([0; 32]),
+            root: None,
+            state: "complete".into(),
+            created_at: Timestamp::parse(at).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_of_the_same_state_shows_the_later_date() {
+        let early = record(7, "2026-12-24T14:30:00Z");
+        let late = record(7, "2026-12-25T10:53:00Z");
+        let older_state = record(6, "2026-12-26T00:00:00Z");
+        for order in [
+            vec![late.clone(), early.clone(), older_state.clone()],
+            vec![older_state, early, late.clone()],
+        ] {
+            assert_eq!(newest(order).unwrap().checkpoint_id, late.checkpoint_id);
+        }
+        assert!(newest(Vec::new()).is_none());
+    }
 }
