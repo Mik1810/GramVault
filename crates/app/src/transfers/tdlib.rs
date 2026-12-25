@@ -930,7 +930,8 @@ impl RemoteBackend for TdDocuments<'_> {
         }
         .await;
         settle_hold(held, &self.staging, &result);
-        let going = matches!(result, Err(RemoteError::InProgress)).then_some(file_id);
+        // After an error too, TDLib may be going on with it.
+        let going = result.is_err().then_some(file_id);
         state.live.set_fetching(locator, going);
         // The verified bytes now live in GramVault's cache: drop TDLib's copy.
         if result.is_ok() {
@@ -1402,17 +1403,29 @@ pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwante
 /// Ends the download of a document the queue gave up (#87), if TDLib was left
 /// going on with it. The part it had fetched is deleted too, unless `shared`:
 /// another path fetching the same document asks again, and goes on from there.
-/// A player reading it keeps both. Nothing here waits for the network.
-pub(crate) async fn abandon_download(live: &mut LiveSession, locator: RemoteLocator, shared: bool) {
+/// A `player` with the file open keeps what it needs, and deletes the copy when
+/// it closes. Nothing here waits for the network.
+pub(crate) async fn abandon_download(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    shared: bool,
+    player: Option<&crate::stream::OpenStream>,
+) {
     let Some(file) = live.take_fetching(locator) else {
         return;
     };
     forget_stall(file);
     let Ok(state) = query(live, documents::get_file(file)).await else {
         tracing::warn!(event = "download_not_stopped");
+        // Harmless to a player, which asks for it again.
+        let _ = query(live, documents::cancel_download(file)).await;
         return;
     };
     if leases::held(state.payload()) {
+        let name = state.payload()["remote"]["unique_id"].as_str();
+        if let (Some(player), Some(name)) = (player, name) {
+            player.give_up(name, file).await;
+        }
         return;
     }
     let _ = query(live, documents::cancel_download(file)).await;

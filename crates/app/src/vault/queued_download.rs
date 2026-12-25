@@ -2,6 +2,7 @@ use super::{CopyCheck, LiveVault, VaultError, copies::LocalCopies};
 use crate::{
     cache::{self, CacheError, ExportOutcome},
     live_session::LiveSession,
+    stream::OpenStream,
     transfers::{DownloadError, abandon_download, discard_queued_assembly, queued_directory},
     usecases::{FileOps, OpsError},
     user_error::UserError,
@@ -72,13 +73,14 @@ impl LiveVault {
     }
 
     /// Takes a download off the queue. One already running stops, and what it
-    /// had fetched is deleted; `shared` as in `abandon_download`. The answer
-    /// is `cancelled: false` when it had already ended.
+    /// had fetched is deleted; `shared` and `player` as in `abandon_download`.
+    /// The answer is `cancelled: false` when it had already ended.
     pub(crate) async fn cancel_download(
         &self,
         live: &mut LiveSession,
         job: JobId,
         shared: bool,
+        player: Option<&OpenStream>,
     ) -> Result<Value, VaultError> {
         let catalog = self.handle();
         // Only the first of the queue can be running.
@@ -103,13 +105,16 @@ impl LiveVault {
         }
         if let Some(job) = running {
             live.set_download_frame(None);
-            discard_queued_assembly(&job);
             if let Ok(content) = catalog.blob_content(self.vault(), job.blob).await {
                 let parts = content.parts.iter().map(|part| part.locator);
                 for document in content.copies.iter().map(|copy| copy.locator).chain(parts) {
-                    abandon_download(live, document, shared).await;
+                    abandon_download(live, document, shared, player).await;
                 }
             }
+            // Not waited for: a network folder can take long.
+            drop(tokio::task::spawn_blocking(move || {
+                discard_queued_assembly(&job);
+            }));
         }
         Ok(json!({ "cancelled": true }))
     }

@@ -2072,7 +2072,9 @@ async fn drive<I>(
                 }
                 // Another reader may be fetching what a cancelled download was.
                 let shared = !reads.is_empty() || !hydrating.is_empty();
-                let outcome = execute(live, data_root, vault, challenge, command, shared).await;
+                let player = watching.open.as_ref();
+                let outcome =
+                    execute(live, data_root, vault, challenge, command, shared, player).await;
                 if realigning.is_some() {
                     sink.rebuilding(None);
                     if outcome.is_ok() {
@@ -2100,6 +2102,7 @@ async fn execute(
     challenge: Challenge,
     command: Command,
     shared: bool,
+    player: Option<&OpenStream>,
 ) -> Result<Value, UserError> {
     match command {
         Command::Answer { generation, value } => {
@@ -2298,7 +2301,9 @@ async fn execute(
                     open.enqueue_version(node, version, &label, destination)
                         .await
                 }
-                Command::CancelDownload { job } => open.cancel_download(live, job, shared).await,
+                Command::CancelDownload { job } => {
+                    open.cancel_download(live, job, shared, player).await
+                }
                 Command::RetryOperation { operation } => open.retry_operation(operation).await,
                 Command::CancelOperation { operation } => {
                     open.cancel_operation(live, operation).await

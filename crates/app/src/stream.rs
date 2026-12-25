@@ -25,7 +25,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -199,6 +199,8 @@ pub struct StreamFile<S> {
     size: u64,
     timing: Timing,
     waiting: Mutex<Waiting>,
+    /// The document of the last read; past the last one before any read.
+    reading: AtomicUsize,
     /// Held while aiming, so that what TDLib does is what is written here.
     aimed: tokio::sync::Mutex<Aimed>,
     /// Why nothing is answered any more.
@@ -248,6 +250,7 @@ impl<S: Source> StreamFile<S> {
                 reads: BTreeSet::new(),
                 changed: Instant::now(),
             }),
+            reading: AtomicUsize::new(usize::MAX),
             aimed: tokio::sync::Mutex::default(),
             ended: watch::Sender::new(None),
         }
@@ -349,7 +352,7 @@ impl<S: Source> StreamFile<S> {
             // Each in turn: one that cannot come does not stop the others.
             let count = self.pieces.len();
             for index in (1..=count).map(|n| (last + n) % count) {
-                if wanted(index) && self.tried(self.fill(index).await) {
+                if wanted(index) && self.tried(self.fill(index, &wanted).await) {
                     last = index;
                     break;
                 }
@@ -382,7 +385,11 @@ impl<S: Source> StreamFile<S> {
     /// Goes on with a document somebody else is waiting for, when the player
     /// has nothing left to fetch: it holds the lease, so nobody else can.
     /// Whether there was something to do, or it is not the time.
-    async fn fill(&self, index: usize) -> Result<bool, StreamError> {
+    async fn fill(
+        &self,
+        index: usize,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Result<bool, StreamError> {
         let current = self.aimed.lock().await.piece;
         if let Some(current) = current {
             match self
@@ -396,7 +403,9 @@ impl<S: Source> StreamFile<S> {
         let piece = &self.pieces[index];
         match self.prefix(piece, 0).await? {
             Some(there) if there < piece.stored => {
-                self.aim(|| self.quiet(), index, there, true).await?;
+                // Asked again: it may have been given up meanwhile.
+                self.aim(|| self.quiet() && wanted(index), index, there, true)
+                    .await?;
                 Ok(true)
             }
             Some(_) => {
@@ -405,6 +414,34 @@ impl<S: Source> StreamFile<S> {
             }
             None => Ok(true),
         }
+    }
+
+    /// Stops the download of document `index`, which somebody else wanted
+    /// and has given up, unless the player needs it: it reads there, or is
+    /// about to. What has come is deleted at the close. `asked` is the id the
+    /// other used: one document can have several. Whether it stopped.
+    async fn give_up(&self, index: usize, asked: i32) -> Result<bool, StreamError> {
+        let mut aimed = self.aimed.lock().await;
+        let piece = &self.pieces[index];
+        piece.touch();
+        if aimed.piece == Some(index) {
+            let reading = self.reading.load(Ordering::Relaxed);
+            if index == reading || index == reading.saturating_add(1) {
+                return Ok(false);
+            }
+            // Still the one aimed at, until TDLib says it stopped.
+            aimed.start = None;
+        }
+        let other = (asked != piece.file).then_some(asked);
+        for file in [Some(piece.file), other].into_iter().flatten() {
+            while self.ask(documents::cancel_download(file)).await?.is_none() {
+                tokio::time::sleep(self.timing.look).await;
+            }
+        }
+        if aimed.piece == Some(index) {
+            *aimed = Aimed::default();
+        }
+        Ok(true)
     }
 
     fn last_was(&self, read: u64) -> bool {
@@ -452,6 +489,7 @@ impl<S: Source> StreamFile<S> {
     ) -> Result<Vec<u8>, StreamError> {
         let piece = &self.pieces[index];
         piece.begin();
+        self.reading.store(index, Ordering::Relaxed);
         let turn = self.take_turn();
         let Some(seal) = &piece.seal else {
             self.arrive(&turn, index, offset, length).await?;
@@ -741,6 +779,18 @@ impl OpenStream {
     /// For the reads of the player: they fail once this is closed.
     pub(crate) fn reader(&self) -> Arc<StreamFile<Requests>> {
         self.reader.clone()
+    }
+
+    /// Somebody else has given up the document of this name, which they knew
+    /// as `file`: its download stops, unless the player needs it.
+    pub(crate) async fn give_up(&self, name: &str, file: i32) {
+        let Some(index) = self.leases.iter().position(|lease| lease.name() == name) else {
+            return;
+        };
+        let stopped = tokio::time::timeout(ANSWER_LIMIT, self.reader.give_up(index, file)).await;
+        if !matches!(stopped, Ok(Ok(_))) {
+            tracing::warn!(event = "download_not_stopped");
+        }
     }
 
     /// Ends the reads, stops the downloads and deletes what was downloaded,

@@ -557,6 +557,41 @@ async fn a_part_somebody_waits_for_is_finished_when_the_player_rests() {
 }
 
 #[tokio::test]
+async fn a_part_given_up_stops_unless_the_player_needs_it() {
+    let (shelf, file) = Shelf::new(&[8 * MIB, 8 * MIB, 8 * MIB], 0, None);
+    let coming = |id: usize| shelf.documents[id].coming();
+    let begin = |id: usize| shelf.documents[id].state.lock().unwrap().at = Some(0);
+    // Begun by the queue before the player opened, and nothing read yet.
+    begin(0);
+    assert_eq!(file.give_up(0, 0).await, Ok(true));
+    assert!(!coming(0));
+    // The same, once the player had gone on with it for the queue.
+    file.aim(|| true, 0, 0, true).await.unwrap();
+    assert_eq!(file.give_up(0, 0).await, Ok(true));
+    assert!(!coming(0));
+    // Begun by the queue while the player reads elsewhere, all there already.
+    shelf.documents[0].state.lock().unwrap().held.fill(true);
+    file.read(0, 1000).await.unwrap();
+    begin(2);
+    assert_eq!(file.give_up(2, 2).await, Ok(true));
+    assert!(!coming(2) && file.pieces[2].touched.load(Ordering::Relaxed));
+    // Being filled for the queue, far from what the player reads.
+    file.aim(|| true, 2, 0, true).await.unwrap();
+    assert!(coming(2));
+    assert_eq!(file.give_up(2, 2).await, Ok(true));
+    assert!(!coming(2));
+    // The next one may have been begun for the player: it goes on.
+    file.aim(|| true, 1, 0, true).await.unwrap();
+    assert_eq!(file.give_up(1, 1).await, Ok(false));
+    assert!(coming(1));
+    // What was given up still comes when the player gets there.
+    shelf.documents[2].state.lock().unwrap().speed = 4;
+    let some = file.read(16 * MIB, 1000).await.unwrap();
+    assert_eq!(some, shelf.at(16 * MIB, 1000));
+    assert_eq!(file.give_up(2, 2).await, Ok(false));
+}
+
+#[tokio::test]
 async fn failures_and_parts_already_there_do_not_stop_what_goes_on_beside() {
     let (shelf, file) = Shelf::new(&[MIB, 4 * MIB, 4 * MIB], 4, None);
     // Complete, and nobody reads it; then errors from every document.
