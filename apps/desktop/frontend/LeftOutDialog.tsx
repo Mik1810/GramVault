@@ -5,7 +5,7 @@ import { en } from './i18n/locales/en';
 import { allSelected, chosen, initialSelection, leftOutRows, selectable, toggle, type LeftOutEntry, type LeftOutKind } from './leftOut';
 
 const icons: Record<LeftOutKind, typeof File> = {
-  folder: Folder, upload: File, version: FilePlus2, rename: Pencil, move: MoveRight, trash: Trash2, restore: RotateCcw, other: CircleHelp,
+  folder: Folder, upload: File, version: FilePlus2, restore_version: RotateCcw, rename: Pencil, move: MoveRight, trash: Trash2, restore: RotateCcw, other: CircleHelp,
 };
 
 /** Why a change cannot be made again, in the current language. */

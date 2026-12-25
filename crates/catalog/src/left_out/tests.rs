@@ -76,6 +76,25 @@ fn the_queue_is_counted_by_kind_and_a_lost_fork_leaves_out_its_branch_and_the_qu
         queued_by_kind(&conn, vault).unwrap(),
         vec![("file_create".to_owned(), 1), ("node_rename".to_owned(), 1)]
     );
+    // A restored version sends no file (#115): not counted as an upload.
+    for (id, data) in [
+        (&b"restored-version"[..], "none"),
+        (b"uploaded-version", "upload"),
+    ] {
+        conn.execute(
+            "INSERT INTO operations(operation_id,vault_id,kind,payload_json,state,created_at) VALUES(?1,?2,'file_version_add',?3,'queued','2026-12-12T10:00:00Z')",
+            params![id, vault.as_bytes(), format!(r#"{{"data":{{"kind":"{data}"}}}}"#)],
+        )
+        .unwrap();
+    }
+    let counted = queued_by_kind(&conn, vault).unwrap();
+    assert!(counted.contains(&("file_version_restore".to_owned(), 1)));
+    assert!(counted.contains(&("file_version_add".to_owned(), 1)));
+    conn.execute(
+        "UPDATE operations SET state='cancelled' WHERE kind='file_version_add'",
+        [],
+    )
+    .unwrap();
     // Nothing is left out while no fork was lost.
     assert!(collect(&conn, vault).unwrap().is_empty());
 

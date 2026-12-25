@@ -105,7 +105,7 @@ async fn archive(rig: &Rig) -> NodeId {
     started.root
 }
 
-fn snapshot_of(path: &Path) -> Vec<Vec<Vec<Value>>> {
+pub(super) fn snapshot_of(path: &Path) -> Vec<Vec<Vec<Value>>> {
     let conn =
         Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     [

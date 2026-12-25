@@ -92,6 +92,58 @@ fn stored(
     }
 }
 
+impl ContentRef {
+    /// Whether the content can still be read as far as this PC knows: a whole
+    /// copy, or every part, not found missing. `Unknown` counts: after a
+    /// rebuild nothing has been checked yet.
+    pub fn usable(&self) -> bool {
+        let usable = |availability: RemoteAvailability| {
+            matches!(
+                availability,
+                RemoteAvailability::Available | RemoteAvailability::Unknown
+            )
+        };
+        if self.parts.is_empty() {
+            self.copies.iter().any(|copy| usable(copy.availability))
+        } else {
+            self.parts.iter().all(|part| usable(part.availability))
+        }
+    }
+}
+
+/// Whether `blob` can be used again without sending its data (#115): known,
+/// coherent and with a usable copy.
+pub(crate) fn blob_usable(
+    conn: &Connection,
+    vault: VaultId,
+    blob: BlobId,
+) -> Result<bool, CatalogError> {
+    match blob_content(conn, vault, blob) {
+        Ok(content) => Ok(content.usable()),
+        Err(CatalogError::NotFound | CatalogError::Corrupt) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The content of one version of a file node, current or not; `NotFound`
+/// when the version is not one of that node.
+pub(crate) fn version_content(
+    conn: &Connection,
+    vault: VaultId,
+    node: NodeId,
+    version: VersionId,
+) -> Result<ContentRef, CatalogError> {
+    let id: Vec<u8> = conn
+        .query_row(
+            "SELECT blob_id FROM versions WHERE vault_id=?1 AND node_id=?2 AND version_id=?3",
+            params![vault.as_bytes(), node.as_bytes(), version.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(CatalogError::NotFound)?;
+    blob_content(conn, vault, blob(id)?)
+}
+
 /// Current version of an active or trashed file node.
 pub(crate) fn node_content(
     conn: &Connection,

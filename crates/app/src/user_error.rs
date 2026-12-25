@@ -113,6 +113,9 @@ codes! {
     EditNotInTrash = "edit_not_in_trash",
     EditHasChildren = "edit_has_children",
     EditFolderChanged = "edit_folder_changed",
+    VersionChanged = "version_changed",
+    VersionCurrent = "version_current",
+    VersionUnavailable = "version_unavailable",
     // Files
     SourceMissing = "source_missing",
     SourceUnreadable = "source_unreadable",
@@ -451,6 +454,7 @@ fn edit_code(cause: &str) -> Code {
         "in_trash" => Code::EditInTrash,
         "not_in_trash" => Code::EditNotInTrash,
         "has_children" => Code::EditHasChildren,
+        "content_missing" => Code::VersionUnavailable,
         _ => Code::EditFolderChanged,
     }
 }
@@ -494,6 +498,9 @@ impl From<OpsError> for UserError {
             OpsError::MissingNode => Code::EditMissing,
             OpsError::Unconfirmed => Code::ItemUnconfirmed,
             OpsError::NameReserved => Code::NameReserved,
+            OpsError::VersionChanged => Code::VersionChanged,
+            OpsError::VersionCurrent => Code::VersionCurrent,
+            OpsError::VersionUnavailable => Code::VersionUnavailable,
             OpsError::TooMany => {
                 return Self::of(Code::TooManyPurge, &error).with("max", 10_000);
             }

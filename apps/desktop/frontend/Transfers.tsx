@@ -20,7 +20,7 @@ type Listing = {
 
 const kindIcons: Record<string, typeof Upload> = {
   upload: Upload, create_folder: FolderPlus, rename: PencilLine, move: ArrowRightLeft,
-  trash: Trash2, restore: RotateCcw, new_version: FilePlus2, purge: XCircle,
+  trash: Trash2, restore: RotateCcw, new_version: FilePlus2, restore_version: RotateCcw, purge: XCircle,
 };
 
 const stageNames = ['queued', 'preparing', 'uploading', 'confirming', 'checking', 'retry', 'complete', 'failed', 'cancelled'] as const;

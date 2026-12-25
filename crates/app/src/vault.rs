@@ -174,8 +174,22 @@ pub(crate) fn precondition_cause(error: &gramvault_domain::DomainError) -> &'sta
             reason: ConflictReason::ActiveChildren,
             ..
         } => "has_children",
+        DomainError::Conflict {
+            reason: ConflictReason::ContentMissing,
+            ..
+        } => "content_missing",
         _ => "folder_changed",
     }
+}
+
+/// Whether `op` makes an earlier version current again (#115): a new version
+/// with no data to send.
+fn restores_version(op: &gramvault_catalog::outbox::OperationSnapshot) -> bool {
+    !op.intention.data.requires_upload()
+        && matches!(
+            op.intention.command.action,
+            gramvault_domain::commands::Action::AddFileVersion { .. }
+        )
 }
 
 /// Outcome of one export pass.
@@ -900,7 +914,16 @@ impl LiveVault {
             Action::Move { node_id, .. } => ("move", None, Some(*node_id)),
             Action::Trash { node_id, .. } => ("trash", None, Some(*node_id)),
             Action::Restore { node_id, .. } => ("restore", None, Some(*node_id)),
-            Action::AddFileVersion { node_id, .. } => ("new_version", None, Some(*node_id)),
+            // Without data to send it is an earlier version made current (#115).
+            Action::AddFileVersion { node_id, .. } => (
+                if restores_version(op) {
+                    "restore_version"
+                } else {
+                    "new_version"
+                },
+                None,
+                Some(*node_id),
+            ),
             // Once confirmed the node is gone and its name with it.
             Action::Purge { node_id, .. } => ("purge", None, Some(*node_id)),
         };
@@ -930,10 +953,33 @@ impl LiveVault {
             Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
                 match self.handle().validate(op.intention.command.clone()).await {
                     Err(CatalogError::Domain(error)) => precondition_cause(&error),
+                    Ok(_) if self.restored_content_missing(op).await => "content_missing",
+                    // Its content may be back since: only this is certain.
+                    _ if restores_version(op) => "not_restored",
                     _ => "folder_changed",
                 }
             }
             code => code.map_or("unknown", |code| code.as_str()),
+        }
+    }
+
+    /// Whether `op` restores a version whose content is no longer there.
+    async fn restored_content_missing(
+        &self,
+        op: &gramvault_catalog::outbox::OperationSnapshot,
+    ) -> bool {
+        match op.intention.command.action {
+            gramvault_domain::commands::Action::AddFileVersion { blob_id, .. }
+                if restores_version(op) =>
+            {
+                matches!(
+                    crate::usecases::FileOps::new(self.handle(), self.vault())
+                        .content_usable(blob_id)
+                        .await,
+                    Ok(false)
+                )
+            }
+            _ => false,
         }
     }
 
@@ -1084,6 +1130,18 @@ impl LiveVault {
                     return Err(VaultError::SourceMissing);
                 }
                 self.upload_version(*node_id, source).await
+            }
+            (
+                Action::AddFileVersion {
+                    node_id,
+                    expected_revision,
+                    version_id,
+                    blob_id,
+                },
+                DataPlan::None,
+            ) => {
+                self.restore_version_again(*node_id, *blob_id, *version_id, *expected_revision)
+                    .await
             }
             (
                 Action::CreateDirectory {

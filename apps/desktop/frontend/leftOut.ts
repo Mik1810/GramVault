@@ -5,7 +5,7 @@
  * ticks its folder, unticking a folder unticks what is inside. A later change of
  * a node made here follows its creation the same way, without the indent.
  */
-export type LeftOutKind = 'folder' | 'upload' | 'version' | 'rename' | 'move' | 'trash' | 'restore' | 'other';
+export type LeftOutKind = 'folder' | 'upload' | 'version' | 'restore_version' | 'rename' | 'move' | 'trash' | 'restore' | 'other';
 export type LeftOutEntry = {
   operation: string;
   kind: LeftOutKind;

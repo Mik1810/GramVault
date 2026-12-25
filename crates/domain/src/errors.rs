@@ -26,6 +26,8 @@ pub enum ConflictReason {
     NotTrashed,
     ActiveChildren,
     RevisionOverflow,
+    /// The content to use again has no readable copy on the channel.
+    ContentMissing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

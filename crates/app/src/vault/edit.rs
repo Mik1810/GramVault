@@ -13,7 +13,7 @@ use gramvault_catalog::{
     outbox::{DataPlan, Intention},
 };
 use gramvault_domain::{
-    JobId, LogicalName, NodeId, OperationId,
+    BlobId, JobId, LogicalName, NodeId, OperationId, Revision, VersionId,
     commands::{Action, Command},
 };
 use serde_json::{Value, json};
@@ -42,6 +42,8 @@ fn batch_reason(error: &crate::usecases::OpsError) -> String {
         OpsError::Unconfirmed => "unconfirmed".into(),
         OpsError::NameReserved => "name_taken".into(),
         OpsError::MissingNode => "missing".into(),
+        OpsError::VersionChanged => "changed".into(),
+        OpsError::VersionUnavailable => "content_missing".into(),
         OpsError::Catalog(CatalogError::Domain(error)) => super::precondition_cause(error).into(),
         other => other.to_string(),
     }
@@ -98,6 +100,21 @@ impl LiveVault {
     /// checked by the catalog before anything is queued.
     pub async fn move_node(&self, node: NodeId, parent: NodeId) -> Result<Value, VaultError> {
         self.ops().move_to(node, parent).await?;
+        self.edited(json!({})).await
+    }
+
+    /// A restored version that was not confirmed, queued again as it was
+    /// (#115): refused when the file changed since.
+    pub(super) async fn restore_version_again(
+        &self,
+        node: NodeId,
+        content: BlobId,
+        version: VersionId,
+        seen: Revision,
+    ) -> Result<Value, VaultError> {
+        self.ops()
+            .restore_content(node, content, version, seen)
+            .await?;
         self.edited(json!({})).await
     }
 
