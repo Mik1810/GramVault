@@ -630,6 +630,17 @@ async fn the_versions_of_a_file_are_listed_with_what_can_be_done() {
             (second, 16, false, false, true)
         ]
     );
+    // Each one's own content, for the File Explorer folder (#119).
+    let reader = CatalogReader::open(&bench.rig.path("catalog.sqlite3")).unwrap();
+    for (version, size) in [(first, 9), (second, 16)] {
+        let content = reader.version_content(bench.vault(), node, version);
+        assert_eq!(content.unwrap().size, size);
+    }
+    let other = VersionId::new_random();
+    assert!(matches!(
+        reader.version_content(bench.vault(), node, other),
+        Err(CatalogError::NotFound)
+    ));
     for not_a_file in [bench.rig.seed.root_id, NodeId::new_random()] {
         assert!(matches!(
             listed(&bench, not_a_file),

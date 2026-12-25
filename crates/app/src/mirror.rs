@@ -351,6 +351,8 @@ pub enum HydrationError {
 pub struct HydrationRequest {
     pub vault: VaultId,
     pub node: NodeId,
+    /// The version asked for; None for the current one.
+    pub version: Option<VersionId>,
     events: std::sync::mpsc::Sender<HydrationEvent>,
 }
 
@@ -366,12 +368,14 @@ impl Hydrations {
         &self,
         vault: VaultId,
         node: NodeId,
+        version: Option<VersionId>,
     ) -> std::sync::mpsc::Receiver<HydrationEvent> {
         let (events, receiver) = std::sync::mpsc::channel();
         if let Ok(mut queue) = self.0.lock() {
             queue.push(HydrationRequest {
                 vault,
                 node,
+                version,
                 events,
             });
         }
@@ -559,12 +563,15 @@ impl Hydration {
             let found = CatalogReader::open(&paths.catalog.join("catalog.sqlite3"))
                 .map_err(|_| HydrationError::NoArchive)
                 .and_then(|reader| {
-                    let content = reader
-                        .node_content(self.request.vault, self.request.node)
-                        .map_err(|error| match error {
-                            CatalogError::NotFound => HydrationError::NotFound,
-                            _ => HydrationError::NoArchive,
-                        })?;
+                    let (vault, node) = (self.request.vault, self.request.node);
+                    let content = match self.request.version {
+                        Some(version) => reader.version_content(vault, node, version),
+                        None => reader.node_content(vault, node),
+                    }
+                    .map_err(|error| match error {
+                        CatalogError::NotFound => HydrationError::NotFound,
+                        _ => HydrationError::NoArchive,
+                    })?;
                     let vault = reader
                         .vault(self.request.vault)
                         .map_err(|_| HydrationError::NoArchive)?;

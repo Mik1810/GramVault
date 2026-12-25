@@ -96,6 +96,16 @@ impl CatalogReader {
         crate::content::node_content(&self.connection, vault, node)
     }
 
+    /// The same for one version of the file, current or not (#119).
+    pub fn version_content(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+        version: gramvault_domain::VersionId,
+    ) -> Result<crate::content::ContentRef, CatalogError> {
+        crate::content::version_content(&self.connection, vault, node, version)
+    }
+
     /// The versions of a file (#115), in one transaction.
     pub fn file_versions(
         &self,

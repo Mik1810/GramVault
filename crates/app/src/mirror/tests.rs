@@ -161,8 +161,8 @@ fn an_unchanged_archive_has_no_changes() {
 #[test]
 fn hydration_requests_reach_the_driver_in_order_and_a_closed_receiver_cancels() {
     let queue = Hydrations::default();
-    let first = queue.request(vault(), id(1));
-    let second = queue.request(vault(), id(2));
+    let first = queue.request(vault(), id(1), None);
+    let second = queue.request(vault(), id(2), None);
     let taken = queue.take();
     assert_eq!(
         taken.iter().map(|request| request.node).collect::<Vec<_>>(),

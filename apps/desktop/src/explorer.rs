@@ -7,6 +7,7 @@
 //! download and what a change means comes from `gramvault_app::mirror`; this
 //! module only speaks to Windows. See docs/EXPLORER_INTEGRATION.md.
 pub mod pane;
+mod placeholder;
 
 use gramvault_app::driver::Command;
 use gramvault_app::folders::paths::NameMapper;
@@ -15,8 +16,9 @@ use gramvault_app::mirror::{
     Snapshot, Upload, Watch,
 };
 use gramvault_catalog::CatalogReader;
-use gramvault_domain::{NodeId, NodeKind, VaultId};
-use std::collections::{BTreeMap, HashMap};
+use gramvault_domain::{NodeId, NodeKind, VaultId, VersionId};
+use placeholder::{Identity, Settled, adopt_folder, settle};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -261,6 +263,9 @@ struct Root {
     snapshot: Snapshot,
     /// Files added or changed in the folder, waiting to settle.
     watch: Watch,
+    /// Files that may not hold the archive's version yet: their content must
+    /// be read, or they were open. Tried again at every look (#119).
+    waiting: BTreeSet<NodeId>,
 }
 
 fn keep(
@@ -285,8 +290,9 @@ fn keep(
                         Some(root) => {
                             refresh(root);
                             if recheck_due(root.vault) {
-                                reconcile(root);
+                                reconcile(root, false);
                             }
+                            catch_up(root);
                             if writable(root.vault) {
                                 upload_local(root, &copies);
                             }
@@ -369,7 +375,7 @@ fn open_root(folder: &Path, sid: &str, archive: &mirror::Archive) -> Result<Root
     }
     .map_err(|error| format!("connect: {error}"))?;
     let (head, snapshot) = read_snapshot(&archive.catalog, archive.vault)?;
-    let root = Root {
+    let mut root = Root {
         vault: archive.vault,
         catalog: archive.catalog.clone(),
         folder: folder.to_owned(),
@@ -377,9 +383,10 @@ fn open_root(folder: &Path, sid: &str, archive: &mirror::Archive) -> Result<Root
         head,
         snapshot,
         watch: Watch::default(),
+        waiting: BTreeSet::new(),
     };
     publish_tree(&root.folder, root.vault, &root.snapshot);
-    reconcile(&root);
+    reconcile(&mut root, true);
     // Caught up with the catalog: without this File Explorer shows the
     // archive folder as syncing forever.
     let _ = set_in_sync(&root.folder, true);
@@ -451,74 +458,118 @@ fn refresh(root: &mut Root) {
     root.snapshot = snapshot;
     root.head = head;
     publish_tree(&root.folder, root.vault, &root.snapshot);
-    // A change made in File Explorer is already on disk: applying it again
-    // fails, and the comparison with the catalog finds nothing to do.
-    if changes.iter().any(|change| apply(root, change).is_err()) {
-        reconcile(root);
+    follow_changes(root, &changes);
+}
+
+fn follow_changes(root: &mut Root, changes: &[Change]) {
+    let (mut failed, mut in_the_way) = (false, false);
+    for change in changes {
+        if apply(root, change).is_err() {
+            // A change made in File Explorer is already on disk: applying it
+            // again fails, and the comparison finds nothing to do. A move
+            // still to be made found its place taken: whole folders may have
+            // swapped names, and every file must be asked.
+            failed = true;
+            in_the_way |= matches!(change, Change::Moved { from, .. }
+                if local_state(&root.folder.join(from)).is_some());
+        }
+    }
+    if failed {
+        reconcile(root, in_the_way);
     }
 }
 
-fn apply(root: &Root, change: &Change) -> std::io::Result<()> {
+fn apply(root: &mut Root, change: &Change) -> std::io::Result<()> {
     match change {
-        Change::Removed(item) => remove(&root.folder.join(&item.path), item.kind),
+        Change::Removed(item) => remove(root, item),
         Change::Moved { from, item } => {
-            std::fs::rename(root.folder.join(from), root.folder.join(&item.path))
-        }
-        Change::Added(item) => create(root, item),
-        Change::Updated(item) => {
             let full = root.folder.join(&item.path);
-            match local_state(&full) {
-                // Unchanged here: the old content gives way to the new.
-                None | Some((true, true)) => {
-                    remove(&full, item.kind)?;
-                    create(root, item)
-                }
-                // Changed or saved here: the archive now holds these bytes
-                // (the upload from this folder), or newer ones are still to
-                // be uploaded at the next look.
-                Some(_) => {
-                    if item
-                        .sha256
-                        .is_some_and(|sha256| mirror::same_content(&full, item.size, sha256))
-                    {
-                        mark_in_sync(root, item, &full)?;
-                    }
-                    Ok(())
-                }
+            placeholder::rename(&root.folder.join(from), &full)?;
+            // A rename drops the "in sync" mark.
+            match item.kind {
+                NodeKind::Directory => set_in_sync(&full, true)?,
+                NodeKind::File => follow(root, item),
             }
+            Ok(())
+        }
+        Change::Added(item) => create(root.vault, &root.folder.join(&item.path), item),
+        Change::Updated(item) => {
+            if local_state(&root.folder.join(&item.path)).is_none() {
+                return create(root.vault, &root.folder.join(&item.path), item);
+            }
+            follow(root, item);
+            Ok(())
         }
     }
 }
 
-/// The archive now holds what the file at `full` holds: a placeholder is
-/// marked in sync, a file of the user's becomes the item's placeholder.
-fn mark_in_sync(root: &Root, item: &Item, full: &Path) -> std::io::Result<()> {
-    let directory = item.kind == NodeKind::Directory;
-    match local_state(full) {
-        Some((true, _)) => set_in_sync(full, directory),
-        Some((false, _)) => convert(full, root.vault, item.id, directory),
-        None => Err(std::io::ErrorKind::NotFound.into()),
+/// Makes the item's file hold the archive's version now or, when that is not
+/// possible yet, at one of the next looks.
+fn follow(root: &mut Root, item: &Item) {
+    match settle(root.vault, item, &root.folder.join(&item.path), false) {
+        Settled::Done | Settled::Changed => root.waiting.remove(&item.id),
+        Settled::Waiting => root.waiting.insert(item.id),
+    };
+}
+
+/// Longest time a look spends reading files left waiting (one more file may
+/// go past it): changes from File Explorer are sent by the same thread.
+const CATCH_UP: Duration = Duration::from_secs(2);
+
+/// Tries again the files left waiting. One not found stays: a rename made in
+/// File Explorer may still be on its way to the archive.
+fn catch_up(root: &mut Root) {
+    let start = Instant::now();
+    for node in root.waiting.clone() {
+        if start.elapsed() > CATCH_UP {
+            return;
+        }
+        let settled = match root.snapshot.items.get(&node) {
+            Some(item) => settle(root.vault, item, &root.folder.join(&item.path), true),
+            None => Settled::Done,
+        };
+        if settled != Settled::Waiting {
+            root.waiting.remove(&node);
+        }
     }
 }
 
-fn remove(path: &Path, kind: NodeKind) -> std::io::Result<()> {
-    let result = match kind {
-        NodeKind::Directory => std::fs::remove_dir_all(path),
-        NodeKind::File => std::fs::remove_file(path),
-    };
-    match result {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
+/// Deletes what the archive no longer has, never what was written or added
+/// here: that stays, and with it the folders around it.
+fn remove(root: &Root, item: &Item) -> std::io::Result<()> {
+    let full = root.folder.join(&item.path);
+    if item.kind == NodeKind::File {
+        return placeholder::discard(Some(item.id), &full);
     }
+    if !matches!(local_state(&full), Some((true, _))) {
+        return Ok(());
+    }
+    let mut inside = Vec::new();
+    walk(&full, Path::new(""), &mut inside);
+    let mut result = Ok(());
+    for path in &inside {
+        let path = full.join(path);
+        if path.is_dir() {
+            if matches!(local_state(&path), Some((true, _))) {
+                let _ = std::fs::remove_dir(&path);
+            }
+        } else {
+            result = result.and(placeholder::discard(None, &path));
+        }
+    }
+    let _ = std::fs::remove_dir(&full);
+    result
 }
 
 /// Makes the folder match the catalog without trusting what happened while
 /// the app was closed: creates missing placeholders, replaces unchanged ones
-/// of another size, removes unchanged ones the catalog no longer has, and
+/// of another version, removes unchanged ones the catalog no longer has, and
 /// makes a file already holding an item's exact content (just uploaded from
 /// this folder) its placeholder. A changed placeholder or another file of
-/// the user's is never removed.
-fn reconcile(root: &Root) {
+/// the user's is never removed. Only `thorough` asks every placeholder in
+/// sync which version it holds: slow with many files, and a file moved or
+/// written since the last time is no longer in sync.
+fn reconcile(root: &mut Root, thorough: bool) {
     let expected: HashMap<PathBuf, &Item> = root
         .snapshot
         .items
@@ -534,34 +585,35 @@ fn reconcile(root: &Root) {
             let _ = if full.is_dir() {
                 std::fs::remove_dir(&full)
             } else {
-                std::fs::remove_file(&full)
+                placeholder::discard(None, &full)
             };
         }
     }
-    let mut items: Vec<&Item> = root.snapshot.items.values().collect();
+    let mut items: Vec<Item> = root.snapshot.items.values().cloned().collect();
     items.sort_by_key(|item| item.path.components().count());
-    for item in items {
+    for item in &items {
         let full = root.folder.join(&item.path);
         let directory = item.kind == NodeKind::Directory;
         match std::fs::symlink_metadata(&full) {
             Err(_) => {
-                let _ = create(root, item);
+                let _ = create(root.vault, &full, item);
             }
             Ok(metadata) if metadata.is_dir() != directory => {}
-            Ok(metadata) => match local_state(&full) {
-                Some((true, true)) if !directory && metadata.len() != item.size => {
-                    let _ = std::fs::remove_file(&full).and_then(|()| create(root, item));
-                }
-                Some((false, _))
-                    if directory
-                        || item.sha256.is_some_and(|sha256| {
-                            mirror::same_content(&full, item.size, sha256)
-                        }) =>
+            Ok(metadata) if !directory => {
+                if thorough
+                    || metadata.len() != item.size
+                    || local_state(&full) != Some((true, true))
                 {
-                    let _ = convert(&full, root.vault, item.id, directory);
+                    follow(root, item);
                 }
-                _ => {}
-            },
+            }
+            Ok(_) => {
+                let _ = match local_state(&full) {
+                    Some((false, _)) => adopt_folder(root.vault, item.id, &full),
+                    Some((true, false)) => set_in_sync(&full, true),
+                    _ => Ok(()),
+                };
+            }
         }
     }
 }
@@ -584,12 +636,23 @@ fn placeholder_flags(data: &WIN32_FIND_DATAW) -> (bool, bool) {
     )
 }
 
+/// A path as Windows functions take it: those longer than 260 characters need
+/// a prefix, which `std` adds by itself.
+fn api_path(path: &Path) -> HSTRING {
+    let text = path.as_os_str();
+    if text.len() < 240 || !path.is_absolute() || text.as_encoded_bytes().starts_with(br"\\") {
+        return HSTRING::from(text);
+    }
+    let mut long = std::ffi::OsString::from(r"\\?\");
+    long.push(text);
+    HSTRING::from(long.as_os_str())
+}
+
 /// Calls `each` for every entry matching `pattern` (a path, or a folder
 /// followed by `*`).
 fn find(pattern: &Path, mut each: impl FnMut(&WIN32_FIND_DATAW)) {
     let mut data = WIN32_FIND_DATAW::default();
-    let Ok(handle) = (unsafe { FindFirstFileW(&HSTRING::from(pattern.as_os_str()), &mut data) })
-    else {
+    let Ok(handle) = (unsafe { FindFirstFileW(&api_path(pattern), &mut data) }) else {
         return;
     };
     loop {
@@ -654,8 +717,14 @@ fn scan_into(folder: &Path, relative: &Path, found: &mut Vec<Found>) {
         let size = (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow);
         let time = (u64::from(data.ftLastWriteTime.dwHighDateTime) << 32)
             | u64::from(data.ftLastWriteTime.dwLowDateTime);
-        let busy =
-            !directory && !hidden && (!placeholder || !in_sync) && in_use(&folder.join(&path));
+        // Opening a file only online to look at it would download it.
+        let online =
+            placeholder && data.dwFileAttributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 != 0;
+        let busy = !directory
+            && !hidden
+            && (!placeholder || !in_sync)
+            && !online
+            && in_use(&folder.join(&path));
         if directory {
             folders.push(path.clone());
         }
@@ -699,25 +768,6 @@ fn open_for_sync(path: &Path, directory: bool) -> std::io::Result<std::fs::File>
         options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
     }
     options.open(path)
-}
-
-/// Makes a file or folder of the user's the placeholder of `node`, in sync:
-/// its content is the archive's.
-fn convert(path: &Path, vault: VaultId, node: NodeId, directory: bool) -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    let file = open_for_sync(path, directory)?;
-    let identity = identity(vault, node);
-    unsafe {
-        CfConvertToPlaceholder(
-            HANDLE(file.as_raw_handle()),
-            Some(identity.as_ptr() as *const c_void),
-            identity.len() as u32,
-            CF_CONVERT_FLAG_MARK_IN_SYNC,
-            None,
-            None,
-        )
-    }
-    .map_err(std::io::Error::other)
 }
 
 fn set_in_sync(path: &Path, directory: bool) -> std::io::Result<()> {
@@ -781,16 +831,24 @@ fn upload_local(root: &mut Root, copies: &Path) {
     }
 }
 
-fn version_command(root: &Root, node: NodeId, path: &Path, copies: &Path) -> Option<Command> {
-    let item = root.snapshot.items.get(&node)?;
+fn version_command(root: &mut Root, node: NodeId, path: &Path, copies: &Path) -> Option<Command> {
+    let item = root.snapshot.items.get(&node)?.clone();
     let full = root.folder.join(path);
-    // The same bytes as the archive's: nothing to upload.
-    if item
-        .sha256
-        .is_some_and(|sha256| mirror::same_content(&full, item.size, sha256))
-    {
-        let _ = mark_in_sync(root, item, &full);
-        return None;
+    // Only renamed, or the same bytes as the archive's: nothing to upload.
+    match settle(root.vault, &item, &full, true) {
+        Settled::Done => return None,
+        Settled::Changed => {}
+        // Open in a program that only reads it.
+        Settled::Waiting => {
+            if !placeholder::written_here(root.vault, node, &full)
+                || item
+                    .sha256
+                    .is_some_and(|sha256| mirror::same_content(&full, item.size, sha256))
+            {
+                root.waiting.insert(node);
+                return None;
+            }
+        }
     }
     let source = if local_state(&full).is_some_and(|(placeholder, _)| placeholder) {
         std::fs::create_dir_all(copies).ok()?;
@@ -816,20 +874,10 @@ fn walk(base: &Path, relative: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Placeholder identity: archive and node, so a callback knows what to fetch.
-fn identity(vault: VaultId, node: NodeId) -> [u8; 32] {
-    let mut bytes = [0u8; 32];
-    bytes[..16].copy_from_slice(vault.as_uuid().as_bytes());
-    bytes[16..].copy_from_slice(node.as_bytes());
-    bytes
-}
-
-fn create(root: &Root, item: &Item) -> std::io::Result<()> {
-    let parent = root
-        .folder
-        .join(item.path.parent().unwrap_or(Path::new("")));
-    let name: Vec<u16> = item
-        .path
+/// Creates the item's placeholder at `full`, only online.
+fn create(vault: VaultId, full: &Path, item: &Item) -> std::io::Result<()> {
+    let parent = full.parent().unwrap_or(Path::new(""));
+    let name: Vec<u16> = full
         .file_name()
         .map(|name| {
             name.to_string_lossy()
@@ -838,7 +886,7 @@ fn create(root: &Root, item: &Item) -> std::io::Result<()> {
                 .collect()
         })
         .ok_or(std::io::ErrorKind::InvalidInput)?;
-    let identity = identity(root.vault, item.id);
+    let identity = Identity::of(vault, item).encode();
     let time = filetime(item.uploaded_at.as_deref());
     let directory = item.kind == NodeKind::Directory;
     let mut info = CF_PLACEHOLDER_CREATE_INFO {
@@ -911,17 +959,20 @@ struct Fetch {
     length: i64,
     vault: VaultId,
     node: NodeId,
+    version: Option<VersionId>,
 }
 unsafe impl Send for Fetch {}
 
-fn decode_identity(info: &CF_CALLBACK_INFO) -> Option<(VaultId, NodeId)> {
-    if info.FileIdentity.is_null() || info.FileIdentityLength != 32 {
+fn decode_identity(info: &CF_CALLBACK_INFO) -> Option<Identity> {
+    if info.FileIdentity.is_null() {
         return None;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(info.FileIdentity as *const u8, 32) };
-    let vault = VaultId::from_uuid(uuid::Uuid::from_slice(&bytes[..16]).ok()?).ok()?;
-    let node = NodeId::from_uuid(uuid::Uuid::from_slice(&bytes[16..]).ok()?).ok()?;
-    Some((vault, node))
+    Identity::decode(unsafe {
+        std::slice::from_raw_parts(
+            info.FileIdentity as *const u8,
+            info.FileIdentityLength as usize,
+        )
+    })
 }
 
 unsafe extern "system" fn on_fetch(
@@ -935,7 +986,7 @@ unsafe extern "system" fn on_fetch(
             params.Anonymous.FetchData.RequiredLength,
         )
     };
-    let Some((vault, node)) = decode_identity(info) else {
+    let Some(identity) = decode_identity(info) else {
         fail(
             info.ConnectionKey,
             info.TransferKey,
@@ -950,8 +1001,9 @@ unsafe extern "system" fn on_fetch(
         transfer: info.TransferKey,
         offset,
         length,
-        vault,
-        node,
+        vault: identity.vault,
+        node: identity.node,
+        version: identity.content.map(|(version, _)| version),
     };
     std::thread::spawn(move || serve(fetch));
 }
@@ -962,7 +1014,7 @@ fn serve(fetch: Fetch) {
     let Some(events) = HYDRATIONS.lock().ok().and_then(|queue| {
         queue
             .as_ref()
-            .map(|queue| queue.request(fetch.vault, fetch.node))
+            .map(|queue| queue.request(fetch.vault, fetch.node, fetch.version))
     }) else {
         fail(
             fetch.connection,
@@ -1169,8 +1221,12 @@ fn local_change(info: &CF_CALLBACK_INFO, target: Option<String>) -> NTSTATUS {
         return STATUS_SUCCESS;
     }
     let source = unsafe { info.NormalizedPath.to_string() }.unwrap_or_default();
-    let (Some((vault, snapshot, source)), Some((owner, node))) =
-        (locate(&source), decode_identity(info))
+    let (
+        Some((vault, snapshot, source)),
+        Some(Identity {
+            vault: owner, node, ..
+        }),
+    ) = (locate(&source), decode_identity(info))
     else {
         return STATUS_CLOUD_FILE_ACCESS_DENIED;
     };
@@ -1329,15 +1385,25 @@ mod tests {
     }
 
     #[test]
-    fn the_identity_round_trips_archive_and_node() {
+    fn the_identity_round_trips_archive_node_and_version() {
         let vault = VaultId::from_uuid(uuid::Uuid::from_u128(7)).unwrap();
         let node = NodeId::from_uuid(uuid::Uuid::from_u128(9)).unwrap();
-        let bytes = identity(vault, node);
-        let info = CF_CALLBACK_INFO {
-            FileIdentity: bytes.as_ptr() as *const c_void,
-            FileIdentityLength: 32,
-            ..Default::default()
-        };
-        assert_eq!(decode_identity(&info), Some((vault, node)));
+        let version = VersionId::from_uuid(uuid::Uuid::from_u128(11)).unwrap();
+        // Without a version: folders, and files of GramVault 1.8 and earlier.
+        for content in [None, Some((version, 5_000_000_000))] {
+            let identity = Identity {
+                vault,
+                node,
+                content,
+            };
+            let bytes = identity.encode();
+            let info = CF_CALLBACK_INFO {
+                FileIdentity: bytes.as_ptr() as *const c_void,
+                FileIdentityLength: bytes.len() as u32,
+                ..Default::default()
+            };
+            assert_eq!(decode_identity(&info), Some(identity));
+        }
+        assert_eq!(Identity::decode(&[1; 40]), None);
     }
 }
