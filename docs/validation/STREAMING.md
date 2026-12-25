@@ -199,4 +199,15 @@ Non provati: un archivio vero nella finestra Linux (il portachiavi di WSL era bl
 
 Prima, dopo una chiusura forzata restava solo il limite della cache di TDLib: ogni 10 minuti, sopra 256 MiB e solo per i file fermi da un'ora. Ora i documenti aperti sono annotati e le loro copie si cancellano alla riapertura ([CACHE.md](../CACHE.md)).
 
-Coperto dai test: la nota, che sopravvive a chi l'ha scritta e si ripara se è rovinata. **Non provato:** la chiusura forzata con l'app vera. In particolare va visto se TDLib, dopo il blocco, ricorda ancora il file parziale: se lo dimenticasse, `deleteFile` non lo troverebbe e resterebbe il solo limite generale.
+Coperto dai test: la nota, che sopravvive a chi l'ha scritta, si ripara se è rovinata e non si perde se per un momento non si legge.
+
+**App vera su Windows, profilo di prova, processo terminato mentre `prova-film` (61 MB) si guardava:**
+
+| Momento | Copia in `files/temp` | Nota |
+| --- | --- | --- |
+| Senza la pulizia, dopo la chiusura forzata | resta | non esisteva |
+| Con la pulizia, durante la riproduzione | presente | presente |
+| Dopo la chiusura forzata | resta | resta |
+| 9 s dopo la riapertura | sparita | sparita |
+
+TDLib ricorda quindi il file parziale anche dopo un blocco. Non provati: spegnimento del PC, copia già completa, film in più parti, Linux.
