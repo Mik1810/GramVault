@@ -83,3 +83,16 @@ Un salto si fa con un solo intervallo di testo cifrato: intestazione (circa 1,7 
 - Archivio cifrato o file in parti con il player vero.
 
 Sul canale di test restano, come documenti con didascalia e non come file dell'archivio, i video di prova e tre file cifrati di prova. Lo strumento di misura è conservato fuori da Git in `target/stream-test/probe-code/`.
+
+## Passi 1 e 2 del piano (25 dicembre 2026)
+
+**Ricevitore di TDLib.** Con la coda degli aggiornamenti piena il thread non inviava né riceveva: riprodotto con un test, si fermava dopo 322 aggiornamenti non letti. La coda passa da 256 a 8192: stessa coda, stesso ordine. Sposta il limite (circa 3 minuti di consumatore fermo a 50 aggiornamenti al secondo), non lo toglie: il lettore dello streaming deve comunque consumare gli aggiornamenti senza dipendere dal driver.
+
+**Linux (WSL, Ubuntu 26.04, WebKitGTK 2.52), programma di prova in Python con le stesse API usate da Tauri, file locali:**
+
+| Via | WebM (VP8) | MP3 | MP4 (H.264) |
+| --- | --- | --- | --- |
+| Protocollo personalizzato | non parte (errore 4) | non parte | non parte |
+| Server su 127.0.0.1 | parte in 0,2 s, salti circa 0,1 s | parte, salti immediati | non parte: manca `gstreamer1.0-libav` |
+
+Su Linux serve quindi il server su loopback con identificativo casuale. Da decidere come fornire il decodificatore H.264 in AppImage e deb; non provato con `gstreamer1.0-libav` installato né dentro l’app Tauri.
