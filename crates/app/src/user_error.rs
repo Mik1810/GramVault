@@ -611,6 +611,8 @@ impl From<VaultError> for UserError {
             E::Ops(error) => return error.into(),
             E::Download(error) => return error.into(),
             E::Remote(error) => return error.into(),
+            // The player (#117) will have its own texts.
+            E::Stream(_) => Code::Unexpected,
             E::Lock(_) => Code::ArchiveInUse,
             E::Paths(_) | E::Io => Code::LocalFiles,
             E::Pending => Code::UploadsPending,

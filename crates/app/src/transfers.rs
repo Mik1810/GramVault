@@ -23,4 +23,5 @@ pub(crate) use tdlib::download_cached;
 pub(crate) use tdlib::restore_holds;
 pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step};
 pub use tdlib::{TD_CACHE_IMMUNITY_SECONDS, TdCacheLimit, TdDocuments};
+pub(crate) use tdlib::{close_reader_copy, reader_file};
 pub use upload::{ExpectedDocument, UploadError, UploadService, UploadStep, UploadTransport};

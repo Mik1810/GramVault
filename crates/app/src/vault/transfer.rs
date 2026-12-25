@@ -10,9 +10,13 @@ use super::{CopyCheck, LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
+use crate::remote::RemoteError;
+use crate::stream::{OpenStream, StreamError};
+use crate::transfers::reader_file;
 use gramvault_catalog::{
     CatalogError,
     outbox::{DataPlan, Intention},
+    queries::RemoteAvailability,
 };
 use gramvault_domain::{
     BlobId, LogicalName, NodeId, NodeKind, OperationId, VersionId,
@@ -43,6 +47,46 @@ fn skipped(path: &Path, reason: &str) -> Value {
 }
 
 impl LiveVault {
+    /// Opens the current content of `node` for a player (#117), which reads
+    /// it by ranges while this session does other things. For now a plain
+    /// file in one document.
+    pub async fn open_stream(
+        &self,
+        live: &mut LiveSession,
+        node: NodeId,
+    ) -> Result<OpenStream, VaultError> {
+        let content = self.handle().node_content(self.vault(), node).await?;
+        if !content.parts.is_empty() || content.stored.is_some() || content.size == 0 {
+            return Err(StreamError::Unsupported.into());
+        }
+        // The same authority as a download, verified now.
+        drop(self.documents(live).await?);
+        let mut failure = RemoteError::Missing;
+        for copy in &content.copies {
+            if matches!(
+                copy.availability,
+                RemoteAvailability::Missing | RemoteAvailability::Inaccessible
+            ) {
+                continue;
+            }
+            match reader_file(live, copy.locator, content.size, &self.paths.staging).await {
+                Ok((file, lease)) => {
+                    let requests = live.reader_requests().ok_or(StreamError::Revoked)?;
+                    return Ok(OpenStream::new(
+                        requests,
+                        file,
+                        content.size,
+                        content.sha256,
+                        lease,
+                    ));
+                }
+                Err(RemoteError::InProgress) => return Err(StreamError::AlreadyOpen.into()),
+                Err(error) => failure = error,
+            }
+        }
+        Err(VaultError::Remote(failure))
+    }
+
     /// Uploads dropped files and folders below `parent` (the root by default).
     pub async fn import_paths(
         &self,

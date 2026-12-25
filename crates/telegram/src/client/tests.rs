@@ -372,3 +372,32 @@ async fn requests_are_answered_while_updates_wait_to_be_read() {
     }
     finish(Arc::try_unwrap(client).ok().unwrap(), updates).await;
 }
+
+/// A reader's requests go through while the owner does nothing, no more than
+/// its share at once, and end with the session instead of keeping it open.
+#[tokio::test]
+async fn separate_requests_are_limited_and_end_with_the_session() {
+    let (client, updates, mut h) = Harness::start(8, false).await;
+    let requests = client.requests(1);
+    let ask = |requests: Requests| {
+        tokio::spawn(async move {
+            requests
+                .request(get_version(), Duration::from_secs(3))
+                .await
+        })
+    };
+    let first = ask(requests.clone());
+    let sent = h.sent().await;
+    let second = ask(requests.clone());
+    // One at a time: the second is not sent before the first is answered.
+    let early = tokio::time::timeout(Duration::from_millis(100), h.sent.recv()).await;
+    assert!(early.is_err());
+    h.inject(json!({"@client_id":7,"@type":"ok","@extra":sent["@extra"]}));
+    first.await.unwrap().unwrap();
+    let sent = h.sent().await;
+    h.inject(json!({"@client_id":7,"@type":"ok","@extra":sent["@extra"]}));
+    second.await.unwrap().unwrap();
+    finish(client, updates).await;
+    assert!(h.closed.load(Ordering::SeqCst));
+    assert_eq!(ask(requests).await.unwrap().unwrap_err(), Error::Closed);
+}

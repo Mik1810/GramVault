@@ -1,3 +1,4 @@
+use base64::Engine;
 use serde_json::{Value, json};
 
 /// The pinned TDLib schema wraps a local input file in inputDocument.
@@ -34,6 +35,45 @@ pub fn optimize_storage(size_limit_bytes: i64, immunity_delay_seconds: i32) -> V
 /// document is untouched; callers check the copy lies in TDLib's directory.
 pub fn delete_file(file_id: i32) -> Value {
     json!({"@type":"deleteFile","file_id":file_id})
+}
+
+/// Asks for a file from `offset` to its end, ahead of ordinary downloads
+/// (priority 1 to 32). TDLib keeps one such range per file: this replaces it.
+pub fn download_from(file_id: i32, offset: u64) -> Value {
+    json!({"@type":"downloadFile","file_id":file_id,"priority":32,"offset":offset,"limit":0,"synchronous":false})
+}
+
+/// What TDLib knows of a file: ids, size and state of its local copy.
+pub fn get_file(file_id: i32) -> Value {
+    json!({"@type":"getFile","file_id":file_id})
+}
+
+/// Stops a download; what has arrived stays.
+pub fn cancel_download(file_id: i32) -> Value {
+    json!({"@type":"cancelDownloadFile","file_id":file_id,"only_if_pending":false})
+}
+
+/// How many bytes are there without a gap from `offset`.
+pub fn downloaded_prefix(file_id: i32, offset: u64) -> Value {
+    json!({"@type":"getFileDownloadedPrefixSize","file_id":file_id,"offset":offset})
+}
+
+/// The answer to [`downloaded_prefix`].
+pub fn prefix_size(answer: &Value) -> Option<u64> {
+    answer["size"].as_u64()
+}
+
+/// Reads bytes already downloaded. TDLib refuses a range with a gap, where
+/// the partial file itself would read as zeros.
+pub fn read_part(file_id: i32, offset: u64, count: u64) -> Value {
+    json!({"@type":"readFilePart","file_id":file_id,"offset":offset,"count":count})
+}
+
+/// The bytes in the answer to [`read_part`].
+pub fn part_bytes(answer: &Value) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(answer["data"].as_str()?)
+        .ok()
 }
 
 /// Storage usage of TDLib's own files (verified schema: chat_limit:int32).

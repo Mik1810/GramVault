@@ -21,6 +21,7 @@ pub mod remote;
 pub mod runtime;
 pub mod search;
 pub mod session;
+pub mod stream;
 pub mod sync;
 pub mod transfer_progress;
 pub mod transfers;

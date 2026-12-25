@@ -157,6 +157,11 @@ impl LiveSession {
         self.transfers.set_frame(frame);
     }
 
+    /// Requests for a reader that must go on while this session is busy.
+    pub fn reader_requests(&self) -> Option<gramvault_telegram::client::Requests> {
+        self.client.as_ref().map(|client| client.requests(4))
+    }
+
     /// Keeps the TDLib file `unique_id` for a reader, such as a player (#117):
     /// no other path of this session replaces its download or deletes it.
     /// Taking the session itself, no path can be between its check and its

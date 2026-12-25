@@ -124,6 +124,8 @@ pub enum VaultError {
     Ops(#[from] crate::usecases::OpsError),
     #[error(transparent)]
     Download(#[from] crate::transfers::DownloadError),
+    #[error(transparent)]
+    Stream(#[from] crate::stream::StreamError),
     #[error("Telegram request failed: {0:?}")]
     Remote(crate::remote::RemoteError),
     #[error("local vault files are not usable")]

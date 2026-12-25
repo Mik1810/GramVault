@@ -1305,6 +1305,66 @@ async fn release_tdlib_copy(live: &mut LiveSession, file: i32) {
     }
 }
 
+/// Leases the TDLib file of a data document for a reader.
+///
+/// TDLib may record as its complete copy a file of ours just uploaded, or one
+/// deleted behind its back: it would call every byte present and then refuse
+/// to read them. Asking for the download makes it look, and forget it.
+pub(crate) async fn reader_file(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    size: u64,
+    staging: &Path,
+) -> Result<(i32, crate::transfers::FileLease), RemoteError> {
+    let file = mirror_file(live, locator, size).await?;
+    let response = query(live, documents::get_file(file)).await?;
+    let state = response.payload();
+    let local = &state["local"];
+    let queued = local["is_downloading_active"] == true;
+    let id = state["remote"]["unique_id"].as_str().unwrap_or_default();
+    if leases::held_by_reader(id) {
+        return Err(RemoteError::InProgress);
+    }
+    if local["is_downloading_completed"] == true {
+        let root = live
+            .files_directory()
+            .canonicalize()
+            .map_err(|_| RemoteError::Unavailable)?;
+        let usable = local["path"]
+            .as_str()
+            .and_then(|path| fs::canonicalize(path).ok())
+            .is_some_and(|path| path.starts_with(root));
+        if !usable {
+            let staging = staging
+                .canonicalize()
+                .map_err(|_| RemoteError::Unavailable)?;
+            let held = hold_upload_copy(live, file, &staging).await?;
+            let looked = query(live, documents::download_from(file, 0)).await;
+            if let Some(held) = held {
+                held.restore();
+            }
+            if looked?.payload()["local"]["is_downloading_completed"] == true {
+                return Err(RemoteError::Unavailable);
+            }
+        }
+    }
+    let lease = live.lease_file(id).ok_or(RemoteError::Unavailable)?;
+    // The queue or Explorer had begun: what we add serves them too.
+    if queued {
+        lease.keep_copy();
+    }
+    Ok((file, lease))
+}
+
+/// The end of a reader's use of `file` (#117): its download stops, and its
+/// copy goes when nobody else is waiting for it.
+pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwanted: bool) {
+    let _ = query(live, documents::cancel_download(file)).await;
+    if unwanted {
+        release_tdlib_copy(live, file).await;
+    }
+}
+
 /// Our staging copy, moved aside while TDLib fetches the remote document.
 struct HeldCopy {
     original: PathBuf,

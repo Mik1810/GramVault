@@ -13,55 +13,46 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-#[derive(Default)]
-struct Entry {
-    holders: u32,
-    /// Somebody else was kept waiting: the copy is still needed after us.
-    wanted: bool,
-}
+/// The leased files, and whether somebody else was kept waiting for each:
+/// their copy is still needed afterwards.
+static LEASES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 
-static LEASES: Mutex<BTreeMap<String, Entry>> = Mutex::new(BTreeMap::new());
-
-fn leases() -> MutexGuard<'static, BTreeMap<String, Entry>> {
+fn leases() -> MutexGuard<'static, BTreeMap<String, bool>> {
     LEASES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Keeps a file for its holder until dropped.
+/// Keeps a file for its only holder until dropped: two would aim the same
+/// download at different places.
 #[derive(Debug)]
 pub struct FileLease(String);
 
 impl FileLease {
-    /// None for an empty id, which would not tell files apart.
+    /// None when the file is leased already, or for an empty id, which would
+    /// not tell files apart.
     pub(crate) fn new(unique_id: &str) -> Option<Self> {
-        if unique_id.is_empty() {
+        let mut all = leases();
+        if unique_id.is_empty() || all.contains_key(unique_id) {
             return None;
         }
-        leases().entry(unique_id.to_owned()).or_default().holders += 1;
+        all.insert(unique_id.to_owned(), false);
         Some(Self(unique_id.to_owned()))
     }
 
-    /// Ends the lease. True when TDLib's copy is now nobody's: this was the
-    /// last holder and no other path asked for the file meanwhile.
-    pub fn release(mut self) -> bool {
-        leave(&std::mem::take(&mut self.0))
+    /// Records that somebody else needs the copy after this lease.
+    pub(crate) fn keep_copy(&self) {
+        leases().insert(self.0.clone(), true);
     }
-}
 
-fn leave(unique_id: &str) -> bool {
-    let mut all = leases();
-    let Some(entry) = all.get_mut(unique_id) else {
-        return false;
-    };
-    entry.holders -= 1;
-    if entry.holders > 0 {
-        return false;
+    /// Ends the lease. True when TDLib's copy is now nobody's: no other path
+    /// is waiting for the file.
+    pub fn release(mut self) -> bool {
+        leases().remove(&std::mem::take(&mut self.0)) == Some(false)
     }
-    !all.remove(unique_id).is_some_and(|entry| entry.wanted)
 }
 
 impl Drop for FileLease {
     fn drop(&mut self) {
-        leave(&self.0);
+        leases().remove(&self.0);
     }
 }
 
@@ -69,24 +60,26 @@ fn unique_id(file: &Value) -> Option<&str> {
     file["remote"]["unique_id"].as_str()
 }
 
-/// Whether the TDLib `file` object is leased, for a path about to delete it:
-/// it has finished with the file, so it does not count as wanting it.
+/// Whether the TDLib `file` object is leased, for a path that has finished
+/// with it and would delete it: it is not waiting for it any more.
 pub(crate) fn held(file: &Value) -> bool {
-    unique_id(file).is_some_and(|id| leases().contains_key(id))
-}
-
-/// Whether the TDLib `file` object is leased; asking counts as wanting it.
-pub(crate) fn taken(file: &Value) -> bool {
-    let Some(id) = unique_id(file) else {
-        return false;
-    };
-    match leases().get_mut(id) {
-        Some(entry) => {
-            entry.wanted = true;
-            true
-        }
+    match unique_id(file).and_then(|id| leases().get_mut(id).map(|wanted| *wanted = false)) {
+        Some(()) => true,
         None => false,
     }
+}
+
+/// Whether the TDLib `file` object is leased; asking counts as waiting for it.
+pub(crate) fn taken(file: &Value) -> bool {
+    match unique_id(file).and_then(|id| leases().get_mut(id).map(|wanted| *wanted = true)) {
+        Some(()) => true,
+        None => false,
+    }
+}
+
+/// Whether a reader has the file open; asking changes nothing.
+pub(crate) fn held_by_reader(unique_id: &str) -> bool {
+    leases().contains_key(unique_id)
 }
 
 pub(crate) fn any() -> bool {
@@ -102,34 +95,34 @@ mod tests {
         json!({"@type":"file","id":1,"remote":{"unique_id":id}})
     }
 
-    fn lease(id: &str) -> FileLease {
-        FileLease::new(id).unwrap()
-    }
-
     #[test]
-    fn a_file_is_taken_until_its_last_holder_lets_go() {
-        let first = lease("lease-a");
-        let second = lease("lease-a");
+    fn a_file_has_one_holder_at_a_time() {
+        let lease = FileLease::new("lease-a").unwrap();
         assert!(any());
-        assert!(!taken(&file("lease-b")));
-        assert!(held(&file("lease-a")));
-        drop(first);
+        assert!(FileLease::new("lease-a").is_none());
         assert!(taken(&file("lease-a")));
-        // Somebody else was kept waiting: the copy stays for them.
-        assert!(!second.release());
-        assert!(!held(&file("lease-a")));
-    }
-
-    #[test]
-    fn only_the_last_holder_of_an_unwanted_file_may_delete_it() {
-        let first = lease("lease-c");
-        let second = lease("lease-c");
-        // A path that has finished with the file does not want it.
-        assert!(held(&file("lease-c")));
-        assert!(!first.release());
-        assert!(second.release());
+        assert!(!taken(&file("lease-b")));
+        drop(lease);
+        assert!(!taken(&file("lease-a")));
+        assert!(FileLease::new("lease-a").is_some());
         assert!(FileLease::new("").is_none());
         // Without an id nothing can be told apart.
         assert!(!taken(&json!({"@type":"file","id":1})));
+    }
+
+    #[test]
+    fn the_copy_goes_unless_somebody_is_waiting_for_it() {
+        let lease = || FileLease::new("lease-c").unwrap();
+        assert!(lease().release());
+        let kept = lease();
+        assert!(taken(&file("lease-c")));
+        assert!(!kept.release());
+        // Whoever waited has been served meanwhile.
+        let served = lease();
+        assert!(taken(&file("lease-c")) && held(&file("lease-c")));
+        assert!(served.release());
+        let queued = lease();
+        queued.keep_copy();
+        assert!(!queued.release());
     }
 }

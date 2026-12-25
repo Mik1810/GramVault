@@ -102,3 +102,28 @@ Su Linux serve quindi il server su loopback con identificativo casuale. Da decid
 Un lettore prenota un file di TDLib con `LiveSession::lease_file` (per `remote.unique_id`). Finché è prenotato, coda, Esplora file e verifiche non ne spostano l’intervallo di download né la copia, rispondono «in corso» invece di aspettare, non lo cancellano, e la cache non si ottimizza. Senza prenotazioni non cambia nessuna richiesta a TDLib. Coperto da test sul registro; i punti che lo consultano non si possono provare senza TDLib e andranno provati con il player.
 
 Da tenere presente nei passi successivi: la coda dei download lavora un elemento alla volta, quindi un elemento prenotato in testa ferma quelli dietro; alla chiusura il lettore deve cancellare lui la copia (`release` dice se può), e `Drop` non può farlo.
+
+## Passo 4 del piano: motore per un documento (25 dicembre 2026)
+
+`crates/app/src/stream.rs`. `LiveVault::open_stream` prenota il file e restituisce un lettore che chiede a TDLib per conto suo (`Client::requests`), senza passare dal driver. Per ora solo file normali in un documento.
+
+- Un solo lettore per file. Decide la lettura più recente; una superata riceve risposta dopo, e può spostare il download solo dopo 2 s senza altre letture.
+- Una lettura entro 2 MiB da ciò che è già arrivato aspetta, più lontano sposta il download.
+- Solo byte confermati da TDLib; ogni lettura finisce entro 60 s; un download che TDLib abbandona 5 volte di fila dà errore.
+- Quando il file è completo si confronta l'impronta con quella dell'archivio: se non torna, le letture si fermano.
+- Alla chiusura il download si ferma e la copia si cancella, salvo che la aspetti un'altra parte dell'app.
+
+**Canale vero, Windows, con chi possiede la sessione fermo per tutta la prova:**
+
+| Prova | Risultato |
+| --- | --- |
+| File da 20 MB, tre salti e poi tutto | 6,4 s, identico all'impronta del catalogo |
+| Apertura e primi 128 KB (file da 200 MB) | 19 ms + 0,3 s |
+| 40 MB di seguito | 6,9 MB/s, attesa massima 0,33 s per MB |
+| Salti a freddo, 256 KB (12) | mediana 3,0 s, massimo 4,2 s (in una prova precedente 2,2 e 5,7 s) |
+| Dopo 20 salti abbandonati di fila | 2,5 s |
+| Seconda apertura dello stesso file | rifiutata con un errore chiaro |
+| Copia cancellata alle spalle di TDLib | riconosciuta, si riscarica |
+| Dopo la chiusura | nessun file rimasto nella cartella di TDLib |
+
+Il salto a freddo resta sopra la soglia di 2 s. Non provati dal vivo: un file appena caricato nella stessa sessione, il lettore insieme a coda ed Esplora file sullo stesso file, la rete che cade. Chi apre deve chiudere il lettore a cambio di archivio, blocco e permessi persi: è il passo 5.
