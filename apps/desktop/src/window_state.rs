@@ -60,22 +60,34 @@ pub fn store(data_root: &Path, saved: &Saved) -> std::io::Result<()> {
 }
 
 /// Where the saved rectangle goes on the screens of now (their work areas):
-/// kept when its top edge can still be grabbed on one of them; otherwise
-/// the same size, no larger than the first screen, centred on it. None
-/// without screens.
+/// kept when its top edge can still be grabbed on one of them, unless it is
+/// larger than the one holding most of that edge: then it shrinks to it;
+/// otherwise the same size, no larger than the first screen, centred on it.
+/// None without screens.
 pub fn placed(saved: Rect, screens: &[Rect]) -> Option<Rect> {
     // The title bar: the top strip of the window.
     let title = Rect {
         height: GRAB_HEIGHT as u32,
         ..saved
     };
-    let grabbable = screens.iter().any(|screen| {
-        let (width, height) = title.overlap(screen);
-        width >= GRAB_WIDTH.min(i64::from(saved.width))
-            && height >= GRAB_HEIGHT.min(i64::from(saved.height))
-    });
-    if grabbable {
-        return Some(saved);
+    let holding = screens
+        .iter()
+        .filter(|screen| {
+            let (width, height) = title.overlap(screen);
+            width >= GRAB_WIDTH.min(i64::from(saved.width))
+                && height >= GRAB_HEIGHT.min(i64::from(saved.height))
+        })
+        .max_by_key(|screen| title.overlap(screen).0);
+    if let Some(screen) = holding {
+        // Only a side that is too long moves, to the edge of the screen.
+        let mut rect = saved;
+        if rect.width > screen.width {
+            (rect.x, rect.width) = (screen.x, screen.width);
+        }
+        if rect.height > screen.height {
+            (rect.y, rect.height) = (screen.y, screen.height);
+        }
+        return Some(rect);
     }
     let screen = screens.first()?;
     let width = saved.width.min(screen.width);
@@ -194,6 +206,25 @@ mod ui {
         *state.maximize_on_show.lock().unwrap() = saved.maximized;
     }
 
+    /// The size `set_size` takes. Where GTK draws the title bar and the
+    /// shadow itself (Wayland), `inner_size` counts them in, and the window
+    /// would grow by them each time it opens: GTK's own size leaves them
+    /// out. Called on the main thread, as GTK asks.
+    #[cfg(target_os = "linux")]
+    fn content_size(window: &WebviewWindow) -> tauri::Result<PhysicalSize<u32>> {
+        use gtk::prelude::GtkWindowExt;
+        let (width, height) = window.gtk_window()?.size();
+        Ok(
+            tauri::LogicalSize::new(width.max(0) as u32, height.max(0) as u32)
+                .to_physical(window.scale_factor()?),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn content_size(window: &WebviewWindow) -> tauri::Result<PhysicalSize<u32>> {
+        window.inner_size()
+    }
+
     /// Records the window's rectangle as it is now.
     pub fn follow(window: &WebviewWindow) {
         let state = window.state::<WindowState>();
@@ -202,7 +233,7 @@ mod ui {
             return;
         }
         let maximized = window.is_maximized().unwrap_or(false);
-        let rect = match (window.outer_position(), window.inner_size()) {
+        let rect = match (window.outer_position(), content_size(window)) {
             (Ok(position), Ok(size)) if size.width > 0 && size.height > 0 => Some(Rect {
                 x: position.x,
                 y: position.y,
@@ -272,6 +303,40 @@ mod tests {
         // Partly off the edge, with the title bar still reachable.
         let edge = Rect { x: -400, ..saved };
         assert_eq!(placed(edge, &[SCREEN]), Some(edge));
+    }
+
+    #[test]
+    fn a_window_larger_than_its_screen_shrinks_to_it() {
+        let huge = Rect {
+            x: 0,
+            y: 0,
+            width: 2284,
+            height: 2261,
+        };
+        assert_eq!(placed(huge, &[SCREEN]), Some(SCREEN));
+        // Only the side that is too long changes.
+        let tall = Rect {
+            x: 2100,
+            y: 200,
+            width: 1200,
+            height: 1500,
+        };
+        assert_eq!(
+            placed(tall, &[SCREEN, RIGHT]),
+            Some(Rect {
+                y: 0,
+                height: 1400,
+                ..tall
+            })
+        );
+        // The screen that holds most of the title bar counts.
+        let wide = Rect {
+            x: 1700,
+            y: 100,
+            width: 2500,
+            height: 800,
+        };
+        assert_eq!(placed(wide, &[SCREEN, RIGHT]), Some(wide));
     }
 
     #[test]

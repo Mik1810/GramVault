@@ -20,6 +20,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - In File Explorer, a downloaded file follows a newer version of the same size,
   and one that is only renamed is no longer downloaded or uploaded again.
+- On Linux the window no longer grows a little each time it opens, and no
+  window opens larger than its screen.
 
 ## [1.8.0] - 2026-12-25
 
