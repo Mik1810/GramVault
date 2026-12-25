@@ -268,7 +268,7 @@ function CheckpointCard({ live, busy, open }: { live: Live; busy: string | null;
               : status.last_at ? t('settings.checkpoint.lastAt', { age: age ?? '', date: when.format(new Date(status.last_at)) })
                 : t('settings.checkpoint.last', { age: age ?? '' })}
       </span>
-      <button className="action" disabled={!open || (!!busy && !making && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
+      <button className="action" disabled={!open || making || (!!busy && !isLightRead(busy))} onClick={() => void send({ command: 'create_checkpoint' })}>
         {making ? t('settings.checkpoint.running') : t('settings.checkpoint.now')}
       </button>
     </div>

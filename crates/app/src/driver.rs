@@ -1439,8 +1439,8 @@ async fn drive<I>(
                 hydrating = still;
             }
             let now = Instant::now();
-            // Checks and housekeeping wait for a pause in the commands, as the
-            // queue no longer does.
+            // Housekeeping waits for a pause in the commands, as the queue and
+            // the channel checks do not.
             let quiet = now.saturating_duration_since(asked) >= REFRESH;
             let wanted = vault.as_ref().map(|open| open.chat_id());
             if wanted != open_chat
@@ -1555,8 +1555,9 @@ async fn drive<I>(
             // lost and came back, when the connection is ready and no
             // download is running: resolve uncertain sends, apply confirmed
             // events, check a few remote copies, and report what was found.
-            if quiet
-                && let Some(open) = vault.as_ref()
+            // Never put off by commands: after a reconnection the channel is
+            // read again before the queue writes more.
+            if let Some(open) = vault.as_ref()
                 && let Some(kind) = checks.due(open.vault(), now)
                 && !kind.waits_for(live.transfer_progress())
                 && reads.is_empty()
@@ -1884,7 +1885,9 @@ async fn drive<I>(
                 }
             }
             command => {
-                let busy = Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
+                let mut busy =
+                    Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
+                busy.checkpointing = asked_for(publishing);
                 sink.state(&busy);
                 last = Some(busy);
                 // Reads belong to the open vault: a vault change ends them.
