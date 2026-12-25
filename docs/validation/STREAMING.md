@@ -227,4 +227,13 @@ TDLib ricorda quindi il file parziale anche dopo un blocco. Lo stesso, con la co
 | 12 s di riproduzione | nessuna attesa, 0 fotogrammi persi su 333 |
 | Chiusura forzata durante il video cifrato | la copia rimasta è quella cifrata (`.age`); sparita alla riapertura |
 
-Non provati: spegnimento del PC, film in più parti nel player, connessione che cade, archivio vero su Linux.
+**Connessione che cade, stesso giorno** (app di prova che dice a TDLib `networkTypeNone`; la rete del PC resta attiva):
+
+| Prova | Risultato |
+| --- | --- |
+| Salto a 130 s senza rete, rete tornata dopo una decina di secondi | il player mostra l'attesa, poi riparte da solo entro 2 s |
+| Senza rete più a lungo | dopo 60 s: «Telegram non ha inviato il file in tempo», con «Riprova» |
+| «Riprova» con la rete tornata | riprende dallo stesso punto (130 s) entro 4 s |
+| Player chiuso dopo la ripresa | copia e nota eliminate |
+
+Non provati: spegnimento del PC, film in più parti nel player, rete lenta o instabile, archivio vero su Linux.
