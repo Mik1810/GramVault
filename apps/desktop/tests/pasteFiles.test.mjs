@@ -4,7 +4,7 @@ import { pastesFiles } from '../frontend/pasteFiles.ts';
 
 const key = (changes = {}) => ({
   key: 'v', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false,
-  repeat: false, defaultPrevented: false, isComposing: false,
+  repeat: false, defaultPrevented: false, isComposing: false, dialogOpen: false,
   target: { tagName: 'BUTTON', isContentEditable: false }, ...changes,
 });
 
@@ -31,4 +31,8 @@ test('other keys, modifiers and repeats do nothing', () => {
   assert.equal(pastesFiles(key({ repeat: true })), false);
   assert.equal(pastesFiles(key({ defaultPrevented: true })), false);
   assert.equal(pastesFiles(key({ isComposing: true })), false);
+});
+
+test('nothing is uploaded behind an open dialog', () => {
+  assert.equal(pastesFiles(key({ dialogOpen: true })), false);
 });

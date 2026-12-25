@@ -10,8 +10,9 @@ import { ForkNotice, queuedTotal } from './ForkNotice';
 import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
+import { VersionsDialog } from './VersionsDialog';
 import { downloadItem } from './EditBar';
-import { blocking, connectionLabel, editable, openCommand, type Live } from './live';
+import { blocking, connectionLabel, downloadDir, editable, openCommand, type Live } from './live';
 import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import { mark, working, type SyncStatus } from './sync';
@@ -61,6 +62,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const select = (id: string | null) => setSelection({ ids: new Set(id ? [id] : []), focus: id });
   const selectMany = (ids: string[], focus: string | null) => setSelection({ ids: new Set(ids), focus });
   const [renaming, setRenaming] = useState<string | null>(null);
+  // The file whose versions are listed in a window (#115).
+  const [versionsOf, setVersionsOf] = useState<{ id: string; name: string } | null>(null);
   const [showTransfers, setShowTransfers] = useState(false);
   // STORAGE-03, phase 3: the window of the changes a realignment left out.
   // It opens by itself after a realignment that left some out, and from
@@ -168,7 +171,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   useEffect(() => {
     function paste(event: KeyboardEvent) {
       const focused = event.target instanceof HTMLElement ? event.target : null;
-      if (!pastesFiles({ ...pick(event), target: focused })) return;
+      if (!pastesFiles({ ...pick(event), target: focused, dialogOpen: !!document.querySelector('dialog[open]') })) return;
       event.preventDefault();
       pasteClipboard();
     }
@@ -342,6 +345,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       { label: t('commands.open'), disabled: !single || (single.kind === 'file' && busy),
         run: () => { if (single?.kind === 'folder') navigate(single.id); else if (single) void live.send(openCommand(single.id)); } },
       { label: t('commands.download'), disabled: busy || !files.length, run: () => void startDownloads(live, files.map(downloadItem)) },
+      { label: t('versions.title'), disabled: single?.kind !== 'file', run: () => single && setVersionsOf({ id: single.id, name: single.name }) },
       { label: t('commands.rename'), keys: 'F2', separator: true, disabled: busy || !single, run: () => single && setRenaming(single.id) },
       { label: t('commands.delete'), keys: t('commands.deleteKey'), disabled: busy || !targets.length, run: () => void live.send({ command: 'trash', nodes: targets.map((entry) => entry.id) }) },
     ];
@@ -358,6 +362,12 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     : undefined);
   const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} close={() => setLeftOut(null)}
     apply={(operations) => { setLeftOut(null); void live.send({ command: 'apply_left_out', vault_id: source.vault, operations }); }} /> : null;
+  const versionsDialog = versionsOf && live && canEdit ? <VersionsDialog key={versionsOf.id} source={source} node={versionsOf.id} name={versionsOf.name}
+    generation={generation} blocked={!!blocking(live)} close={() => setVersionsOf(null)}
+    download={(version, label) => void (label === null
+      ? startDownloads(live, [{ id: versionsOf.id, name: versionsOf.name, bytes: null }])
+      : live.queueVersion?.(source.vault, versionsOf.id, version, label, downloadDir()))}
+    restored={(date) => live.notify?.(t('versions.restored', { name: versionsOf.name, date }))} /> : null;
   return <><Explorer live notice={forkNotice} path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
@@ -366,6 +376,10 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     download={canEdit && live ? (id) => {
       const entry = shown.find((item) => item.id === id);
       if (entry) void startDownloads(live, [downloadItem(entry)]);
+    } : undefined}
+    versions={canEdit && live && !request.trash ? (id) => {
+      const entry = shown.find((item) => item.id === id);
+      if (entry && !isUploading(entry)) setVersionsOf({ id: entry.id, name: entry.name });
     } : undefined}
     playFrom={canEdit && live ? source.vault : undefined}
     dropTarget={dropTarget}
@@ -386,7 +400,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} syncMark={syncMark} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
-    reload={first} loading={loading} error={error} />{leftOutDialog}</>;
+    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}</>;
 }
 
 /** The key fields `pastesFiles` reads. */

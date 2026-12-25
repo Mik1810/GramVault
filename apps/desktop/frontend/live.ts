@@ -62,7 +62,11 @@ export type Live = {
   /** Resolves true when queued and optionally reports the backend command ID. */
   send: (command: Command, onAccepted?: (id: number) => void) => Promise<boolean>;
   queueDownloads?: (vault: string, nodes: string[], destination: string | null) => Promise<void>;
+  /** Queues a version of a file (#115); `label` goes in its name. */
+  queueVersion?: (vault: string, node: string, version: string, label: string, destination: string | null) => Promise<void>;
   downloadNotice?: { message: string; failed: boolean };
+  /** Says something in the same place as the outcome of a queued download. */
+  notify?: (message: string) => void;
   dismissDownloadNotice?: () => void;
   /** Where files from the system hover, in CSS pixels; null when none. */
   hover: { x: number; y: number } | null;
@@ -154,13 +158,11 @@ export function useLive(): Live {
     return true;
   }, []);
 
-  const queueDownloads = useCallback(async (vault: string, nodes: string[], destination: string | null) => {
+  const queue = useCallback(async (nodes: string[], command: (batch: string[]) => Command) => {
     dismissDownloadNotice();
     const result = await submitDownloadBatches(nodes, async (batch) => {
       try {
-        return await invoke<{ queued: number }>('live_queue_download_batch', {
-          command: { command: 'queue_downloads', vault_id: vault, destination, nodes: batch },
-        });
+        return await invoke<{ queued: number }>('live_queue_download_batch', { command: command(batch) });
       } catch (reason) {
         const error = toUserError(reason);
         return { error, unconfirmed: !isUserError(reason) || error.code === 'session_stopped' };
@@ -172,6 +174,13 @@ export function useLive(): Live {
     });
     setDownloadNotice({ message: detail ? `${count} ${detail}` : count, failed: !!result.error });
   }, [dismissDownloadNotice]);
+  const queueDownloads = useCallback((vault: string, nodes: string[], destination: string | null) =>
+    queue(nodes, (batch) => ({ command: 'queue_downloads', vault_id: vault, destination, nodes: batch })), [queue]);
+  const queueVersion = useCallback((vault: string, node: string, version: string, label: string, destination: string | null) =>
+    queue([node], () => ({ command: 'download_version', vault_id: vault, node, version, label, destination })), [queue]);
+  // A failure stays until it is closed, whatever is said after it.
+  const notify = useCallback((text: string) => setDownloadNotice((previous) => (previous?.failed
+    ? { message: `${previous.message} ${text}`, failed: true } : { message: text, failed: false })), []);
 
   useEffect(() => {
     if (!downloadNotice || downloadNotice.failed) return;
@@ -189,8 +198,8 @@ export function useLive(): Live {
   }, [vaultOpen, send]);
 
   return {
-    status, results, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads,
-    downloadNotice, dismissDownloadNotice, hover, onDrop,
+    status, results, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads, queueVersion,
+    downloadNotice, notify, dismissDownloadNotice, hover, onDrop,
   };
 }
 

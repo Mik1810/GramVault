@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, Folder as FolderIcon, FolderOpen, FolderPlus, Home, Loader2, PanelRight, Play, RotateCw,
+  File, Folder as FolderIcon, FolderOpen, FolderPlus, History, Home, Loader2, PanelRight, Play, RotateCw,
   Search, Settings, Share2, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -252,13 +252,15 @@ const FILM_WIDTH = 440;
 
 type DetailsProps = {
   entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void;
+  /** Opens the versions of a file (#115). */
+  versions?: (id: string) => void;
   /** The archive whose files can be played now (#117). */
   playFrom?: string;
   /** What is playing in the pane; a film needs more room. */
   onPlayer: (kind: 'video' | 'audio' | null) => void;
 };
 
-function Details({ entry, many = 0, clear, locate, download, playFrom, onPlayer }: DetailsProps) {
+function Details({ entry, many = 0, clear, locate, download, versions, playFrom, onPlayer }: DetailsProps) {
   const [playing, setPlaying] = useState<string | null>(null);
   const kind = entry?.kind === 'file' && playFrom && many <= 1 ? mediaKind(entry.name) : null;
   const media = kind === 'video' || kind === 'audio' ? entry?.name : undefined;
@@ -274,6 +276,7 @@ function Details({ entry, many = 0, clear, locate, download, playFrom, onPlayer 
     void packagedAs().then((found) => { if (alive) setFrom(found); });
     return () => { alive = false; };
   }, [missing]);
+  const playable = (kind === 'video' || kind === 'audio') && !missing;
   const player = kind && kind !== 'unsupported' && !missing && entry && playing === entry.id ? kind : null;
   // Another file, or none: what was playing is not taken up again later.
   useEffect(() => { if (playing && playing !== entry?.id) setPlaying(null); }, [entry?.id, playing]);
@@ -300,9 +303,13 @@ function Details({ entry, many = 0, clear, locate, download, playFrom, onPlayer 
         {locate && <button className="action wide" onClick={locate}><FolderOpen aria-hidden="true" />{t('explorer.goToFolder')}</button>}
         {kind === 'unsupported' && <p className="player-note"><VideoOff aria-hidden="true" />{t('player.format')}</p>}
         {missing && from && <p className="player-note"><VideoOff aria-hidden="true" />{t(decoderText(from))}</p>}
-        {(kind === 'video' || kind === 'audio') && !player && !missing && <button className="action primary wide" onClick={() => setPlaying(entry.id)}>
-          <Play aria-hidden="true" />{t(kind === 'video' ? 'player.watch' : 'player.listen')}</button>}
-        {entry.kind === 'file' && <button className="action wide" disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />{t('explorer.download')}</button>}
+        {entry.kind === 'file' && <div className="detail-actions">
+          {playable && !player && <button className="action primary" onClick={() => setPlaying(entry.id)}>
+            <Play aria-hidden="true" />{t(kind === 'video' ? 'player.watch' : 'player.listen')}</button>}
+          {playable && !player ? <button className="action icon" aria-label={t('explorer.download')} data-tip={t('explorer.download')} disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" /></button>
+            : <button className={player ? 'action' : 'action primary'} disabled={!download} onClick={() => download?.(entry.id)}><Download aria-hidden="true" />{t('explorer.download')}</button>}
+          {versions && !isUploading(entry) && <button className="action icon" aria-label={t('versions.title')} data-tip={t('versions.title')} onClick={() => versions(entry.id)}><History aria-hidden="true" /></button>}
+        </div>}
       </> : <div className="detail-empty"><File aria-hidden="true" /><p>{t('explorer.selectHint')}</p></div>}
     </aside>
   );
@@ -361,6 +368,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   activate?: (id: string) => void;
   /** Saves a verified copy of a file. */
   download?: (id: string) => void;
+  /** Opens the versions of a file (#115). */
+  versions?: (id: string) => void;
   /** The archive whose files the Details pane can play now (#117). */
   playFrom?: string;
   /** Moves an entry into a folder (by dragging). */
@@ -524,7 +533,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, versions, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   // In search results a divider row separates the two groups. The window
   // counts it as a row; selection and keys only see entries.
   const layout = rowLayout(shown.length, insideAt);
@@ -827,12 +836,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     function release(event: MouseEvent) {
       if (event.button !== 3 && event.button !== 4) return;
       event.preventDefault();
-      goRef.current(event.button === 3 ? 'back' : 'forward');
+      if (!document.querySelector('dialog[open]')) goRef.current(event.button === 3 ? 'back' : 'forward');
     }
     function keys(event: KeyboardEvent) {
       if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
       event.preventDefault();
-      goRef.current(event.key === 'ArrowLeft' ? 'back' : 'forward');
+      if (!document.querySelector('dialog[open]')) goRef.current(event.key === 'ArrowLeft' ? 'back' : 'forward');
     }
     window.addEventListener('mousedown', side);
     window.addEventListener('mouseup', release);
@@ -1069,7 +1078,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
 
       {details && <PaneResize pane={DETAILS} width={paneWidth} resize={resizePane} className="details-resize"
         label={t('explorer.detailsWidth')} tip={t('explorer.detailsWidthTip')} room={detailsRoom} />}
-      {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download} playFrom={playFrom} onPlayer={setPlayer}
+      {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download} versions={versions} playFrom={playFrom} onPlayer={setPlayer}
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">

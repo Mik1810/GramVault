@@ -414,6 +414,7 @@ export const en = {
     reconcile: 'Channel check',
     import_paths: 'Upload',
     download_file: 'Download',
+    download_version: 'Download a version',
     queue_downloads: 'Queue downloads',
     cancel_download: 'Cancel download',
     start: 'Opening the archive',
@@ -572,6 +573,20 @@ export const en = {
     realign: 'Realign',
     cancelAndRealign: { one: 'Cancel 1 operation and realign', other: 'Cancel {count} operations and realign' },
     realigning: 'Realigning',
+  },
+  versions: {
+    title: 'Versions',
+    of: 'Versions of {name}',
+    reading: 'Reading the versions…',
+    current: 'current',
+    same: 'same as current',
+    unavailable: 'no longer available',
+    only: 'This file only has its current version.',
+    restore: 'Restore',
+    ask: 'Restore this version ({date})?',
+    askText: 'The file goes back to how it was. The current version stays in the list. If another PC syncs this file, it can upload its own again.',
+    restored: 'Restore queued: “{name}”, version {date}.',
+    fileLabel: 'version {date}',
   },
   /** STORAGE-03, phase 3: the changes a realignment left out. */
   leftOut: {
