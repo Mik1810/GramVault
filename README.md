@@ -52,7 +52,7 @@ GramVault puts a real file system on top of that channel:
 | ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload files and Upload folder |
 | 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs, leaving out the subfolders and extensions you choose; nothing is ever deleted |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
-| 🎬 **Watch and listen** | Play films and music from the archive without downloading them first (Windows, and Linux with the .deb) |
+| 🎬 **Watch and listen** | Play films and music from the archive without downloading them first (Windows, and Linux with the .deb or the Flatpak) |
 | ✏️ **Reorganize** | Rename and move without uploading anything again: only the catalog changes |
 | 🔎 **Search** | Instant search by name prefix across the whole archive |
 | ♻️ **No duplicates** | The same content uploaded twice takes space on Telegram only once |

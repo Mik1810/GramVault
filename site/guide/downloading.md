@@ -26,6 +26,7 @@ It plays what the system can play: usually MP4 with H.264, WebM, MP3, M4A, FLAC 
 
 ::: info On Linux
 - With the `.deb`, films and AAC music need `gstreamer1.0-libav`, which `apt` normally installs along with GramVault. Without it, the pane says so.
+- The Flatpak brings its own decoders. Its sound permission also covers the microphone, because Flatpak has none for playing alone: GramVault never records.
 - The AppImage cannot play files: it offers only **Download**.
 :::
 

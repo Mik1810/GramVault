@@ -195,7 +195,7 @@ WebKitGTK riproduce solo da HTTP: per ogni file aperto l'app ascolta su una port
 
 **Pacchetti, stesso giorno:**
 
-- **Flatpak** (Fedora 45 in WSL, runtime GNOME 51 con `codecs-extra`, app di prova nella sandbox, file letti dal PC): MP3 e MP4 H.264 si riproducono, con salti e pausa, senza file `WebKit-Media`. **Non si sente nulla:** il pacchetto non ha `--socket=pulseaudio`. Con quel permesso nel server audio compare il flusso della riproduzione.
+- **Flatpak** (Fedora 45 in WSL, runtime GNOME 51 con `codecs-extra`, app di prova nella sandbox, file letti dal PC): MP3 e MP4 H.264 si riproducono, con salti e pausa, senza file `WebKit-Media`. Il pacchetto non aveva `--socket=pulseaudio` e non si sentiva nulla; con quel permesso, ora aggiunto, nel server audio compare il flusso della riproduzione.
 - **`.deb`** costruito in WSL su Ubuntu 26.04 (`--unpinned`): `verify-deb` passa e `apt-get -s install` aggiunge da sé `gstreamer1.0-libav`.
 
 Non provati: un archivio vero nella finestra Linux (il portachiavi di WSL era bloccato), l'installazione effettiva del `.deb`, altre versioni di WebKitGTK.

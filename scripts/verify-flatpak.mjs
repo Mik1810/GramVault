@@ -50,7 +50,7 @@ const GENERATED = (name) => ['manifest.json', '.ref'].includes(name) || name.sta
 // Every permission, exactly: a new one must be added here on purpose.
 const PERMISSIONS = {
   Application: { name: APP, runtime: 'org.gnome.Platform/x86_64/51', command: 'gramvault' },
-  Context: { shared: 'ipc;network;', sockets: 'fallback-x11;wayland;', devices: 'dri;', filesystems: 'xdg-download;' },
+  Context: { shared: 'ipc;network;', sockets: 'fallback-x11;pulseaudio;wayland;', devices: 'dri;', filesystems: 'xdg-download;' },
   'Session Bus Policy': { 'org.freedesktop.secrets': 'talk' },
   'System Bus Policy': { 'org.freedesktop.NetworkManager': 'talk' },
 };

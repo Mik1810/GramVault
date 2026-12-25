@@ -4,7 +4,7 @@ Aggiornato il 23 dicembre 2026 per la versione 1.7.1, preparata lo stesso giorno
 
 ## Su dev, dopo la 1.7.1
 
-- **Riproduzione senza scaricare prima (#117), su Windows e Linux:** «Guarda» e «Ascolta» nella scheda Dettagli, anche per file in parti e archivi cifrati. Su Linux i film H.264 chiedono `gstreamer1.0-libav`, consigliato dal `.deb`; l'AppImage non riproduce e propone di scaricare. Dopo un blocco le copie rimaste si cancellano alla riapertura dell'archivio. Da provare: Flatpak e un archivio vero nella finestra Linux.
+- **Riproduzione senza scaricare prima (#117), su Windows e Linux:** «Guarda» e «Ascolta» nella scheda Dettagli, anche per file in parti e archivi cifrati. Su Linux i film H.264 chiedono `gstreamer1.0-libav`, consigliato dal `.deb`; l'AppImage non riproduce e propone di scaricare. Dopo un blocco le copie rimaste si cancellano alla riapertura dell'archivio. Il Flatpak ha i decodificatori e il permesso audio. Da provare: un archivio vero nella finestra Linux.
 - L’app non resta più ferma per la rilettura di un file grande dopo il caricamento, né mentre pubblica un checkpoint; la coda avanza anche con richieste frequenti. Misure in docs/validation/STREAMING.md.
 
 ## Lavoro integrato su main
