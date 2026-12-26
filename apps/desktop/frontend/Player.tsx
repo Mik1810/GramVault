@@ -7,7 +7,7 @@ import { Download, Loader2, Maximize2, Minimize2, Music, Pause, Play, RotateCw, 
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
-import { clock, decoderMissing, decoderText, loadedUntil } from './media';
+import { clock, decoderMissing, decoderText, loadedUntil, playsOn, startAfresh } from './media';
 import { isWindows, packagedAs } from './platform';
 
 type Props = {
@@ -54,11 +54,15 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   const token = useRef<string | null>(null);
   const [source, setSource] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  /** How many times it was played again from the end: each has its own element. */
+  const [round, setRound] = useState(0);
   /** Where to go on from after a new attempt. */
   const resume = useRef(0);
   const [problem, setProblem] = useState<{ text: string; retry: boolean } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
+  /** The moment of the film at which it began to wait. */
+  const waitingSince = useRef(0);
   const [time, setTime] = useState(0);
   const [length, setLength] = useState(0);
   const [loaded, setLoaded] = useState(0);
@@ -93,7 +97,7 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     };
   }, [vault, node, attempt]);
 
-  useEffect(() => { if (media.current) { media.current.volume = volume; media.current.muted = muted; } }, [volume, muted, source]);
+  useEffect(() => { if (media.current) { media.current.volume = volume; media.current.muted = muted; } }, [volume, muted, source, round]);
 
   // The window went to the notification area.
   useEffect(() => {
@@ -158,15 +162,31 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   };
   useEffect(() => { wake(); return () => window.clearTimeout(hide.current); }, [full, playing]);
 
+  /** Goes on in a new element when the present one must not be used again. */
+  const again = (element: HTMLMediaElement, to: number) => {
+    const from = startAfresh(isWindows, element.ended, to, length);
+    if (from === null) return false;
+    element.removeAttribute('src');
+    element.load();
+    resume.current = from;
+    waitingSince.current = from;
+    setTime(from);
+    setWaiting(true);
+    setRound((count) => count + 1);
+    return true;
+  };
   const toggle = () => {
     const element = media.current;
     // Not before the source is there: it starts by itself then.
     if (!element || !element.readyState) return;
+    if (again(element, length)) return;
     if (element.paused) void element.play().catch(() => undefined); else element.pause();
   };
   const seek = (to: number) => {
     const element = media.current;
     if (!element || !length) return;
+    if (element.ended && to >= length) return;
+    if (again(element, to)) return;
     element.currentTime = Math.min(Math.max(to, 0), length);
     setTime(element.currentTime);
   };
@@ -226,12 +246,17 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
       if (!isWindows && !hidden.current) void element.play().catch(() => undefined);
     },
     onDurationChange: () => setLength(Number.isFinite(media.current!.duration) ? media.current!.duration : 0),
-    onTimeUpdate: () => { setTime(media.current!.currentTime); setLoaded(loadedUntil(media.current!.buffered, media.current!.currentTime)); },
+    onTimeUpdate: () => {
+      const { currentTime, buffered, seeking } = media.current!;
+      setTime(currentTime);
+      setLoaded(loadedUntil(buffered, currentTime));
+      if (!seeking && playsOn(waitingSince.current, currentTime)) setWaiting(false);
+    },
     onProgress: () => setLoaded(loadedUntil(media.current!.buffered, media.current!.currentTime)),
     onPlay: () => { if (hidden.current) media.current!.pause(); else setPlaying(true); },
     onPause: () => setPlaying(false),
-    onWaiting: () => setWaiting(true),
-    onSeeking: () => setWaiting(true),
+    onWaiting: () => { waitingSince.current = media.current!.currentTime; setWaiting(true); },
+    onSeeking: () => { waitingSince.current = media.current!.currentTime; setWaiting(true); },
     onSeeked: () => setWaiting(false),
     onPlaying: () => setWaiting(false),
     onCanPlay: () => setWaiting(false),
@@ -246,8 +271,8 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     </header>}
     <div className="player-screen">
       {kind === 'video'
-        ? <video ref={media} src={source} {...start} playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
-        : <><Music aria-hidden="true" /><audio ref={media} src={source} {...start} {...events} /></>}
+        ? <video key={`${source}#${round}`} ref={media} src={source} {...start} playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
+        : <><Music aria-hidden="true" /><audio key={`${source}#${round}`} ref={media} src={source} {...start} {...events} /></>}
       {waiting && <div className="player-waiting" role="status"><Loader2 aria-hidden="true" /><span>{t('player.arriving')}</span></div>}
     </div>
     <div className="player-bar" style={{ '--at': part(at), '--loaded': part(Math.max(loaded, at)) } as CSSProperties}>

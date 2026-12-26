@@ -54,7 +54,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 Video e musica si guardano e si ascoltano senza scaricarli prima.
 
-- **Riproduzione senza scaricare prima (#117), su Windows e Linux:** «Guarda» e «Ascolta» nella scheda Dettagli, anche per file in parti e archivi cifrati. Su Linux i film H.264 chiedono `gstreamer1.0-libav`, consigliato dal `.deb`; l'AppImage non riproduce e propone di scaricare. Dopo un blocco le copie rimaste si cancellano alla riapertura dell'archivio. Il Flatpak ha i decodificatori e il permesso audio. Da provare: un archivio vero nella finestra Linux.
+- **Riproduzione senza scaricare prima (#117), su Windows e Linux:** «Guarda» e «Ascolta» nella scheda Dettagli, anche per file in parti e archivi cifrati. Su Linux i film H.264 chiedono `gstreamer1.0-libav`, consigliato dal `.deb`; l'AppImage non riproduce e propone di scaricare. Dopo un blocco le copie rimaste si cancellano alla riapertura dell'archivio. Il Flatpak ha i decodificatori e il permesso audio. Provato su Linux (WSL) con un archivio vero: avvio, salti, pausa e ripresa; corretta la scritta «In arrivo da Telegram…» che restava sul film dopo un salto e una pausa. Corretto anche un difetto di Linux: se il film arrivava alla fine e lo si faceva ripartire, WebKitGTK ne teneva una copia intera in chiaro in `/var/tmp` finché il player o l’app non si chiudevano; ora riparte in un elemento nuovo. Non riprovato con un archivio cifrato.
 - L’app non resta più ferma per la rilettura di un file grande dopo il caricamento, né mentre pubblica un checkpoint; la coda avanza anche con richieste frequenti. Misure in docs/validation/STREAMING.md.
 
 ## Versione 1.7.1

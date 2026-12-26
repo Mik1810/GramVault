@@ -50,6 +50,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   PC, where large ones could make later uploads fail for lack of space.
 - Opening another archive during a download no longer leaves its progress
   behind; the download goes on when its archive opens again.
+- **Watching on Linux**: playing a film again after its end no longer leaves a
+  temporary copy on the PC until you close it, and "Arriving from Telegram" no
+  longer stays over a film that is playing.
 
 ## [1.8.0] - 2026-12-25
 

@@ -52,6 +52,22 @@ export function clock(seconds: number): string {
   return minutes < 60 ? `${minutes}:${two(whole % 60)}` : `${Math.floor(minutes / 60)}:${two(minutes % 60)}:${two(whole % 60)}`;
 }
 
+/**
+ * Whether it plays although it said it was waiting: after a jump, WebKitGTK
+ * says so when playing goes on again, and never that the wait is over. A
+ * little further on is not enough: the last frames may still be going by.
+ */
+export const playsOn = (waitingSince: number, time: number) => time > waitingSince + 0.2;
+
+/**
+ * Where a new media element has to start from, or null when the present one
+ * can go on. Moving or playing one that reached the end makes WebKitGTK write
+ * the whole film to disk, readable once decrypted, whatever `preload` says.
+ */
+export const startAfresh = (windows: boolean, ended: boolean, to: number, length: number) => (
+  windows || !ended ? null : to >= length ? 0 : Math.max(to, 0)
+);
+
 /** The end of what has arrived around `time`, from a media element's ranges. */
 export function loadedUntil(ranges: { length: number; start: (n: number) => number; end: (n: number) => number }, time: number): number {
   for (let n = 0; n < ranges.length; n += 1) {
