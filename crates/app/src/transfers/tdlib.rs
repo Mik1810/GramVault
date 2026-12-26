@@ -1185,7 +1185,8 @@ fn to_picture(
 ) -> Option<PathBuf> {
     match (encrypted, part) {
         (true, _) => None,
-        (false, true) => whole,
+        // The user's own file, not a copy: a PDF is only drawn from a copy.
+        (false, true) => whole.filter(|file| !crate::previews::is_pdf(file)),
         (false, false) => named,
     }
 }
@@ -2044,6 +2045,10 @@ mod tests {
             assert_eq!(to_picture(true, part, named(), whole()), None);
         }
         assert_eq!(to_picture(false, false, named(), None), named());
+        // A PDF is drawn from a copy, never from the file of the user.
+        let paper = Some(PathBuf::from("atlas.pdf"));
+        assert_eq!(to_picture(false, true, None, paper.clone()), None);
+        assert_eq!(to_picture(false, false, paper.clone(), None), paper);
         assert_eq!(to_picture(false, true, named(), whole()), whole());
         // The other parts of a film.
         assert_eq!(to_picture(false, true, named(), None), None);

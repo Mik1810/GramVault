@@ -15,11 +15,11 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - **Grid view**: the new View button shows files as a list, or as small or
   large icons, and sets the order. Point at an icon for its type, size, upload
   date and state. The choice is kept for every folder.
-- **Photo and video previews** in the grid, for files uploaded from now on.
-  They stay on Telegram with the file, not on this PC. In Settings, General,
-  choose whether they fill the space or show the whole photo, or turn them
-  off. Encrypted archives keep their icons, and so do videos uploaded from
-  Linux.
+- **Photo, video and PDF previews** in the grid, for files uploaded from now
+  on; a PDF shows its first page. They stay on Telegram with the file, not on
+  this PC. In Settings, General, choose whether they fill the space or show the
+  whole picture, or turn them off. Encrypted archives keep their icons, and so
+  do videos uploaded from Linux.
 - **A new opening**: at launch, silk parts over the logo and then over the
   window, without making you wait. Turn it off in Settings, General, Opening
   animation to see only the logo and the loading.

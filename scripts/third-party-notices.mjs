@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -18,17 +18,21 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail }) {
   const out = [];
   const seen = new Map();
-  const licenseFile = /^(licen[cs]e|copying|notice|unlicense)([-._].*)?$/i;
+  const licenseFile = /^(\w+_)?(licen[cs]e|copying|notice|unlicense)([-._].*)?$/i;
 
   function section(title, lines) {
     out.push('', '='.repeat(78), title, '='.repeat(78), ...lines);
   }
 
-  /** License files of a package directory; identical texts are printed once. */
+  /** License files of a package directory, also of the fonts and tables a crate
+   * carries in `assets`; identical texts are printed once. */
   function texts(dir, owner) {
     const lines = [];
-    for (const name of readdirSync(dir).sort()) {
-      const path = join(dir, name);
+    const assets = join(dir, 'assets');
+    const inAssets = existsSync(assets) && statSync(assets).isDirectory() ? readdirSync(assets).map((name) => `assets/${name}`) : [];
+    for (const file of [...readdirSync(dir), ...inAssets].sort()) {
+      const path = join(dir, file);
+      const name = basename(file);
       if (!licenseFile.test(name) || !statSync(path).isFile()) continue;
       const text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').trim();
       const key = sha256(text);

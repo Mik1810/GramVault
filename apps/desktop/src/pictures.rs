@@ -1,17 +1,23 @@
-//! Makes the small picture of a photo or a film being uploaded (#121): Windows
+//! Makes the small picture of a file being uploaded (#121). The first page of
+//! a PDF is drawn in the same way everywhere (`pdf.rs`). For the rest Windows
 //! has its own maker, the one of File Explorer, asked to keep nothing; on
 //! Linux GTK's image library reads the photos, and films have none yet.
-use gramvault_app::previews::{Picture, SIDE};
+use crate::pdf::{self, Page};
+use gramvault_app::previews::{Picture, SIDE, is_pdf};
 use std::path::Path;
 
 /// None for a file this system cannot read: it is uploaded without.
 pub fn make(file: &Path) -> Option<Picture> {
-    system::make(file)
+    if is_pdf(file) {
+        system::jpeg_of(pdf::first_page(file)?)
+    } else {
+        system::make(file)
+    }
 }
 
 #[cfg(windows)]
 mod system {
-    use super::{Path, Picture, SIDE};
+    use super::{Page, Path, Picture, SIDE};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, HBITMAP, ReleaseDC,
     };
@@ -31,6 +37,17 @@ mod system {
 
     struct Apartment;
 
+    impl Apartment {
+        fn enter() -> Option<Self> {
+            // SAFETY: balanced by the drop on this same thread, after every
+            // interface used in between is released.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                .ok()
+                .ok()?;
+            Some(Self)
+        }
+    }
+
     impl Drop for Apartment {
         fn drop(&mut self) {
             // SAFETY: only made after CoInitializeEx succeeded on this thread.
@@ -39,13 +56,26 @@ mod system {
     }
 
     pub fn make(file: &Path) -> Option<Picture> {
-        // SAFETY: balanced by Apartment on this same thread, after every
-        // interface below is released.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-            .ok()
-            .ok()?;
-        let _apartment = Apartment;
+        let _apartment = Apartment::enter()?;
         picture(file).ok()
+    }
+
+    pub fn jpeg_of(page: Page) -> Option<Picture> {
+        let _apartment = Apartment::enter()?;
+        let Page {
+            width,
+            height,
+            rgb: mut bgr,
+        } = page;
+        bgr.as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .for_each(|pixel| pixel.swap(0, 2));
+        Some(Picture {
+            jpeg: jpeg(&bgr, width, height).ok()?,
+            width,
+            height,
+        })
     }
 
     /// The shell does not take the `\\?\` form of canonical paths.
@@ -186,8 +216,9 @@ fn opaque(pixels: &[u8], alpha: bool) -> Vec<u8> {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use super::{Path, Picture, SIDE};
-    use gtk::gdk_pixbuf::{InterpType, Pixbuf};
+    use super::{Page, Path, Picture, SIDE};
+    use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+    use gtk::glib::Bytes;
 
     /// A larger photo is not decoded: it could take all the memory.
     const MAX_PIXELS: i64 = 150_000_000;
@@ -212,6 +243,17 @@ mod system {
             white,
             white,
         )?;
+        saved(&photo)
+    }
+
+    pub fn jpeg_of(page: Page) -> Option<Picture> {
+        let (width, height) = (page.width as i32, page.height as i32);
+        let rgb = Bytes::from_owned(page.rgb);
+        let photo = Pixbuf::from_bytes(&rgb, Colorspace::Rgb, false, 8, width, height, width * 3);
+        saved(&photo)
+    }
+
+    fn saved(photo: &Pixbuf) -> Option<Picture> {
         let jpeg = photo.save_to_bufferv("jpeg", &[("quality", "85")]).ok()?;
         Some(Picture {
             jpeg,
@@ -242,6 +284,18 @@ mod tests {
         assert_eq!(system::plain(r"\\?\C:\a\b.jpg"), r"C:\a\b.jpg");
         assert_eq!(system::plain(r"\\?\UNC\pc\a.jpg"), r"\\pc\a.jpg");
         assert_eq!(system::plain(r"C:\a.jpg"), r"C:\a.jpg");
+    }
+
+    #[test]
+    fn a_drawn_page_becomes_a_picture() {
+        let page = Page {
+            width: 2,
+            height: 3,
+            rgb: [200, 0, 0].repeat(6),
+        };
+        let picture = system::jpeg_of(page).unwrap();
+        assert!(picture.jpeg.starts_with(&[0xff, 0xd8, 0xff]));
+        assert_eq!((picture.width, picture.height), (2, 3));
     }
 
     #[test]

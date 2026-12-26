@@ -24,6 +24,9 @@ mod ipc;
 mod pictures;
 
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
+mod pdf;
+
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod appearance;
 
 #[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
@@ -69,13 +72,20 @@ fn shutdown(handle: &tauri::AppHandle) {
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 fn main() -> tauri::Result<()> {
     use tauri::Manager;
+    // The first page of a PDF, drawn apart (#121). No window opens.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|first| first == pdf::DRAW)
+    {
+        pdf::draw_and_exit();
+    }
     // WSLg has no GPU path for WebKitGTK's DMA-BUF renderer: without this the
     // window stays empty. Only under WSL, and never over the user's own choice.
     #[cfg(target_os = "linux")]
     if std::env::var_os("WSL_DISTRO_NAME").is_some()
         && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
     {
-        // SAFETY: first statement of main, before any other thread exists.
+        // SAFETY: before any other thread exists.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
     // In VirtualBox and VMware the processor paints the window, never over the

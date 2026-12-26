@@ -1,12 +1,13 @@
-// Small pictures of photos and films in the grid (#121): which files have
+// Small pictures of photos, films and PDFs in the grid (#121): which files have
 // one, the choices in Settings, and what is held while the window is open.
 
-export type PictureKind = 'photo' | 'film';
+export type PictureKind = 'photo' | 'film' | 'page';
 
 /** The same extensions as `previews.rs`, which makes the pictures. */
 const KINDS: Record<PictureKind, readonly string[]> = {
   photo: ['jpg', 'jpeg', 'jfif', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'avif'],
   film: ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'avi', 'wmv', 'mpg', 'mpeg', 'flv', 'vob', 'm2ts', '3gp'],
+  page: ['pdf'],
 };
 
 /** Null for a file that has no picture. */
@@ -14,7 +15,7 @@ export function pictureKind(name: string): PictureKind | null {
   const dot = name.lastIndexOf('.');
   if (dot < 1) return null;
   const extension = name.slice(dot + 1).toLowerCase();
-  return KINDS.photo.includes(extension) ? 'photo' : KINDS.film.includes(extension) ? 'film' : null;
+  return (Object.keys(KINDS) as PictureKind[]).find((kind) => KINDS[kind].includes(extension)) ?? null;
 }
 
 /** How a picture sits in its cell: filling it, cut at the edges, or whole. */

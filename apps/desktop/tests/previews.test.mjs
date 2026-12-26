@@ -3,19 +3,20 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { jpegUrl, parsePreviews, pictureKind, PictureShelf, writePreviews } from '../frontend/previews.ts';
 
-test('photos and films have a picture, by their extension', () => {
+test('photos, films and PDFs have a picture, by their extension', () => {
   assert.equal(pictureKind('Alba.JPG'), 'photo');
   assert.equal(pictureKind('a.tar.webp'), 'photo');
   assert.equal(pictureKind('Barca.mp4'), 'film');
-  for (const name of ['a.pdf', '.jpg', 'jpg', 'b.mp3', 'c.svg', 'd.ts']) assert.equal(pictureKind(name), null, name);
+  assert.equal(pictureKind('Bilancio.PDF'), 'page');
+  for (const name of ['a.docx', '.jpg', 'jpg', 'b.mp3', 'c.svg', 'd.ts']) assert.equal(pictureKind(name), null, name);
 });
 
 test('the window and the core know the same extensions', () => {
   const lists = [...readFileSync(new URL('../../../crates/app/src/previews.rs', import.meta.url), 'utf8')
-    .matchAll(/const (?:PHOTOS|FILMS): \[&str; \d+\] = \[([^\]]*)\]/g)].map(([, list]) => [...list.matchAll(/"(\w+)"/g)].map(([, one]) => one));
-  assert.equal(lists.length, 2);
-  for (const [kind, list] of [['photo', lists[0]], ['film', lists[1]]]) {
-    assert.ok(list.length > 5);
+    .matchAll(/const (?:PHOTOS|FILMS|PAGES): \[&str; \d+\] = \[([^\]]*)\]/g)].map(([, list]) => [...list.matchAll(/"(\w+)"/g)].map(([, one]) => one));
+  assert.equal(lists.length, 3);
+  for (const [kind, list] of [['photo', lists[0]], ['film', lists[1]], ['page', lists[2]]]) {
+    assert.ok(list.length > 0);
     for (const extension of list) assert.equal(pictureKind(`a.${extension}`), kind, extension);
   }
 });

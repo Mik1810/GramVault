@@ -1,4 +1,4 @@
-//! Small pictures of photos and films (#121). Each travels as the Telegram
+//! Small pictures of photos, films and PDFs (#121). Each travels as the Telegram
 //! thumbnail of the file's own document: made while the file is uploaded,
 //! read back for the grid, never kept on this PC. Telegram could see one, so
 //! an encrypted archive neither sends nor asks for any.
@@ -40,15 +40,25 @@ const FILMS: [&str; 14] = [
     "mp4", "m4v", "mov", "webm", "mkv", "ogv", "avi", "wmv", "mpg", "mpeg", "flv", "vob", "m2ts",
     "3gp",
 ];
+const PAGES: [&str; 1] = ["pdf"];
 
-/// A photo or a film, by its extension. The window has the same list
+/// A photo, a film or a PDF, by its extension. The window has the same list
 /// (`previews.ts`).
 pub fn has_picture(path: &Path) -> bool {
+    is_one_of(path, &PHOTOS) || is_one_of(path, &FILMS) || is_pdf(path)
+}
+
+pub fn is_pdf(path: &Path) -> bool {
+    is_one_of(path, &PAGES)
+}
+
+fn is_one_of(path: &Path, extensions: &[&str]) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
         .is_some_and(|extension| {
-            PHOTOS.contains(&extension.as_str()) || FILMS.contains(&extension.as_str())
+            extensions
+                .iter()
+                .any(|one| one.eq_ignore_ascii_case(extension))
         })
 }
 
@@ -90,7 +100,7 @@ impl PictureMaker {
         }
     }
 
-    /// The picture of `file`, or None: not a photo or a film, damaged, too
+    /// The picture of `file`, or None: of another type, damaged, too
     /// slow. Never an error, as the file is uploaded all the same.
     pub(crate) async fn picture(self, file: PathBuf) -> Option<Picture> {
         self.within(MAKE_LIMIT, file).await

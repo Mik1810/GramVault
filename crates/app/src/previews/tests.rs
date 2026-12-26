@@ -22,11 +22,11 @@ fn maker(made: Picture) -> PictureMaker {
 }
 
 #[test]
-fn photos_and_films_are_told_by_the_extension() {
-    for name in ["a.JPG", "b.webp", "c.tar.png", "d.mp4", "e.MKV"] {
+fn photos_films_and_pdfs_are_told_by_the_extension() {
+    for name in ["a.JPG", "b.webp", "c.tar.png", "d.mp4", "e.MKV", "f.Pdf"] {
         assert!(has_picture(Path::new(name)), "{name}");
     }
-    for name in ["a.pdf", "jpg", ".jpg", "b.mp3", "c.svg", "d.ts", "e"] {
+    for name in ["a.docx", "jpg", ".jpg", "b.mp3", "c.svg", "d.ts", "e"] {
         assert!(!has_picture(Path::new(name)), "{name}");
     }
 }
@@ -36,7 +36,7 @@ async fn a_picture_is_made_only_when_on_and_sound() {
     let good = picture(JPEG, 320);
     let on = maker(good.clone());
     assert_eq!(on.clone().picture("a.jpg".into()).await, Some(good.clone()));
-    assert_eq!(on.clone().picture("a.pdf".into()).await, None);
+    assert_eq!(on.clone().picture("a.docx".into()).await, None);
     on.on.store(false, Ordering::Release);
     assert_eq!(on.picture("a.jpg".into()).await, None);
     // Turned off while it was being made: it stays out all the same.
