@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
 import { readFinishedPoll } from './finishedPoll';
+import { useNotices, type Notices } from './notices';
 import type { Rebuild } from './rebuildProgress';
 import type { Queued } from './forkQueue';
 import { t } from './i18n';
@@ -55,6 +56,8 @@ export function commandLabel(command: string): string {
 export type Live = {
   status: Status | null;
   results: Finished[];
+  /** Absent only in previews, where the page keeps its own. */
+  notices?: Notices;
   /** The latest successful result of each command, kept however many others arrive. */
   lastOk: Readonly<Record<string, Finished>>;
   /** Grows every time the open catalog changed; views reload on change. */
@@ -81,6 +84,12 @@ export type Live = {
 
 function message(reason: unknown) {
   return errorText(toUserError(reason));
+}
+
+/** The archive open now, if any. */
+export function openVault(status: Status | null): string | null {
+  const snapshot = status?.snapshot;
+  return snapshot?.vault_open ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id ?? null : null;
 }
 
 /** One poller for the whole window: the session belongs to the app, not to a view. */
@@ -206,8 +215,10 @@ export function useLive(): Live {
     if (vaultOpen) void send(autoCheckpointCommand());
   }, [vaultOpen, send]);
 
+  const notices = useNotices(openVault(status), results);
+
   return {
-    status, results, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads, queueVersion,
+    status, results, notices, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads, queueVersion,
     downloadNotice, notify, dismissDownloadNotice, hover, onDrop,
   };
 }

@@ -10,9 +10,10 @@ import { folderName } from './Explorer';
 import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
-import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { blocking, commandLabel, offline, openCommand, openVault, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 import { finished, line } from './progressText';
-import { nextScope, shownOutcome, type Scope } from './toastScope';
+import { useNotices, type Notices } from './notices';
+import { shownOutcome } from './toastScope';
 import { reasonText } from './LeftOutDialog';
 import { UpdateNotice } from './UpdateNotice';
 
@@ -205,10 +206,9 @@ type Failure = { name: string | null; kind: string; reason: string | null };
 
 
 /** Queued operations that failed: kept on screen until closed. */
-function Failures({ live }: { live: Live }) {
+function Failures({ live, notices }: { live: Live; notices: Notices }) {
   const report = live.results.find((item) => item.command === 'queue_failed');
-  const [dismissed, setDismissed] = useState<Finished | null>(null);
-  if (!report || report === dismissed) return null;
+  if (!report || notices.closed.includes(report)) return null;
   const failed = ((report.result ?? {}) as { failed?: Failure[] }).failed ?? [];
   if (!failed.length) return null;
   return <div className="toast failed" role="alert">
@@ -219,12 +219,12 @@ function Failures({ live }: { live: Live }) {
       </li>)}</ul>
       {failed.length > 4 && <p className="hint">{t('toast.moreFailures', { count: failed.length - 4 })}</p>}
     </div>
-    <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setDismissed(report)}><X aria-hidden="true" /></button>
+    <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => notices.close(report)}><X aria-hidden="true" /></button>
   </div>;
 }
 
 /** Offline notice, pending work and the last outcome, as a small toast. */
-function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
+function MainToast({ live, notices, quiet }: { live: Live; notices: Notices; quiet?: boolean }) {
   // Only edits and transfers are shown: reading the channel list, the cache
   // usage or the status is too short to deserve a notice.
   const running = live.status?.snapshot?.busy ?? null;
@@ -234,12 +234,9 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   // Only outcomes of the archive open now (UI-04): a notice of the previous
   // archive leaves when another one opens.
-  const snapshot = live.status?.snapshot;
-  const vault = snapshot?.vault_open ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id ?? null : null;
-  const scope = useRef<Scope | null>(null);
-  scope.current = nextScope(scope.current, vault, live.results);
-  const last = shownOutcome(live.results, edits, scope.current);
-  const [hidden, setHidden] = useState<Finished | null>(null);
+  const last = shownOutcome(live.results, edits, notices.scope);
+  const { close } = notices;
+  const hidden = last && notices.closed.includes(last) ? last : null;
   // A failed background step must not hide behind the queue message.
   const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
   const message = offline(live) ? t('toast.offline')
@@ -260,9 +257,9 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   useEffect(() => {
     if (!fades || !last) return;
     const fade = window.setTimeout(() => setFading(last), 5000);
-    const hide = window.setTimeout(() => setHidden(last), 5400);
+    const hide = window.setTimeout(() => close(last), 5400);
     return () => { window.clearTimeout(fade); window.clearTimeout(hide); };
-  }, [fades, last]);
+  }, [fades, last, close]);
   // The bar is for transfers only.
   if (busy && transfers.has(busy) && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
@@ -291,21 +288,23 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
     {report ? <div className="toast-report"><span>{message}</span><details><summary>{t('toast.report')}</summary><CheckReport result={last.result} /></details></div>
       : failure ? <div className="toast-report"><span>{message}</span><ErrorDetails error={failure} /></div>
         : <span>{message}</span>}
-    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
+    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => close(last)}><X aria-hidden="true" /></button>}
   </div>;
 }
 
 /** Notices stacked at the bottom right: new versions on top, failures, progress below. */
 function Status({ live, quiet }: { live: Live; quiet?: boolean }) {
   const downloadNotice = live.downloadNotice;
+  const own = useNotices(openVault(live.status), live.results);
+  const notices = live.notices ?? own;
   return <div className="toasts">
     <UpdateNotice status={live.status} />
-    <Failures live={live} />
+    <Failures live={live} notices={notices} />
     {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
       <span>{downloadNotice.message}</span>
       <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={live.dismissDownloadNotice}><X aria-hidden="true" /></button>
     </div>}
-    <MainToast live={live} quiet={quiet} />
+    <MainToast live={live} notices={notices} quiet={quiet} />
   </div>;
 }
 /**
