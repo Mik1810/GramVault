@@ -16,6 +16,10 @@ English or Italian. The change applies at once and is kept between launches. Thi
 
 Choose **Light**, **Dark** or **System**. The change takes effect immediately and is saved on this computer. **System** follows changes to the desktop appearance while GramVault is open. The default is **Dark**.
 
+### Opening animation
+
+On by default: at launch, silk parts over the logo and then over the window. It adds no waiting: the window opens as soon as the archive is ready. Turn it off to see only the logo and the loading. GramVault does the same by itself when animations are off in the system settings, or when the PC has no graphics card that can draw it smoothly.
+
 ### List density
 
 Choose **Compact** (28 px), **Standard** (32 px) or **Comfortable** (40 px) with the row height slider. Standard is the default. The choice applies to the file list and is saved on this computer.

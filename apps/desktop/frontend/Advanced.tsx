@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
+import { openingAnimation, setOpeningAnimation } from './opening';
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
@@ -61,6 +62,24 @@ function AppearanceCard() {
         </button>
       )}
     </div>
+  </section>;
+}
+
+/** The silk at launch; without it, only the logo and the loading. */
+function OpeningCard() {
+  const { t } = useI18n();
+  const [on, setOn] = useState(openingAnimation);
+  function toggle() {
+    setOn(!on);
+    setOpeningAnimation(!on);
+  }
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="opening-title"><Sparkles aria-hidden="true" />{t('settings.opening.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby="opening-title" onClick={toggle}><span /></button>
+    </div>
+    <p className="hint">{t('settings.opening.hint')}</p>
   </section>;
 }
 
@@ -559,6 +578,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
       case 'general': return <>
         <LanguageCard />
         <AppearanceCard />
+        <OpeningCard />
         <TextSizeCard />
         <ListDensityCard />
         {explorerAvailable && <ExplorerCard live={live} />}

@@ -3,7 +3,9 @@ import { Check, Clock, ExternalLink, Info, KeyRound, Languages, Loader2, LockOpe
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { rich, useI18n } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
+import type { Live } from './live';
 import { PasswordField } from './PasswordField';
+import { isWindows } from './platform';
 import { useFromStore } from './storeInstall';
 import { LanguagePicker } from './i18n/LanguagePicker';
 
@@ -29,6 +31,14 @@ export function useDelayed(active: boolean, delay = 500): boolean {
     return () => window.clearTimeout(timer);
   }, [active, delay]);
   return active && shown;
+}
+
+/**
+ * On Linux the start reads the credentials from the system keyring, which may
+ * be waiting for its password: true to say so instead of a bare wait.
+ */
+export function useKeyringWait(live: Live): boolean {
+  return useDelayed(live.startPending) && !isWindows;
 }
 
 /** Where the API credentials come from; the hash never reaches the window. */

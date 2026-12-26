@@ -12,11 +12,15 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   folders on this PC do not upload the replaced content again.
 - **Cancel a running download** from Transfers, not only one that is waiting:
   it stops at once and the part already downloaded is deleted.
+- **A new opening**: at launch, silk parts over the logo and then over the
+  window, without making you wait. Turn it off in Settings, General, Opening
+  animation to see only the logo and the loading.
 
 ### Changed
 
 - The catalog on this PC moves to a new format when the archive opens: an
   earlier GramVault can no longer open it.
+- Opening another archive shows the logo and the loading instead of a card.
 
 ### Fixed
 
