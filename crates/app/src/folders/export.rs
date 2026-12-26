@@ -107,7 +107,10 @@ pub struct ExportReport {
     pub root: PathBuf,
     pub manifest: PathBuf,
     pub summary: ExportSummary,
+    /// Every entry was written and still matches its fingerprint.
     pub complete: bool,
+    /// The final check of the files on disk; None while files are pending.
+    pub verify: Option<VerifyReport>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -199,19 +202,19 @@ impl ManifestWriter {
         Ok(())
     }
 
-    fn finish(mut self, target: &Path) -> Result<(ExportSummary, bool), ExportError> {
-        let complete = self.summary.complete();
+    /// The manifest never says complete here: only [`settle`] may, after
+    /// checking the files.
+    fn finish(mut self, target: &Path) -> Result<ExportSummary, ExportError> {
         write!(
             self.file,
-            "],\"summary\":{},\"complete\":{}}}",
+            "],\"summary\":{},\"complete\":false}}",
             serde_json::to_string(&self.summary).map_err(|_| ExportError::Io)?,
-            complete
         )?;
         let temp = self.file.into_inner().map_err(|_| ExportError::Io)?;
         temp.as_file().sync_all()?;
         temp.persist_noclobber(long_target(target)?)
             .map_err(|_| ExportError::Io)?;
-        Ok((self.summary, complete))
+        Ok(self.summary)
     }
 }
 
@@ -440,22 +443,37 @@ pub async fn export_folder_with(
         }
     }
     let manifest = export_root.join(MANIFEST);
-    let (summary, complete) = writer.finish(&manifest)?;
+    let summary = writer.finish(&manifest)?;
+    let (mut complete, mut verify) = (false, None);
+    if summary.pending == 0 {
+        let mut written = read_manifest(&export_root)?;
+        verify = settle(&export_root, &mut written)?;
+        complete = written.complete;
+        if complete {
+            save_manifest(&export_root, &written)?;
+        }
+    }
     Ok(ExportReport {
         root: export_root,
         manifest,
         summary,
         complete,
+        verify,
     })
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct VerifyReport {
+    /// Entries that match, folders included.
     pub verified: u64,
+    /// The files among them.
+    pub files: u64,
     /// Paths recorded as written whose bytes or type no longer match.
     pub mismatched: Vec<String>,
     /// Entries recorded as not written (to resume or investigate).
     pub incomplete: Vec<String>,
+    /// The folders among the last two: not files, so counted apart.
+    pub folders: Vec<String>,
 }
 
 fn read_manifest(root: &Path) -> Result<Manifest, ExportError> {
@@ -500,8 +518,60 @@ fn entry_ok(entry: &ManifestEntry, path: &Path) -> bool {
     }
 }
 
+/// Checks every entry recorded as written against the disk.
+fn check(root: &Path, entries: &[ManifestEntry]) -> Result<VerifyReport, ExportError> {
+    let mut report = VerifyReport::default();
+    for entry in entries {
+        let folder = entry.kind == "dir";
+        if entry.outcome != Outcome::Ok {
+            report.incomplete.push(entry.path.clone());
+        } else if entry_ok(entry, &entry_path(root, &entry.path)?) {
+            report.verified += 1;
+            report.files += u64::from(!folder);
+            continue;
+        } else {
+            report.mismatched.push(entry.path.clone());
+        }
+        if folder {
+            report.folders.push(entry.path.clone());
+        }
+    }
+    Ok(report)
+}
+
+/// Decides whether the export is complete: with nothing pending, every file
+/// is read again, because one written by an earlier pass may have been
+/// removed or changed since (#122). Such a file keeps its outcome, so a
+/// resume reports it without downloading it again.
+fn settle(root: &Path, manifest: &mut Manifest) -> Result<Option<VerifyReport>, ExportError> {
+    if manifest.summary.pending > 0 {
+        manifest.complete = false;
+        return Ok(None);
+    }
+    let verify = check(root, &manifest.entries)?;
+    manifest.complete = manifest.summary.complete() && verify.mismatched.is_empty();
+    Ok(Some(verify))
+}
+
+/// Replaces the manifest of `root` atomically.
+fn save_manifest(root: &Path, manifest: &Manifest) -> Result<(), ExportError> {
+    let mut temp = tempfile::Builder::new()
+        .prefix(".gramvault-manifest-")
+        .tempfile_in(crate::cache::extended(root)?)?;
+    {
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        serde_json::to_writer(&mut writer, manifest).map_err(|_| ExportError::Io)?;
+        writer.flush()?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist(long_target(&root.join(MANIFEST))?)
+        .map_err(|_| ExportError::Io)?;
+    Ok(())
+}
+
 /// Retries, in the same folder, every entry the manifest records as not
-/// written. Finished entries are left untouched and an existing file is
+/// written. Finished entries are left untouched, even when their file is
+/// gone or changed (the final check reports them), and an existing file is
 /// never overwritten. The manifest is replaced atomically at the end; the
 /// head is unchanged because blobs are immutable.
 pub async fn resume_export(
@@ -559,53 +629,23 @@ pub async fn resume_export(
     for entry in &manifest.entries {
         summary.count(entry);
     }
-    manifest.complete = summary.complete();
     manifest.summary = summary;
-    let target = root.join(MANIFEST);
+    let before = manifest.complete;
+    let verify = settle(root, &mut manifest)?;
     // A pass that only found the same download still running rewrites nothing.
-    if !changed {
-        return Ok(ExportReport {
-            root: root.to_path_buf(),
-            manifest: target,
-            summary,
-            complete: manifest.complete,
-        });
+    if changed || manifest.complete != before {
+        save_manifest(root, &manifest)?;
     }
-    let mut temp = tempfile::Builder::new()
-        .prefix(".gramvault-manifest-")
-        .tempfile_in(crate::cache::extended(root)?)?;
-    {
-        let mut writer = BufWriter::new(temp.as_file_mut());
-        serde_json::to_writer(&mut writer, &manifest).map_err(|_| ExportError::Io)?;
-        writer.flush()?;
-    }
-    temp.as_file().sync_all()?;
-    temp.persist(long_target(&target)?)
-        .map_err(|_| ExportError::Io)?;
     Ok(ExportReport {
         root: root.to_path_buf(),
-        manifest: target,
+        manifest: root.join(MANIFEST),
         summary,
         complete: manifest.complete,
+        verify,
     })
 }
 
 /// Checks an export using only its manifest and the files on disk.
 pub fn verify_export(root: &Path) -> Result<VerifyReport, ExportError> {
-    let manifest = read_manifest(root)?;
-    let mut report = VerifyReport::default();
-    for entry in &manifest.entries {
-        if entry.outcome != Outcome::Ok {
-            report.incomplete.push(entry.path.clone());
-            continue;
-        }
-        let path = entry_path(root, &entry.path)?;
-        let ok = entry_ok(entry, &path);
-        if ok {
-            report.verified += 1;
-        } else {
-            report.mismatched.push(entry.path.clone());
-        }
-    }
-    Ok(report)
+    check(root, &read_manifest(root)?.entries)
 }

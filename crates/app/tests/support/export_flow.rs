@@ -243,6 +243,140 @@ async fn an_export_without_waiting_fetches_one_file_at_a_time_and_completes_on_r
     assert!(verified.incomplete.is_empty() && verified.mismatched.is_empty());
 }
 
+/// Telegram goes away after the first file.
+struct OneFile<'a> {
+    fake: &'a Fake,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl gramvault_app::transfers::DownloadTransport for OneFile<'_> {
+    async fn download(
+        &self,
+        locator: RemoteLocator,
+        bytes: u64,
+        staging: PathBuf,
+    ) -> Result<(), RemoteError> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Err(RemoteError::Unavailable);
+        }
+        self.fake.download(locator, bytes, staging).await
+    }
+}
+
+/// Exports a.txt, loses the connection before b.txt, lets `meanwhile` touch
+/// the written a.txt, then resumes. A resumed export may call itself complete
+/// only when every file it lists still matches (#122).
+async fn resume_after(meanwhile: fn(&Path), intact: bool) {
+    use gramvault_app::folders::resume_export;
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    put_file(&rig, docs, "b.txt", b"beta\n").await;
+    let service = downloads(&rig);
+    let out = rig.path("resume-changed");
+    fs::create_dir(&out).unwrap();
+    let transport = OneFile {
+        fake: &rig.fake,
+        calls: Default::default(),
+    };
+    let first = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &transport,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!((first.summary.failed, first.complete), (1, false));
+    let written = first.root.join("a.txt");
+    assert_eq!(fs::read(&written).unwrap(), b"alpha\n");
+    meanwhile(&written);
+    let left = fs::read(&written).ok();
+
+    let resumed = resume_export(&service, &first.root, &rig.fake, None)
+        .await
+        .unwrap();
+    assert_eq!(fs::read(first.root.join("b.txt")).unwrap(), b"beta\n");
+    assert_eq!(
+        fs::read(&written).ok(),
+        left,
+        "a.txt is left as it was found"
+    );
+    let verified = verify_export(&first.root).unwrap();
+    let unsound = [verified.mismatched, verified.incomplete].concat();
+    let expected: &[&str] = if intact { &[] } else { &["a.txt"] };
+    assert_eq!(unsound, expected);
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(first.root.join(MANIFEST)).unwrap()).unwrap();
+    assert_eq!(
+        (resumed.complete, manifest.complete),
+        (intact, intact),
+        "reported and written completion"
+    );
+    let report = resumed.verify.expect("nothing is pending");
+    assert_eq!(report.mismatched, expected);
+    assert_eq!(report.files, 2 - expected.len() as u64);
+    if !intact {
+        // The right file put back by hand makes the export complete, offline.
+        fs::write(&written, b"alpha\n").unwrap();
+        let again = resume_export(&service, &first.root, &NoNetwork, None)
+            .await
+            .unwrap();
+        assert!(again.complete);
+    }
+}
+
+/// Folders removed from an export are told apart from the files in them.
+#[tokio::test]
+async fn missing_folders_are_reported_apart_from_files() {
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    let inner = put_dir(&rig, docs, "Inner").await;
+    put_dir(&rig, docs, "Empty").await;
+    put_file(&rig, inner, "a.txt", b"alpha\n").await;
+    let out = rig.path("missing-folders");
+    fs::create_dir(&out).unwrap();
+    let done = export_folder(
+        &downloads(&rig),
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &rig.fake,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(done.complete);
+    fs::remove_dir_all(done.root.join("Inner")).unwrap();
+    fs::remove_dir(done.root.join("Empty")).unwrap();
+    let mut report = verify_export(&done.root).unwrap();
+    report.mismatched.sort();
+    report.folders.sort();
+    assert_eq!(report.mismatched, ["Empty", "Inner", "Inner/a.txt"]);
+    assert_eq!(report.folders, ["Empty", "Inner"]);
+    assert_eq!(report.files, 0);
+}
+
+#[tokio::test]
+async fn a_resumed_export_with_its_files_unchanged_is_complete() {
+    resume_after(|_| {}, true).await;
+}
+
+#[tokio::test]
+async fn a_resumed_export_is_not_complete_when_a_written_file_is_missing() {
+    resume_after(|file| fs::remove_file(file).unwrap(), false).await;
+}
+
+#[tokio::test]
+async fn a_resumed_export_is_not_complete_when_a_written_file_was_changed() {
+    // Same length: only the fingerprint tells.
+    resume_after(|file| fs::write(file, b"ALPHA\n").unwrap(), false).await;
+}
+
 struct Halt;
 impl gramvault_app::transfers::Clock for Halt {
     fn now_ms(&self) -> i64 {

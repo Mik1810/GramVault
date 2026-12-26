@@ -8,9 +8,7 @@
 use crate::{
     bootstrap::{BootstrapError, UnlockCredential},
     cache::{CacheError, DownloadArea},
-    folders::{
-        ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
-    },
+    folders::{ExportError, ImportError, ImportService, export_folder, resume_export},
     live_session::{LiveError, LiveSession},
     recovery::{
         CheckpointJob, CheckpointOptions, CheckpointReport, CheckpointStep, Reconciler,
@@ -1618,16 +1616,29 @@ impl LiveVault {
                 }
             }
         };
-        if report.summary.pending > 0 {
+        let Some(verify) = report.verify else {
             return Ok(ExportStep::Running(report.root));
-        }
-        let verify = verify_export(&report.root)?;
+        };
+        // Files and folders apart; enough names for the notice, the counts
+        // say how many there are.
+        let folders: std::collections::HashSet<&String> = verify.folders.iter().collect();
+        let unsound: Vec<&String> = verify
+            .mismatched
+            .iter()
+            .chain(&verify.incomplete)
+            .filter(|path| !folders.contains(path))
+            .collect();
         Ok(ExportStep::Done(json!({
             "complete": report.complete,
             "ok": report.summary.ok,
             "failed": report.summary.failed,
             "renamed": report.summary.renamed,
             "verified": verify.verified,
+            "files": verify.files,
+            "unsound": unsound.len(),
+            "unsound_names": &unsound[..unsound.len().min(20)],
+            "folders": verify.folders.len(),
+            "folder_names": &verify.folders[..verify.folders.len().min(20)],
             "mismatched": verify.mismatched.len(),
             "incomplete": verify.incomplete.len(),
         })))

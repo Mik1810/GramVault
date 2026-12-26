@@ -3,6 +3,7 @@ import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Sh
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { Entry, Folder } from './demo';
 import { startDownloads } from './downloads';
+import { readExport } from './exportResult';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
 import { folderName } from './Explorer';
@@ -99,6 +100,13 @@ function outcome(item: Finished): string {
       const skipped = (result.skipped ?? []).map((entry) => itemReason(entry.name, skipReason(entry.reason))).join(' - ');
       if (!items && skipped) return t('toast.notUploaded', { skipped });
       return [t('toast.queuedUpload', { items }), skipped ? t('toast.skippedList', { list: skipped }) : ''].filter(Boolean).join(' ');
+    }
+    case 'export_vault': {
+      const { complete, files, unsound, folders, names } = readExport(item.result);
+      if (complete) return t('toast.exportDone', { count: files });
+      const list = names.join(', ');
+      const count = unsound || folders;
+      return t(unsound ? 'toast.exportIncomplete' : 'toast.exportFolders', { count, names: count > names.length ? t(unsound ? 'toast.exportMore' : 'toast.exportMoreFolders', { names: list, count: count - names.length }) : list });
     }
     case 'background_drain': {
       const drained = result as { all_confirmed?: boolean; failed?: number };
@@ -246,7 +254,8 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   // Problems stay on screen until closed, like skipped items.
   const skipped = (partial.skipped?.length ?? 0) + (Array.isArray(partial.failed) && last?.command !== 'background_drain' ? partial.failed.length : 0)
     + (last && channelChecks.has(last.command) ? checkProblems(last.result).length : 0);
-  const fades = !!last && last.ok && !skipped && !busy && !task && !live.notice && message === outcome(last);
+  const unsound = !!last && last.ok && last.command === 'export_vault' && !readExport(last.result).complete;
+  const fades = !!last && last.ok && !skipped && !unsound && !busy && !task && !live.notice && message === outcome(last);
   const [fading, setFading] = useState<Finished | null>(null);
   useEffect(() => {
     if (!fades || !last) return;
@@ -273,7 +282,7 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   const nothingQueued = (last?.command === 'import_paths' && last.ok && skipped > 0 && !queued.files && !queued.folders)
     || (!!last?.ok && Array.isArray(queued.failed) && queued.failed.length > 0 && last.command !== 'background_drain')
     || (!!last && channelChecks.has(last.command) && last.ok && checkProblems(last.result).length > 0);
-  const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued) && last !== hidden);
+  const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued || unsound) && last !== hidden);
   // A check that found problems carries its full report, opened on request.
   const report = !!last && last.ok && channelChecks.has(last.command) && message === outcome(last) && checkProblems(last.result).length > 0;
   // A failed command keeps its technical detail one click away.

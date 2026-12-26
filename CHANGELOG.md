@@ -2,6 +2,14 @@
 
 All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- An export says it is complete only when every file is there and matches its
+  fingerprint; otherwise the notice names the files that are missing or
+  different. Before, it always reported success (#122).
+
 ## [1.9.0] - 2026-12-26
 
 ### Added

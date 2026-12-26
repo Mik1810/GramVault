@@ -603,6 +603,7 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
   position: fixed; right: 16px; bottom: 36px; z-index: 6; display: flex; align-items: center; gap: 12px; max-width: min(520px, calc(100vw - 32px));
   padding: 10px 14px; background: var(--layer); border: 1px solid var(--stroke-strong); border-left: 3px solid var(--accent);
   border-radius: 6px; box-shadow: 0 8px 24px #00000080;
+  overflow-wrap: anywhere;
 }
 .toast.failed { border-left-color: var(--danger); }
 .toast:has(.toast-close) { position: relative; padding-right: 40px; }
