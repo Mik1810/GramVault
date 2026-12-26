@@ -20,6 +20,8 @@ The file that opens is a copy on your PC. Editing it does not change the archive
 
 Select a video or a piece of music: the Details pane shows **Watch** or **Listen**. It starts while the file is still arriving from Telegram, and you can jump to any point. **Maximize** gives a film the whole window. It works with files stored in parts and with encrypted archives too.
 
+<img class="shot" src="/images/player.png" alt="A video playing in the Details pane">
+
 What arrives is kept only while the file is open here, and deleted when you close it or choose another file. To keep the film, use **Download**. If the PC is switched off or GramVault stops suddenly, the leftovers go the next time you open that archive with a connection.
 
 It plays what the system can play: usually MP4 with H.264, WebM, MP3, M4A, FLAC and WAV. For the other formats, such as AVI, download the file and open it with your player.
@@ -32,7 +34,7 @@ It plays what the system can play: usually MP4 with H.264, WebM, MP3, M4A, FLAC 
 
 ## While a download runs
 
-Downloads run in the background: you can keep browsing, and you can queue more. [Transfers](./transfers) shows the download in progress and the ones waiting; you can remove a waiting download from the queue.
+Downloads run in the background: you can keep browsing, and you can queue more. [Transfers](./transfers) shows the download in progress and the ones waiting; you can cancel either. Cancelling the one in progress deletes the part already downloaded.
 
 The queue stays on this PC. If you quit GramVault or switch archives, downloads resume when you reopen the same archive with a connection. For a file stored in parts, GramVault keeps the parts it has finished and verified, then resumes at the next one.
 
