@@ -10,6 +10,7 @@ import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { finished, line } from './progressText';
 import { nextScope, shownOutcome, type Scope } from './toastScope';
 import { reasonText } from './LeftOutDialog';
 import { UpdateNotice } from './UpdateNotice';
@@ -68,11 +69,11 @@ function outcome(item: Finished): string {
     }
     case 'apply_left_out': {
       const put = (item.result ?? {}) as { applied?: number; failed?: { reason: string }[] };
-      if (put.failed?.length) return t('leftOut.partial', { done: put.applied ?? 0, refused: put.failed.map((entry) => reasonText(entry.reason)).join(' · ') });
+      if (put.failed?.length) return t('leftOut.partial', { done: put.applied ?? 0, refused: put.failed.map((entry) => reasonText(entry.reason)).join(' - ') });
       return t('leftOut.applied', { count: put.applied ?? 0 });
     }
     case 'queue_downloads': return t('toast.downloadsQueued');
-    case 'cancel_download': return t('toast.downloadCancelled');
+    case 'cancel_download': return t((item.result as { cancelled?: boolean } | null)?.cancelled === false ? 'toast.downloadEnded' : 'toast.downloadCancelled');
     case 'retry_operation': return t('toast.requeued');
     case 'cancel_operation': {
       const outcome = (item.result as { outcome?: string } | null)?.outcome;
@@ -95,7 +96,7 @@ function outcome(item: Finished): string {
       const files = result.files ? t('toast.files', { count: result.files }) : '';
       const folders = result.folders ? t('toast.folders', { count: result.folders }) : '';
       const items = files && folders ? t('toast.both', { files, folders }) : files || folders;
-      const skipped = (result.skipped ?? []).map((entry) => itemReason(entry.name, skipReason(entry.reason))).join(' · ');
+      const skipped = (result.skipped ?? []).map((entry) => itemReason(entry.name, skipReason(entry.reason))).join(' - ');
       if (!items && skipped) return t('toast.notUploaded', { skipped });
       return [t('toast.queuedUpload', { items }), skipped ? t('toast.skippedList', { list: skipped }) : ''].filter(Boolean).join(' ');
     }
@@ -106,7 +107,7 @@ function outcome(item: Finished): string {
     }
     case 'startup_check': case 'reconnect_check': {
       const check = (item.result ?? {}) as Check;
-      const problems = checkProblems(item.result).join(' · ');
+      const problems = checkProblems(item.result).join(' - ');
       const after = item.command === 'reconnect_check';
       const line = problems ? t(after ? 'toast.checkProblemsAfter' : 'toast.checkProblems', { problems }) : t(after ? 'toast.checkOkAfter' : 'toast.checkOk');
       return [line, check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : ''].filter(Boolean).join(' ');
@@ -114,7 +115,7 @@ function outcome(item: Finished): string {
     case 'channel_recheck': {
       // Shown only when something is new: a block, lost access or changes applied.
       const check = (item.result ?? {}) as Check;
-      const problems = checkProblems(item.result).join(' · ');
+      const problems = checkProblems(item.result).join(' - ');
       const applied = check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : '';
       return [problems ? t('toast.checkProblems', { problems }) : '', applied].filter(Boolean).join(' ') || t('toast.checkOk');
     }
@@ -126,7 +127,7 @@ function outcome(item: Finished): string {
       // A selection: some elements may be refused while the others go ahead.
       const batch = item.result as { done?: number; failed?: { name: string | null; reason: string }[] } | null;
       if (batch?.failed?.length) {
-        const refused = batch.failed.map((entry) => itemReason(entry.name, failureReason(entry.reason))).join(' · ');
+        const refused = batch.failed.map((entry) => itemReason(entry.name, failureReason(entry.reason))).join(' - ');
         return t('toast.partial', { title, done: batch.done ?? 0, refused });
       }
       if (batch?.done && batch.done > 1) return t('toast.queuedMany', { title, count: batch.done });
@@ -164,6 +165,8 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
   const fresh = transfer && transfer.direction === wanted ? transfer : null;
   if (fresh) {
     const list = sticky.current.samples;
+    // The pause between two parts says nothing about the speed of the next.
+    if (list.length && fresh.waiting) list.length = 0;
     if (list.length && fresh.done < list[list.length - 1].done) list.length = 0;
     list.push({ at: now, done: fresh.done });
     while (list.length > 2 && now - list[0].at > 8000) list.shift();
@@ -173,7 +176,7 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
   const first = sticky.current.samples[0];
   const rate = fresh && first && now - first.at > 1000 ? (fresh.done - first.done) / ((now - first.at) / 1000) : 0;
   const percent = shown && shown.total > 0 ? Math.min(100, Math.floor((shown.done / shown.total) * 100)) : null;
-  const finishing = shown !== null && !fresh;
+  const finishing = shown !== null && finished(wanted, fresh);
   const eta = fresh && rate > 0 ? remaining((fresh.total - fresh.done) / rate) : '';
   const title = wanted === 'upload' ? t('progress.upload') : busy === 'open_file' ? t('progress.open') : t('progress.download');
   return <div className="progress">
@@ -185,8 +188,9 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
       <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${finishing ? 100 : percent}%` }} />
     </div>
     <p className="hint">{!shown ? (wanted === 'upload' ? t('progress.preparing') : t('progress.starting'))
-      : finishing ? t('progress.finishing', { size: megabytes(shown.total) })
-        : [t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) }), rate > 0 ? t('progress.rate', { rate: megabytes(rate) }) : '', eta].filter(Boolean).join(' · ')}</p>
+      : finishing ? t(wanted === 'upload' ? 'progress.finishing' : 'progress.saving', { size: megabytes(shown.total) })
+        : line('', [rate > 0 ? t('progress.ofAt', { done: megabytes(shown.done), total: megabytes(shown.total), rate: megabytes(rate) })
+          : t('progress.of', { done: megabytes(shown.done), total: megabytes(shown.total) })], eta)}</p>
   </div>;
 }
 type Failure = { name: string | null; kind: string; reason: string | null };

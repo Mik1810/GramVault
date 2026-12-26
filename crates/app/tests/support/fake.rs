@@ -442,14 +442,19 @@ impl RemoteBackend for Fake {
         })
     }
 
-    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
+    async fn cancel(
+        &self,
+        chat: ChatId,
+        temporary_message_id: i64,
+        caption: &str,
+    ) -> Result<bool, RemoteError> {
         self.write(|state| {
             state.check_access()?;
-            let Some(index) = state
-                .pending
-                .iter()
-                .position(|request| request.chat == chat && request.id == temporary_message_id)
-            else {
+            let Some(index) = state.pending.iter().position(|request| {
+                request.chat == chat
+                    && request.id == temporary_message_id
+                    && request.caption == caption
+            }) else {
                 return Ok(false);
             };
             state.pending.remove(index);

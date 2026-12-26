@@ -18,6 +18,16 @@ pub fn send_document(chat_id: i64, path: &str, caption: &str) -> Value {
     })
 }
 
+/// Adds a small JPEG to a request of [`send_document`], shown by Telegram and
+/// read back for the grid (#121): at most 320 px and 200 KB.
+pub fn with_thumbnail(mut request: Value, path: &str, width: u32, height: u32) -> Value {
+    request["input_message_content"]["document"]["thumbnail"] = json!({
+        "@type":"inputThumbnail","thumbnail":{"@type":"inputFileLocal","path":path},
+        "width":width,"height":height
+    });
+    request
+}
+
 /// Bounds TDLib's own file cache (pinned schema: size, ttl, count,
 /// immunity_delay, file_types, chat_ids, exclude_chat_ids,
 /// return_deleted_file_statistics, chat_limit). TDLib keeps files younger
@@ -27,6 +37,15 @@ pub fn optimize_storage(size_limit_bytes: i64, immunity_delay_seconds: i32) -> V
     json!({
         "@type":"optimizeStorage","size":size_limit_bytes,"ttl":-1,"count":-1,
         "immunity_delay":immunity_delay_seconds,"file_types":[],"chat_ids":[],
+        "exclude_chat_ids":[],"return_deleted_file_statistics":false,"chat_limit":0
+    })
+}
+
+/// Deletes every small picture in TDLib's folder; the remote ones stay.
+pub fn forget_thumbnails() -> Value {
+    json!({
+        "@type":"optimizeStorage","size":0,"ttl":0,"count":0,"immunity_delay":0,
+        "file_types":[{"@type":"fileTypeThumbnail"}],"chat_ids":[],
         "exclude_chat_ids":[],"return_deleted_file_statistics":false,"chat_limit":0
     })
 }
@@ -89,6 +108,22 @@ pub fn storage_statistics() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_carries_a_thumbnail_only_when_given_one() {
+        let plain = send_document(-100, "a.jpg", "caption");
+        let document = &plain["input_message_content"]["document"];
+        assert!(document["thumbnail"].is_null());
+        let request = with_thumbnail(plain.clone(), "small.jpg", 320, 213);
+        assert_eq!(
+            request["input_message_content"]["document"]["thumbnail"],
+            json!({"@type":"inputThumbnail","thumbnail":{"@type":"inputFileLocal","path":"small.jpg"},
+                "width":320,"height":213})
+        );
+        let mut same = request;
+        same["input_message_content"]["document"]["thumbnail"] = Value::Null;
+        assert_eq!(same, plain);
+    }
 
     #[test]
     fn storage_requests_match_the_pinned_schema() {

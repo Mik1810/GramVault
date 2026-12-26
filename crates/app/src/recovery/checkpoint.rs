@@ -405,6 +405,7 @@ impl CheckpointJob {
                 caption: caption.clone(),
                 source,
                 name: None,
+                whole: None,
             })
             .await;
         self.in_flight = Some(InFlight {

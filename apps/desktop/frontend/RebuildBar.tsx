@@ -33,6 +33,6 @@ export function RebuildBar({ rebuild, transfer }: { rebuild: Rebuild; transfer: 
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
       <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${percent}%` }} />
     </div>
-    <p className="hint">{[detail, left !== null ? remaining(left) : ''].filter(Boolean).join(' · ')}</p>
+    <p className="hint">{[detail, left !== null ? remaining(left) : ''].filter(Boolean).join(' - ')}</p>
   </div>;
 }

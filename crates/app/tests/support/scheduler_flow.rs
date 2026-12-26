@@ -2,6 +2,7 @@ use super::*;
 use gramvault_app::{
     committer::EventDocument,
     session::SessionEffect,
+    transfer_progress::UploadFrame,
     transfers::{
         CancelOutcome, CancelRegistry, CancelService, Clock as SchedulerClock, ExpectedDocument,
         Limits, RetryPolicy, Scheduler, Stager, SystemClock, UploadService, UploadStep,
@@ -36,6 +37,8 @@ struct Probe {
     active: AtomicUsize,
     peak: AtomicUsize,
     sends: AtomicUsize,
+    /// What the progress bar was told of files in parts.
+    frames: std::sync::Mutex<Vec<UploadFrame>>,
 }
 
 impl Probe {
@@ -48,6 +51,7 @@ impl Probe {
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             sends: AtomicUsize::new(0),
+            frames: Default::default(),
         })
     }
 }
@@ -78,6 +82,10 @@ impl UploadTransport for Probe {
         expected: ExpectedDocument,
     ) -> Result<Option<RemoteLocator>, RemoteError> {
         self.fake.find_confirmed(expected).await
+    }
+
+    async fn upload_frame(&self, _id: OperationId, frame: UploadFrame) {
+        self.frames.lock().unwrap().push(frame);
     }
 }
 
@@ -624,6 +632,37 @@ async fn a_file_with_its_copy_already_staged_passes_the_files_that_wait() {
     assert_eq!(bed.states(&head).await, vec![OperationState::Complete; 2]);
 }
 
+/// The bar counts the whole file: every part says where it stands, also when
+/// it is only looked for on the channel, as after a restart.
+#[tokio::test]
+async fn every_part_sent_or_looked_for_tells_the_bar_where_it_stands() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..10_000_u32).map(|n| (n % 251) as u8).collect();
+    let id = bed.submit_file("large.bin", &large).await;
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    probe.fake.script([Mode::Confirm, Mode::Pending]);
+    let upload = bed.upload();
+    while upload.advance(id, 0, &*probe).await.unwrap() != UploadStep::Reconcile {}
+    upload.advance(id, 0, &*probe).await.unwrap();
+    let frames = probe.frames.lock().unwrap().clone();
+    let seen: Vec<_> = frames
+        .iter()
+        .map(|frame| (frame.before, frame.part, frame.stored_part, frame.whole))
+        .collect();
+    let first = frames[0].part;
+    assert_eq!(
+        seen,
+        [
+            (0, first, first, 10_000),
+            (first, first, first, 10_000),
+            (first, first, first, 10_000)
+        ]
+    );
+    assert_eq!(frames[0].staged, format!("{id}.p001.ready"));
+    assert_eq!(frames[1].staged, format!("{id}.p002.ready"));
+}
+
 #[tokio::test]
 async fn sent_parts_left_on_disk_are_removed_before_the_next_one() {
     let (mut bed, fake) = Bed::new(Rig::new().await);
@@ -825,6 +864,74 @@ async fn every_part_takes_its_turn_before_new_whole_files() {
     scheduler.rebuild().await.unwrap();
     scheduler.run_until_idle(0).await.unwrap();
     assert_eq!(bed.state(large).await.state, OperationState::Complete);
+}
+
+/// The copy of an upload cancelled while being sent stays only until the send
+/// is known to be over: two large ones would leave no room for others.
+#[tokio::test]
+async fn a_cancelled_send_gives_its_space_back_once_stopped() {
+    let whole = |bed: &mut Bed| bed.staging = (10_000, 10_000, None);
+    let parts = |bed: &mut Bed| bed.staging = (10_000, 4_000, Some(4_000));
+    for set in [whole as fn(&mut Bed), parts] {
+        let (mut bed, fake) = Bed::new(Rig::new().await);
+        set(&mut bed);
+        let id = bed.submit_file("large.bin", &[1; 8_000]).await;
+        fake.script([Mode::Pending]);
+        let probe = Probe::new(fake, Duration::ZERO, false);
+        bed.round(&probe).await;
+        let upload = bed.upload();
+        assert_eq!(upload.unsettled().await, [], "not cancelled yet");
+        assert_eq!(upload.settle(id, &probe.fake).await, None);
+        bed.cancel().cancel(id).await.unwrap();
+        let held = bed.staged_bytes();
+        assert!(held > 0);
+        assert_eq!(upload.clean_staging().await, 0);
+        assert_eq!(bed.staged_bytes(), held);
+        drop(probe);
+
+        // Closed before it could ask: the next run does.
+        let (bed, fake) = bed.reopen();
+        let upload = bed.upload();
+        assert_eq!(upload.unsettled().await, [id]);
+        fake.deny(true);
+        assert_eq!(upload.settle(id, &fake).await, None);
+        assert_eq!(bed.staged_bytes(), held, "unknown: the copy stays");
+        fake.deny(false);
+        // A large file meanwhile waits for that space instead of failing.
+        let next = bed.submit_file("next.bin", &[2; 8_000]).await;
+        let probe = Probe::new(fake, Duration::ZERO, false);
+        bed.round(&probe).await;
+        assert_ne!(bed.state(next).await.state, OperationState::Failed);
+        bed.cancel().cancel(next).await.unwrap();
+        let fake = &probe.fake;
+        fake.clear_script();
+        assert_eq!(upload.settle(id, fake).await, Some(true));
+        upload.settle_closed(fake).await;
+        upload.clean_staging().await;
+        assert_eq!(bed.staged_bytes(), 0);
+        assert_eq!(upload.unsettled().await, []);
+        assert_eq!(bed.state(id).await.state, OperationState::Cancelled);
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_send_that_had_arrived_needs_no_copy() {
+    let (bed, fake) = Bed::new(Rig::new().await);
+    let id = bed.submit_file("arrived.txt", FILE).await;
+    fake.script([Mode::Early]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    let upload = bed.upload();
+    // Sent, and not yet looked for on the channel.
+    for _ in 0..5 {
+        if upload.advance(id, 0, &*probe).await.unwrap() == UploadStep::Reconcile {
+            break;
+        }
+    }
+    assert_eq!(bed.state(id).await.state, OperationState::DataSending);
+    assert!(bed.staged_bytes() > 0);
+    bed.cancel().cancel(id).await.unwrap();
+    upload.settle_closed(&probe.fake).await;
+    assert_eq!(bed.staged_bytes(), 0);
 }
 
 /// Files whose names only look like staged ones are nobody's.

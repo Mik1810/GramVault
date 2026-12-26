@@ -10,6 +10,7 @@ GramVault per Linux (#60) è la stessa app Tauri su WebKitGTK, solo x86_64. Il `
 - **Cartella dati**: `~/.local/share/gramvault`. Download in quella indicata da xdg-user-dirs, altrimenti `~/Downloads`.
 - **Rete**: al posto di `GetNetworkConnectivityHint` la connettività di NetworkManager (D-Bus di sistema, proprietà `Connectivity`), letta una volta al secondo da un thread a parte ([network.rs](../crates/platform/src/network.rs)); come su Windows, a TDLib si inoltrano solo i cambi. Senza il controllo di connettività di NetworkManager (`ConnectivityCheckEnabled` falso, come in WSL) "limitata" e "portale" sono stime e non contano come rete assente; senza NetworkManager l'app lascia fare a TDLib.
 - **WSL**: l'app imposta da sola `WEBKIT_DISABLE_DMABUF_RENDERER=1` quando trova `WSL_DISTRO_NAME`, perché in WSLg il renderer DMA-BUF di WebKitGTK lascia la finestra vuota.
+- **VirtualBox e VMware con il 3D**: con la scheda simulata (`vmwgfx`) l'app imposta da sola `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1` ([graphics.rs](../apps/desktop/src/graphics.rs)), perché WebKitGTK perde le icone e lascia riquadri neri. Vale la scelta dell'utente, se la variabile c'è già.
 
 ## Build locale in WSL
 

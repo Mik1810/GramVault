@@ -5,13 +5,14 @@ import { failureReason, operationKind, remaining } from './EditBar';
 import type { Live, Transfer } from './live';
 import { dateFormat, numberFormat, t } from './i18n';
 import { errorText } from './i18n/errors';
+import { line } from './progressText';
 
 type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
   bytes_done: number | null; bytes_total: number | null; attempts: number; retry_in_ms: number | null;
   reason: string | null; at: string;
-  /** A file in parts: how many, the one being sent and its size. */
-  parts?: number | null; part?: number | null; part_bytes?: number | null;
+  /** A file in parts: how many, and the one being sent. */
+  parts?: number | null; part?: number | null;
 };
 type Listing = {
   vault_id: string; active: Entry[]; recent: Entry[];
@@ -20,7 +21,7 @@ type Listing = {
 
 const kindIcons: Record<string, typeof Upload> = {
   upload: Upload, create_folder: FolderPlus, rename: PencilLine, move: ArrowRightLeft,
-  trash: Trash2, restore: RotateCcw, new_version: FilePlus2, purge: XCircle,
+  trash: Trash2, restore: RotateCcw, new_version: FilePlus2, restore_version: RotateCcw, purge: XCircle,
 };
 
 const stageNames = ['queued', 'preparing', 'uploading', 'confirming', 'checking', 'retry', 'complete', 'failed', 'cancelled'] as const;
@@ -56,7 +57,9 @@ const SPEED_WINDOW_MS = 10_000;
 function useTimeLeft(id: string | null, sent: Transfer | null): number | null {
   const samples = useRef<{ id: string | null; points: { at: number; done: number }[] }>({ id: null, points: [] });
   if (samples.current.id !== id) samples.current = { id, points: [] };
-  if (!sent) return null;
+  // The pause between two parts says nothing about the speed of the next.
+  if (sent?.waiting) samples.current.points = [];
+  if (!sent || sent.waiting) return null;
   const now = Date.now();
   const points = samples.current.points;
   if (points.length === 0 || points[points.length - 1].done !== sent.done) points.push({ at: now, done: sent.done });
@@ -71,12 +74,9 @@ function useTimeLeft(id: string | null, sent: Transfer | null): number | null {
 function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer | null }) {
   const total = entry.bytes_total ?? 0;
   // While TDLib sends the file, the live counter is newer than the catalog's.
-  // For a file in parts it counts the current part only: add the parts
-  // already sent, so bar and time left cover the whole file.
-  const overall = sent && entry.parts ? { ...sent, done: (entry.bytes_done ?? 0) + sent.done, total } : sent;
-  const left = useTimeLeft(sent ? entry.id : null, overall);
+  const left = useTimeLeft(sent ? entry.id : null, sent);
   const kind = { label: operationKind(entry.kind), Icon: kindIcons[entry.kind] ?? Clock3 };
-  const bytesDone = overall ? overall.done : entry.bytes_done;
+  const bytesDone = sent ? sent.done : entry.bytes_done;
   const percent = total > 0 && bytesDone !== null ? Math.min(100, Math.floor((bytesDone / total) * 100)) : null;
   const done = entry.stage === 'complete';
   const failed = entry.stage === 'failed' || entry.stage === 'cancelled';
@@ -86,7 +86,7 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   if (sent && percent !== null) {
     const eta = left === null ? '' : remaining(left);
     const part = entry.parts && entry.part ? t('transfers.part', { part: entry.part, parts: entry.parts }) : '';
-    detail = [detail, part, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) }), eta].filter(Boolean).join(' · ');
+    detail = line(detail, [part, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) })], eta);
   }
   if (entry.stage === 'retry' && entry.retry_in_ms !== null) detail = t('transfers.retryIn', { seconds: Math.ceil(entry.retry_in_ms / 1000) });
   if (entry.stage === 'failed' && entry.reason) detail = t('transfers.failedReason', { reason: failureReason(entry.reason) });
@@ -130,7 +130,7 @@ function DownloadRow({ item, live, received }: {
           : running ? t('transfers.downloading') : t('transfers.downloadQueued');
   if (percent !== null && received) {
     const eta = left === null ? '' : remaining(left);
-    detail = [detail, t('transfers.sizeOf', { done: size(received.done), total: size(received.total) }), eta].filter(Boolean).join(' · ');
+    detail = line(detail, [t('transfers.sizeOf', { done: size(received.done), total: size(received.total) })], eta);
   }
   return <li className="transfer-row" data-state={state === 'complete' ? 'done' : ended ? 'failed' : 'active'}>
     <span className="transfer-kind" title={t('transfers.download')} aria-label={t('transfers.download')} role="img"><Download aria-hidden="true" /></span>
@@ -146,7 +146,7 @@ function DownloadRow({ item, live, received }: {
     </div>
     <div className="transfer-side">
       {at && <time className="transfer-time" dateTime={at}>{when.format(new Date(at))}</time>}
-      {state === 'queued' && <button className="action" onClick={() => void live.send({ command: 'cancel_download', job: item.id })} title={t('transfers.removeTip')}>{t('transfers.cancel')}</button>}
+      {(state === 'queued' || state === 'running') && <button className="action" onClick={() => void live.send({ command: 'cancel_download', job: item.id })} title={t(state === 'queued' ? 'transfers.removeTip' : 'transfers.stopTip')}>{t('transfers.cancel')}</button>}
     </div>
   </li>;
 }
@@ -207,7 +207,7 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
   const upload = live.status?.transfer?.direction === 'upload' ? live.status.transfer : null;
   const candidates = upload ? listing.active.filter((entry) => entry.kind === 'upload' && sending.has(entry.stage)) : [];
   const owner = candidates.length === 1 ? candidates[0]
-    : candidates.find((entry) => (entry.parts ? entry.part_bytes : entry.bytes_total) === upload?.total);
+    : candidates.find((entry) => entry.bytes_total === upload?.total);
   const sentBy = (entry: Entry) => (owner && entry.id === owner.id ? upload : null);
   const received = task === 'download_file' && live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
   // Opening a file or an export also runs in the background, without a row.

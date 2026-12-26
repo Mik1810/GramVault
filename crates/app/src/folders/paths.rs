@@ -81,6 +81,14 @@ pub(crate) fn numbered(name: &str, n: u32) -> String {
     fit_component(stem, &format!(" ({n})"), extension)
 }
 
+/// The name an earlier version of a file is saved under (#115): `label`, in
+/// the user's language, goes before the extension. What a file name cannot
+/// have in it, as the colon of a time, is replaced.
+pub(crate) fn labelled(name: &str, label: &str) -> String {
+    let (stem, extension) = split_extension(name);
+    fit_component(stem, &format!(" ({})", windows_safe(label)), extension)
+}
+
 pub(crate) fn numbered_folder(name: &str, n: u32) -> String {
     fit_component(name, &format!(" ({n})"), "")
 }
@@ -244,6 +252,25 @@ mod tests {
         let candidate = numbered(&long_extension, 1);
         assert!(candidate.starts_with("x (1)."));
         assert!(candidate.len() <= 255);
+    }
+
+    #[test]
+    fn an_earlier_version_is_named_after_its_file_and_label() {
+        let label = "versione 2026-12-24 18.30";
+        assert_eq!(
+            labelled("notes.tar.gz", label),
+            "notes.tar (versione 2026-12-24 18.30).gz"
+        );
+        assert_eq!(
+            labelled("README", label),
+            "README (versione 2026-12-24 18.30)"
+        );
+        assert_eq!(
+            labelled("a.txt", "24/12/2026 18:30"),
+            "a (24_12_2026 18_30).txt"
+        );
+        let long = labelled(&format!("{}.pdf", "é".repeat(125)), label);
+        assert!(long.len() <= 255 && long.ends_with("é (versione 2026-12-24 18.30).pdf"));
     }
 
     #[test]

@@ -262,6 +262,7 @@ function Review({ name, status, confirm, close }: { name: string; status: SyncSt
     {status.unchanged > 0 && <p className="hint">{t('sync.review.unchanged', { count: status.unchanged })}</p>}
     {status.queued > 0 && <p className="hint">{t('sync.review.queued', { count: status.queued })}</p>}
     {status.excluded > 0 && <p className="hint">{t('sync.review.excluded', { count: status.excluded })}</p>}
+    {status.held > 0 && <p className="hint">{t('sync.review.held', { count: status.held })}</p>}
     {status.files > 0 && <Rows key={status.preview} skipped={false} total={status.files} label={t('sync.review.list')} failing={setUnread} />}
     {status.skipped > 0 && <details className="sync-skipped">
       <summary>{t('sync.skipped', { count: status.skipped })}</summary>

@@ -1,9 +1,10 @@
 //! Automatic sync (#96): what a check nobody looks at may upload.
 use super::plan::{Change, Plan, Seen, absent};
-use gramvault_domain::Hash256;
+use gramvault_domain::{Hash256, NodeId, VersionId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io, path::Path, time::UNIX_EPOCH};
+use uuid::Uuid;
 
 /// A check that finds this many modified files, and more than half of all of
 /// them, waits to be confirmed: it looks like damage rather than work.
@@ -50,6 +51,23 @@ impl Failed {
     }
 }
 
+/// Content the user gave up by restoring an earlier version (#115): while the
+/// file on this PC still has it, it is not uploaded over the restored one.
+/// It counts only while `version` is the current one in the archive, so a
+/// restore that never got there holds nothing and needs no clean-up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub node: NodeId,
+    /// The version the restore adds, chosen before it is queued.
+    pub version: VersionId,
+    /// Size and SHA-256 of each content given up.
+    pub replaced: Vec<(u64, Hash256)>,
+    /// Where the file was in the archive, from its root. Moved in the archive since,
+    /// what is at its new place on this PC says nothing of the held file.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
 /// What is remembered of a synced folder between two checks.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
@@ -57,6 +75,46 @@ pub struct Memory {
     pub seen: Seen,
     #[serde(default)]
     pub failed: BTreeMap<String, Failed>,
+    #[serde(default)]
+    pub holds: Vec<Hold>,
+    /// The file with the holds was damaged, some may be missing: modified
+    /// files wait for the user. Each loss has its own id, so that confirming
+    /// a preview makes up only for the loss it was made after.
+    #[serde(default)]
+    pub lost: Option<Uuid>,
+}
+
+impl Memory {
+    /// Holds `node` for the restored `version`, which takes the place of
+    /// `current` and its `content`. What a hold now in force gave up is
+    /// given up still: the PC may never have had the content in between.
+    /// Holds of restores not in force stay: they may yet be tried again.
+    pub fn hold(
+        &mut self,
+        node: NodeId,
+        version: VersionId,
+        current: VersionId,
+        content: (u64, Hash256),
+        path: Option<String>,
+    ) {
+        let mut replaced = vec![content];
+        for hold in &self.holds {
+            if hold.node == node && hold.version == current {
+                for content in &hold.replaced {
+                    if !replaced.contains(content) {
+                        replaced.push(*content);
+                    }
+                }
+            }
+        }
+        self.holds.retain(|hold| hold.version != version);
+        self.holds.push(Hold {
+            node,
+            version,
+            replaced,
+            path,
+        });
+    }
 }
 
 pub fn fingerprint(path: &Path) -> Option<Fingerprint> {
@@ -69,14 +127,17 @@ pub fn fingerprint(path: &Path) -> Option<Fingerprint> {
     Some((metadata.len(), time))
 }
 
-pub fn pause_needed(plan: &Plan) -> Option<Paused> {
+/// Whether the check waits for the user: too many files modified, or any when
+/// what holds restored files was `lost`.
+pub fn pause_needed(plan: &Plan, lost: bool) -> Option<Paused> {
     let modified = plan
         .items
         .iter()
         .filter(|item| matches!(item.change, Change::Modified { .. }))
         .count() as u64;
-    let total = plan.unchanged + modified;
-    (modified >= PAUSE_AT && modified * 2 > total).then_some(Paused { modified, total })
+    let total = plan.unchanged + plan.held.len() as u64 + modified;
+    let many = modified >= PAUSE_AT && modified * 2 > total;
+    (many || (lost && modified > 0)).then_some(Paused { modified, total })
 }
 
 /// Leaves out of `plan` the uploads that failed and whose file has not
@@ -142,15 +203,22 @@ mod tests {
             unchanged,
             ..Plan::default()
         };
-        assert_eq!(pause_needed(&plan(19, 0)), None);
-        assert_eq!(pause_needed(&plan(20, 20)), None);
+        assert_eq!(pause_needed(&plan(19, 0), false), None);
+        assert_eq!(pause_needed(&plan(20, 20), false), None);
         assert_eq!(
-            pause_needed(&plan(21, 20)),
+            pause_needed(&plan(21, 20), false),
             Some(Paused {
                 modified: 21,
                 total: 41
             })
         );
+        // A file held after a restore is there, and not modified.
+        let mut held = plan(21, 20);
+        held.held.push("restored".to_owned());
+        assert_eq!(pause_needed(&held, false), None);
+        // With the holds lost any modified file waits, new ones do not.
+        assert!(pause_needed(&plan(1, 500), true).is_some());
+        assert_eq!(pause_needed(&plan(0, 500), true), None);
     }
 
     #[test]

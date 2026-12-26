@@ -96,6 +96,28 @@ impl CatalogReader {
         crate::content::node_content(&self.connection, vault, node)
     }
 
+    /// The same for one version of the file, current or not (#119).
+    pub fn version_content(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+        version: gramvault_domain::VersionId,
+    ) -> Result<crate::content::ContentRef, CatalogError> {
+        crate::content::version_content(&self.connection, vault, node, version)
+    }
+
+    /// The versions of a file (#115), in one transaction.
+    pub fn file_versions(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<crate::content::FileVersions, CatalogError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let versions = crate::content::file_versions(&transaction, vault, node)?;
+        transaction.commit()?;
+        Ok(versions)
+    }
+
     /// The local check of the vault's catalog (FEAT-02).
     pub fn check(&self, vault: VaultId) -> Result<crate::fsck::CheckReport, CatalogError> {
         crate::fsck::check(&self.connection, vault)

@@ -105,7 +105,7 @@ async fn archive(rig: &Rig) -> NodeId {
     started.root
 }
 
-fn snapshot_of(path: &Path) -> Vec<Vec<Vec<Value>>> {
+pub(super) fn snapshot_of(path: &Path) -> Vec<Vec<Vec<Value>>> {
     let conn =
         Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     [
@@ -344,6 +344,7 @@ async fn encrypted_checkpoint_and_later_event_restore_through_gv2_history() {
             .to_string(),
             source: DocumentSource::Control(b"opaque key document".to_vec()),
             name: None,
+            whole: None,
         })
         .await
     else {
@@ -699,8 +700,13 @@ impl RemoteBackend for Slow<'_> {
         self.inner.observe_updates(offset, limit).await
     }
 
-    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
-        self.inner.cancel(chat, temporary_message_id).await
+    async fn cancel(
+        &self,
+        chat: ChatId,
+        temporary_message_id: i64,
+        caption: &str,
+    ) -> Result<bool, RemoteError> {
+        self.inner.cancel(chat, temporary_message_id, caption).await
     }
 }
 

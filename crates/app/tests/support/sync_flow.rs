@@ -3,8 +3,8 @@
 use super::*;
 use gramvault_app::{
     sync::{
-        Block, BlockResult, Change, Exclusions, Failed, HashCache, Plan, Run, Seen, apply, build,
-        stop, version_may_be_retried, without_failed,
+        Block, BlockResult, Change, Exclusions, Failed, HashCache, Hold, Memory, Plan, Run, Seen,
+        apply, build, stop, version_may_be_retried, without_failed,
     },
     transfers::{
         CancelRegistry, CancelService, Clock as SchedulerClock, Limits, RetryPolicy, Scheduler,
@@ -70,6 +70,10 @@ fn scan(rig: &Rig, source: &Path) -> Plan {
 
 /// A check that remembers what the last one saw.
 fn scan_after(rig: &Rig, source: &Path, seen: &Seen) -> Plan {
+    scan_held(rig, source, seen, &[])
+}
+
+fn scan_held(rig: &Rig, source: &Path, seen: &Seen, holds: &[Hold]) -> Plan {
     let view = CatalogReader::open(&rig.path("catalog.sqlite3"))
         .unwrap()
         .sync_view(rig.seed.vault_id)
@@ -80,6 +84,7 @@ fn scan_after(rig: &Rig, source: &Path, seen: &Seen) -> Plan {
         &view,
         &HashCache::new(),
         seen,
+        holds,
         &Exclusions::default(),
         &AtomicBool::new(false),
         &mut |_| (),
@@ -595,4 +600,83 @@ async fn an_encrypted_archive_syncs_changes_renames_and_nothing_twice() {
     assert_eq!((run.uploaded, left(&run)), (2, vec![]));
     let last = scan(&rig, &source);
     assert_eq!((last.items.len(), last.unchanged), (0, 2));
+}
+
+/// Restoring an earlier version (#115) through the real queue: the synced
+/// folder leaves the file alone, also after a second restore and one that
+/// was cancelled, until it changes on the PC.
+#[tokio::test]
+async fn a_restored_version_is_not_undone_by_the_next_sync() {
+    use gramvault_app::usecases::FileOps;
+    let rig = Rig::new().await;
+    let source = rig.path("Notes");
+    fs::create_dir_all(&source).unwrap();
+    let file = source.join("notes.txt");
+    let vault = rig.seed.vault_id;
+    let current = || {
+        let view = CatalogReader::open(&rig.path("catalog.sqlite3"))
+            .unwrap()
+            .sync_view(vault)
+            .unwrap();
+        let entry = view.tree.into_iter().next().unwrap();
+        let version = entry.version_id.unwrap();
+        (
+            entry.node,
+            version,
+            (entry.size.unwrap(), entry.sha256.unwrap()),
+        )
+    };
+    let mut versions = Vec::new();
+    for content in ["A", "second", "third one"] {
+        fs::write(&file, content).unwrap();
+        let mut run = Run::new(&scan(&rig, &source));
+        finish(&rig, &mut run).await;
+        versions.push(current());
+    }
+    let ops = FileOps::new(rig.catalog.handle(), vault);
+    let mut memory = Memory::default();
+    let look = |memory: &Memory| scan_held(&rig, &source, &Seen::new(), &memory.holds);
+    let restore = async |memory: &mut Memory, version| {
+        let (node, now, content) = current();
+        let added = VersionId::new_random();
+        memory.hold(node.id, added, now, content, Some("notes.txt".to_owned()));
+        ops.restore_version(node.id, version, node.revision, added)
+            .await
+            .unwrap()
+    };
+
+    restore(&mut memory, versions[0].1).await;
+    assert_eq!(look(&memory).queued, 1, "waits like any edit");
+    settle(&rig).await;
+    assert_eq!(current().2, versions[0].2);
+    let plan = look(&memory);
+    assert_eq!((plan.held.len(), plan.items.len()), (1, 0));
+    assert_eq!(
+        scan(&rig, &source).items.len(),
+        1,
+        "without the hold it goes"
+    );
+
+    // A restore that never happens leaves the first hold in force.
+    let queued = restore(&mut memory, versions[1].1).await;
+    cancel(&rig)
+        .cancel(queued.intention.command.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(look(&memory).held.len(), 1);
+
+    // Another one: the PC has what the first restore gave up.
+    restore(&mut memory, versions[1].1).await;
+    settle(&rig).await;
+    assert_eq!(current().2, versions[1].2);
+    let plan = look(&memory);
+    assert_eq!((plan.held.len(), plan.items.len()), (1, 0));
+
+    fs::write(&file, "mine").unwrap();
+    let plan = look(&memory);
+    assert_eq!(plan.released, [current().1]);
+    let mut run = Run::new(&plan);
+    finish(&rig, &mut run).await;
+    assert_eq!(run.uploaded, 1);
+    assert_eq!(look(&memory).unchanged, 1);
 }

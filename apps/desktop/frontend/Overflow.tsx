@@ -67,27 +67,36 @@ export function useOverflow(box: RefObject<HTMLElement | null>, list: RefObject<
  * the pointer with `data-tip` gets its text below it after half a second.
  * The native `title` tooltip of WebView2 comes late or not at all, and the
  * pointer position is read directly so disabled buttons get one too.
+ * With `data-tip-at="pointer"` (a grid cell, taller than its icon) it shows
+ * next to the pointer.
  */
 export function Tooltips() {
-  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [tip, setTip] = useState<{ text: string; x: number; y: number; above: number; start: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let timer = 0;
     let target: Element | null = null;
+    const pointer = { x: 0, y: 0 };
     const hide = () => {
       window.clearTimeout(timer);
       target = null;
       setTip(null);
     };
     const move = (event: PointerEvent) => {
-      const found = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-tip]') ?? null;
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      // Nothing while a button is held: a drag or a selection.
+      const found = event.buttons ? null : document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-tip]') ?? null;
       if (found === target) return;
       hide();
       if (!found) return;
       target = found;
       timer = window.setTimeout(() => {
         const rect = found.getBoundingClientRect();
-        setTip({ text: found.getAttribute('data-tip') ?? '', x: rect.left + rect.width / 2, y: rect.bottom + 6 });
+        const text = found.getAttribute('data-tip') ?? '';
+        setTip(found.getAttribute('data-tip-at') === 'pointer'
+          ? { text, x: pointer.x, y: pointer.y + 20, above: pointer.y - 8, start: true }
+          : { text, x: rect.left + rect.width / 2, y: rect.bottom + 6, above: rect.top - 6, start: false });
       }, 500);
     };
     document.addEventListener('pointermove', move);
@@ -106,12 +115,15 @@ export function Tooltips() {
       window.removeEventListener('blur', hide);
     };
   }, []);
-  // Centred under the button, but always inside the window.
+  // Centred under the button, or from the pointer, but always inside the
+  // window: above when there is no room below.
   useLayoutEffect(() => {
     const element = box.current;
     if (!element || !tip) return;
     const width = element.offsetWidth;
-    element.style.left = `${Math.min(Math.max(8, tip.x - width / 2), window.innerWidth - width - 8)}px`;
+    element.style.left = `${Math.min(Math.max(8, tip.start ? tip.x : tip.x - width / 2), window.innerWidth - width - 8)}px`;
+    const height = element.offsetHeight;
+    element.style.top = `${tip.y + height > window.innerHeight - 8 && tip.above > height + 8 ? tip.above - height : tip.y}px`;
   }, [tip]);
   return tip && tip.text ? <div ref={box} className="tip" role="tooltip" style={{ left: tip.x, top: tip.y }}>{tip.text}</div> : null;
 }

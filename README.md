@@ -59,6 +59,7 @@ GramVault puts a real file system on top of that channel:
 | 🗑️ **Trash** | Delete and restore; permanent deletion from the channel is an option you turn on |
 | 🔁 **New PC** | Connect to the same channel from a new PC and find folders and names as they were |
 | 🔐 **Encrypted archives** | Encrypt files, names and catalog changes on your PC before uploading |
+| 🕘 **Earlier versions** | List the versions of a file, restore one without uploading it again or download a copy |
 | 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
 | 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
 | 🌐 **Languages** | English and Italian; it starts in the language of the system and you can change it in Settings |

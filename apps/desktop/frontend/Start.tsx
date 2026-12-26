@@ -6,9 +6,9 @@ import type { Source } from './CatalogExplorer';
 import { PhoneField } from './PhoneField';
 import { t as translate, useI18n } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
-import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, Welcome, type ApiInfo, type StepButton } from './Setup';
+import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, useKeyringWait, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { commandLabel, type Finished, type Live } from './live';
-import { isWindows } from './platform';
+import { WaitScreen } from './OpeningScreen';
 import { PasswordField } from './PasswordField';
 import { RebuildBar } from './RebuildBar';
 
@@ -85,9 +85,11 @@ function Waiting({ text }: { text: string }) {
  * The first configuration (no credentials, sign-in, first archive) runs in
  * the setup frame with its sections; reopening and changing archive stay
  * single cards. `chat` opens an archive picked in the navigation pane;
- * `create` creates one named in the New archive dialog.
+ * `create` creates one named in the New archive dialog. `waits` is told
+ * whether there is nothing to show yet; `covered`: the opening is over the
+ * window meanwhile.
  */
-export function Start({ live, ready, offline, demo, pick = false, chat, create, takeEncryption, credentialsFirst = false }: { live: Live; ready: (source: Source) => void; offline: () => void; demo?: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean }) {
+export function Start({ live, ready, offline, demo, pick = false, chat, create, takeEncryption, credentialsFirst = false, covered = false, waits }: { live: Live; ready: (source: Source) => void; offline: () => void; demo?: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean; covered?: boolean; waits?: (waits: boolean) => void }) {
   const { status, results, notice } = live;
   const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
@@ -221,16 +223,16 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
   const vaultPending = setup && !!vault && !readySource;
   const slow = useDelayed(connecting || starting || signingIn || vaultPending || (!!busy && busy !== 'list_channels'));
   const channelsSlow = useDelayed(signedIn && channels === null);
-  // On Linux the start reads the credentials from the system keyring, which
-  // may be waiting for its password: say so instead of a bare wait.
-  const keyringWait = useDelayed(live.startPending) && !isWindows;
+  const keyringWait = useKeyringWait(live);
   /** The button of a page waiting for Telegram: plain at first, then a spinner and what is happening. */
   const waitButton = (label: string, text: string): StepButton => slow ? { label: text, busy: true } : { label, disabled: true };
 
-  // Reopening the saved archive at launch goes through several states
-  // (starting, connecting, signed in, opening) in about a second: the window
-  // stays empty, and only a longer wait shows one card, without flashing a
-  // card for each state or the archive choice before the saved one opens.
+  // Reopening the saved archive goes through several states (starting,
+  // connecting, signed in, opening) in about a second. At launch the opening
+  // covers them all; later on, back from the offline catalogs, say, the
+  // window stays empty and only a longer wait shows a screen. Either way no
+  // state flashes a card of its own, nor the archive choice shows before the
+  // saved one opens.
   const reopening = !setup && !pick && chat === undefined && create === undefined && !!status && !needsCredentials;
   const savedPending = signedIn && !!snapshot?.saved_selection && !adopt && !emptyChannel
     && (!lastStart || (lastStart.ok && (!!busy || !!vault)) || (!lastStart.ok && !!busy));
@@ -240,6 +242,8 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
     || (!!snapshot && !signedIn && ['Parameters', 'Ready'].includes(snapshot.state))
     || savedPending);
   const quietSlow = useDelayed(quiet, 700);
+  const known = !!status;
+  useEffect(() => { if (known) waits?.(quiet); }, [known, quiet, waits]);
 
   useEffect(() => {
     if (!connecting) return;
@@ -353,11 +357,9 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
   // The first poll arrives within milliseconds: nothing to show until then.
   if (!status) return <main className="catalog-launcher" />;
 
-  if (quiet) return quietSlow ? <Card>
-    <h1>{signedIn ? t('archive.opening') : t('signIn.starting')}</h1>
-    <Waiting text={keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')} />
+  if (quiet) return quietSlow && !covered ? <WaitScreen text={keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')}>
     {!signedIn && offlineLink}
-  </Card> : <main className="catalog-launcher" />;
+  </WaitScreen> : <main className="catalog-launcher" />;
 
   // Telegram is starting: in the setup, the sign-in page without its field yet.
   if (setup && ((!status.running && !status.problem) || !snapshot)) return show(STEP.signIn, t('signIn.phone.title'),
@@ -409,28 +411,24 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
     {offlineLink}
   </>);
 
-  // An archive picked in the navigation pane: one loading card until it is
+  // An archive picked in the navigation pane: one loading screen until it is
   // open, unless its result needs an answer (rebuild, empty channel, error).
   const awaitingPick = picked === null || lastStart === baseline;
-  if ((chat !== undefined || create !== undefined) && !unlock && (awaitingPick || busy || vault || (lastStart?.ok && lastStart !== setAside && !adopt && !emptyChannel))) return <Card>
-    <h1>{create !== undefined ? t('archive.creating') : t('archive.opening')}</h1>
-    <Waiting text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')} />
+  if ((chat !== undefined || create !== undefined) && !unlock && (awaitingPick || busy || vault || (lastStart?.ok && lastStart !== setAside && !adopt && !emptyChannel))) return <WaitScreen text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')}>
     {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
-  </Card>;
+  </WaitScreen>;
 
   if (setup && vault) return show(STEP.ready, t('setup.ready.title'), <ReadyPage />,
     readySource ? { label: t('setup.ready.open'), run: () => ready(readySource) } : waitButton(t('setup.ready.open'), t('setup.ready.opening')));
 
-  // Re-reading the channel list keeps the list on screen instead of a wait card.
+  // Re-reading the channel list keeps the list on screen instead of a wait.
   const waiting = busy === 'list_channels' && channels !== null ? null : busy;
-  if (!setup && !unlock && (waiting || vault)) return show(STEP.archive, busy === 'create_archive' ? t('archive.creating') : busy === 'initialize_channel' ? t('archive.preparing') : t('archive.opening'),
-    <>
-      <Waiting text={busy === 'start' ? t('archive.waitStart')
-        : busy === 'create_archive' ? t('archive.waitCreate')
-          : busy === 'initialize_channel' ? t('archive.waitInitialize')
-            : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />
-      {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
-    </>);
+  if (!setup && !unlock && (waiting || vault)) return <WaitScreen text={busy === 'start' ? t('archive.waitStart')
+    : busy === 'create_archive' ? t('archive.waitCreate')
+      : busy === 'initialize_channel' ? t('archive.waitInitialize')
+        : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')}>
+    {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
+  </WaitScreen>;
 
   if (unlock) {
     const canUnlock = !!unlock.genesis_hash && !!unlockValue.trim() && (!unlock.rebuild || writerStopped);

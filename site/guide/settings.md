@@ -16,9 +16,23 @@ English or Italian. The change applies at once and is kept between launches. Thi
 
 Choose **Light**, **Dark** or **System**. The change takes effect immediately and is saved on this computer. **System** follows changes to the desktop appearance while GramVault is open. The default is **Dark**.
 
+### Opening animation
+
+On by default: at launch, silk parts over the logo and then over the window. It adds no waiting: the window opens as soon as the archive is ready. Turn it off to see only the logo and the loading. GramVault does the same by itself when animations are off in the system settings, or when the PC has no graphics card that can draw it smoothly.
+
+<img class="shot" src="/images/opening.png" alt="The opening animation: silk around the GramVault logo">
+
+### Text size
+
+Choose **Small** (12 px), **Standard** (13 px), **Large** (15 px) or **Larger** (17 px) with the slider. Standard is the default. The change applies at once to the whole window and is saved on this computer. The height of the rows in the file list does not change: it has its own setting, below.
+
 ### List density
 
 Choose **Compact** (28 px), **Standard** (32 px) or **Comfortable** (40 px) with the row height slider. Standard is the default. The choice applies to the file list and is saved on this computer.
+
+### File previews
+
+On by default: the grid shows your photos, one image of each video and the first page of each PDF. Choose **Fill the space** or **Whole picture**, or turn them off to see only icons. Previews are made when you upload a file and stay on Telegram, not on this PC. Encrypted archives only show icons.
 
 ### Show in File Explorer <Badge type="info" text="Windows" /> {#show-in-file-explorer}
 

@@ -9,15 +9,17 @@ pub use jobs::{JobProgress, JobRunner};
 use crate::operations::OperationService;
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
+    content::ContentRef,
+    downloads::DownloadChange,
     jobs::{Job, JobKind, NewJob},
     outbox::{DataPlan, Intention, OperationSnapshot, RequiredRevision},
 };
 use gramvault_domain::{
-    JobId, LogicalName, Node, NodeId, NodeKind, OperationId, Revision, VaultId,
+    BlobId, JobId, LogicalName, Node, NodeId, NodeKind, OperationId, Revision, VaultId, VersionId,
     commands::{Action, Command},
 };
 use gramvault_protocol::scalars::Timestamp;
-use std::time::SystemTime;
+use std::{path::PathBuf, time::SystemTime};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpsError {
@@ -31,6 +33,12 @@ pub enum OpsError {
     Unconfirmed,
     #[error("name reserved by an unconfirmed change in the folder")]
     NameReserved,
+    #[error("the file changed after its versions were read")]
+    VersionChanged,
+    #[error("the version has the content the file already has")]
+    VersionCurrent,
+    #[error("the content of the version is no longer on the channel")]
+    VersionUnavailable,
     #[error("more than 10000 nodes to purge at once")]
     TooMany,
 }
@@ -166,6 +174,121 @@ impl FileOps {
             operation_id: OperationId::new_random(),
             vault_id: self.vault,
             action,
+        }
+    }
+
+    /// Makes the content of an earlier `version` of `node` current again
+    /// (#115): a new version that refers to the content already on the
+    /// channel, so no data is sent and the history is kept. `seen` is the
+    /// revision the user chose from: any change since then refuses it. The
+    /// caller chooses the id of the version `added`, to hold the synced
+    /// folders before the restore is queued.
+    pub async fn restore_version(
+        &self,
+        node: NodeId,
+        version: VersionId,
+        seen: Revision,
+        added: VersionId,
+    ) -> Result<OperationSnapshot, OpsError> {
+        self.unchanged(node, seen).await?;
+        let content = self.version(node, version).await?;
+        self.restore_content(node, content.blob_id, added, seen)
+            .await
+    }
+
+    async fn version(&self, node: NodeId, version: VersionId) -> Result<ContentRef, OpsError> {
+        match self
+            .catalog
+            .version_content(self.vault, node, version)
+            .await
+        {
+            Err(CatalogError::NotFound) => Err(OpsError::VersionChanged),
+            Err(CatalogError::Corrupt) => Err(OpsError::VersionUnavailable),
+            content => Ok(content?),
+        }
+    }
+
+    /// Queues the download of an earlier `version` of `node` into
+    /// `destination`, with `label` in its name. False when the same one is
+    /// already waiting.
+    pub async fn download_version(
+        &self,
+        node: NodeId,
+        version: VersionId,
+        label: &str,
+        destination: PathBuf,
+        at: Timestamp,
+    ) -> Result<bool, OpsError> {
+        let name = self.node(node).await?.name.ok_or(OpsError::MissingNode)?;
+        if !self.version(node, version).await?.usable() {
+            return Err(OpsError::VersionUnavailable);
+        }
+        let name = LogicalName::new(crate::folders::paths::labelled(name.as_str(), label))
+            .map_err(CatalogError::from)?;
+        let change = DownloadChange::EnqueueVersion {
+            node,
+            version,
+            name,
+            destination,
+            at,
+        };
+        Ok(self.catalog.change_download(self.vault, change).await? > 0)
+    }
+
+    /// Queues `content`, already on the channel, as the version `added` of
+    /// `node`. A restore made again keeps both ids.
+    pub async fn restore_content(
+        &self,
+        node: NodeId,
+        content: BlobId,
+        added: VersionId,
+        seen: Revision,
+    ) -> Result<OperationSnapshot, OpsError> {
+        self.unchanged(node, seen).await?;
+        self.editable(node).await?;
+        if self.current_content(node).await? == Some(content) {
+            return Err(OpsError::VersionCurrent);
+        }
+        if !self.content_usable(content).await? {
+            return Err(OpsError::VersionUnavailable);
+        }
+        let action = Action::AddFileVersion {
+            node_id: node,
+            expected_revision: seen,
+            version_id: added,
+            blob_id: content,
+        };
+        Ok(submit(&self.catalog, self.command(action), node, seen).await?)
+    }
+
+    /// No job holds `node` and no edit of it waits for the channel.
+    pub(crate) async fn editable(&self, node: NodeId) -> Result<(), OpsError> {
+        self.guard(&[node]).await?;
+        self.unconfirmed(node, None).await
+    }
+
+    async fn unchanged(&self, node: NodeId, seen: Revision) -> Result<(), OpsError> {
+        if self.node(node).await?.revision != seen {
+            return Err(OpsError::VersionChanged);
+        }
+        Ok(())
+    }
+
+    /// The content `node` has now; None when it cannot be told.
+    pub(crate) async fn current_content(&self, node: NodeId) -> Result<Option<BlobId>, OpsError> {
+        match self.catalog.node_content(self.vault, node).await {
+            Ok(content) => Ok(Some(content.blob_id)),
+            Err(CatalogError::NotFound | CatalogError::Corrupt) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Whether `content` can be used again without sending it.
+    pub(crate) async fn content_usable(&self, content: BlobId) -> Result<bool, OpsError> {
+        match self.catalog.blob_content(self.vault, content).await {
+            Ok(content) => Ok(content.usable()),
+            Err(CatalogError::NotFound | CatalogError::Corrupt) => Ok(false),
+            Err(error) => Err(error.into()),
         }
     }
 

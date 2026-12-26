@@ -1,8 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
+import { openingAnimation, setOpeningAnimation } from './opening';
+import { PICTURE_FITS, previews, setPreviews, type PreviewSetting } from './previews';
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
@@ -58,6 +60,50 @@ function AppearanceCard() {
       {APPEARANCES.map(({ value, Icon }) =>
         <button key={value} className="action" type="button" aria-pressed={selected === value} onClick={() => choose(value)}>
           <Icon aria-hidden="true" />{t(`settings.appearance.${value}`)}
+        </button>
+      )}
+    </div>
+  </section>;
+}
+
+/** The silk at launch; without it, only the logo and the loading. */
+function OpeningCard() {
+  const { t } = useI18n();
+  const [on, setOn] = useState(openingAnimation);
+  function toggle() {
+    setOn(!on);
+    setOpeningAnimation(!on);
+  }
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="opening-title"><Sparkles aria-hidden="true" />{t('settings.opening.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby="opening-title" onClick={toggle}><span /></button>
+    </div>
+    <p className="hint">{t('settings.opening.hint')}</p>
+  </section>;
+}
+
+/** Small pictures in the grid (#121): whether, and how they sit in the cell. */
+function PreviewsCard() {
+  const { t } = useI18n();
+  const [setting, setSetting] = useState(previews);
+  function change(next: PreviewSetting) {
+    setSetting(next);
+    setPreviews(next);
+  }
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="previews-title"><Image aria-hidden="true" />{t('settings.previews.title')}</h2>
+      <span className="settings-switch-state">{setting.on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={setting.on} aria-labelledby="previews-title"
+        onClick={() => change({ ...setting, on: !setting.on })}><span /></button>
+    </div>
+    <p className="hint">{t('settings.previews.hint')}</p>
+    <div className="appearance-choices" role="group" aria-label={t('settings.previews.fit')}>
+      {PICTURE_FITS.map((fit) =>
+        <button key={fit} className="action" type="button" disabled={!setting.on} aria-pressed={setting.fit === fit} onClick={() => change({ ...setting, fit })}>
+          {t(`settings.previews.${fit}`)}
         </button>
       )}
     </div>
@@ -342,7 +388,7 @@ const tools: Tool[] = [...checkTools, ...technicalTools];
 function restoreSummary(check: RestoreCheck, t: ReturnType<typeof useI18n>['t']): string {
   if (check.problems.length) {
     const problems = check.problems.map(({ code, count }) => t(`settings.maintenance.restoreProblems.${code}`, { count }));
-    return t('settings.maintenance.restoreDiffers', { problems: problems.join(' · ') });
+    return t('settings.maintenance.restoreDiffers', { problems: problems.join(' - ') });
   }
   return check.checkpoint === null
     ? t('settings.maintenance.restoreSameFromStart', { count: check.replayed })
@@ -379,7 +425,7 @@ function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: str
       <span>{!outcome.ok ? errorText(outcome.error)
         : restore ? restoreSummary(restore, t)
         : !checks ? t('settings.maintenance.done')
-          : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' · ') }) : t('settings.maintenance.allGood')}</span>
+          : problems.length ? t('settings.maintenance.toKnow', { problems: problems.join(' - ') }) : t('settings.maintenance.allGood')}</span>
       {outcome.ok && outcome.result !== null && (tool.command === 'reconcile'
         ? <CheckReport result={outcome.result} />
         : tool.command === 'check_catalog' ? <CatalogCheckReport result={outcome.result} />
@@ -559,8 +605,10 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
       case 'general': return <>
         <LanguageCard />
         <AppearanceCard />
+        <OpeningCard />
         <TextSizeCard />
         <ListDensityCard />
+        <PreviewsCard />
         {explorerAvailable && <ExplorerCard live={live} />}
       </>;
       case 'files': return <>

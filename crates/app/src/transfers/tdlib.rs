@@ -225,6 +225,11 @@ impl<'a> TdDocuments<'a> {
         let Some(marker) = self.marker(document.chat, &document.caption) else {
             return rejected(FailureCode::Permissions);
         };
+        let sent = match marker {
+            Marker::Data { operation_id, .. } => Some((operation_id, false)),
+            Marker::DataPart { operation_id, .. } => Some((operation_id, true)),
+            _ => None,
+        };
         let (path, size) = match (marker, document.source) {
             (
                 marker @ (Marker::Data {
@@ -357,39 +362,70 @@ impl<'a> TdDocuments<'a> {
         let Some(path) = path.to_str() else {
             return rejected(FailureCode::InvalidData);
         };
-        let Ok(request) = Request::new(documents::send_document(
-            document.chat.get(),
-            path,
-            &document.caption,
-        )) else {
-            return rejected(FailureCode::InvalidData);
-        };
+        let plain = documents::send_document(document.chat.get(), path, &document.caption);
         let mut state = self.state.lock().await;
-        crate::debug_marks::mark("send_locked", &document.caption);
-        if self.authority(state.live).is_err() {
-            return rejected(FailureCode::Permissions);
+        let pictured = sent.and_then(|(_, part)| {
+            let named = document.name.is_some().then(|| PathBuf::from(path));
+            to_picture(self.encrypted, part, named, document.whole)
+        });
+        let mut content = plain.clone();
+        let mut with_picture = false;
+        if let (Some(file), Some((operation, _))) = (pictured, sent)
+            && let Some(picture) = state.live.picture_of(file).await
+            && let Ok(staged) = stage_picture(&self.staging, operation, &picture.jpeg)
+            && let Some(staged) = staged.to_str()
+        {
+            content = documents::with_thumbnail(content, staged, picture.width, picture.height);
+            with_picture = true;
         }
+        crate::debug_marks::mark("send_locked", &document.caption);
         let mut early = None;
         let mut conflict = false;
-        let result = state
-            .live
-            .perform_observing(request, |update| {
-                if update["@type"] != "updateMessageSendSucceeded" {
-                    return;
-                }
-                let Some(old) = update["old_message_id"].as_i64().filter(|id| *id != 0) else {
-                    return;
-                };
-                if let Some(Message::Final { id, .. }) =
-                    parse_message(&update["message"], document.chat, &document.caption, size)
-                {
-                    if early.is_some_and(|receipt| receipt != (old, id)) {
-                        conflict = true;
+        let result = loop {
+            // A connection change revokes it, also while a picture is made.
+            // Nothing was sent: a file is tried again once it is verified.
+            if self.authority(state.live).is_err() {
+                return rejected(match sent {
+                    Some(_) => FailureCode::Network,
+                    None => FailureCode::Permissions,
+                });
+            }
+            let Ok(request) = Request::new(content) else {
+                return rejected(FailureCode::InvalidData);
+            };
+            let result = state
+                .live
+                .perform_observing(request, |update| {
+                    if update["@type"] != "updateMessageSendSucceeded" {
+                        return;
                     }
-                    early = Some((old, id));
-                }
-            })
-            .await;
+                    let Some(old) = update["old_message_id"].as_i64().filter(|id| *id != 0) else {
+                        return;
+                    };
+                    if let Some(Message::Final { id, .. }) =
+                        parse_message(&update["message"], document.chat, &document.caption, size)
+                    {
+                        if early.is_some_and(|receipt| receipt != (old, id)) {
+                            conflict = true;
+                        }
+                        early = Some((old, id));
+                    }
+                })
+                .await;
+            // Refused, so not sent: the picture must not be the reason.
+            let refused = matches!(
+                &result,
+                Err(LiveError::Telegram(Error::TdLib {
+                    class: ErrorClass::Parameters,
+                    ..
+                }))
+            );
+            if !(refused && with_picture && early.is_none()) {
+                break result;
+            }
+            with_picture = false;
+            content = plain.clone();
+        };
         crate::debug_marks::mark("send_answered", result.is_ok());
         if conflict {
             return SendOutcome::Ambiguous;
@@ -471,6 +507,15 @@ impl<'a> TdDocuments<'a> {
 impl UploadTransport for TdDocuments<'_> {
     async fn send_data(&self, document: Document) -> SendOutcome {
         self.send(document).await
+    }
+
+    /// The bar counts the whole file in parts, not only TDLib's part.
+    async fn upload_frame(
+        &self,
+        id: gramvault_domain::OperationId,
+        frame: crate::transfer_progress::UploadFrame,
+    ) {
+        self.state.lock().await.live.set_upload_frame(id, frame);
     }
 
     async fn find_confirmed(
@@ -930,6 +975,9 @@ impl RemoteBackend for TdDocuments<'_> {
         }
         .await;
         settle_hold(held, &self.staging, &result);
+        // After an error too, TDLib may be going on with it.
+        let going = result.is_err().then_some(file_id);
+        state.live.set_fetching(locator, going);
         // The verified bytes now live in GramVault's cache: drop TDLib's copy.
         if result.is_ok() {
             release_tdlib_copy(state.live, file_id).await;
@@ -1018,26 +1066,54 @@ impl RemoteBackend for TdDocuments<'_> {
         Ok(true)
     }
 
-    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
+    async fn cancel(
+        &self,
+        chat: ChatId,
+        temporary_message_id: i64,
+        caption: &str,
+    ) -> Result<bool, RemoteError> {
         self.ours(chat)?;
         let mut state = self.state.lock().await;
         self.authority(state.live)?;
-        let found = query(
-            state.live,
+        let request = Request::new(
             json!({"@type":"getMessage","chat_id":chat.get(),"message_id":temporary_message_id}),
         )
-        .await;
-        let Ok(found) = found else {
-            return Ok(false);
+        .map_err(|_| RemoteError::Unavailable)?;
+        let found = match state.live.perform(request).await {
+            Ok(message) => Some(message),
+            Err(LiveError::Telegram(Error::TdLib { code: 404, .. })) => None,
+            Err(_) => return Err(RemoteError::Unavailable),
         };
-        let message = found.payload();
-        if message["@type"] != "message"
-            || message["id"].as_i64() != Some(temporary_message_id)
-            || message["chat_id"].as_i64() != Some(chat.get())
-            || message["sending_state"]["@type"] != "messageSendingStatePending"
+        let temporary_message_id = match found
+            .as_ref()
+            .and_then(|message| still_sending(message.payload(), chat, caption))
         {
-            return Ok(false);
-        }
+            Some((id, true)) => id,
+            Some((_, false)) => return Ok(false),
+            // Sent and known by another id, or sent again by TDLib after a
+            // restart, which gives new temporary ids.
+            None => {
+                let recent = query(
+                    state.live,
+                    json!({"@type":"getChatHistory","chat_id":chat.get(),"from_message_id":0,"offset":0,"limit":100,"only_local":true}),
+                )
+                .await?;
+                // Never empty for an archive: TDLib does not know it yet.
+                let sending = recent.payload()["messages"]
+                    .as_array()
+                    .filter(|messages| !messages.is_empty())
+                    .ok_or(RemoteError::Unavailable)?
+                    .iter()
+                    .filter_map(|message| still_sending(message, chat, caption))
+                    .find(|(_, sending)| *sending);
+                match sending {
+                    Some((id, _)) => id,
+                    None => return Ok(false),
+                }
+            }
+        };
+        // An update that came with the answer may have revoked it.
+        self.authority(state.live)?;
         state.live.expect_deletion(&[temporary_message_id]);
         query(
             state.live,
@@ -1068,9 +1144,22 @@ fn named_copy(
     name: &str,
 ) -> std::io::Result<PathBuf> {
     let dir = named_dir(staging, operation);
-    fs::create_dir_all(&dir)?;
+    match named_copy_in(&dir, staged, name) {
+        // The one before is still open, as by a slow maker of its picture
+        // (#121): this attempt takes a folder of its own.
+        Err(error) if dir.is_dir() && error.kind() != std::io::ErrorKind::InvalidInput => (1..5)
+            .find_map(|attempt| {
+                named_copy_in(&dir.join(format!("again-{attempt}")), staged, name).ok()
+            })
+            .ok_or(error),
+        result => result,
+    }
+}
+
+fn named_copy_in(dir: &Path, staged: &Path, name: &str) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     let target = dir.join(crate::folders::paths::windows_safe(name));
-    if target.parent() != Some(dir.as_path()) {
+    if target.parent() != Some(dir) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     match fs::symlink_metadata(&target) {
@@ -1082,6 +1171,64 @@ fn named_copy(
     if fs::hard_link(staged, &target).is_err() {
         fs::copy(staged, &target)?;
     }
+    Ok(target)
+}
+
+/// The file whose small picture (#121) goes with a document: the one sent,
+/// under its own name, or the whole one it is the first part of. Telegram
+/// could see the picture: none for an encrypted archive.
+fn to_picture(
+    encrypted: bool,
+    part: bool,
+    named: Option<PathBuf>,
+    whole: Option<PathBuf>,
+) -> Option<PathBuf> {
+    match (encrypted, part) {
+        (true, _) => None,
+        // The user's own file, not a copy: a PDF is only drawn from a copy.
+        (false, true) => whole.filter(|file| !crate::previews::is_pdf(file)),
+        (false, false) => named,
+    }
+}
+
+/// The id of a message and whether TDLib is still sending it; None unless it
+/// is the document of this caption, which names its operation.
+fn still_sending(message: &Value, chat: ChatId, caption: &str) -> Option<(i64, bool)> {
+    let ours = message["@type"] == "message"
+        && message["chat_id"].as_i64() == Some(chat.get())
+        && message["content"]["@type"] == "messageDocument"
+        && message["content"]["caption"]["text"] == caption;
+    let sending = message["sending_state"]["@type"] == "messageSendingStatePending";
+    message["id"]
+        .as_i64()
+        .filter(|_| ours)
+        .map(|id| (id, sending))
+}
+
+/// Writes the small picture of a file (#121) beside its named copy, whose
+/// folder is removed once the file is sent.
+fn stage_picture(
+    staging: &Path,
+    operation: impl std::fmt::Display,
+    jpeg: &[u8],
+) -> std::io::Result<PathBuf> {
+    // In a folder of its own: the named copy may have any name, but a photo
+    // or a film always has an extension.
+    let dir = named_dir(staging, operation).join("picture");
+    fs::create_dir_all(&dir)?;
+    if is_link(&fs::symlink_metadata(&dir)?) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let target = dir.join("picture.jpg");
+    match fs::remove_file(&target) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)?;
+    std::io::Write::write_all(&mut file, jpeg)?;
     Ok(target)
 }
 
@@ -1395,6 +1542,40 @@ pub(crate) async fn reader_file(
 pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwanted: bool) -> bool {
     let _ = query(live, documents::cancel_download(file)).await;
     unwanted && release_tdlib_copy(live, file).await
+}
+
+/// Ends the download of a document the queue gave up (#87), if TDLib was left
+/// going on with it. The part it had fetched is deleted too, unless `shared`:
+/// another path fetching the same document asks again, and goes on from there.
+/// A `player` with the file open keeps what it needs, and deletes the copy when
+/// it closes. Nothing here waits for the network.
+pub(crate) async fn abandon_download(
+    live: &mut LiveSession,
+    locator: RemoteLocator,
+    shared: bool,
+    player: Option<&crate::stream::OpenStream>,
+) {
+    let Some(file) = live.take_fetching(locator) else {
+        return;
+    };
+    forget_stall(file);
+    let Ok(state) = query(live, documents::get_file(file)).await else {
+        tracing::warn!(event = "download_not_stopped");
+        // Harmless to a player, which asks for it again.
+        let _ = query(live, documents::cancel_download(file)).await;
+        return;
+    };
+    if leases::held(state.payload()) {
+        let name = state.payload()["remote"]["unique_id"].as_str();
+        if let (Some(player), Some(name)) = (player, name) {
+            player.give_up(name, file).await;
+        }
+        return;
+    }
+    let _ = query(live, documents::cancel_download(file)).await;
+    if !shared {
+        release_tdlib_copy(live, file).await;
+    }
 }
 
 /// Deletes what a reader left of a document when the app was stopped. A file
@@ -1716,6 +1897,17 @@ pub(crate) async fn mirror_step(
     }
 }
 
+/// Nobody waits for the mirror's download any more: TDLib stops it. Another
+/// path fetching the same document asks again, and goes on from there.
+pub(crate) async fn stop_mirror(live: &mut LiveSession, file: i32) {
+    forget_stall(file);
+    if let Ok(state) = query(live, documents::get_file(file)).await
+        && !leases::held(state.payload())
+    {
+        let _ = query(live, documents::cancel_download(file)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1782,10 +1974,84 @@ mod tests {
             Some(named_dir(&root, operation).as_path())
         );
 
+        // Its small picture (#121) goes with it, also when made twice.
+        for jpeg in [b"first".as_slice(), b"second"] {
+            let picture = stage_picture(&root, operation, jpeg).unwrap();
+            assert!(picture.starts_with(named_dir(&root, operation)));
+            assert_eq!(std::fs::read(&picture).unwrap(), jpeg);
+        }
+        assert_eq!(std::fs::read(&named).unwrap(), b"%PDF bytes");
+
         stager.remove_completed(operation, &staged.path).unwrap();
         assert!(!named_dir(&root, operation).exists());
         assert!(!staged.path.exists());
         assert_eq!(std::fs::read(&source).unwrap(), b"%PDF bytes");
+    }
+
+    /// A maker of the small picture that is late still holds the first copy.
+    #[cfg(windows)]
+    #[test]
+    fn a_named_copy_still_open_does_not_stop_the_next_attempt() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("a.ready");
+        std::fs::write(&staged, b"photo").unwrap();
+        // A copy, as on a disk without hard links.
+        let first = named_dir(dir.path(), "op").join("a.jpg");
+        std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+        std::fs::write(&first, b"photo").unwrap();
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&first)
+            .unwrap();
+        let named = named_copy(dir.path(), "op", &staged, "a.jpg").unwrap();
+        assert_ne!(named, first);
+        assert_eq!(named.file_name(), first.file_name());
+        assert!(named.starts_with(named_dir(dir.path(), "op")));
+        assert_eq!(std::fs::read(&named).unwrap(), b"photo");
+        drop(open);
+        assert_eq!(
+            named_copy(dir.path(), "op", &staged, "a.jpg").unwrap(),
+            first
+        );
+    }
+
+    #[test]
+    fn only_the_send_of_the_same_document_is_stopped() {
+        let chat = ChatId::new(-10042).unwrap();
+        let message = |state: Value| {
+            json!({"@type":"message","id":91,"chat_id":chat.get(),"sending_state":state,
+                "content":{"@type":"messageDocument","caption":{"text":"GV1 DATA op=a"}}})
+        };
+        let pending = message(json!({"@type":"messageSendingStatePending"}));
+        let asked = |message: &Value, caption| still_sending(message, chat, caption);
+        assert_eq!(asked(&pending, "GV1 DATA op=a"), Some((91, true)));
+        // After a restart the same id may belong to another upload.
+        assert_eq!(asked(&pending, "GV1 DATA op=b"), None);
+        for over in [Value::Null, json!({"@type":"messageSendingStateFailed"})] {
+            assert_eq!(asked(&message(over), "GV1 DATA op=a"), Some((91, false)));
+        }
+        let mut elsewhere = pending;
+        elsewhere["chat_id"] = json!(-10043);
+        assert_eq!(asked(&elsewhere, "GV1 DATA op=a"), None);
+    }
+
+    #[test]
+    fn nothing_of_an_encrypted_archive_becomes_a_picture() {
+        let named = || Some(PathBuf::from("a.jpg"));
+        let whole = || Some(PathBuf::from("film.mp4"));
+        for part in [false, true] {
+            assert_eq!(to_picture(true, part, named(), whole()), None);
+        }
+        assert_eq!(to_picture(false, false, named(), None), named());
+        // A PDF is drawn from a copy, never from the file of the user.
+        let paper = Some(PathBuf::from("atlas.pdf"));
+        assert_eq!(to_picture(false, true, None, paper.clone()), None);
+        assert_eq!(to_picture(false, false, paper.clone(), None), paper);
+        assert_eq!(to_picture(false, true, named(), whole()), whole());
+        // The other parts of a film.
+        assert_eq!(to_picture(false, true, named(), None), None);
     }
 
     #[test]

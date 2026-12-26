@@ -5,11 +5,11 @@ mod reserve;
 pub(crate) use reserve::reserve;
 mod types;
 use crate::{
-    CatalogError,
+    CatalogError, content,
     queries::{self, SqlTreeView},
     seal::Keys,
 };
-use gramvault_domain::{commands::Action, *};
+use gramvault_domain::{commands::Action, errors::ConflictReason, *};
 use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 pub use types::*;
@@ -146,12 +146,25 @@ fn validate(conn: &Connection, op: &OperationSnapshot) -> Result<(), CatalogErro
     if !op.intention.data.requires_upload()
         && let Some(blob) = codec::blob_id(&op.intention.command.action)
     {
-        let known: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2)",
-            params![record.vault_id.as_bytes(), blob.as_bytes()],
-            |r| r.get(0),
-        )?;
-        require(known)?;
+        // No data is sent for it: the channel must still have it. A domain
+        // error closes the operation, here and when its event is frozen, so
+        // it never holds back the ones after it (#115).
+        let conflict = |reason| DomainError::Conflict { node: None, reason };
+        if !content::blob_usable(conn, record.vault_id, blob)? {
+            return Err(conflict(ConflictReason::ContentMissing).into());
+        }
+        if let Action::CreateFile { version_id, .. } | Action::AddFileVersion { version_id, .. } =
+            &op.intention.command.action
+        {
+            let used: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM versions WHERE vault_id=?1 AND version_id=?2)",
+                params![record.vault_id.as_bytes(), version_id.as_bytes()],
+                |r| r.get(0),
+            )?;
+            if used {
+                return Err(conflict(ConflictReason::ExistingNode).into());
+            }
+        }
     }
     Ok(())
 }
@@ -694,14 +707,6 @@ fn change_in(
                     && !op.intention.data.requires_upload(),
             )?;
             validate(tx, &op)?;
-            if let Some(blob) = codec::blob_id(&op.intention.command.action) {
-                let found: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM blobs WHERE vault_id=?1 AND blob_id=?2)",
-                    params![vault.as_bytes(), blob.as_bytes()],
-                    |r| r.get(0),
-                )?;
-                require(found)?;
-            }
             state = S::ReadyToCommit;
         }
         C::FreezeEvent { bytes } => {

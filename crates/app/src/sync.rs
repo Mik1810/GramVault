@@ -12,12 +12,15 @@ pub use apply::{
     Block, BlockResult, Content, Entry, Link, MAX_BLOCK_ENTRIES, MAX_WATCHED, Watched, apply, stop,
     version_may_be_retried,
 };
-pub use auto::{Failed, Fingerprint, Memory, Paused, fingerprint, pause_needed, without_failed};
+pub use auto::{
+    Failed, Fingerprint, Hold, Memory, Paused, fingerprint, pause_needed, without_failed,
+};
 pub use exclude::{Exclusions, InvalidExclusion, MAX_EXCLUSIONS};
 pub use run::{Left, Run};
 
 pub use plan::{
     Change, Item, NewFolder, Origin, ParentRef, Plan, ScanError, Seen, Skip, Skipped, build,
+    path_in,
 };
 pub use state::{
     CachedHash, FolderError, HashCache, LastRun, SyncConfig, SyncFolder, check_source,

@@ -1,5 +1,5 @@
 use super::*;
-use gramvault_domain::{BlobId, Revision, VaultId, VersionId};
+use gramvault_domain::{VaultId, VersionId};
 
 fn name(text: &str) -> LogicalName {
     LogicalName::new(text).unwrap()
@@ -121,7 +121,7 @@ fn renames_and_moves_of_a_node_made_here_fold_into_its_creation() {
         Some(std::path::Path::new("/tmp/foto.jpg"))
     );
     assert_eq!(changes[2].entry.operation_id, ids[4]);
-    assert_eq!(kind(&changes[3].action), "other", "never made again");
+    assert_eq!(kind(&changes[3]), "other", "never made again");
 }
 
 #[test]
@@ -184,4 +184,50 @@ fn trashing_a_folder_made_here_waits_for_what_is_inside_it() {
         made_below(&made, root).len() == 4,
         "everything made under the root"
     );
+}
+
+#[test]
+fn a_restored_version_is_told_from_an_uploaded_one() {
+    let version = |source| {
+        let action = Action::AddFileVersion {
+            node_id: NodeId::new_random(),
+            expected_revision: Revision::ONE,
+            version_id: VersionId::new_random(),
+            blob_id: BlobId::new_random(),
+        };
+        fold(vec![entry(action, source)]).remove(0)
+    };
+    let (restored, uploaded) = (version(None), version(Some("/tmp/notes.txt")));
+    assert_eq!(kind(&restored), "restore_version");
+    assert!(matches!(
+        restored.action,
+        Action::AddFileVersion { blob_id, .. } if restored.restored() == Some(blob_id)
+    ));
+    assert_eq!(kind(&uploaded), "version");
+    assert_eq!(uploaded.restored(), None, "its file is still needed");
+}
+
+#[test]
+fn a_restore_after_another_version_in_the_list_is_not_already_done() {
+    let node = NodeId::new_random();
+    let version = |node_id, source| {
+        entry(
+            Action::AddFileVersion {
+                node_id,
+                expected_revision: Revision::ONE,
+                version_id: VersionId::new_random(),
+                blob_id: BlobId::new_random(),
+            },
+            source,
+        )
+    };
+    // Another file, B uploaded, then A restored: today's content is A, but
+    // not once B is made again.
+    let changes = fold(vec![
+        version(NodeId::new_random(), Some("/tmp/other")),
+        version(node, Some("/tmp/b")),
+        version(node, None),
+    ]);
+    assert!(!content_changes_before(&changes, &changes[1], node));
+    assert!(content_changes_before(&changes, &changes[2], node));
 }

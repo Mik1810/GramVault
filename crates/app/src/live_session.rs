@@ -9,13 +9,14 @@ use crate::session::{
     SessionError,
 };
 use gramvault_platform::credentials::Credentials;
+use gramvault_protocol::scalars::RemoteLocator;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge, Parameters};
 use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary};
 use gramvault_telegram::client::{Client, Options};
 use gramvault_telegram::requests::{Error, Request, Response};
 use gramvault_telegram::updates::{Observation, ObservationKind, ObservationSink};
 use serde_json::json;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -45,6 +46,9 @@ pub struct LiveSession {
     effects: VecDeque<SessionEffect>,
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
+    fetching: BTreeMap<RemoteLocator, i32>,
+    pictures: crate::previews::PictureMaker,
+    pictures_read: bool,
 }
 
 fn consume(
@@ -92,6 +96,9 @@ impl LiveSession {
             effects: VecDeque::new(),
             transfers: Default::default(),
             rebuild: Default::default(),
+            fetching: BTreeMap::new(),
+            pictures: Default::default(),
+            pictures_read: false,
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -134,6 +141,22 @@ impl LiveSession {
         self.transfers.set_hook(hook);
     }
 
+    /// How this system makes the small pictures of what is uploaded (#121).
+    pub fn set_picture_maker(&mut self, maker: crate::previews::PictureMaker) {
+        self.pictures = maker;
+    }
+
+    /// True once per session, when the window first asks for pictures.
+    pub(crate) fn first_pictures(&mut self) -> bool {
+        !std::mem::replace(&mut self.pictures_read, true)
+    }
+
+    /// The picture of a file about to be uploaded, if it can have one.
+    pub(crate) async fn picture_of(&mut self, file: PathBuf) -> Option<crate::previews::Picture> {
+        let making = self.pictures.clone().picture(file);
+        self.wait_for_input(making).await.ok().flatten()
+    }
+
     /// Receives the progress of a catalog rebuild (UI-03) while it runs,
     /// and `None` when it ends.
     pub fn set_rebuild_hook(&mut self, hook: Option<crate::rebuild_progress::RebuildHook>) {
@@ -155,6 +178,44 @@ impl LiveSession {
     /// The frame of a file in parts being downloaded (#87), for the bar.
     pub fn set_download_frame(&mut self, frame: Option<crate::transfer_progress::Frame>) {
         self.transfers.set_frame(frame);
+    }
+
+    /// The part of a file in parts being uploaded, for the bar.
+    pub fn set_upload_frame(
+        &mut self,
+        id: gramvault_domain::OperationId,
+        frame: crate::transfer_progress::UploadFrame,
+    ) {
+        self.transfers.set_upload_frame(id, frame);
+    }
+
+    pub(crate) fn upload_frames(&self) -> Vec<gramvault_domain::OperationId> {
+        self.transfers.upload_frames()
+    }
+
+    pub(crate) fn end_upload_frame(&mut self, id: gramvault_domain::OperationId) {
+        self.transfers.end_upload_frame(id);
+    }
+
+    /// Another archive opens: none of its files is in the bar yet.
+    pub(crate) fn end_upload_frames(&mut self) {
+        for id in self.transfers.upload_frames() {
+            self.transfers.end_upload_frame(id);
+        }
+    }
+
+    /// Remembers the TDLib file of a document it goes on downloading after
+    /// the call that asked for it; None once it is over.
+    pub(crate) fn set_fetching(&mut self, document: RemoteLocator, file: Option<i32>) {
+        match file {
+            Some(file) => self.fetching.insert(document, file),
+            None => self.fetching.remove(&document),
+        };
+    }
+
+    /// The file of `document` when its download was left going.
+    pub(crate) fn take_fetching(&mut self, document: RemoteLocator) -> Option<i32> {
+        self.fetching.remove(&document)
     }
 
     /// Requests for a reader that must go on while this session is busy.
@@ -462,6 +523,11 @@ impl LiveSession {
     ) -> Result<Selection, LiveError> {
         self.select_channel_inner(chat_id, diagnostic_id, false)
             .await
+    }
+
+    /// Above TDLib's files and its database, which holds the thumbnails.
+    pub(crate) fn session_directory(&self) -> PathBuf {
+        self.profile.session_directory()
     }
 
     pub(crate) fn files_directory(&self) -> PathBuf {

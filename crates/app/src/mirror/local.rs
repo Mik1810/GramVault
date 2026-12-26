@@ -64,9 +64,18 @@ pub fn upload_copies(data_root: &Path, account: i64) -> PathBuf {
         .join("mirror-uploads")
 }
 
+/// Where the files File Explorer asks for are fetched and verified.
+pub fn hydration_folder(data_root: &Path, account: i64) -> PathBuf {
+    data_root
+        .join("accounts")
+        .join(account.to_string())
+        .join("mirror-staging")
+}
+
 const KEEP_COPIES: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
-/// Removes upload copies older than a week.
+/// Removes upload copies, or files fetched and never handed over, older than
+/// a week.
 pub fn clean_upload_copies(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;

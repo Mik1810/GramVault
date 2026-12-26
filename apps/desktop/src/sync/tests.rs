@@ -143,6 +143,7 @@ fn plan_of(files: usize) -> Plan {
         &view,
         &Default::default(),
         &Default::default(),
+        &[],
         &Default::default(),
         &AtomicBool::new(false),
         &mut |_| (),
@@ -281,7 +282,7 @@ fn an_automatic_folder_that_pauses_is_left_until_looked_at() {
     .unwrap();
     assert!(automatic(&archive).unwrap().is_empty());
     assert_eq!(waiting(&archive), 1);
-    remember(&archive, id, &Run::default()).unwrap();
+    remember(&archive, id, &Run::default(), true).unwrap();
     assert_eq!(automatic(&archive).unwrap(), [id]);
 }
 
@@ -361,7 +362,7 @@ fn stop_leaves_the_pause_in_place() {
 
     let mut run = Run::default();
     run.stop();
-    remember(&archive, id, &run).unwrap();
+    remember(&archive, id, &run, true).unwrap();
 
     assert!(!eligible(&archive, id));
 }
@@ -461,4 +462,215 @@ fn exclusions_are_saved_clear_a_pause_and_stay_below_the_folder() {
             Code::SyncExcludeOutside
         );
     }
+}
+
+/// An archive with `Pictures/notes.txt` holding `content`.
+fn view_with_notes(content: &[u8]) -> (SyncView, NodeId, NodeId) {
+    use gramvault_catalog::queries::tree::TreeEntry;
+    use gramvault_domain::{Hash256, Node};
+    let sha256: Hash256 = serde_json::from_value(serde_json::json!(match content {
+        b"new" => "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437",
+        b"old" => "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4",
+        _ => panic!("its hash is not here"),
+    }))
+    .unwrap();
+    let mut view = empty_view();
+    let (folder, file) = (NodeId::new_random(), NodeId::new_random());
+    let node = |id, parent, name: &str, kind| Node {
+        id,
+        vault_id: VaultId::new_random(),
+        parent_id: Some(parent),
+        name: Some(LogicalName::new(name).unwrap()),
+        kind,
+        revision: Revision::ONE,
+        trashed: false,
+    };
+    view.tree.push(TreeEntry {
+        node: node(folder, view.root, "Pictures", NodeKind::Directory),
+        version_id: None,
+        size: None,
+        sha256: None,
+        uploaded_at: None,
+    });
+    view.tree.push(TreeEntry {
+        node: node(file, folder, "notes.txt", NodeKind::File),
+        version_id: Some(VersionId::new_random()),
+        size: Some(content.len() as u64),
+        sha256: Some(sha256),
+        uploaded_at: None,
+    });
+    (view, folder, file)
+}
+
+/// The archive once its file is restored to `content` as `version`.
+fn restored(view: &SyncView, content: &[u8], version: VersionId) -> SyncView {
+    let mut after = view.clone();
+    let (with, ..) = view_with_notes(content);
+    let entry = after.tree.last_mut().unwrap();
+    (entry.size, entry.sha256) = (with.tree[1].size, with.tree[1].sha256);
+    entry.version_id = Some(version);
+    after
+}
+
+fn look(archive: &Archive, view: &SyncView, id: Uuid) -> Plan {
+    scan(
+        archive,
+        view,
+        id,
+        &AtomicBool::new(false),
+        &AtomicU64::new(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_restored_file_is_not_uploaded_again_by_the_automatic_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let (view, folder, file) = view_with_notes(b"new");
+    let [pictures, others] = ["Pictures", "Others"].map(|name| {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    std::fs::write(pictures.join("notes.txt"), b"new").unwrap();
+    let id = add(&archive, pictures.clone(), folder).unwrap();
+    let elsewhere = add(&archive, others, NodeId::new_random()).unwrap();
+    let holds = |id| {
+        SyncConfig::load_memory(&archive.folder().unwrap(), id)
+            .unwrap()
+            .holds
+    };
+
+    // The file is not as the user saw it, or not there: nothing is held.
+    let added = VersionId::new_random();
+    let next = Revision::ONE.next(file).unwrap();
+    let refused = hold_restored(&archive, &view, file, next, added).unwrap_err();
+    assert_eq!(refused.code, Code::VersionChanged);
+    let refused = hold_restored(&archive, &view, folder, Revision::ONE, added).unwrap_err();
+    assert_eq!(refused.code, Code::EditMissing);
+    assert!(holds(id).is_empty());
+
+    let told = || SyncConfig::holds(&archive.folder().unwrap(), added).unwrap();
+    assert!(!told());
+    hold_restored(&archive, &view, file, Revision::ONE, added).unwrap();
+    assert_eq!(holds(id).len(), 1);
+    assert!(told(), "it may be tried again");
+    assert_eq!(holds(id)[0].path.as_deref(), Some("Pictures/notes.txt"));
+    // It may be moved there before the next check.
+    assert_eq!(holds(elsewhere), holds(id));
+
+    let after = restored(&view, b"old", added);
+    let mut plan = look(&archive, &after, id);
+    assert_eq!(plan.held, ["notes.txt"]);
+    assert!(!unattended(&archive, &after, id, &mut plan).unwrap());
+    assert_eq!(holds(id).len(), 1, "still held after a check");
+
+    // Taken off the list and added again, it is held all the same.
+    remove(&archive, id).unwrap();
+    let id = add(&archive, pictures.clone(), folder).unwrap();
+    assert_eq!(look(&archive, &after, id).held, ["notes.txt"]);
+
+    // Changed on the PC, it is uploaded, and no longer held.
+    std::fs::write(pictures.join("notes.txt"), b"own").unwrap();
+    let mut plan = look(&archive, &after, id);
+    assert!(unattended(&archive, &after, id, &mut plan).unwrap());
+    assert_eq!(plan.items.len(), 1);
+    assert!(holds(id).is_empty());
+}
+
+#[test]
+fn a_folder_added_after_a_restore_does_not_undo_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let (view, folder, file) = view_with_notes(b"new");
+    let added = VersionId::new_random();
+    hold_restored(&archive, &view, file, Revision::ONE, added).unwrap();
+    let pictures = root.join("Pictures");
+    std::fs::create_dir(&pictures).unwrap();
+    std::fs::write(pictures.join("notes.txt"), b"new").unwrap();
+    let id = add(&archive, pictures.clone(), folder).unwrap();
+    let after = restored(&view, b"old", added);
+    assert_eq!(look(&archive, &after, id).held, ["notes.txt"]);
+
+    // Whether holds were lost is told to a new folder too.
+    remove(&archive, id).unwrap();
+    std::fs::write(archive.folder().unwrap().join("sync-memory.json"), b"{").unwrap();
+    let id = add(&archive, pictures, folder).unwrap();
+    assert!(look(&archive, &after, id).lost.is_some());
+}
+
+#[test]
+fn without_a_written_hold_there_is_no_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let (view, folder, file) = view_with_notes(b"new");
+    let pictures = root.join("Pictures");
+    std::fs::create_dir(&pictures).unwrap();
+    add(&archive, pictures, folder).unwrap();
+    // Something that is not a file in its place: neither read nor replaced.
+    std::fs::create_dir(archive.folder().unwrap().join("sync-memory.json")).unwrap();
+    let refused = hold_restored(
+        &archive,
+        &view,
+        file,
+        Revision::ONE,
+        VersionId::new_random(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, Code::LocalFiles);
+}
+
+#[test]
+fn lost_holds_make_modified_files_wait_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let (view, folder, _) = view_with_notes(b"old");
+    let pictures = root.join("Pictures");
+    std::fs::create_dir(&pictures).unwrap();
+    std::fs::write(pictures.join("new.txt"), b"x").unwrap();
+    let id = add(&archive, pictures.clone(), folder).unwrap();
+    set_automatic(&archive, &view, id, true).unwrap();
+    let before = Run::new(&look(&archive, &view, id));
+    std::fs::write(archive.folder().unwrap().join("sync-memory.json"), b"{").unwrap();
+
+    // New files go on, and an unattended run settles nothing.
+    let mut plan = look(&archive, &view, id);
+    assert!(unattended(&archive, &view, id, &mut plan).unwrap());
+    remember(&archive, id, &Run::new(&plan), false).unwrap();
+    // Nor does confirming a preview from before the loss.
+    remember(&archive, id, &before, true).unwrap();
+
+    std::fs::write(pictures.join("notes.txt"), b"new").unwrap();
+    let mut plan = look(&archive, &view, id);
+    assert!(!unattended(&archive, &view, id, &mut plan).unwrap());
+    assert!(!eligible(&archive, id), "paused");
+
+    // "Stop" settles nothing either; a confirmed run that ended does.
+    let mut stopped = Run::new(&plan);
+    stopped.stop();
+    remember(&archive, id, &stopped, true).unwrap();
+    assert!(!eligible(&archive, id));
+    let mut partial = look(&archive, &view, id);
+    partial.skipped.push(gramvault_app::sync::Skipped {
+        relative: "locked.txt".to_owned(),
+        reason: gramvault_app::sync::Skip::Unreadable,
+    });
+    remember(&archive, id, &Run::new(&partial).settled(), true).unwrap();
+    let mut waiting = look(&archive, &view, id);
+    waiting.queued = 1;
+    remember(&archive, id, &Run::new(&waiting).settled(), true).unwrap();
+    // Lost once more after the preview.
+    std::fs::write(archive.folder().unwrap().join("sync-memory.json"), b"{").unwrap();
+    let after = look(&archive, &view, id);
+    remember(&archive, id, &Run::new(&plan).settled(), true).unwrap();
+    assert!(look(&archive, &view, id).lost.is_some());
+    remember(&archive, id, &Run::new(&after).settled(), true).unwrap();
+    assert!(eligible(&archive, id));
+    let mut plan = look(&archive, &view, id);
+    assert!(unattended(&archive, &view, id, &mut plan).unwrap());
 }

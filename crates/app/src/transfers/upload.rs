@@ -6,14 +6,16 @@ use super::{
 use crate::{
     committer::{Committer, EventTransport, SendOutcome},
     operations::{OperationService, ProgressGate},
-    remote::{Document, DocumentSource, RemoteError},
+    remote::{Document, DocumentSource, RemoteBackend, RemoteError},
+    transfer_progress::UploadFrame,
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
     outbox::{
         DataPlan, FailureCode, Intention, NextStep, OperationChange, OperationSnapshot,
-        OperationState, OperationUpdate, PartPlan, PartState, ProgressUpdate, TransferState,
+        OperationState, OperationUpdate, PartPlan, PartSnapshot, PartState, ProgressUpdate,
+        TransferState,
     },
 };
 use gramvault_domain::{BlobId, DomainError, Hash256, OperationId, VaultId, commands::Action};
@@ -51,6 +53,15 @@ pub trait UploadTransport: EventTransport {
         &self,
         expected: ExpectedDocument,
     ) -> impl Future<Output = Result<Option<RemoteLocator>, RemoteError>> + Send;
+    /// For the progress bar only: the part of a file in parts (#87) being
+    /// sent or read back. Ignored by default.
+    fn upload_frame(
+        &self,
+        _id: OperationId,
+        _frame: UploadFrame,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +281,7 @@ impl UploadService {
                 caption: expected.caption,
                 source: DocumentSource::StagedFile(staged.path),
                 name,
+                whole: None,
             })
             .await;
         let (change, step) = match outcome {
@@ -345,6 +357,8 @@ impl UploadService {
             return Err(CatalogError::from(DomainError::ReadOnly { reason }).into());
         }
         let offset = part.offset(&op.parts);
+        // The first part carries the picture of the whole file (#121).
+        let whole = (part.index == 1).then(|| source.clone());
         let stager = self.stager.clone().for_blob(blob(&op)?);
         let part_stager = stager.clone();
         let staged = tokio::task::spawn_blocking(move || {
@@ -396,6 +410,11 @@ impl UploadService {
             )
             .await?;
         let chat = self.chat().await?;
+        if let Some(part) = sending.part_in_flight() {
+            transport
+                .upload_frame(id, self.upload_frame(&sending, part)?)
+                .await;
+        }
         let name = if staged.stored.is_some() {
             None
         } else {
@@ -409,6 +428,7 @@ impl UploadService {
                 caption: self.part_caption(&op, part.index, staged.stored.is_some())?,
                 source: DocumentSource::StagedFile(staged.path),
                 name,
+                whole,
             })
             .await;
         let index = part.index;
@@ -481,6 +501,29 @@ impl UploadService {
         })
     }
 
+    fn upload_frame(
+        &self,
+        op: &OperationSnapshot,
+        part: &PartSnapshot,
+    ) -> Result<UploadFrame, UploadError> {
+        let id = op.intention.command.operation_id;
+        let staged = self
+            .stager
+            .clone()
+            .for_blob(blob(op)?)
+            .part_path(id, part.index);
+        Ok(UploadFrame {
+            before: part.offset(&op.parts),
+            part: part.size,
+            stored_part: part.stored.map_or(part.size, |(bytes, _)| bytes),
+            whole: op.parts.iter().map(|part| part.size).sum(),
+            staged: staged
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        })
+    }
+
     fn part_caption(
         &self,
         op: &OperationSnapshot,
@@ -531,6 +574,16 @@ impl UploadService {
             return Ok(UploadStep::Reconcile);
         };
         let (bytes, sha256) = part.stored.unwrap_or((part.size, part.sha256));
+        // Also here: after a restart the part is already on its way.
+        if matches!(
+            op.state,
+            OperationState::DataSending | OperationState::DataUnknown
+        ) {
+            let id = op.intention.command.operation_id;
+            transport
+                .upload_frame(id, self.upload_frame(&op, &part)?)
+                .await;
+        }
         let expected = ExpectedDocument {
             chat: self.chat().await?,
             caption: self.part_caption(&op, part.index, part.stored.is_some())?,
@@ -624,8 +677,8 @@ impl UploadService {
             .await?)
     }
 
-    /// Only confirmed completion permits automatic removal. In particular a
-    /// cancelled or failed send may still have an untracked remote effect.
+    /// The staged copy of a confirmed upload. For one cancelled or failed while
+    /// being sent see [`Self::settle`].
     pub async fn clean_completed(&self, id: OperationId) -> Result<(), UploadError> {
         let op = self.catalog.operation(self.vault, id).await?;
         if op.state != OperationState::Complete {
@@ -656,8 +709,9 @@ impl UploadService {
     }
 
     /// Removes the staged copies nothing needs any more: those of completed
-    /// operations and of operations closed before any send. A failed or
-    /// cancelled send may still have a remote effect, so its copy stays.
+    /// operations and of closed ones that are not being sent. TDLib may still
+    /// read the copy of a send of unknown outcome: it stays until
+    /// [`Self::settle_closed`] has asked.
     /// Unpublished copies an interrupted run left go too. Returns how many
     /// operations gave space back.
     pub async fn clean_staging(&self) -> u64 {
@@ -682,7 +736,7 @@ impl UploadService {
                 } else {
                     let _ = self.clean_completed(id).await;
                 }
-            } else if never_sent_and_closed(&op) {
+            } else if closed_and_not_sending(&op) {
                 let stager = self.stager.clone();
                 let _ = tokio::task::spawn_blocking(move || stager.remove_all(id)).await;
             } else {
@@ -705,6 +759,57 @@ impl UploadService {
             }
         }
         cleaned
+    }
+
+    /// Stops the last send of a closed operation, if it still goes on, and
+    /// removes its staged copy. True when it was stopped, false when there was
+    /// nothing to stop; None when that is not known, and the copy stays.
+    pub async fn settle(&self, id: OperationId, transport: &impl RemoteBackend) -> Option<bool> {
+        let op = self.catalog.operation(self.vault, id).await.ok()?;
+        let temporary = last_send(&op)?;
+        let caption = match op.part_in_flight() {
+            Some(part) => self.part_caption(&op, part.index, part.stored.is_some()),
+            None => self.data_document(&op).await.map(|sent| sent.caption),
+        }
+        .ok()?;
+        let chat = self.chat().await.ok()?;
+        let stopped = transport.cancel(chat, temporary, &caption).await.ok()?;
+        let stager = self.stager.clone();
+        // One still open, as TDLib may have it for a moment, goes next time.
+        if let Ok(Ok(())) = tokio::task::spawn_blocking(move || stager.remove_all(id)).await {
+            self.stager.note_released();
+        }
+        Some(stopped)
+    }
+
+    /// Whether an operation is closed while its last send may still go on.
+    pub async fn may_be_sending(&self, id: OperationId) -> bool {
+        let op = self.catalog.operation(self.vault, id).await;
+        op.is_ok_and(|op| last_send(&op).is_some())
+    }
+
+    /// The closed operations whose staged copy waits for [`Self::settle`].
+    pub async fn unsettled(&self) -> Vec<OperationId> {
+        let mut found = Vec::new();
+        for id in self.snapshot().await.into_iter().flat_map(|at| at.used) {
+            if let (Some(id), _) = id
+                && self.may_be_sending(id).await
+            {
+                found.push(id);
+            }
+        }
+        found
+    }
+
+    /// Gives back the space of cancelled or failed sends that could not be
+    /// settled at once, as without a connection. The first one left unknown
+    /// ends the round: the others would wait for an answer in turn.
+    pub async fn settle_closed(&self, transport: &impl RemoteBackend) {
+        for id in self.unsettled().await {
+            if self.settle(id, transport).await.is_none() {
+                break;
+            }
+        }
     }
 
     async fn snapshot(&self) -> Option<Snapshot> {
@@ -734,8 +839,10 @@ impl UploadService {
             let Ok(op) = self.catalog.operation(self.vault, other).await else {
                 continue;
             };
-            let kept = matches!(op.state, OperationState::Failed | OperationState::Cancelled)
-                && !never_sent_and_closed(&op);
+            // One to be asked about still gives its space back; one that
+            // cannot be never does.
+            let asked = last_send(&op).is_some();
+            let kept = closed(&op) && !closed_and_not_sending(&op) && !asked;
             if !kept {
                 // Sent parts it cannot remove are not coming back either.
                 let held: u64 = if self.stager.parts_given_up(other) {
@@ -754,10 +861,12 @@ impl UploadService {
                 };
                 let freed = size.saturating_sub(held);
                 reclaimable = reclaimable.saturating_add(freed);
-                if matches!(
-                    op.state,
-                    OperationState::DataUnknown | OperationState::EventUnknown
-                ) {
+                if asked
+                    || matches!(
+                        op.state,
+                        OperationState::DataUnknown | OperationState::EventUnknown
+                    )
+                {
                     unresolved = unresolved.saturating_add(freed);
                 }
             }
@@ -839,19 +948,39 @@ impl UploadService {
     }
 }
 
-/// True for a failed or cancelled operation that never started a send: no
-/// temporary or final message, and never in the sending phases.
-fn never_sent_and_closed(op: &OperationSnapshot) -> bool {
+fn closed(op: &OperationSnapshot) -> bool {
     matches!(op.state, OperationState::Failed | OperationState::Cancelled)
-        && op.part_in_flight().is_none()
+}
+
+/// True for a failed or cancelled operation that has no send going on: it
+/// never started one, it was refused, or all it sent was confirmed.
+fn closed_and_not_sending(op: &OperationSnapshot) -> bool {
+    closed(op)
+        && op.part_in_flight().is_none_or(|part| {
+            // Refused by Telegram: an unknown outcome never becomes Failed.
+            op.state == OperationState::Failed && part.temporary_message_id.is_none()
+        })
         && op.transfer.as_ref().is_none_or(|transfer| {
-            transfer.temporary_message_id.is_none()
-                && transfer.final_message_id.is_none()
+            (transfer.temporary_message_id.is_none() || transfer.final_message_id.is_some())
                 && !matches!(
                     transfer.phase,
                     TransferState::Sending | TransferState::Unknown
                 )
         })
+}
+
+/// The temporary message of a closed operation that TDLib may still be
+/// sending, reading the staged copy. A send that got none cannot be asked
+/// about.
+fn last_send(op: &OperationSnapshot) -> Option<i64> {
+    if !closed(op) || closed_and_not_sending(op) {
+        return None;
+    }
+    if op.parts.is_empty() {
+        op.transfer.as_ref()?.temporary_message_id
+    } else {
+        op.part_in_flight()?.temporary_message_id
+    }
 }
 
 fn staged(op: &OperationSnapshot) -> Result<StagedFile, CatalogError> {

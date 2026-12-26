@@ -997,6 +997,13 @@ fn existing_blob_metadata_only_uses_the_same_immutable_outbox_without_transfer()
     let seed = f.seed.clone();
     let original = crate::tests::metadata(&seed, "original.bin");
     crate::transactions::file(f.conn(), &original).unwrap();
+    // Without its data the channel must still have a copy (#115).
+    f.conn()
+        .execute(
+            "INSERT INTO remote_objects(vault_id,blob_id,chat_id,message_id,availability) VALUES(?1,?2,?3,7,'missing')",
+            params![seed.vault_id.as_bytes(), original.blob_id.as_bytes(), seed.chat_id],
+        )
+        .unwrap();
     let intention = Intention::new(
         Command {
             operation_id: OperationId::new_random(),
@@ -1011,7 +1018,36 @@ fn existing_blob_metadata_only_uses_the_same_immutable_outbox_without_transfer()
         },
         DataPlan::None,
     );
+    // A version id already in the catalog is refused as well.
+    let mut repeated = intention.clone();
+    repeated.command.operation_id = OperationId::new_random();
+    if let Action::CreateFile { version_id, .. } = &mut repeated.command.action {
+        *version_id = original.version_id;
+    }
+    let repeated = enqueue(f.conn(), repeated, time()).unwrap();
     let mut op = enqueue(f.conn(), intention, time()).unwrap();
+    let refused = Fixture::update(&op, C::MetadataReady);
+    assert!(matches!(
+        super::change(f.conn(), &Keys::default(), refused),
+        Err(CatalogError::Domain(DomainError::Conflict {
+            reason: ConflictReason::ContentMissing,
+            ..
+        }))
+    ));
+    f.conn()
+        .execute("UPDATE remote_objects SET availability='unknown'", [])
+        .unwrap();
+    assert!(matches!(
+        super::change(
+            f.conn(),
+            &Keys::default(),
+            Fixture::update(&repeated, C::MetadataReady)
+        ),
+        Err(CatalogError::Domain(DomainError::Conflict {
+            reason: ConflictReason::ExistingNode,
+            ..
+        }))
+    ));
     op = f.crash_step(&op, C::MetadataReady);
     let bytes = event(&f, &op).bytes;
     op = f.crash_step(

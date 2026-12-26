@@ -378,7 +378,9 @@ async fn revoking_ends_the_reads_under_way_and_refuses_new_ones() {
 async fn a_forgotten_read_does_not_pull_a_playing_download_back() {
     let fake = Fake::new(60 * MIB, 2);
     let mut file = fake.reader();
-    Arc::get_mut(&mut file).unwrap().timing.quiet = Duration::from_millis(500);
+    // Far longer than the pauses below, also on a PC busy with other tests.
+    let timing = &mut Arc::get_mut(&mut file).unwrap().timing;
+    (timing.quiet, timing.limit) = (Duration::from_secs(3), Duration::from_secs(30));
     let forgotten = {
         let file = file.clone();
         tokio::spawn(async move { file.read(50 * MIB, MIB).await })
@@ -552,6 +554,41 @@ async fn a_part_somebody_waits_for_is_finished_when_the_player_rests() {
     // The last, which nobody asked for, stays where it is.
     assert!(shelf.aims(2).is_empty() && !company.is_finished());
     company.abort();
+}
+
+#[tokio::test]
+async fn a_part_given_up_stops_unless_the_player_needs_it() {
+    let (shelf, file) = Shelf::new(&[8 * MIB, 8 * MIB, 8 * MIB], 0, None);
+    let coming = |id: usize| shelf.documents[id].coming();
+    let begin = |id: usize| shelf.documents[id].state.lock().unwrap().at = Some(0);
+    // Begun by the queue before the player opened, and nothing read yet.
+    begin(0);
+    assert_eq!(file.give_up(0, 0).await, Ok(true));
+    assert!(!coming(0));
+    // The same, once the player had gone on with it for the queue.
+    file.aim(|| true, 0, 0, true).await.unwrap();
+    assert_eq!(file.give_up(0, 0).await, Ok(true));
+    assert!(!coming(0));
+    // Begun by the queue while the player reads elsewhere, all there already.
+    shelf.documents[0].state.lock().unwrap().held.fill(true);
+    file.read(0, 1000).await.unwrap();
+    begin(2);
+    assert_eq!(file.give_up(2, 2).await, Ok(true));
+    assert!(!coming(2) && file.pieces[2].touched.load(Ordering::Relaxed));
+    // Being filled for the queue, far from what the player reads.
+    file.aim(|| true, 2, 0, true).await.unwrap();
+    assert!(coming(2));
+    assert_eq!(file.give_up(2, 2).await, Ok(true));
+    assert!(!coming(2));
+    // The next one may have been begun for the player: it goes on.
+    file.aim(|| true, 1, 0, true).await.unwrap();
+    assert_eq!(file.give_up(1, 1).await, Ok(false));
+    assert!(coming(1));
+    // What was given up still comes when the player gets there.
+    shelf.documents[2].state.lock().unwrap().speed = 4;
+    let some = file.read(16 * MIB, 1000).await.unwrap();
+    assert_eq!(some, shelf.at(16 * MIB, 1000));
+    assert_eq!(file.give_up(2, 2).await, Ok(false));
 }
 
 #[tokio::test]

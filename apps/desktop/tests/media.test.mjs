@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clock, decoderMissing, loadedUntil, mediaKind } from '../frontend/media.ts';
+import { clock, decoderMissing, loadedUntil, mediaKind, playsOn, startAfresh } from '../frontend/media.ts';
 
 test('files are told apart by the end of their name', () => {
   assert.equal(mediaKind('Vacanze.2026.MP4'), 'video');
@@ -36,4 +36,20 @@ test('a missing decoder is told apart from a format nobody plays', () => {
   for (const name of ['clip.webm', 'film.mkv', 'brano.mp3', 'brano.flac']) assert.equal(decoderMissing(name, but('avc1', 'mp4a')), false, name);
   // Without the basic part nothing plays, whatever is said of the rest.
   assert.equal(decoderMissing('brano.mp3', but('vorbis')), true);
+});
+
+test('the wait is over once the film has really moved on', () => {
+  assert.equal(playsOn(4.1, 4.1), false);
+  assert.equal(playsOn(4.1, 4.2), false);
+  assert.equal(playsOn(4.1, 4.4), true);
+  // After a jump back it counts from the new place.
+  assert.equal(playsOn(14, 3), false);
+});
+
+test('past the end, Linux goes on in a new element', () => {
+  assert.equal(startAfresh(false, true, 20, 20), 0);
+  assert.equal(startAfresh(false, true, 5, 20), 5);
+  assert.equal(startAfresh(false, true, -5, 20), 0);
+  assert.equal(startAfresh(false, false, 5, 20), null);
+  assert.equal(startAfresh(true, true, 20, 20), null);
 });

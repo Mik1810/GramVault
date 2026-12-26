@@ -283,6 +283,23 @@ impl Browser {
         }
     }
 
+    /// The versions of a file (#115), in one short read; busy while the
+    /// catalog is being rebuilt.
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub fn file_versions(
+        &mut self,
+        account: i64,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<gramvault_catalog::content::FileVersions, CatalogError> {
+        if self.held == Some(vault) {
+            return Err(CatalogError::Busy);
+        }
+        let paths = AppPaths::for_vault(&self.root, account, vault.as_uuid())
+            .map_err(|_| CatalogError::InvalidOptions)?;
+        CatalogReader::open(&paths.catalog.join("catalog.sqlite3"))?.file_versions(vault, node)
+    }
+
     /// What a synced folder is compared with (#96), in one short read; busy
     /// while the catalog is being rebuilt.
     #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]

@@ -29,10 +29,12 @@ pub(crate) fn queued_by_kind(
     vault: VaultId,
 ) -> Result<Vec<(String, u64)>, CatalogError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT o.kind,COUNT(*) FROM operations o WHERE o.vault_id=?1
+        "SELECT CASE WHEN o.kind='file_version_add' AND json_extract(o.payload_json,'$.data.kind')='none'
+                THEN 'file_version_restore' ELSE o.kind END AS shown,COUNT(*)
+         FROM operations o WHERE o.vault_id=?1
            AND o.state NOT IN ('complete','failed','cancelled')
            AND NOT EXISTS(SELECT 1 FROM outbox x WHERE x.operation_id=o.operation_id)
-         GROUP BY o.kind ORDER BY o.kind",
+         GROUP BY shown ORDER BY shown",
     )?;
     let rows = stmt.query_map([vault.as_bytes()], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))

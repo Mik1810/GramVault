@@ -164,6 +164,9 @@ impl ProfileRuntime {
     pub fn database_directory(&self) -> PathBuf {
         self.storage.root.join("database")
     }
+    pub fn session_directory(&self) -> PathBuf {
+        self.storage.root.clone()
+    }
     pub fn files_directory(&self) -> PathBuf {
         self.storage.root.join("files")
     }

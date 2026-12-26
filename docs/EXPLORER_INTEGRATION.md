@@ -126,6 +126,18 @@ Scelte:
 
 Provato il 5 dicembre sulla build Windows con l'archivio di prova, su un file di testo creato per il test: copiato nella cartella, caricato e diventato segnaposto; rinominato; spostato in una sottocartella; modificato e caricato come nuova versione (47 B → 86 B); mandato nel Cestino di Windows e finito nel cestino di GramVault. Ogni passo è comparso nella finestra entro pochi secondi, confermato sul canale e una sola volta. Non provato: il rifiuto negli archivi non aperti, perché sul PC di prova gli altri archivi sono vuoti (il percorso è lo stesso della fase 1, provata).
 
+### Quale versione contiene un segnaposto (#119)
+
+Prima si confrontava solo la dimensione: un file scaricato poteva restare vecchio se la versione nuova era grande uguale. Ora (`explorer/placeholder.rs`):
+
+- **L'identità dice la versione.** 56 byte: archivio, nodo, versione e dimensione; 32 per le cartelle e per i file di GramVault 1.8 e precedenti. `FETCH_DATA` consegna la versione scritta lì, quindi identità e contenuto vanno sempre d'accordo.
+- **Sostituzione.** Con il file aperto in esclusiva si controlla che nessuno ci abbia scritto, si elimina e si ricrea come segnaposto della versione nuova. Aggiornarlo sul posto (`CfUpdatePlaceholder`) non va bene se cambia la dimensione: Windows continua a chiedere i byte di prima e il file non si apre. «Mantieni sempre su questo dispositivo» si conserva e il file si riscarica.
+- **Rinominare non è modificare.** Windows toglie il segno «sincronizzato» anche a un file solo rinominato o spostato; `ModifiedDataSize` a zero e dimensione uguale dicono che nessuno ci ha scritto. Prima un file solo online, se rinominato, veniva scaricato per confrontarlo.
+- **Chi aspetta.** Un file aperto, rinominato da poco o da leggere resta in una lista e si ritenta a ogni giro (5 s). I segnaposto della 1.8 già scaricati si leggono una volta sola, per scoprire la versione; quelli solo online non si scaricano mai per questo.
+- **Gli spostamenti non sovrascrivono** un file già presente alla destinazione, e **le eliminazioni** nell'archivio non cancellano ciò che è stato scritto o aggiunto sul PC: quei file restano nella cartella, non caricati.
+
+I test usano una vera cartella Cloud Files temporanea (`cargo test -p gramvault-desktop --features desktop-ui explorer::`).
+
 ## 9. Voce nel riquadro di navigazione: firma autoprodotta
 
 Decisa il 5 dicembre 2026 (soluzione B). Niente certificato a pagamento: il pacchetto sparso è firmato con un certificato del progetto, e chi vuole la voce nel riquadro di navigazione si fida di quel certificato sul proprio PC. Prima con uno script accanto all'eseguibile; dallo stesso giorno con un interruttore nelle Impostazioni («Show in the navigation pane», solo su Windows), che fa gli stessi due passi con una richiesta UAC e non ha i problemi dei criteri di esecuzione di PowerShell. Come si costruisce, firma e installa: [BUILD_WINDOWS](BUILD_WINDOWS.md#il-pacchetto-di-esplora-file).

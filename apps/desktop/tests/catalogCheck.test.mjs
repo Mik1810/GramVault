@@ -13,8 +13,8 @@ test('the check keeps totals and marks errors, warnings stay plain', () => {
   assert.equal(check.ok, false);
   assert.deepEqual([check.folders, check.files, check.versions, check.events], [2, 5, 6, 9]);
   assert.deepEqual(check.findings.map((finding) => [finding.code, finding.bad]), [['file_without_copy', true], ['read_only', false]]);
-  assert.equal(findingValue(check.findings[0], String), '7 · a.pdf, b.pdf…');
-  assert.equal(findingValue(check.findings[1], String), '1 · event_fork');
+  assert.equal(findingValue(check.findings[0], String), '7 - a.pdf, b.pdf…');
+  assert.equal(findingValue(check.findings[1], String), '1 - event_fork');
 });
 
 test('a missing or malformed result reads as an empty check', () => {

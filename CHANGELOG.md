@@ -2,6 +2,58 @@
 
 All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
+## [1.9.0] - 2026-12-26
+
+### Added
+
+- **Earlier versions of a file**: the clock icon in the Details pane, or Versions
+  in the right-click menu, lists them with date and size. Restore one without
+  uploading it again, or download a copy with its date in the name. Synced
+  folders on this PC do not upload the replaced content again.
+- **Cancel a running download** from Transfers, not only one that is waiting:
+  it stops at once and the part already downloaded is deleted.
+- **Grid view**: the new View button shows files as a list, or as small or
+  large icons, and sets the order. Point at an icon for its type, size, upload
+  date and state. The choice is kept for every folder.
+- **Photo, video and PDF previews** in the grid, for files uploaded from now
+  on; a PDF shows its first page. They stay on Telegram with the file, not on
+  this PC. In Settings, General, choose whether they fill the space or show the
+  whole picture, or turn them off. Encrypted archives keep their icons, and so
+  do videos uploaded from Linux.
+- **A new opening**: at launch, silk parts over the logo and then over the
+  window, without making you wait. Turn it off in Settings, General, Opening
+  animation to see only the logo and the loading.
+
+### Changed
+
+- The catalog on this PC moves to a new format when the archive opens: an
+  earlier GramVault can no longer open it.
+- Opening another archive shows the logo and the loading instead of a card.
+
+### Fixed
+
+- In File Explorer, a downloaded file follows a newer version of the same size,
+  and one that is only renamed is no longer downloaded or uploaded again.
+- "Free up space" in File Explorer now removes the file's content from this PC;
+  it stays in the archive. Files changed here are left alone.
+- "Always keep on this device" in File Explorer now downloads the files, one at
+  a time, instead of waiting for them to be opened.
+- On Linux the window no longer grows a little each time it opens, and no
+  window opens larger than its screen.
+- On Linux in VirtualBox or VMware with 3D acceleration, icons are no longer
+  missing and notices no longer turn black.
+- Downloading a file stored in parts, the bar no longer jumps to 100% and back
+  between two parts.
+- Uploading a file stored in parts, the bar counts the whole file instead of
+  starting again at each part, and stays while a part is checked.
+- Cancelling an upload while it is being sent no longer leaves its copy on this
+  PC, where large ones could make later uploads fail for lack of space.
+- Opening another archive during a download no longer leaves its progress
+  behind; the download goes on when its archive opens again.
+- **Watching on Linux**: playing a film again after its end no longer leaves a
+  temporary copy on the PC until you close it, and "Arriving from Telegram" no
+  longer stays over a film that is playing.
+
 ## [1.8.0] - 2026-12-25
 
 ### Added

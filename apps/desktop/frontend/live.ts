@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
 import { readFinishedPoll } from './finishedPoll';
 import type { Rebuild } from './rebuildProgress';
@@ -7,6 +7,7 @@ import type { Queued } from './forkQueue';
 import { t } from './i18n';
 import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
+import { onPreviews, previews } from './previews';
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
@@ -22,7 +23,11 @@ export type Snapshot = {
   /** A download or open running in the background; other commands stay available. */
   task: string | null;
 };
-export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
+export type Transfer = {
+  direction: 'upload' | 'download'; done: number; total: number; files: number;
+  /** A file in parts goes up, but nothing moves: a part is being checked or prepared. */
+  waiting?: boolean;
+};
 export type Status = {
   running: boolean; snapshot: Snapshot | null; problem: UserError | null;
   /** No usable API credentials: the setup asks for them. */
@@ -62,7 +67,11 @@ export type Live = {
   /** Resolves true when queued and optionally reports the backend command ID. */
   send: (command: Command, onAccepted?: (id: number) => void) => Promise<boolean>;
   queueDownloads?: (vault: string, nodes: string[], destination: string | null) => Promise<void>;
+  /** Queues a version of a file (#115); `label` goes in its name. */
+  queueVersion?: (vault: string, node: string, version: string, label: string, destination: string | null) => Promise<void>;
   downloadNotice?: { message: string; failed: boolean };
+  /** Says something in the same place as the outcome of a queued download. */
+  notify?: (message: string) => void;
   dismissDownloadNotice?: () => void;
   /** Where files from the system hover, in CSS pixels; null when none. */
   hover: { x: number; y: number } | null;
@@ -154,13 +163,11 @@ export function useLive(): Live {
     return true;
   }, []);
 
-  const queueDownloads = useCallback(async (vault: string, nodes: string[], destination: string | null) => {
+  const queue = useCallback(async (nodes: string[], command: (batch: string[]) => Command) => {
     dismissDownloadNotice();
     const result = await submitDownloadBatches(nodes, async (batch) => {
       try {
-        return await invoke<{ queued: number }>('live_queue_download_batch', {
-          command: { command: 'queue_downloads', vault_id: vault, destination, nodes: batch },
-        });
+        return await invoke<{ queued: number }>('live_queue_download_batch', { command: command(batch) });
       } catch (reason) {
         const error = toUserError(reason);
         return { error, unconfirmed: !isUserError(reason) || error.code === 'session_stopped' };
@@ -172,6 +179,13 @@ export function useLive(): Live {
     });
     setDownloadNotice({ message: detail ? `${count} ${detail}` : count, failed: !!result.error });
   }, [dismissDownloadNotice]);
+  const queueDownloads = useCallback((vault: string, nodes: string[], destination: string | null) =>
+    queue(nodes, (batch) => ({ command: 'queue_downloads', vault_id: vault, destination, nodes: batch })), [queue]);
+  const queueVersion = useCallback((vault: string, node: string, version: string, label: string, destination: string | null) =>
+    queue([node], () => ({ command: 'download_version', vault_id: vault, node, version, label, destination })), [queue]);
+  // A failure stays until it is closed, whatever is said after it.
+  const notify = useCallback((text: string) => setDownloadNotice((previous) => (previous?.failed
+    ? { message: `${previous.message} ${text}`, failed: true } : { message: text, failed: false })), []);
 
   useEffect(() => {
     if (!downloadNotice || downloadNotice.failed) return;
@@ -181,6 +195,10 @@ export function useLive(): Live {
 
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
+  // Uploads carry no small picture (#121) until told the setting.
+  const previewsOn = useSyncExternalStore(onPreviews, () => previews().on);
+  useEffect(() => { void invoke('set_previews', { on: previewsOn }).catch(() => undefined); }, [previewsOn]);
+
   // The driver makes no automatic checkpoint until told the setting: tell
   // it each time an archive opens.
   const vaultOpen = !!status?.snapshot?.vault_open;
@@ -189,8 +207,8 @@ export function useLive(): Live {
   }, [vaultOpen, send]);
 
   return {
-    status, results, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads,
-    downloadNotice, dismissDownloadNotice, hover, onDrop,
+    status, results, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads, queueVersion,
+    downloadNotice, notify, dismissDownloadNotice, hover, onDrop,
   };
 }
 
@@ -271,7 +289,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

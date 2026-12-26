@@ -174,8 +174,22 @@ pub(crate) fn precondition_cause(error: &gramvault_domain::DomainError) -> &'sta
             reason: ConflictReason::ActiveChildren,
             ..
         } => "has_children",
+        DomainError::Conflict {
+            reason: ConflictReason::ContentMissing,
+            ..
+        } => "content_missing",
         _ => "folder_changed",
     }
+}
+
+/// Whether `op` makes an earlier version current again (#115): a new version
+/// with no data to send.
+fn restores_version(op: &gramvault_catalog::outbox::OperationSnapshot) -> bool {
+    !op.intention.data.requires_upload()
+        && matches!(
+            op.intention.command.action,
+            gramvault_domain::commands::Action::AddFileVersion { .. }
+        )
 }
 
 /// Outcome of one export pass.
@@ -434,6 +448,7 @@ impl LiveVault {
         // Downloads go straight to their folder: the copies earlier versions
         // kept, and whatever a crash left, are deleted.
         vault.clear_download_area();
+        vault.clear_cancelled_downloads().await;
         Ok(vault)
     }
 
@@ -900,7 +915,16 @@ impl LiveVault {
             Action::Move { node_id, .. } => ("move", None, Some(*node_id)),
             Action::Trash { node_id, .. } => ("trash", None, Some(*node_id)),
             Action::Restore { node_id, .. } => ("restore", None, Some(*node_id)),
-            Action::AddFileVersion { node_id, .. } => ("new_version", None, Some(*node_id)),
+            // Without data to send it is an earlier version made current (#115).
+            Action::AddFileVersion { node_id, .. } => (
+                if restores_version(op) {
+                    "restore_version"
+                } else {
+                    "new_version"
+                },
+                None,
+                Some(*node_id),
+            ),
             // Once confirmed the node is gone and its name with it.
             Action::Purge { node_id, .. } => ("purge", None, Some(*node_id)),
         };
@@ -930,10 +954,33 @@ impl LiveVault {
             Some(gramvault_catalog::outbox::FailureCode::Precondition) => {
                 match self.handle().validate(op.intention.command.clone()).await {
                     Err(CatalogError::Domain(error)) => precondition_cause(&error),
+                    Ok(_) if self.restored_content_missing(op).await => "content_missing",
+                    // Its content may be back since: only this is certain.
+                    _ if restores_version(op) => "not_restored",
                     _ => "folder_changed",
                 }
             }
             code => code.map_or("unknown", |code| code.as_str()),
+        }
+    }
+
+    /// Whether `op` restores a version whose content is no longer there.
+    async fn restored_content_missing(
+        &self,
+        op: &gramvault_catalog::outbox::OperationSnapshot,
+    ) -> bool {
+        match op.intention.command.action {
+            gramvault_domain::commands::Action::AddFileVersion { blob_id, .. }
+                if restores_version(op) =>
+            {
+                matches!(
+                    crate::usecases::FileOps::new(self.handle(), self.vault())
+                        .content_usable(blob_id)
+                        .await,
+                    Ok(false)
+                )
+            }
+            _ => false,
         }
     }
 
@@ -958,9 +1005,7 @@ impl LiveVault {
             }
             _ => None,
         };
-        // A file in parts (#87): the part being sent, so the window adds
-        // TDLib's counter for that part to the bytes of the parts already
-        // sent (`bytes_done`).
+        // A file in parts (#87): the part being sent.
         let current = op
             .parts
             .iter()
@@ -975,7 +1020,6 @@ impl LiveVault {
             "bytes_total": op.transfer.as_ref().and_then(|transfer| transfer.size),
             "parts": (!op.parts.is_empty()).then_some(op.parts.len()),
             "part": current.map(|part| part.index),
-            "part_bytes": current.map(|part| part.size),
             "attempts": op.attempts,
             "retry_in_ms": op.retry_due_ms.map(|due| (due - now_ms()).max(0)),
             "reason": if op.state == S::Failed { Some(self.failure_reason(op).await) } else { None },
@@ -990,45 +1034,26 @@ impl LiveVault {
     ///
     /// A data document TDLib is still uploading is stopped once the operation
     /// is cancelled in the catalog: its local message is removed only while
-    /// TDLib still reports it as pending. A message already on the channel is
-    /// never touched.
+    /// TDLib still reports it as pending; one already on the channel stays. Its staged copy goes once nothing is being sent.
     pub async fn cancel_operation(
         &self,
         live: &mut LiveSession,
         id: gramvault_domain::OperationId,
     ) -> Result<Value, VaultError> {
-        use crate::remote::RemoteBackend;
         use crate::transfers::{CancelOutcome, CancelRegistry, CancelService};
         let outcome = CancelService::new(self.handle(), self.vault(), CancelRegistry::default())
             .cancel(id)
             .await?;
         let mut upload_stopped = false;
         if matches!(outcome, CancelOutcome::Cancelled { .. }) {
-            let op = self.handle().operation(self.vault(), id).await?;
-            // For a file in parts (#87), the part TDLib is sending.
-            let temporary = if op.parts.is_empty() {
-                op.transfer.as_ref().and_then(|transfer| {
-                    transfer
-                        .temporary_message_id
-                        .filter(|_| transfer.final_message_id.is_none())
-                })
-            } else {
-                op.part_in_flight()
-                    .and_then(|part| part.temporary_message_id)
-            };
-            if let Some(temporary) = temporary {
-                let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
-                // Best effort: the catalog already says cancelled; a send that
-                // could not be stopped is reconciled from the history.
-                // Offline, nothing is waited for: the upload cannot progress
-                // either, and the history decides later.
-                if live.session().connection() == Connection::Ready
-                    && let Ok(documents) = self.documents(live).await
-                {
-                    upload_stopped = documents.cancel(chat, temporary).await.unwrap_or(false);
-                }
+            // Best effort: the catalog already says cancelled. Offline, nothing
+            // is waited for: the upload cannot progress either, and
+            // `settle_uploads` asks later.
+            if live.session().connection() == Connection::Ready {
+                upload_stopped = self.settle_upload(live, id).await.unwrap_or(false);
             }
         }
+        self.end_upload_bars(live).await;
         Ok(
             json!({ "upload_stopped": upload_stopped, "outcome": match outcome {
             CancelOutcome::Cancelled { .. } => "cancelled",
@@ -1038,6 +1063,32 @@ impl LiveVault {
             CancelOutcome::AlreadyFailed => "already_failed",
         } }),
         )
+    }
+
+    async fn settle_upload(
+        &self,
+        live: &mut LiveSession,
+        id: gramvault_domain::OperationId,
+    ) -> Option<bool> {
+        let uploads = self.uploads().ok()?;
+        if !uploads.may_be_sending(id).await {
+            return None;
+        }
+        uploads.settle(id, &self.documents(live).await.ok()?).await
+    }
+
+    /// Gives back the space of uploads cancelled while being sent, as without
+    /// a connection. Asks Telegram only when there are some, and only with the
+    /// authority it has: housekeeping does not wait for a new one.
+    pub async fn settle_uploads(&self, live: &mut LiveSession) {
+        if let Ok(uploads) = self.uploads()
+            && !uploads.unsettled().await.is_empty()
+            && live.drain_updates().is_ok()
+            && live.session().destination().is_ok()
+            && let Ok(docs) = self.documents(live).await
+        {
+            uploads.settle_closed(&docs).await;
+        }
     }
 
     /// Queues again what a failed or cancelled operation tried to do, as a
@@ -1084,6 +1135,18 @@ impl LiveVault {
                     return Err(VaultError::SourceMissing);
                 }
                 self.upload_version(*node_id, source).await
+            }
+            (
+                Action::AddFileVersion {
+                    node_id,
+                    expected_revision,
+                    version_id,
+                    blob_id,
+                },
+                DataPlan::None,
+            ) => {
+                self.restore_version_again(*node_id, *blob_id, *version_id, *expected_revision)
+                    .await
             }
             (
                 Action::CreateDirectory {
@@ -1381,6 +1444,7 @@ impl LiveVault {
                 scheduler.run_until_idle(now_ms()).await?;
                 (scheduler.next_wake(), scheduler.stats())
             };
+            self.end_upload_bars(live).await;
             self.clean_staging().await;
             let pending = self
                 .handle()
@@ -1416,10 +1480,26 @@ impl LiveVault {
     /// Uploads keep running in TDLib between steps.
     pub async fn step(&self, live: &mut LiveSession) -> Result<StepReport, VaultError> {
         let result = self.step_inner(live).await;
+        self.end_upload_bars(live).await;
         if let Err(error) = &result {
             self.trace(live, "step_error", json!({ "error": error.to_string() }));
         }
         result
+    }
+
+    /// Takes off the bar the files in parts no longer being sent.
+    async fn end_upload_bars(&self, live: &mut LiveSession) {
+        use gramvault_catalog::outbox::OperationState as S;
+        for id in live.upload_frames() {
+            let sending = self
+                .handle()
+                .operation(self.vault(), id)
+                .await
+                .is_ok_and(|op| matches!(op.state, S::DataSending | S::DataUnknown));
+            if !sending {
+                live.end_upload_frame(id);
+            }
+        }
     }
 
     /// Removes the staged copies nothing needs any more (see
@@ -1456,6 +1536,7 @@ impl LiveVault {
         let (next, stats) = {
             let docs = self.queue_documents(live).await?;
             self.mark("step_authorized");
+            self.uploads()?.settle_closed(&docs).await;
             let mut scheduler = Scheduler::new(
                 self.uploads()?,
                 self.handle(),

@@ -6,6 +6,8 @@ import type { NewArchive } from './ArchiveEncryption';
 import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
 import { Advanced } from './Advanced';
+import { Opening } from './OpeningScreen';
+import { openingAfter, openingAnimation, type OpeningPhase } from './opening';
 import { Start } from './Start';
 import { useLive } from './live';
 import { restoreExplorer } from './shellFolders';
@@ -96,7 +98,20 @@ function CatalogLauncher() {
     pendingEncryption.current = undefined;
     return encryption;
   }, []);
-  const ready = useCallback((source: Source) => setScreen({ kind: 'explorer', source }), []);
+  // At launch the opening covers the window until there is something to show:
+  // the archive, or a page of the start screen.
+  const [opening, setOpening] = useState<OpeningPhase>('unknown');
+  const startWaits = useCallback((waits: boolean) => setOpening((phase) => openingAfter(phase, waits)), []);
+  const openingGone = useCallback(() => setOpening('over'), []);
+  const ready = useCallback((source: Source) => {
+    setScreen({ kind: 'explorer', source });
+    startWaits(false);
+  }, [startWaits]);
+  const goOffline = useCallback(() => {
+    pendingEncryption.current = undefined;
+    setScreen({ kind: 'offline' });
+    startWaits(false);
+  }, [startWaits]);
   // File Explorer folders (#52): back on at launch once signed in, if they were on.
   const signedIn = !!live.status?.snapshot?.account_verified;
   useEffect(() => { if (signedIn) void restoreExplorer(); }, [signedIn]);
@@ -145,16 +160,14 @@ function CatalogLauncher() {
             setScreen({ kind: 'start', pick: true, create: archive.title });
           }} />} />;
       case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
-        takeEncryption={takeEncryption} credentialsFirst={screen.credentials} offline={() => {
-          pendingEncryption.current = undefined;
-          setScreen({ kind: 'offline' });
-        }} demo={() => setScreen({ kind: 'demo' })} />;
+        takeEncryption={takeEncryption} credentialsFirst={screen.credentials} covered={opening === 'waiting'} waits={startWaits} offline={goOffline} demo={() => setScreen({ kind: 'demo' })} />;
     }
   }
 
   const gap = live.resultsGap;
   return <>
     {renderScreen()}
+    {(opening === 'waiting' || opening === 'leaving') && <Opening live={live} animated={openingAnimation()} ready={opening === 'leaving'} offline={goOffline} gone={openingGone} />}
     {gap !== undefined && gap !== dismissedGap && <div className="toasts results-gap">
       <div className="toast failed" role="status" aria-live="polite">
         <span>{t('toast.resultsGap')}</span>

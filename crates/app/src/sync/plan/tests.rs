@@ -9,6 +9,7 @@ struct Bed {
     view: SyncView,
     /// What the last check saw on the PC.
     seen: Seen,
+    holds: Vec<Hold>,
     exclude: Exclusions,
 }
 
@@ -18,6 +19,7 @@ impl Bed {
             dir: tempfile::tempdir().unwrap(),
             vault: VaultId::new_random(),
             seen: Seen::new(),
+            holds: Vec::new(),
             exclude: Exclusions::default(),
             view: SyncView {
                 root: NodeId::new_random(),
@@ -66,6 +68,7 @@ impl Bed {
             &self.view,
             cache,
             &self.seen,
+            &self.holds,
             &self.exclude,
             &AtomicBool::new(false),
             &mut |_| (),
@@ -282,6 +285,7 @@ fn a_check_can_be_interrupted() {
         &bed.view,
         &HashCache::new(),
         &Seen::new(),
+        &[],
         &Exclusions::default(),
         &AtomicBool::new(true),
         &mut |_| (),
@@ -553,4 +557,202 @@ fn what_is_left_out_is_not_renamed_in_the_archive() {
             .all(|item| matches!(item.change, Change::New { .. }))
     );
     assert_eq!(paths(&plan), vec![("b.img", false), ("other/a.bin", false)]);
+}
+
+fn given_up(contents: &[&str]) -> Vec<(u64, Hash256)> {
+    contents
+        .iter()
+        .map(|content| (content.len() as u64, digest(content)))
+        .collect()
+}
+
+impl Bed {
+    /// `node`, restored to what the archive has now, gave up `contents`.
+    fn hold(&mut self, node: NodeId, path: &str, contents: &[&str]) -> VersionId {
+        let entry = self.view.tree.iter().find(|entry| entry.node.id == node);
+        let version = entry.unwrap().version_id.unwrap();
+        self.holds.push(Hold {
+            node,
+            version,
+            replaced: given_up(contents),
+            path: Some(path.to_owned()),
+        });
+        version
+    }
+}
+
+#[test]
+fn a_restored_file_is_left_alone_until_it_changes_here() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "notes.txt", Some("old"));
+    let version = bed.hold(node, "notes.txt", &["new", "much newer"]);
+
+    // Of the size of the archive's content or of another.
+    for content in ["new", "much newer"] {
+        bed.local("notes.txt", content);
+        let plan = bed.plan();
+        assert_eq!(plan.held, ["notes.txt"]);
+        assert!(plan.items.is_empty() && plan.skipped.is_empty());
+        assert_eq!((plan.unchanged, plan.bytes), (0, 0));
+        assert!(plan.released.is_empty() && plan.seen.is_empty());
+    }
+    for (content, modified) in [("own", true), ("another size", true), ("old", false)] {
+        bed.local("notes.txt", content);
+        let plan = bed.plan();
+        assert_eq!(!plan.items.is_empty(), modified, "{content}");
+        assert_eq!(plan.unchanged, u64::from(!modified));
+        assert_eq!(plan.released, [version], "{content}");
+        assert!(plan.held.is_empty());
+    }
+}
+
+#[test]
+fn a_hold_counts_only_for_the_version_the_archive_has_now() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "notes.txt", Some("old"));
+    bed.local("notes.txt", "new");
+    // The restore never got there, or a newer version came after it.
+    bed.hold(node, "notes.txt", &["new"]);
+    bed.holds[0].version = VersionId::new_random();
+    let plan = bed.plan();
+    assert_eq!(paths(&plan), [("notes.txt", true)]);
+    assert!(plan.held.is_empty() && plan.released.is_empty());
+    // One in force beside it does count.
+    bed.hold(node, "notes.txt", &["new"]);
+    assert_eq!(bed.plan().held, ["notes.txt"]);
+}
+
+#[test]
+fn a_held_file_is_read_again_even_when_it_looks_the_same() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "notes.txt", Some("old"));
+    bed.hold(node, "notes.txt", &["new"]);
+    bed.local("notes.txt", "own");
+    let mut cache = bed.scan(root, &HashCache::new()).unwrap().1;
+    cache.get_mut("notes.txt").unwrap().sha256 = digest("new");
+    let (plan, cache) = bed.scan(root, &cache).unwrap();
+    assert_eq!(paths(&plan), [("notes.txt", true)]);
+    assert_eq!(cache["notes.txt"].sha256, digest("own"));
+}
+
+#[test]
+fn a_hold_ends_only_for_a_file_surely_gone() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let album = bed.node(root, "Album", None);
+    let gone = bed.node(album, "gone.txt", Some("old"));
+    let gone = bed.hold(gone, "Album/gone.txt", &["new"]);
+    let out = bed.node(root, "Out", None);
+    let left_out = bed.node(out, "kept.txt", Some("old"));
+    bed.hold(left_out, "Out/kept.txt", &["new"]);
+    let disk = bed.node(root, "disk.iso", Some("old"));
+    bed.hold(disk, "disk.iso", &["new"]);
+    // A folder in the place of a file, and a file in that of a folder.
+    let clash = bed.node(root, "clash", Some("old"));
+    bed.hold(clash, "clash", &["new"]);
+    let above = bed.node(root, "above", None);
+    let below = bed.node(above, "below.txt", Some("old"));
+    bed.hold(below, "above/below.txt", &["new"]);
+    bed.exclude = exclusions(&["Out"], &["iso"]);
+    bed.local("Album/other.txt", "other");
+    bed.local("clash/file.txt", "x");
+    bed.local("above", "a file");
+    assert_eq!(bed.plan().released, [gone]);
+
+    // The folder empty, as a disk not mounted, then gone.
+    fs::remove_file(bed.dir.path().join("Album/other.txt")).unwrap();
+    assert!(bed.plan().released.is_empty());
+    fs::remove_dir_all(bed.dir.path().join("Album")).unwrap();
+    assert_eq!(bed.plan().released, [gone]);
+    for name in ["clash", "above"] {
+        let path = bed.dir.path().join(name);
+        fs::remove_dir_all(&path)
+            .or_else(|_| fs::remove_file(&path))
+            .unwrap();
+    }
+    assert!(bed.plan().released.is_empty(), "nothing here at all");
+}
+
+#[test]
+fn a_held_file_moved_in_the_archive_is_still_held_when_it_comes_back() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "notes.txt", Some("old"));
+    let other = bed.node(root, "Other", None);
+    bed.hold(node, "notes.txt", &["new"]);
+    bed.local("notes.txt", "new");
+    let place = |bed: &mut Bed, parent| {
+        let entry = bed.view.tree.iter_mut().find(|e| e.node.id == node);
+        entry.unwrap().node.parent_id = Some(parent);
+    };
+    place(&mut bed, other);
+    let moved = bed.plan();
+    assert!(moved.released.is_empty(), "not at its new place here");
+    bed.local("Other/notes.txt", "another file");
+    assert!(bed.plan().released.is_empty());
+    place(&mut bed, root);
+    assert_eq!(bed.plan().held, ["notes.txt"]);
+}
+
+/// The file cannot be read while another program writes it again.
+#[cfg(windows)]
+#[test]
+fn a_held_file_that_cannot_be_read_stays_held_whatever_its_size() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let node = bed.node(root, "notes.txt", Some("old"));
+    bed.hold(node, "notes.txt", &["new"]);
+    bed.local("notes.txt", "a size not known");
+    let open = fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(bed.dir.path().join("notes.txt"))
+        .unwrap();
+    let plan = bed.plan();
+    assert_eq!(skipped(&plan), [("notes.txt", "unreadable")]);
+    assert!(plan.released.is_empty() && plan.items.is_empty());
+    drop(open);
+    assert_eq!(bed.plan().released.len(), 1);
+}
+
+#[test]
+fn a_restore_over_another_gives_up_both_contents() {
+    let node = NodeId::new_random();
+    let [first, second, failed, third] = [(); 4].map(|()| VersionId::new_random());
+    let contents = given_up(&["b", "a", "c"]);
+    let mut memory = super::super::Memory::default();
+    // B given up for A, then A for C: the PC may still have B.
+    memory.hold(node, first, VersionId::new_random(), contents[0], None);
+    memory.hold(node, failed, first, contents[1], None);
+    memory.hold(node, second, first, contents[1], None);
+    assert_eq!(memory.holds.len(), 3, "the one in force stays");
+    assert_eq!(memory.holds[2].replaced, [contents[1], contents[0]]);
+    memory.hold(node, third, second, contents[2], None);
+    assert_eq!(
+        memory.holds[3].replaced,
+        [contents[2], contents[1], contents[0]]
+    );
+    // Not from a hold of another file, nor from one not in force.
+    memory.hold(NodeId::new_random(), first, second, contents[2], None);
+    assert_eq!(memory.holds.last().unwrap().replaced, [contents[2]]);
+}
+
+/// Told apart only where names differ by case.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_spelled_otherwise_here_does_not_look_gone() {
+    let mut bed = Bed::new();
+    let root = bed.view.root;
+    let album = bed.node(root, "Album", None);
+    let node = bed.node(album, "notes.txt", Some("old"));
+    bed.hold(node, "Album/notes.txt", &["new"]);
+    bed.local("album/notes.txt", "new");
+    bed.local("other.txt", "other");
+    assert_eq!(bed.plan().held, ["album/notes.txt"]);
+    fs::remove_file(bed.dir.path().join("album/notes.txt")).unwrap();
+    assert!(bed.plan().released.is_empty());
 }

@@ -12,6 +12,9 @@ pub struct Document {
     /// name), so the channel stays readable without GramVault. Control
     /// documents keep their own names.
     pub name: Option<String>,
+    /// The user's own file, for its small picture (#121) when the document
+    /// is only the first part of it.
+    pub whole: Option<PathBuf>,
 }
 
 pub enum DocumentSource {
@@ -92,11 +95,15 @@ pub trait RemoteBackend: Send + Sync {
         offset: usize,
         limit: u16,
     ) -> impl Future<Output = Result<Vec<RemoteUpdate>, RemoteError>> + Send;
-    /// True only when a pending request was removed before publication.
+    /// True when a pending request was removed before publication, false when
+    /// nothing is being sent any more: it arrived, failed or is gone. An error
+    /// leaves it unknown. The caption tells the document: a temporary id is
+    /// given again to others after a restart.
     fn cancel(
         &self,
         chat: ChatId,
         temporary_message_id: i64,
+        caption: &str,
     ) -> impl Future<Output = Result<bool, RemoteError>> + Send;
     /// Deletes one document of a superseded checkpoint from the channel, for
     /// everyone (#65). The message is read first and deleted only when its
@@ -158,6 +165,7 @@ impl<T: RemoteBackend> EventTransport for T {
             caption: event.caption,
             source: DocumentSource::Control(event.bytes),
             name: None,
+            whole: None,
         })
     }
 }

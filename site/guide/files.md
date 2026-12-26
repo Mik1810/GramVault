@@ -28,6 +28,16 @@ Press **↓** at the last loaded row to continue to the next page. **Ctrl+A** se
 
 The sidebar loads the folders under each branch as you expand it. If a branch has more folders than fit on one page, use **Show more folders** beneath that branch.
 
+## List or grid
+
+**View** shows files as a list, or as small or large icons, and sets the order. The choice is kept for every folder. Point at an icon to see its type, size, upload date and state.
+
+<img class="shot" src="/images/view-menu.png" alt="The View menu, with list, small grid, large grid and the order" style="max-width: 400px">
+
+In the grid, photos, videos and PDFs uploaded with GramVault 1.9 or later show a preview; a PDF shows its first page. Previews stay on Telegram with the file, not on your PC. Encrypted archives show icons only, and so do videos uploaded from Linux. To change or turn off previews, see [File previews](./settings#file-previews).
+
+<img class="shot" src="/images/grid.png" alt="A folder in the large grid, with previews of photos, videos and a PDF">
+
 ## Search
 
 Type in the search box at the top right. GramVault searches the whole archive while you type, even without a connection. The list first shows the files and folders whose name starts with what you typed, then, below a **Containing "…"** line, those that contain it further on. The matching part of each name is highlighted. In the results, **Go to folder** in the details opens the folder that holds the item.
@@ -47,6 +57,19 @@ Select one item and click the pencil icon, or press **F2**. Type the new name an
 Drag files and folders onto another folder, in the list or in the tree. Moving works on the whole selection.
 
 Renaming and moving change only the catalog: nothing is uploaded again. GramVault records the change in the channel in the background.
+
+## Earlier versions
+
+When a file is replaced by a newer one, from a synced folder or from [File Explorer](./file-explorer), the archive keeps the earlier contents. Select the file and click the clock icon in **Details**, or right-click it and choose **Versions**: the window lists every version with its date and size. Dates come from the clock of the PC that uploaded each version.
+
+<img class="shot" src="/images/versions.png" alt="The versions of a document, with date and size">
+
+- **Restore** makes an earlier version current again, after asking. Nothing is uploaded again and nothing is lost: the version you replace stays in the list.
+- **Download** saves a copy of that version, with its date in the name, for example `Report (version 2026-12-24 18.30).docx`.
+
+A version marked **same as current** has the content the file has now, so there is nothing to restore. One marked **no longer available** has lost its document in the channel.
+
+If the file is in a [synced folder](./sync), the copy on the PC is not touched: see [Restored files](./sync#restored-files).
 
 ## The Status column
 
