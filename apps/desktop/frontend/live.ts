@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
 import { readFinishedPoll } from './finishedPoll';
 import type { Rebuild } from './rebuildProgress';
@@ -7,6 +7,7 @@ import type { Queued } from './forkQueue';
 import { t } from './i18n';
 import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
+import { onPreviews, previews } from './previews';
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
@@ -194,6 +195,10 @@ export function useLive(): Live {
 
   const onDrop = useCallback((handler: ((drop: Dropped) => void) | null) => { dropHandler.current = handler; }, []);
 
+  // Uploads carry no small picture (#121) until told the setting.
+  const previewsOn = useSyncExternalStore(onPreviews, () => previews().on);
+  useEffect(() => { void invoke('set_previews', { on: previewsOn }).catch(() => undefined); }, [previewsOn]);
+
   // The driver makes no automatic checkpoint until told the setting: tell
   // it each time an archive opens.
   const vaultOpen = !!status?.snapshot?.vault_open;
@@ -284,7 +289,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

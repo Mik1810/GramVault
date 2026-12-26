@@ -18,6 +18,8 @@ import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, typ
 import { highlightParts } from './searchGroups';
 import { fileLayout, type FileLayout } from './fileLayout';
 import { GRID_EDGE, gridCells, saveFileView, storedFileView, type FileView } from './fileView';
+import { pictureKind, type Picture } from './previews';
+import { usePictures } from './usePictures';
 import { ViewMenu } from './ViewMenu';
 import { isUploading } from './uploadRows';
 import { ContextMenu } from './ContextMenu';
@@ -40,6 +42,25 @@ export function size(bytes: FileEntry['bytes']): string {
 function EntryIcon({ entry }: { entry: Entry }) {
   if (entry.kind === 'folder') return <FolderIcon className="entry-icon folder-icon" aria-hidden="true" />;
   return <img className="entry-icon file-type-icon" src={fileIcon(entry.name)} alt="" aria-hidden="true" draggable={false} />;
+}
+
+/**
+ * What stands for an entry in the grid: its picture (#121), blurred until the
+ * real one arrives, or its icon. A film has a play mark on it.
+ */
+function GridArt({ entry, picture }: { entry: Entry; picture?: Picture }) {
+  const film = pictureKind(entry.name) === 'film';
+  const [tall, setTall] = useState(false);
+  const [broken, setBroken] = useState<string>();
+  const src = picture && !picture.none ? picture.src ?? picture.small : undefined;
+  const shown = src && src !== broken ? src : undefined;
+  return <span className="grid-art" data-picture={shown ? '' : undefined}>
+    {shown ? <img className="entry-icon picture" src={shown} alt="" aria-hidden="true" draggable={false} data-tall={tall || undefined} data-film={film || undefined}
+      onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => setTall(naturalHeight > naturalWidth)} onError={() => setBroken(shown)} />
+      : <EntryIcon entry={entry} />}
+    {shown && film && <span className="play-mark" aria-hidden="true"><Play /></span>}
+    {entry.kind === 'file' && <StateBadge status={entry.status} />}
+  </span>;
 }
 
 const day = dateFormat({ day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -564,6 +585,8 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
   return parts ? <>{parts[0]}<mark>{parts[1]}</mark>{parts[2]}</> : <>{name}</>;
 }
 
+const NOTHING: readonly Entry[] = [];
+
 export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, versions, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   const [fileView, setFileView] = useState(storedFileView);
   const grid = fileView !== 'list';
@@ -591,6 +614,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     return fileLayout({ count: shown.length, at: insideAt, columns, columnWidth, lineHeight, dividerHeight: Math.ceil(textSize * 2.6) });
   }, fileView, more, !transfers?.active);
   const { layout, start: entryStart, end: entryEnd } = rows;
+  const { setting: previewSetting, pictureOf } = usePictures(grid && !transfers?.active ? shown.slice(entryStart, entryEnd) : NOTHING, playFrom);
   const rowHeight = layout.lineHeight;
   const dividerShown = layout.divider !== null && entryStart <= layout.divider && layout.divider < entryEnd;
   // The room of the entries not drawn, above and below.
@@ -1092,11 +1116,11 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
             // Leaving the list: coming back with Tab shows the ring again.
             if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) delete event.currentTarget.dataset.pointer;
           }}>
-          {grid ? <div className="file-grid" style={gridStyle}>
+          {grid ? <div className="file-grid" data-view={fileView} data-fit={previewSetting.fit} style={gridStyle}>
             <span className="text-probe" aria-hidden="true" />
             {shown.slice(entryStart, entryEnd).flatMap((entry, offset) => {
               const index = entryStart + offset;
-              const art = <span className="grid-art"><EntryIcon entry={entry} />{entry.kind === 'file' && <StateBadge status={entry.status} />}</span>;
+              const art = <GridArt entry={entry} picture={pictureOf(entry)} />;
               const cell = <div key={entry.id} className="grid-cell" {...entryState(entry)}>
                 {entry.id === renaming && rename ? <div className="entry-name editing">{art}{renameField(entry)}</div>
                   : <button {...entryButton(entry, index)} data-tip={infoTip(entry, true)} data-tip-at="pointer">

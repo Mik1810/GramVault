@@ -488,6 +488,19 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .grid-art .entry-icon { width: 88%; height: 88%; pointer-events: auto; }
 .grid-art .folder-icon { stroke-width: 1; }
 .file-grid .grid-name { flex: none; white-space: normal; max-width: 100%; max-height: var(--name-height); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; }
+/* Pictures (#121): filling the cell's width, or whole in its square. A tall
+   photo that is cut keeps its top, where faces are. */
+.grid-art .picture { display: block; border-radius: 5px; box-shadow: 0 0 0 1px var(--stroke); }
+[data-fit='fill'] .grid-art[data-picture] { width: 100%; }
+[data-fit='fill'] .grid-art .picture { width: 100%; height: 100%; object-fit: cover; }
+[data-fit='fill'] .grid-art .picture[data-tall]:not([data-film]) { object-position: top; }
+[data-fit='whole'] .grid-art[data-picture] { grid-template: 100% / 100%; }
+[data-fit='whole'] .grid-art .picture { width: 100%; height: auto; max-height: 100%; }
+[data-fit='whole'] .grid-art .picture[data-tall] { width: auto; height: 100%; max-width: 100%; }
+.play-mark { position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; color: #fff; background: #000000a6; border: 1px solid #ffffff59; }
+.play-mark svg { width: 16px; height: 16px; margin-left: 2px; fill: currentColor; }
+[data-view='small'] .play-mark { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
+[data-view='small'] .play-mark svg { width: 11px; height: 11px; }
 .state-badge { position: absolute; right: 8%; bottom: 8%; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--gold); background: var(--layer); border: 1px solid var(--stroke-strong); }
 .state-badge[data-uploading] { color: var(--accent); }
 .state-badge svg { width: 14px; height: 14px; }

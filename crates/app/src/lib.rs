@@ -13,6 +13,7 @@ pub mod live_session;
 pub mod logging;
 pub mod mirror;
 pub mod operations;
+pub mod previews;
 pub mod probe;
 pub mod profile;
 pub mod rebuild_progress;

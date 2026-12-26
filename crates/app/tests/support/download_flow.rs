@@ -73,6 +73,7 @@ async fn stored(rig: &Rig, name: &str, bytes: &[u8]) -> Stored {
             caption: format!("fixture {name}"),
             source: DocumentSource::Control(bytes.to_vec()),
             name: None,
+            whole: None,
         })
         .await
     else {
@@ -383,6 +384,7 @@ async fn store_parts(
                 caption: format!("fixture {name} part {}", index + 1),
                 source: DocumentSource::Control(payload),
                 name: None,
+                whole: None,
             })
             .await
         else {

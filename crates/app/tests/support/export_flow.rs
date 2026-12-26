@@ -14,6 +14,7 @@ async fn put_file(rig: &Rig, parent: NodeId, name: &str, bytes: &[u8]) -> (NodeI
             caption: format!("fixture {name}"),
             source: DocumentSource::Control(bytes.to_vec()),
             name: None,
+            whole: None,
         })
         .await
     else {

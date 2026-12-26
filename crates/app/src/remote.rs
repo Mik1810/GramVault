@@ -12,6 +12,9 @@ pub struct Document {
     /// name), so the channel stays readable without GramVault. Control
     /// documents keep their own names.
     pub name: Option<String>,
+    /// The user's own file, for its small picture (#121) when the document
+    /// is only the first part of it.
+    pub whole: Option<PathBuf>,
 }
 
 pub enum DocumentSource {
@@ -158,6 +161,7 @@ impl<T: RemoteBackend> EventTransport for T {
             caption: event.caption,
             source: DocumentSource::Control(event.bytes),
             name: None,
+            whole: None,
         })
     }
 }

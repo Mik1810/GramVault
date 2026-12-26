@@ -819,6 +819,11 @@ export const en = {
       title: 'Opening animation',
       hint: 'At launch, silk parts over the logo and then over the window. Turn it off to see only the logo and the loading.',
     },
+    previews: {
+      title: 'Photo and video previews',
+      hint: 'The grid shows your photos and one image of each video. They are made when you upload a file and stay on Telegram, not on this PC. Encrypted archives only show icons.',
+      fit: 'How they look', fill: 'Fill the space', whole: 'Whole photo',
+    },
     density: { title: 'List density', height: 'Row height', compact: 'Compact', standard: 'Standard', comfortable: 'Comfortable', value: '{label} ({height} px)' },
     textSize: { title: 'Text size', size: 'Window text', small: 'Small', standard: 'Standard', large: 'Large', larger: 'Larger', value: '{label} ({size} px)' },
     archivePassword: {

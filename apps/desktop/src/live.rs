@@ -395,6 +395,12 @@ pub struct LiveCore {
     pub mirror: gramvault_app::mirror::Hydrations,
     /// The file open in the player of the window (#117).
     pub player: gramvault_app::stream::Player,
+    /// Small pictures of the files in the grid (#121).
+    pub pictures: gramvault_app::previews::Pictures,
+    /// How this system makes them.
+    make_picture: Option<gramvault_app::previews::Make>,
+    /// Whether uploads carry one: the setting of the window.
+    pub previews: Arc<std::sync::atomic::AtomicBool>,
     /// Told when a realignment starts and ends (STORAGE-03).
     rebuilding: Option<RebuildingHook>,
 }
@@ -408,6 +414,7 @@ struct ThreadSink<E> {
     status: Arc<Mutex<LiveStatus>>,
     mirror: gramvault_app::mirror::Hydrations,
     player: gramvault_app::stream::Player,
+    pictures: gramvault_app::previews::Pictures,
     replies: Arc<CommandReplies>,
     rebuilding: Option<RebuildingHook>,
 }
@@ -476,6 +483,10 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
         Some(self.player.clone())
     }
 
+    fn pictures(&self) -> Option<gramvault_app::previews::Pictures> {
+        Some(self.pictures.clone())
+    }
+
     fn rebuilding(&mut self, vault: Option<Uuid>) {
         if let Some(hook) = &self.rebuilding {
             hook(vault);
@@ -489,6 +500,7 @@ async fn session(
     mut commands: tokio::sync::mpsc::Receiver<(CommandId, Command)>,
     sink: &mut dyn DriverSink<CommandId>,
     status: Arc<Mutex<LiveStatus>>,
+    pictures: gramvault_app::previews::PictureMaker,
 ) -> Result<(), UserError> {
     let mut live = LiveSession::open(
         config.dll,
@@ -499,6 +511,7 @@ async fn session(
     )
     .await
     .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
+    live.set_picture_maker(pictures);
     let rebuilding = status.clone();
     live.set_progress_hook(Some(Box::new(move |progress| {
         status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
@@ -528,6 +541,9 @@ impl LiveCore {
             status: Arc::new(Mutex::new(LiveStatus::default())),
             mirror: gramvault_app::mirror::Hydrations::default(),
             player: gramvault_app::stream::Player::default(),
+            pictures: gramvault_app::previews::Pictures::default(),
+            make_picture: None,
+            previews: Arc::default(),
             rebuilding: None,
         }
     }
@@ -539,6 +555,16 @@ impl LiveCore {
     )]
     pub fn on_rebuilding(mut self, hook: RebuildingHook) -> Self {
         self.rebuilding = Some(hook);
+        self
+    }
+
+    /// How to make the small pictures of uploaded photos and films (#121).
+    #[cfg_attr(
+        not(all(any(windows, target_os = "linux"), feature = "desktop-ui")),
+        allow(dead_code)
+    )]
+    pub fn make_pictures(mut self, make: gramvault_app::previews::Make) -> Self {
+        self.make_picture = Some(make);
         self
     }
 
@@ -615,12 +641,19 @@ impl LiveCore {
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
         emit.state(&starting);
         let progress = self.status.clone();
+        let maker = self
+            .make_picture
+            .clone()
+            .map_or_else(Default::default, |make| {
+                gramvault_app::previews::PictureMaker::new(make, self.previews.clone())
+            });
         let replies = Arc::new(CommandReplies::default());
         let mut sink = ThreadSink {
             emit,
             status: self.status.clone(),
             mirror: self.mirror.clone(),
             player: self.player.clone(),
+            pictures: self.pictures.clone(),
             replies: replies.clone(),
             rebuilding: self.rebuilding.clone(),
         };
@@ -638,6 +671,7 @@ impl LiveCore {
                             receiver,
                             &mut sink,
                             progress,
+                            maker,
                         ))
                     });
                 sink.update(|status| {

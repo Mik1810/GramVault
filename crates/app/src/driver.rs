@@ -82,6 +82,14 @@ fn validate_archive_password(password: &SecretString) -> Result<(), CommandError
     Ok(())
 }
 
+/// A version of a file whose small picture is wanted.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PictureOf {
+    pub node: NodeId,
+    pub version: VersionId,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -231,6 +239,13 @@ pub enum Command {
     OpenStream {
         vault_id: VaultId,
         node: NodeId,
+    },
+    /// Looks for the small pictures of versions shown in the grid (#121). Which
+    /// have one, and then each picture, the window takes from
+    /// [`DriverSink::pictures`]: Telegram's answer does not hold the driver.
+    OpenPictures {
+        vault_id: VaultId,
+        files: Vec<PictureOf>,
     },
     /// Closes it, unless another took its place; what was downloaded of it is
     /// deleted.
@@ -464,6 +479,7 @@ impl Command {
             Self::QueueDownloads { .. } => "queue_downloads",
             Self::DownloadVersion { .. } => "download_version",
             Self::OpenStream { .. } => "open_stream",
+            Self::OpenPictures { .. } => "open_pictures",
             Self::CloseStream { .. } => "close_stream",
             Self::CancelDownload { .. } => "cancel_download",
             Self::CreateFolder { .. } => "create_folder",
@@ -621,6 +637,11 @@ impl Command {
                 destination: Some(path),
                 ..
             } if !path.is_absolute() => Err(CommandError::RelativePath),
+            Self::OpenPictures { files, .. }
+                if files.is_empty() || files.len() > crate::previews::MAX_ASKED =>
+            {
+                Err(CommandError::NoSelection)
+            }
             Self::ApplyLeftOut { operations, .. }
                 if operations.is_empty() || operations.len() > 1000 =>
             {
@@ -863,6 +884,10 @@ pub trait DriverSink<I> {
     }
     /// Where the file open for the window's player is offered (#117).
     fn player(&self) -> Option<Player> {
+        None
+    }
+    /// Where the window takes the small pictures (#121).
+    fn pictures(&self) -> Option<crate::previews::Pictures> {
         None
     }
     /// STORAGE-03: a realignment is about to rebuild and replace the catalog
@@ -1992,6 +2017,16 @@ async fn drive<I>(
                     json!({ "token": token })
                 });
                 sink.finished(id, label, outcome.map_err(UserError::from));
+            }
+            Command::OpenPictures { vault_id, files } => {
+                let outcome = match (vault.as_ref(), sink.pictures()) {
+                    (Some(open), Some(pictures)) if open.vault() == vault_id => {
+                        open.open_pictures(live, &pictures, &files).await;
+                        Ok(Value::Null)
+                    }
+                    _ => Err(UserError::from(CommandError::NoVault)),
+                };
+                sink.finished(id, label, outcome);
             }
             Command::CloseStream { token } => {
                 if watching.player.is(&token) {

@@ -362,6 +362,7 @@ async fn known_file(
             caption: format!("fixture {name}"),
             source: DocumentSource::Control(stored.to_vec()),
             name: None,
+            whole: None,
         })
         .await
     else {

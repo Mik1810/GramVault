@@ -281,6 +281,7 @@ impl UploadService {
                 caption: expected.caption,
                 source: DocumentSource::StagedFile(staged.path),
                 name,
+                whole: None,
             })
             .await;
         let (change, step) = match outcome {
@@ -356,6 +357,8 @@ impl UploadService {
             return Err(CatalogError::from(DomainError::ReadOnly { reason }).into());
         }
         let offset = part.offset(&op.parts);
+        // The first part carries the picture of the whole file (#121).
+        let whole = (part.index == 1).then(|| source.clone());
         let stager = self.stager.clone().for_blob(blob(&op)?);
         let part_stager = stager.clone();
         let staged = tokio::task::spawn_blocking(move || {
@@ -425,6 +428,7 @@ impl UploadService {
                 caption: self.part_caption(&op, part.index, staged.stored.is_some())?,
                 source: DocumentSource::StagedFile(staged.path),
                 name,
+                whole,
             })
             .await;
         let index = part.index;

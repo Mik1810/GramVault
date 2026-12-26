@@ -28,6 +28,7 @@ async fn download_batch_replies_wait_for_the_driver_and_survive_inbox_polls() {
         emit: Arc::new(inbox.clone()),
         status: Arc::new(Mutex::new(LiveStatus::default())),
         mirror: gramvault_app::mirror::Hydrations::default(),
+        pictures: Default::default(),
         player: gramvault_app::stream::Player::default(),
         replies: replies.clone(),
         rebuilding: None,

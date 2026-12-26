@@ -21,6 +21,9 @@ mod sync;
 mod ipc;
 
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
+mod pictures;
+
+#[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod appearance;
 
 #[cfg(any(test, all(any(windows, target_os = "linux"), feature = "desktop-ui")))]
@@ -236,6 +239,9 @@ fn main() -> tauri::Result<()> {
             ipc::stream_open,
             ipc::stream_close,
             ipc::stream_problem,
+            ipc::open_pictures,
+            ipc::take_picture,
+            ipc::set_previews,
             ipc::new_archive_recovery_key,
             ipc::default_download_dir,
             ipc::pick_upload,

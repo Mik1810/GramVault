@@ -107,7 +107,8 @@ impl LiveState {
                     LiveCore::new(data_root(), exe_dir).on_rebuilding(hook)
                 }
                 None => LiveCore::new(data_root(), exe_dir),
-            },
+            }
+            .make_pictures(Arc::new(crate::pictures::make)),
             inbox: Inbox::default(),
             sync,
             #[cfg(windows)]
@@ -567,6 +568,42 @@ pub fn stream_problem(state: tauri::State<'_, LiveState>, token: String) -> Opti
         .player
         .problem(&token)
         .map(gramvault_app::stream::StreamError::code)
+}
+
+/// The small picture of a version (#121) listed by the last `open_pictures`,
+/// once it has come from Telegram: a JPEG, or nothing.
+#[tauri::command]
+pub async fn take_picture(
+    state: tauri::State<'_, LiveState>,
+    version: gramvault_domain::VersionId,
+) -> Result<tauri::ipc::Response, UserError> {
+    let picture = state.core.pictures.clone().take(version).await;
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
+}
+
+/// Looks for the small pictures of the files in the grid (#121).
+#[tauri::command]
+pub async fn open_pictures(
+    state: tauri::State<'_, LiveState>,
+    vault_id: gramvault_domain::VaultId,
+    files: Vec<gramvault_app::driver::PictureOf>,
+) -> Result<serde_json::Value, UserError> {
+    state
+        .core
+        .request(Command::OpenPictures { vault_id, files })
+        .await?;
+    let listed = state.core.pictures.clone().listed().await;
+    listed.ok_or_else(|| UserError::new(Code::TelegramSlow))
+}
+
+/// Whether uploaded photos and films carry a small picture (#121): the
+/// setting is the window's, which tells it when it opens.
+#[tauri::command]
+pub fn set_previews(state: tauri::State<'_, LiveState>, on: bool) {
+    state
+        .core
+        .previews
+        .store(on, std::sync::atomic::Ordering::Release);
 }
 
 /// The bytes of the file in the player, for the window's own media element:

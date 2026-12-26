@@ -235,6 +235,7 @@ impl Rig {
                 caption,
                 source: DocumentSource::Control(bytes),
                 name: None,
+                whole: None,
             })
             .await
     }
@@ -384,6 +385,7 @@ async fn file_scenario(cut: Cut) -> Vec<Vec<Vec<Value>>> {
                 caption: "fixture data".into(),
                 source: DocumentSource::StagedFile(staging),
                 name: None,
+                whole: None,
             })
             .await,
     );

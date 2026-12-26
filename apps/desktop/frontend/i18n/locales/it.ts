@@ -798,6 +798,11 @@ export const it: Messages = {
       title: 'Animazione all’apertura',
       hint: 'All’avvio una seta si apre sul logo e poi sulla finestra. Se la disattivi, vedi solo il logo e il caricamento.',
     },
+    previews: {
+      title: 'Anteprime di foto e video',
+      hint: 'La griglia mostra le foto e un’immagine dei video. Si creano quando carichi un file e restano su Telegram, non su questo PC. Gli archivi cifrati mostrano solo le icone.',
+      fit: 'Come si vedono', fill: 'Riempi lo spazio', whole: 'Foto intera',
+    },
     density: { title: 'Densità dell’elenco', height: 'Altezza delle righe', compact: 'Compatta', standard: 'Standard', comfortable: 'Comoda', value: '{label} ({height} px)' },
     textSize: { title: 'Dimensione del testo', size: 'Testo della finestra', small: 'Piccolo', standard: 'Standard', large: 'Grande', larger: 'Molto grande', value: '{label} ({size} px)' },
     archivePassword: {

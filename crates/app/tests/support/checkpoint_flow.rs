@@ -344,6 +344,7 @@ async fn encrypted_checkpoint_and_later_event_restore_through_gv2_history() {
             .to_string(),
             source: DocumentSource::Control(b"opaque key document".to_vec()),
             name: None,
+            whole: None,
         })
         .await
     else {

@@ -47,6 +47,8 @@ pub struct LiveSession {
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
     fetching: BTreeMap<RemoteLocator, i32>,
+    pictures: crate::previews::PictureMaker,
+    pictures_read: bool,
 }
 
 fn consume(
@@ -95,6 +97,8 @@ impl LiveSession {
             transfers: Default::default(),
             rebuild: Default::default(),
             fetching: BTreeMap::new(),
+            pictures: Default::default(),
+            pictures_read: false,
         };
         // First request starts TDLib's updates. The response is also a valid
         // initial snapshot when no update has been consumed yet.
@@ -135,6 +139,22 @@ impl LiveSession {
     /// command holds the caller (`None` when nothing is moving).
     pub fn set_progress_hook(&mut self, hook: Option<crate::transfer_progress::ProgressHook>) {
         self.transfers.set_hook(hook);
+    }
+
+    /// How this system makes the small pictures of what is uploaded (#121).
+    pub fn set_picture_maker(&mut self, maker: crate::previews::PictureMaker) {
+        self.pictures = maker;
+    }
+
+    /// True once per session, when the window first asks for pictures.
+    pub(crate) fn first_pictures(&mut self) -> bool {
+        !std::mem::replace(&mut self.pictures_read, true)
+    }
+
+    /// The picture of a file about to be uploaded, if it can have one.
+    pub(crate) async fn picture_of(&mut self, file: PathBuf) -> Option<crate::previews::Picture> {
+        let making = self.pictures.clone().picture(file);
+        self.wait_for_input(making).await.ok().flatten()
     }
 
     /// Receives the progress of a catalog rebuild (UI-03) while it runs,
@@ -503,6 +523,11 @@ impl LiveSession {
     ) -> Result<Selection, LiveError> {
         self.select_channel_inner(chat_id, diagnostic_id, false)
             .await
+    }
+
+    /// Above TDLib's files and its database, which holds the thumbnails.
+    pub(crate) fn session_directory(&self) -> PathBuf {
+        self.profile.session_directory()
     }
 
     pub(crate) fn files_directory(&self) -> PathBuf {

@@ -9,8 +9,10 @@
 use super::watched::{Watched, WatchedDocument};
 use super::{CopyCheck, LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
+use crate::driver::PictureOf;
 use crate::folders::ImportService;
 use crate::live_session::LiveSession;
+use crate::previews::{Asked, Pictures};
 use crate::remote::RemoteError;
 use crate::stream::{Document, OpenStream, Piece, StreamError, close_documents};
 use crate::transfers::{clear_reader_copy, fetch_messages, reader_file};
@@ -78,7 +80,58 @@ fn to_watch(content: &ContentRef) -> Vec<WatchedDocument> {
     }
 }
 
+/// The document that carries the small picture of `content` (#121): the whole
+/// file or its first part. None for one that is gone, or encrypted.
+fn pictured(version: VersionId, content: &ContentRef) -> Option<Asked> {
+    if content.stored.is_some() || content.parts.iter().any(|part| part.stored.is_some()) {
+        return None;
+    }
+    let (document, bytes) = match content.parts.first() {
+        Some(part) => (!gone(part.availability)).then_some((part.locator, part.size)),
+        None => content
+            .copies
+            .iter()
+            .find(|copy| !gone(copy.availability))
+            .map(|copy| (copy.locator, content.size)),
+    }?;
+    Some(Asked {
+        version,
+        document,
+        bytes,
+    })
+}
+
 impl LiveVault {
+    /// Looks for the small pictures of `files` (#121) and has them brought to
+    /// `pictures`, which also tells the versions that have one.
+    pub(crate) async fn open_pictures(
+        &self,
+        live: &mut LiveSession,
+        pictures: &Pictures,
+        files: &[PictureOf],
+    ) {
+        // Telegram could see them: such an archive has none.
+        if self.seed.recipient_sha256.is_some() {
+            return pictures.open(live, vec![]);
+        }
+        let chat = self.chat_id();
+        let mut asked = Vec::with_capacity(files.len());
+        for file in files {
+            // One deleted or replaced meanwhile only has no picture.
+            let content = self
+                .handle()
+                .version_content(self.vault(), file.node, file.version)
+                .await;
+            asked.extend(
+                content
+                    .ok()
+                    .and_then(|content| pictured(file.version, &content))
+                    .filter(|one| one.document.chat_id.get() == chat),
+            );
+        }
+        pictures.open(live, asked);
+    }
+
     /// Opens the current content of `node` for a player (#117), which reads
     /// it by ranges while this session does other things; also its name.
     pub async fn open_stream(
@@ -473,6 +526,57 @@ impl LiveVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gramvault_catalog::content::{PartCopy, RemoteCopy};
+    use gramvault_protocol::scalars::{ChatId, MessageId};
+
+    #[test]
+    fn a_picture_is_looked_for_in_the_first_document_that_is_there() {
+        let at = |id: i64| RemoteLocator {
+            chat_id: ChatId::new(-100).unwrap(),
+            message_id: MessageId::new(id).unwrap(),
+        };
+        let hash = Hash256::from_bytes([1; 32]);
+        let version = VersionId::new_random();
+        let copy = |id, availability| RemoteCopy {
+            locator: at(id),
+            availability,
+        };
+        let mut content = ContentRef {
+            blob_id: BlobId::new_random(),
+            size: 900,
+            sha256: hash,
+            stored: None,
+            copies: vec![
+                copy(1, RemoteAvailability::Missing),
+                copy(2, RemoteAvailability::Unknown),
+            ],
+            parts: vec![],
+        };
+        let asked = |content: &ContentRef| {
+            pictured(version, content).map(|one| (one.document.message_id.get(), one.bytes))
+        };
+        assert_eq!(asked(&content), Some((2, 900)));
+        // An encrypted one never is.
+        content.stored = Some((950, hash));
+        assert_eq!(asked(&content), None);
+        content.stored = None;
+        content.copies.truncate(1);
+        assert_eq!(asked(&content), None);
+
+        let part = |index, stored| PartCopy {
+            index,
+            size: 400,
+            sha256: hash,
+            stored,
+            locator: at(10 + i64::from(index)),
+            availability: RemoteAvailability::Available,
+        };
+        content.copies.clear();
+        content.parts = vec![part(1, None), part(2, None)];
+        assert_eq!(asked(&content), Some((11, 400)));
+        content.parts[1] = part(2, Some((450, hash)));
+        assert_eq!(asked(&content), None);
+    }
 
     #[test]
     fn open_checks_every_copy_up_to_one_gigabyte() {
