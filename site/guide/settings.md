@@ -20,6 +20,10 @@ Choose **Light**, **Dark** or **System**. The change takes effect immediately an
 
 On by default: at launch, silk parts over the logo and then over the window. It adds no waiting: the window opens as soon as the archive is ready. Turn it off to see only the logo and the loading. GramVault does the same by itself when animations are off in the system settings, or when the PC has no graphics card that can draw it smoothly.
 
+### Text size
+
+Choose **Small** (12 px), **Standard** (13 px), **Large** (15 px) or **Larger** (17 px) with the slider. Standard is the default. The change applies at once to the whole window and is saved on this computer. The height of the rows in the file list does not change: it has its own setting, below.
+
 ### List density
 
 Choose **Compact** (28 px), **Standard** (32 px) or **Comfortable** (40 px) with the row height slider. Standard is the default. The choice applies to the file list and is saved on this computer.
