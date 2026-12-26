@@ -32,6 +32,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   a time, instead of waiting for them to be opened.
 - On Linux the window no longer grows a little each time it opens, and no
   window opens larger than its screen.
+- On Linux in VirtualBox or VMware with 3D acceleration, icons are no longer
+  missing and notices no longer turn black.
 - Downloading a file stored in parts, the bar no longer jumps to 100% and back
   between two parts.
 - Opening another archive during a download no longer leaves its progress

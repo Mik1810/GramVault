@@ -53,9 +53,14 @@ test('a slow card is told from one long pause', () => {
   assert.equal(tooSlow(10, 9 * 17 + 283), false);
   // Ten frames a second.
   assert.equal(tooSlow(10, 900), true);
-  // Judged once, at the tenth frame.
-  assert.equal(tooSlow(9, 900), false);
+  // Between twenty and ten a second, judged once, at the tenth frame.
+  assert.equal(tooSlow(9, 780), false);
   assert.equal(tooSlow(11, 1000), false);
+  // One frame a second hardly gets to ten: three are enough.
+  assert.equal(tooSlow(2, 1000), false);
+  assert.equal(tooSlow(3, 2000), true);
+  // One pause of 700 ms among the first ones.
+  assert.equal(tooSlow(3, 17 + 700), false);
 });
 
 test('a processor standing in for a graphics card is recognised', () => {

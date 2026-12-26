@@ -44,12 +44,20 @@ export function pace(seconds: number): number {
   return seconds + .55 * part * (2 - part);
 }
 
-/** After ten frames, whether they came at fewer than twenty a second. One long pause among them is not enough. */
+/**
+ * After ten frames, whether they came at fewer than twenty a second; after
+ * three, whether they took over 0.8 seconds, or a very slow PC would hardly
+ * get to ten. One long pause among them is not enough.
+ */
 export function tooSlow(frames: number, milliseconds: number): boolean {
-  return frames === 10 && milliseconds > 450;
+  return frames === 10 && milliseconds > 450 || frames >= 3 && frames < 10 && milliseconds > 800;
 }
 
-/** Whether the processor stands in for a graphics card: it would slow down the opening itself. */
+/**
+ * Whether the processor stands in for a graphics card: it would slow down the
+ * opening itself. WebKitGTK hides the name (always "Apple GPU"): on Linux only
+ * `tooSlow` tells.
+ */
 export function drawnByProcessor(renderer: string): boolean {
   return /swiftshader|llvmpipe|softpipe|basic render|software/i.test(renderer);
 }

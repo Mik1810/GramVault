@@ -38,6 +38,9 @@ mod background;
 #[cfg(any(all(target_os = "linux", feature = "desktop-ui"), all(test, unix)))]
 mod instance;
 
+#[cfg(any(all(target_os = "linux", feature = "desktop-ui"), all(test, unix)))]
+mod graphics;
+
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
 mod updater;
 
@@ -71,6 +74,15 @@ fn main() -> tauri::Result<()> {
     {
         // SAFETY: first statement of main, before any other thread exists.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
+    // In VirtualBox and VMware the processor paints the window, never over the
+    // user's own choice.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_SKIA_ENABLE_CPU_RENDERING").is_none()
+        && graphics::paints_with_processor(std::path::Path::new("/sys/class/drm"))
+    {
+        // SAFETY: still before any other thread exists.
+        unsafe { std::env::set_var("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1") };
     }
     // Drop linuxdeploy's light-only fallback so GTK can switch variants.
     // Keep an explicit AppImage theme selected by the user.
