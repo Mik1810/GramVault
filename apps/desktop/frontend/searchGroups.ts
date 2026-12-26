@@ -1,7 +1,7 @@
 /**
  * Search results come in two groups: names that start with the text, then
- * names that contain it further on. These helpers place the divider row
- * between the groups and split a name around its highlighted part.
+ * names that contain it further on. These helpers find where the
+ * second group starts and split a name around its highlighted part.
  */
 
 /**
@@ -13,22 +13,6 @@ export function insideStart(previous: { count: number; at: number | null } | nul
   if (previous?.at != null) return previous.at;
   if (insideFrom == null) return null;
   return (previous?.count ?? 0) + insideFrom;
-}
-
-/**
- * The rows of a list of `count` entries with a divider row before entry `at`.
- * Rows count the divider; entries do not.
- */
-export function rowLayout(count: number, at: number | null | undefined) {
-  const divider = at != null && at >= 0 && at < count ? at : null;
-  return {
-    divider,
-    rows: count + (divider === null ? 0 : 1),
-    /** The row of an entry. */
-    rowOf: (entry: number) => (divider !== null && entry >= divider ? entry + 1 : entry),
-    /** The first entry at or after a row. */
-    entryAt: (row: number) => (divider !== null && row > divider ? row - 1 : row),
-  };
 }
 
 /** A name split around its highlight, given as UTF-16 offsets; null without a valid one. */

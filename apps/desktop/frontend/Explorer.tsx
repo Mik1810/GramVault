@@ -3,7 +3,7 @@ import {
   File, Folder as FolderIcon, FolderOpen, FolderPlus, History, Home, Loader2, PanelRight, Play, RotateCw,
   Search, Settings, Share2, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
 import { decoderMissing, decoderText, mediaKind, type Package } from './media';
@@ -15,11 +15,14 @@ import type { ReadFolderPage } from './sidebarPages';
 import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
 import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
-import { highlightParts, rowLayout } from './searchGroups';
+import { highlightParts } from './searchGroups';
+import { fileLayout, type FileLayout } from './fileLayout';
+import { GRID_EDGE, gridCells, saveFileView, storedFileView, type FileView } from './fileView';
+import { ViewMenu } from './ViewMenu';
 import { isUploading } from './uploadRows';
 import { ContextMenu } from './ContextMenu';
 import { selectionForMenu, type MenuItem, type MenuKind } from './listMenu';
-import { BAND_START, bandEntries, bandRows, bandSelection, edgeScroll } from './rubberBand';
+import { BAND_START, bandSelection, edgeScroll } from './rubberBand';
 
 const date = dateFormat({ dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' });
 const quantity = numberFormat({ maximumFractionDigits: 1 });
@@ -71,13 +74,17 @@ function kindLabel(entry: Entry) {
   return ext ? t('explorer.fileType', { ext }) : t('explorer.file');
 }
 
-/** Hover text of a row, as File Explorer's: full name, type, size and date. */
-function infoTip(entry: Entry): string {
+/**
+ * Hover text of an entry, as File Explorer's: full name, type, size and date.
+ * In the grid it tells the state too, which the list has in a column.
+ */
+function infoTip(entry: Entry, state = false): string {
   const lines = [entry.name, t('explorer.tipType', { type: kindLabel(entry) })];
   if (entry.kind === 'file') {
     lines.push(t('explorer.tipSize', { size: size(entry.bytes) }));
     const when = uploaded(entry);
     if (when) lines.push(t('explorer.tipUploaded', { date: when }));
+    if (state) lines.push(t('explorer.tipCopy', { status: statusLabel(entry.status) }));
   }
   return lines.join('\n');
 }
@@ -90,6 +97,15 @@ function FileStatus({ status }: { status: FileEntry['status'] }) {
   if (status === 'uploading') return <span className="state pending"><Loader2 className="spinning" aria-hidden="true" />{statusLabel(status)}</span>;
   const Icon = positive ? CheckCircle2 : Clock3;
   return <span className={`state ${positive ? 'verified' : 'pending'}`}><Icon aria-hidden="true" />{statusLabel(status)}</span>;
+}
+
+/** The state on a grid icon, only when the file is not simply on the channel. */
+function StateBadge({ status }: { status: FileEntry['status'] }) {
+  if (status === 'verified' || status === 'available') return null;
+  const uploading = status === 'uploading';
+  const Icon = uploading ? Loader2 : Clock3;
+  return <span className="state-badge" data-uploading={uploading || undefined} role="img" aria-label={statusLabel(status)}>
+    <Icon className={uploading ? 'spinning' : undefined} aria-hidden="true" /></span>;
 }
 
 /**
@@ -420,36 +436,39 @@ function RenameField({ name, folder, done }: { name: string; folder: boolean; do
     onBlur={() => finish(value, false)} />;
 }
 
-/** Rows drawn above and below the visible ones, for smooth scrolling. */
-const OVERSCAN = 12;
+/** Lines drawn above and below the visible ones, for smooth scrolling. */
+const OVERSCAN = { list: 12, grid: 2 };
 
 /**
- * Only the rows in view (plus a margin) are drawn: a folder with many
- * thousands of entries scrolls without creating a row for each. Near the
- * end of the loaded rows the next page is requested.
+ * Only the entries in view (plus a margin) are drawn: a folder with many
+ * thousands of them scrolls without creating an element for each. Near the
+ * end of the loaded entries the next page is requested. `layoutFor` places
+ * the entries in a pane of a given width and text size.
  */
-function useWindow(count: number, densityHeight: number, more: (() => void) | undefined, active: boolean) {
+function useWindow(layoutFor: (width: number, textSize: number) => FileLayout, shape: FileView, more: (() => void) | undefined, active: boolean) {
   const frame = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState({ top: 0, height: 800, textSize: 13 });
-  const rowHeight = Math.max(densityHeight, Math.ceil(view.textSize * 1.4));
-  useEffect(() => {
+  const [view, setView] = useState({ top: 0, height: 800, width: 0, textSize: 13 });
+  const margin = shape === 'list' ? OVERSCAN.list : OVERSCAN.grid;
+  const layout = layoutFor(view.width, view.textSize);
+  const latest = useRef(layoutFor);
+  latest.current = layoutFor;
+  // Before the paint: the grid needs the width for its columns.
+  useLayoutEffect(() => {
     if (!active) return;
     const element = frame.current;
     if (!element) return;
     let textSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const update = () => {
-      const { scrollTop: top, clientHeight: height } = element;
-      const nextRowHeight = Math.max(densityHeight, Math.ceil(textSize * 1.4));
+      const { scrollTop: top, clientHeight: height, clientWidth: width } = element;
       const active = document.activeElement;
       // Move focus to the list before a scroll unmounts its focused row.
       if (active instanceof HTMLElement && element.contains(active) && active.dataset.rowIndex !== undefined) {
         const index = Number(active.dataset.rowIndex);
-        if (index < Math.floor(top / nextRowHeight) - OVERSCAN || index >= Math.ceil((top + height) / nextRowHeight) + OVERSCAN) {
-          element.focus({ preventScroll: true });
-        }
+        const [first, last] = latest.current(width, textSize).drawn(top, height, margin);
+        if (index < first || index >= last) element.focus({ preventScroll: true });
       }
-      setView((previous) => previous.top === top && previous.height === height && previous.textSize === textSize
-        ? previous : { top, height, textSize });
+      setView((previous) => previous.top === top && previous.height === height && previous.width === width && previous.textSize === textSize
+        ? previous : { top, height, width, textSize });
     };
     update();
     element.addEventListener('scroll', update, { passive: true });
@@ -458,22 +477,34 @@ function useWindow(count: number, densityHeight: number, more: (() => void) | un
       update();
     });
     resize.observe(element);
-    const header = element.querySelector('thead');
-    if (header) resize.observe(header);
+    // It follows the text size: the column header, or the grid's own probe.
+    const text = element.querySelector('thead, .text-probe');
+    if (text) resize.observe(text);
     return () => { element.removeEventListener('scroll', update); resize.disconnect(); };
-  }, [active, densityHeight]);
-  const firstVisible = Math.floor(view.top / rowHeight);
-  const start = Math.max(0, firstVisible - OVERSCAN);
-  const end = Math.min(count, Math.ceil((view.top + view.height) / rowHeight) + OVERSCAN);
+  }, [active, shape, margin]);
+  const [start, end] = layout.drawn(view.top, view.height, margin);
+  const firstVisible = layout.firstAt(view.top);
   useEffect(() => {
-    if (active && more && end >= count - OVERSCAN) more();
-  }, [active, more, end, count]);
-  return { frame, start, end, firstVisible, rowHeight, textSize: view.textSize };
+    if (active && more && end >= layout.count - margin * layout.columns) more();
+  }, [active, more, end, layout.count, layout.columns, margin]);
+  // Another view, or other columns (the window or a pane resized): the same
+  // entries stay in sight instead of the same distance from the top.
+  const arrangement = `${shape}:${layout.columns}`;
+  const kept = useRef({ arrangement, entry: 0 });
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (kept.current.arrangement === arrangement) kept.current.entry = firstVisible;
+    else {
+      kept.current.arrangement = arrangement;
+      if (element && element.scrollTop > 0) element.scrollTop = layout.scrollTopOf(kept.current.entry);
+    }
+  });
+  return { frame, layout, start, end, firstVisible, textSize: view.textSize };
 }
 
 type PendingListFocus =
   | { kind: 'row'; key: string; id: string }
-  | { kind: 'page'; key: string; index: number; extend: boolean; focusOnly: boolean }
+  | { kind: 'page'; key: string; from: number; index: number; extend: boolean; focusOnly: boolean }
   | { kind: 'folder'; key: string };
 
 /**
@@ -534,9 +565,8 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
 }
 
 export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, versions, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
-  // In search results a divider row separates the two groups. The window
-  // counts it as a row; selection and keys only see entries.
-  const layout = rowLayout(shown.length, insideAt);
+  const [fileView, setFileView] = useState(storedFileView);
+  const grid = fileView !== 'list';
   const [sideWidth, setSideWidth] = useState(() => storedWidth(SIDEBAR));
   const resizeSidebar = (width: number, keep: boolean) => {
     setSideWidth(width);
@@ -553,11 +583,21 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const [filmWidth, setFilmWidth] = useState(FILM_WIDTH);
   const paneWidth = film ? Math.max(detailsWidth, filmWidth) : detailsWidth;
   const resizePane = film ? (width: number) => setFilmWidth(width) : resizeDetails;
-  const rows = useWindow(layout.rows, listDensity().height, more, !transfers?.active);
-  const { rowHeight } = rows;
-  const entryStart = layout.entryAt(rows.start);
-  const entryEnd = layout.entryAt(rows.end);
-  const dividerShown = layout.divider !== null && rows.start <= layout.divider && layout.divider < rows.end;
+  // In search results a divider separates the two groups; selection and keys
+  // only see entries.
+  const rows = useWindow((width, textSize) => {
+    if (fileView === 'list') return fileLayout({ count: shown.length, at: insideAt, lineHeight: Math.max(listDensity().height, Math.ceil(textSize * 1.4)) });
+    const { columns, columnWidth, lineHeight } = gridCells(fileView, width, textSize);
+    return fileLayout({ count: shown.length, at: insideAt, columns, columnWidth, lineHeight, dividerHeight: Math.ceil(textSize * 2.6) });
+  }, fileView, more, !transfers?.active);
+  const { layout, start: entryStart, end: entryEnd } = rows;
+  const rowHeight = layout.lineHeight;
+  const dividerShown = layout.divider !== null && entryStart <= layout.divider && layout.divider < entryEnd;
+  // The room of the entries not drawn, above and below.
+  const roomAbove = entryStart >= entryEnd ? 0 : layout.divider === entryStart ? layout.dividerTop : layout.topOf(entryStart);
+  const roomBelow = entryStart >= entryEnd ? 0 : layout.height - layout.topOf(entryEnd - 1) - rowHeight;
+  /** What is above the first entry in the scrolled content. */
+  const headOf = (frame: HTMLElement) => (grid ? GRID_EDGE.y : frame.querySelector('thead')?.offsetHeight ?? 0);
   const divider = <tr key="search-divider" className="search-divider"><td colSpan={5}>{t('explorer.containing', { text: query.trim() })}</td></tr>;
   // A different list starts from its top.
   // A new order starts from the top too, as in File Explorer: staying at the
@@ -567,8 +607,8 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
   const pendingFocus = useRef<PendingListFocus | null>(null);
   const rangeStart = useRef<{ key: string; id: string } | null>(null);
   const activeIndex = roving?.key === listKey ? shown.findIndex(({ id }) => id === roving.id) : -1;
-  const tabIndex = activeIndex >= entryStart && activeIndex < entryEnd
-    ? activeIndex : Math.max(entryStart, Math.min(layout.entryAt(rows.firstVisible), entryEnd - 1));
+  const focusable = activeIndex >= entryStart && activeIndex < entryEnd
+    ? activeIndex : Math.max(entryStart, Math.min(rows.firstVisible, entryEnd - 1));
   useEffect(() => { if (rows.frame.current) rows.frame.current.scrollTop = 0; }, [listKey, rows.frame]);
   const current = path.at(-1)!;
   const root = path[0];
@@ -657,10 +697,11 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
       left: Math.min(point.x, state.startX), top: Math.min(point.y, state.startY),
       width: Math.abs(point.x - state.startX), height: Math.abs(point.y - state.startY),
     });
-    const head = frame.querySelector('thead')?.offsetHeight ?? 0;
-    const touched = bandRows(state.startY, point.y, head, rowHeight, layout.rows);
-    const range = touched && bandEntries(touched, layout.entryAt, shown.length);
-    const ids = range ? shown.slice(range[0], range[1] + 1).filter((entry) => !isUploading(entry)).map(({ id }) => id) : [];
+    const head = headOf(frame);
+    const ids = layout.touched({
+      left: Math.min(point.x, state.startX) - GRID_EDGE.x, right: Math.max(point.x, state.startX) - GRID_EDGE.x,
+      top: Math.min(point.y, state.startY) - head, bottom: Math.max(point.y, state.startY) - head,
+    }).map((index) => shown[index]).filter((entry) => !isUploading(entry)).map(({ id }) => id);
     selectMany(bandSelection(ids, state.base), ids.at(-1) ?? (state.base ? selectedId ?? null : null));
     // The keys go on from the last entry the band reached.
     const last = ids.at(-1);
@@ -700,11 +741,9 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
       frame.focus({ preventScroll: true });
     }
     // The column header stays visible above the focused row.
-    // The first row after the search divider keeps the divider in view.
-    const headerHeight = frame.querySelector('thead')?.offsetHeight ?? 0;
-    const row = layout.rowOf(index);
-    const minimum = (row + 1) * rowHeight + headerHeight - frame.clientHeight;
-    const maximum = (index === layout.divider ? row - 1 : row) * rowHeight;
+    // The first line after the search divider keeps the divider in view.
+    const minimum = layout.topOf(index) + rowHeight + headOf(frame) - frame.clientHeight;
+    const maximum = layout.scrollTopOf(index);
     frame.scrollTop = Math.min(maximum, Math.max(minimum, frame.scrollTop));
   }
 
@@ -743,9 +782,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
       if (index < 0) pendingFocus.current = null;
       else if (index >= entryStart && index < entryEnd && request.id !== renaming) focusRow(index);
     } else if (request.index < shown.length) {
-      selectByKey(request.index - 1, request.index, request.extend, request.focusOnly);
+      selectByKey(request.from, request.index, request.extend, request.focusOnly);
     } else if (!loadingMore && !more) {
       pendingFocus.current = null;
+      // The last page ended before that column: its last entry, if below.
+      const next = layout.vertical(request.from, 1);
+      if (next !== request.from) selectByKey(request.from, next, request.extend, request.focusOnly);
     }
   });
 
@@ -754,7 +796,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     if (!(target instanceof HTMLElement) || event.altKey || event.nativeEvent.isComposing || !shown.length) return;
     const row = target.dataset.rowIndex;
     if (target !== event.currentTarget && row === undefined) return;
-    const index = row === undefined ? tabIndex : Number(row);
+    const index = row === undefined ? focusable : Number(row);
     const entry = shown[index];
     if (!entry) return;
     const shortcut = event.ctrlKey || event.metaKey;
@@ -785,16 +827,19 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     }
     let next: number;
     switch (event.key) {
-      case 'ArrowUp': next = index - 1; break;
-      case 'ArrowDown': next = index + 1; break;
+      case 'ArrowUp': next = layout.vertical(index, -1); break;
+      // Below the last line loaded the next page may go on.
+      case 'ArrowDown': next = index + layout.columns >= shown.length && (more || loadingMore) ? index + layout.columns : layout.vertical(index, 1); break;
+      case 'ArrowLeft': if (!grid) return; next = index - 1; break;
+      case 'ArrowRight': if (!grid) return; next = index + 1; break;
       case 'Home': next = 0; break;
       case 'End': next = shown.length - 1; break;
       default: return;
     }
     event.preventDefault();
     pendingFocus.current = null;
-    if (next === shown.length && (more || loadingMore)) {
-      pendingFocus.current = { kind: 'page', key: listKey, index: next, extend: event.shiftKey, focusOnly: shortcut && !event.shiftKey };
+    if (next >= shown.length && (more || loadingMore)) {
+      pendingFocus.current = { kind: 'page', key: listKey, from: index, index: next, extend: event.shiftKey, focusOnly: shortcut && !event.shiftKey };
       more?.();
     } else {
       selectByKey(index, Math.min(shown.length - 1, Math.max(0, next)), event.shiftKey, shortcut && !event.shiftKey);
@@ -861,6 +906,37 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     else activate?.(entry.id);
   }
 
+  /** What the list's rows and the grid's cells have in common. */
+  const entryState = (entry: Entry) => ({
+    'data-selected': isSelected(entry.id),
+    'data-drop': entry.kind === 'folder' && highlight === entry.id,
+    'data-dragging': drag?.ids.includes(entry.id),
+    'data-uploading': isUploading(entry) || undefined,
+  });
+  const entryButton = (entry: Entry, index: number) => ({
+    className: 'entry-name',
+    'aria-pressed': isSelected(entry.id),
+    'data-row-index': index,
+    tabIndex: index === focusable ? 0 : -1,
+    'data-folder-id': entry.kind === 'folder' && !trashView ? entry.id : undefined,
+    onFocus: () => setRoving({ key: listKey, id: entry.id }),
+    onPointerDown: (event: ReactPointerEvent) => { if (!isUploading(entry) && event.target !== event.currentTarget) start(event, entry); },
+    onClick: (event: ReactMouseEvent) => { pendingFocus.current = null; if (!consumeClick() && !bandClick.current) choose(entry, event); },
+    onDoubleClick: (event: ReactMouseEvent) => { if (event.target !== event.currentTarget) open(entry); },
+  });
+  const renameField = (entry: Entry) => <RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name, restoreFocus) => {
+    if (restoreFocus) {
+      pendingFocus.current = { kind: 'row', key: listKey, id: entry.id };
+      rows.frame.current?.focus({ preventScroll: true });
+    }
+    rename?.(entry.id, name);
+  }} />;
+  const cells = grid ? gridCells(fileView, 0, rows.textSize) : null;
+  const gridStyle = cells ? {
+    height: layout.height + 2 * GRID_EDGE.y, paddingTop: GRID_EDGE.y + roomAbove, gridTemplateColumns: `repeat(${layout.columns}, minmax(0, 1fr))`,
+    '--cell-height': `${rowHeight}px`, '--art': `${cells.art}px`, '--name-height': `${cells.nameHeight}px`, '--divider-height': `${Math.ceil(rows.textSize * 2.6)}px`,
+  } as CSSProperties : undefined;
+
   const searchLabel = live ? t('explorer.searchArchive') : t('explorer.searchIn', { folder: folderName(current) });
   const SortIcon = ascending ? ArrowUp : ArrowDown;
   return (
@@ -897,6 +973,8 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           <button className="command icon-only" disabled data-tip={t('commands.delete')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
           <button className="command" disabled><Share2 aria-hidden="true" />{t('commands.export')}</button>
         </Commands>}
+        <ViewMenu view={fileView} setView={(view) => { setFileView(view); saveFileView(view); }} disabled={transfers?.active}
+          sortKey={sortKey} descending={descending} sortBy={sortBy} />
         <button className="command details-toggle" aria-pressed={details} onClick={() => setDetails((value) => !value)}><PanelRight aria-hidden="true" />{t('explorer.details')}</button>
       </div>
 
@@ -946,7 +1024,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
             const box = frame.getBoundingClientRect();
             if (event.clientX >= box.left + frame.clientLeft + frame.clientWidth
               || event.clientY >= box.top + frame.clientTop + frame.clientHeight) return;
-            const button = event.target.closest('tr')?.querySelector<HTMLElement>('[data-row-index]');
+            const button = event.target.closest('tr, .grid-cell')?.querySelector<HTMLElement>('[data-row-index]');
             pressed.current = button ? shown[Number(button.dataset.rowIndex)] ?? null : null;
             const start = contentPoint(frame, event.clientX, event.clientY);
             band.current = {
@@ -1014,7 +1092,20 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
             // Leaving the list: coming back with Tab shows the ring again.
             if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) delete event.currentTarget.dataset.pointer;
           }}>
-          <table style={{ ...columnWidths(!!live, rows.textSize), '--file-row-height': `${rowHeight}px` } as CSSProperties}>
+          {grid ? <div className="file-grid" style={gridStyle}>
+            <span className="text-probe" aria-hidden="true" />
+            {shown.slice(entryStart, entryEnd).flatMap((entry, offset) => {
+              const index = entryStart + offset;
+              const art = <span className="grid-art"><EntryIcon entry={entry} />{entry.kind === 'file' && <StateBadge status={entry.status} />}</span>;
+              const cell = <div key={entry.id} className="grid-cell" {...entryState(entry)}>
+                {entry.id === renaming && rename ? <div className="entry-name editing">{art}{renameField(entry)}</div>
+                  : <button {...entryButton(entry, index)} data-tip={infoTip(entry, true)} data-tip-at="pointer">
+                    {art}<span className="grid-name"><MarkedName name={entry.name} range={matches?.get(entry.id)} /></span></button>}
+              </div>;
+              return dividerShown && index === layout.divider
+                ? [<div key="search-divider" className="search-divider">{t('explorer.containing', { text: query.trim() })}</div>, cell] : [cell];
+            })}
+          </div> : <table style={{ ...columnWidths(!!live, rows.textSize), '--file-row-height': `${rowHeight}px` } as CSSProperties}>
             <thead><tr>
               {live ? <>
                 <SortHeader label={t('explorer.columns.name')} column="name" current={sortKey} descending={descending} sortBy={sortBy} />
@@ -1031,32 +1122,18 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
               </>}
             </tr></thead>
             <tbody>
-              {rows.start > 0 && <tr className="spacer" aria-hidden="true" style={{ height: rows.start * rowHeight }}><td colSpan={5} /></tr>}
+              {roomAbove > 0 && <tr className="spacer" aria-hidden="true" style={{ height: roomAbove }}><td colSpan={5} /></tr>}
               {shown.slice(entryStart, entryEnd).flatMap((entry, offset) => {
                 const index = entryStart + offset;
                 const row = entry.id === renaming && rename ? <tr key={entry.id} data-selected>
-                <td><div className="entry-name editing"><EntryIcon entry={entry} /><RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name, restoreFocus) => {
-                  if (restoreFocus) {
-                    pendingFocus.current = { kind: 'row', key: listKey, id: entry.id };
-                    rows.frame.current?.focus({ preventScroll: true });
-                  }
-                  rename(entry.id, name);
-                }} /></div></td>
+                <td><div className="entry-name editing"><EntryIcon entry={entry} />{renameField(entry)}</div></td>
                 {!live && <td />}
                 <td className="muted">{kindLabel(entry)}</td>
                 <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
                 {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
-              </tr> : <tr key={entry.id} data-selected={isSelected(entry.id)} data-drop={entry.kind === 'folder' && highlight === entry.id}
-                data-dragging={drag?.ids.includes(entry.id)} data-uploading={isUploading(entry) || undefined}>
-                <td><button className="entry-name" aria-pressed={isSelected(entry.id)}
-                  data-row-index={index} tabIndex={index === tabIndex ? 0 : -1}
-                  data-folder-id={entry.kind === 'folder' && !trashView ? entry.id : undefined}
-                  title={infoTip(entry)}
-                  onFocus={() => setRoving({ key: listKey, id: entry.id })}
-                  onPointerDown={(event) => { if (!isUploading(entry) && event.target !== event.currentTarget) start(event, entry); }}
-                  onClick={(event) => { pendingFocus.current = null; if (!consumeClick() && !bandClick.current) choose(entry, event); }}
-                  onDoubleClick={(event) => { if (event.target !== event.currentTarget) open(entry); }}>
+              </tr> : <tr key={entry.id} {...entryState(entry)}>
+                <td><button {...entryButton(entry, index)} title={infoTip(entry)}>
                   <EntryIcon entry={entry} /><span><MarkedName name={entry.name} range={matches?.get(entry.id)} /></span>
                 </button></td>
                 {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}
@@ -1067,10 +1144,9 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
               </tr>;
                 return dividerShown && index === layout.divider ? [divider, row] : [row];
               })}
-              {dividerShown && layout.divider === entryEnd && divider}
-              {rows.end < layout.rows && <tr className="spacer" aria-hidden="true" style={{ height: (layout.rows - rows.end) * rowHeight }}><td colSpan={5} /></tr>}
+              {roomBelow > 0 && <tr className="spacer" aria-hidden="true" style={{ height: roomBelow }}><td colSpan={5} /></tr>}
             </tbody>
-          </table>
+          </table>}
           {bandBox && <div className="rubber-band" aria-hidden="true" style={bandBox} />}
           {loading ? <p className="table-empty" role="status">{t('explorer.reading')}</p> : error ? <div className="table-empty"><p role="alert">{error}</p><button className="action" onClick={reload}>{t('common.reload')}</button></div> : shown.length === 0 && <div className="table-empty"><FolderOpen aria-hidden="true" /><p>{query.trim() ? t('explorer.noResults') : trashView ? t('explorer.trashEmpty') : t('explorer.folderEmpty')}</p>{editor && !trashView && !query.trim() && <p className="hint">{t('explorer.dropHint')}</p>}</div>}
         </div>}

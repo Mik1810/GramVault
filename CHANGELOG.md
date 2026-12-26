@@ -12,6 +12,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   folders on this PC do not upload the replaced content again.
 - **Cancel a running download** from Transfers, not only one that is waiting:
   it stops at once and the part already downloaded is deleted.
+- **Grid view**: the new View button shows files as a list, or as small or
+  large icons, and sets the order. Point at an icon for its type, size, upload
+  date and state. The choice is kept for every folder.
 - **A new opening**: at launch, silk parts over the logo and then over the
   window, without making you wait. Turn it off in Settings, General, Opening
   animation to see only the logo and the loading.

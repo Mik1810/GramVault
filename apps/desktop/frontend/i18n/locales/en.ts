@@ -244,6 +244,15 @@ export const en = {
     tipType: 'Type: {type}',
     tipSize: 'Size: {size}',
     tipUploaded: 'Uploaded: {date}',
+    tipCopy: 'Status: {status}',
+    view: {
+      title: 'View',
+      list: 'List',
+      small: 'Small grid',
+      large: 'Large grid',
+      sort: 'Sort by',
+      uploaded: 'Upload date',
+    },
     status: {
       verified: 'Verified',
       pending: 'Pending',

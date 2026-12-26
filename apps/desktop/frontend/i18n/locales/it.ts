@@ -239,6 +239,15 @@ export const it: Messages = {
     tipType: 'Tipo: {type}',
     tipSize: 'Dimensione: {size}',
     tipUploaded: 'Caricato il: {date}',
+    tipCopy: 'Copia: {status}',
+    view: {
+      title: 'Vista',
+      list: 'Elenco',
+      small: 'Griglia piccola',
+      large: 'Griglia grande',
+      sort: 'Ordina per',
+      uploaded: 'Data di caricamento',
+    },
     status: {
       verified: 'Verificato',
       pending: 'In attesa',
