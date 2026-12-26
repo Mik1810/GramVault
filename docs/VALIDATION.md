@@ -107,10 +107,21 @@ Ogni caso della specifica e i test automatici offline che lo coprono, ripetibili
 | Permessi revocati | `session/tests.rs`: `transient_disconnect_revocation_and_auth_invalidation_revoke_tokens`; `fake_remote.rs`: `pending_cancel_permission_failure_and_remote_deletion_are_distinct`; `reconcile_flow.rs`: `copies_deletions_altered_bytes_orphans_and_lost_access_are_reported` | Offline; la revoca per aggiornamento è stata osservata sul canale reale |
 | Restore | `checkpoint_flow.rs`: `a_checkpoint_and_later_events_restore_the_same_catalog_in_a_new_directory`; `checkpoint/tests.rs`: `records_restore_into_an_empty_catalog_and_orphans_are_refused` | Offline; sul canale reale stessa head e stesso albero |
 | Checkpoint incompleto | `protocol/tests/v1_fixtures.rs`: `checkpoint_rejects_damaged_or_incomplete_parts`; `fake_remote.rs`: `interrupted_checkpoint_is_discoverable_only_after_root_publication`; `checkpoint_flow.rs`: `broken_candidates_fall_back_and_never_mix_into_the_restore` | Offline |
+| Processo terminato (#125) | `crash_flow.rs`: `uploads_survive_a_crash_after_every_document_sent`, `a_checkpoint_survives_a_crash_after_every_document_sent`, `the_checkpoint_cleanup_survives_a_crash_after_every_deletion` | Processi reali, Telegram simulato |
 | Offline | `download_flow.rs`: `interrupted_or_offline_downloads_write_nothing`; `driver/tests.rs`: `offline_only_status_close_and_logout_stay_available` | Offline |
 | Due processi locali | `apps/cli/tests/process_lock.rs`: `a_second_process_cannot_write_and_a_killed_owner_releases_the_lock`; `runtime.rs`: `runtime_locks_before_catalog_open_and_releases_after_shutdown` | Processi reali |
 | Parser ostile | `protocol/src/strict.rs`: `rejects_each_violation_with_a_stable_error`, `rejects_bom_trailing_data_and_invalid_text`, `accepts_budgeted_documents` | Offline |
 | Export ostile | `domain/tests/values.rs`: `export_validation_is_separate_and_never_sanitizes_or_resolves_a_host_path`; `folders/paths.rs`: `unsafe_names_are_mapped_deterministically_without_truncation`; `export_flow.rs`: `resume_never_overwrites_a_file_that_appeared_meanwhile`; solo Windows: `a_junction_is_refused_as_a_folder_export_destination`, `cache/tests.rs`: `a_junction_is_refused_as_an_export_destination`, `import_flow.rs`: `junctions_are_never_followed_by_an_import` | Offline e CI Windows |
+
+### Processo terminato a metà (#125)
+
+Un secondo processo lavora sullo stesso archivio e termina di colpo dopo l'ennesima modifica conservata dal canale simulato, prima di saperlo. Il test riparte da ciò che è rimasto su disco. Si prova ogni punto, non un campione: parti di un file, file intero ed eventi; parti e radice di un checkpoint nuovo; ogni cancellazione di quelli vecchi. Poi albero, contenuto dei file e numero di documenti sul canale devono essere quelli di un'esecuzione mai interrotta; per i checkpoint, anche un'installazione nuova deve ricostruire lo stesso catalogo.
+
+```text
+cargo test -p gramvault-app --test fake_remote crash_flow
+```
+
+Limite: simula la fine del processo, non la perdita di corrente con scritture non ancora arrivate sul disco.
 
 La prova reale minima di #26 (interruzione dopo la conferma remota, ripartenza su un'installazione nuova ed export verificato senza rete) è passata il 29 novembre: [GV-26-RECOVERY](validation/GV-26-RECOVERY.md).
 

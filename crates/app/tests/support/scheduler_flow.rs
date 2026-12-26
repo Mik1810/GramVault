@@ -90,7 +90,7 @@ impl UploadTransport for Probe {
 }
 
 struct Bed {
-    dir: tempfile::TempDir,
+    dir: Home,
     catalog: Catalog,
     seed: VaultSeed,
     clock: Clock,

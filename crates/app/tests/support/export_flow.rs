@@ -67,7 +67,7 @@ async fn put_dir(rig: &Rig, parent: NodeId, name: &str) -> NodeId {
     id
 }
 
-fn downloads(rig: &Rig) -> DownloadService {
+pub(super) fn downloads(rig: &Rig) -> DownloadService {
     let cache = DownloadArea::open(&rig.path("cache")).unwrap();
     DownloadService::new(rig.catalog.handle(), rig.seed.vault_id, cache)
 }

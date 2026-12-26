@@ -166,7 +166,12 @@ pub struct Fake {
     path: PathBuf,
     clock: Clock,
     state: Mutex<State>,
+    /// Changes left before the process ends; zero or less never ends it.
+    changes_left: AtomicI64,
 }
+
+/// Exit code of a process ended by [`Fake::die_after`].
+pub const CRASHED: i32 = 91;
 
 impl Fake {
     pub fn open(path: PathBuf, clock: Clock) -> Self {
@@ -179,7 +184,15 @@ impl Fake {
             path,
             clock,
             state: Mutex::new(state),
+            changes_left: AtomicI64::new(0),
         }
+    }
+
+    /// Ends the process at once when the channel has kept its `changes`-th
+    /// next change, before anybody hears of it (#125). Nothing is dropped or
+    /// closed, as in a crash.
+    pub fn die_after(&self, changes: i64) {
+        self.changes_left.store(changes, Ordering::SeqCst);
     }
 
     fn write<T>(&self, mutation: impl FnOnce(&mut State) -> T) -> T {
@@ -190,6 +203,9 @@ impl Fake {
         serde_json::to_writer(file.as_file(), &next).unwrap();
         file.as_file().sync_all().unwrap();
         file.persist(&self.path).unwrap();
+        if self.changes_left.fetch_sub(1, Ordering::SeqCst) == 1 {
+            std::process::exit(CRASHED);
+        }
         *current = next;
         result
     }
