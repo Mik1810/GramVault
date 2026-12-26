@@ -1912,6 +1912,7 @@ async fn drive<I>(
                 // Quiet housekeeping: the result is not shown to the user.
                 trimmed = now;
                 open.clean_staging().await;
+                open.settle_uploads(live).await;
                 if let Err(error) = open.trim_tdlib_cache(live, TDLIB_CACHE_TARGET).await {
                     tracing::warn!(event = "tdlib_cache_trim_failed", error = %error);
                 }

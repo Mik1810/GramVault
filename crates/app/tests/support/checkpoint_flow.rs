@@ -700,8 +700,13 @@ impl RemoteBackend for Slow<'_> {
         self.inner.observe_updates(offset, limit).await
     }
 
-    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
-        self.inner.cancel(chat, temporary_message_id).await
+    async fn cancel(
+        &self,
+        chat: ChatId,
+        temporary_message_id: i64,
+        caption: &str,
+    ) -> Result<bool, RemoteError> {
+        self.inner.cancel(chat, temporary_message_id, caption).await
     }
 }
 

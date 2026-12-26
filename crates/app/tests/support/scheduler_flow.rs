@@ -866,6 +866,74 @@ async fn every_part_takes_its_turn_before_new_whole_files() {
     assert_eq!(bed.state(large).await.state, OperationState::Complete);
 }
 
+/// The copy of an upload cancelled while being sent stays only until the send
+/// is known to be over: two large ones would leave no room for others.
+#[tokio::test]
+async fn a_cancelled_send_gives_its_space_back_once_stopped() {
+    let whole = |bed: &mut Bed| bed.staging = (10_000, 10_000, None);
+    let parts = |bed: &mut Bed| bed.staging = (10_000, 4_000, Some(4_000));
+    for set in [whole as fn(&mut Bed), parts] {
+        let (mut bed, fake) = Bed::new(Rig::new().await);
+        set(&mut bed);
+        let id = bed.submit_file("large.bin", &[1; 8_000]).await;
+        fake.script([Mode::Pending]);
+        let probe = Probe::new(fake, Duration::ZERO, false);
+        bed.round(&probe).await;
+        let upload = bed.upload();
+        assert_eq!(upload.unsettled().await, [], "not cancelled yet");
+        assert_eq!(upload.settle(id, &probe.fake).await, None);
+        bed.cancel().cancel(id).await.unwrap();
+        let held = bed.staged_bytes();
+        assert!(held > 0);
+        assert_eq!(upload.clean_staging().await, 0);
+        assert_eq!(bed.staged_bytes(), held);
+        drop(probe);
+
+        // Closed before it could ask: the next run does.
+        let (bed, fake) = bed.reopen();
+        let upload = bed.upload();
+        assert_eq!(upload.unsettled().await, [id]);
+        fake.deny(true);
+        assert_eq!(upload.settle(id, &fake).await, None);
+        assert_eq!(bed.staged_bytes(), held, "unknown: the copy stays");
+        fake.deny(false);
+        // A large file meanwhile waits for that space instead of failing.
+        let next = bed.submit_file("next.bin", &[2; 8_000]).await;
+        let probe = Probe::new(fake, Duration::ZERO, false);
+        bed.round(&probe).await;
+        assert_ne!(bed.state(next).await.state, OperationState::Failed);
+        bed.cancel().cancel(next).await.unwrap();
+        let fake = &probe.fake;
+        fake.clear_script();
+        assert_eq!(upload.settle(id, fake).await, Some(true));
+        upload.settle_closed(fake).await;
+        upload.clean_staging().await;
+        assert_eq!(bed.staged_bytes(), 0);
+        assert_eq!(upload.unsettled().await, []);
+        assert_eq!(bed.state(id).await.state, OperationState::Cancelled);
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_send_that_had_arrived_needs_no_copy() {
+    let (bed, fake) = Bed::new(Rig::new().await);
+    let id = bed.submit_file("arrived.txt", FILE).await;
+    fake.script([Mode::Early]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    let upload = bed.upload();
+    // Sent, and not yet looked for on the channel.
+    for _ in 0..5 {
+        if upload.advance(id, 0, &*probe).await.unwrap() == UploadStep::Reconcile {
+            break;
+        }
+    }
+    assert_eq!(bed.state(id).await.state, OperationState::DataSending);
+    assert!(bed.staged_bytes() > 0);
+    bed.cancel().cancel(id).await.unwrap();
+    upload.settle_closed(&probe.fake).await;
+    assert_eq!(bed.staged_bytes(), 0);
+}
+
 /// Files whose names only look like staged ones are nobody's.
 #[tokio::test]
 async fn a_cleanup_leaves_files_it_did_not_write() {

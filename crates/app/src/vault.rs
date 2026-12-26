@@ -1034,43 +1034,23 @@ impl LiveVault {
     ///
     /// A data document TDLib is still uploading is stopped once the operation
     /// is cancelled in the catalog: its local message is removed only while
-    /// TDLib still reports it as pending. A message already on the channel is
-    /// never touched.
+    /// TDLib still reports it as pending; one already on the channel stays. Its staged copy goes once nothing is being sent.
     pub async fn cancel_operation(
         &self,
         live: &mut LiveSession,
         id: gramvault_domain::OperationId,
     ) -> Result<Value, VaultError> {
-        use crate::remote::RemoteBackend;
         use crate::transfers::{CancelOutcome, CancelRegistry, CancelService};
         let outcome = CancelService::new(self.handle(), self.vault(), CancelRegistry::default())
             .cancel(id)
             .await?;
         let mut upload_stopped = false;
         if matches!(outcome, CancelOutcome::Cancelled { .. }) {
-            let op = self.handle().operation(self.vault(), id).await?;
-            // For a file in parts (#87), the part TDLib is sending.
-            let temporary = if op.parts.is_empty() {
-                op.transfer.as_ref().and_then(|transfer| {
-                    transfer
-                        .temporary_message_id
-                        .filter(|_| transfer.final_message_id.is_none())
-                })
-            } else {
-                op.part_in_flight()
-                    .and_then(|part| part.temporary_message_id)
-            };
-            if let Some(temporary) = temporary {
-                let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
-                // Best effort: the catalog already says cancelled; a send that
-                // could not be stopped is reconciled from the history.
-                // Offline, nothing is waited for: the upload cannot progress
-                // either, and the history decides later.
-                if live.session().connection() == Connection::Ready
-                    && let Ok(documents) = self.documents(live).await
-                {
-                    upload_stopped = documents.cancel(chat, temporary).await.unwrap_or(false);
-                }
+            // Best effort: the catalog already says cancelled. Offline, nothing
+            // is waited for: the upload cannot progress either, and
+            // `settle_uploads` asks later.
+            if live.session().connection() == Connection::Ready {
+                upload_stopped = self.settle_upload(live, id).await.unwrap_or(false);
             }
         }
         self.end_upload_bars(live).await;
@@ -1083,6 +1063,32 @@ impl LiveVault {
             CancelOutcome::AlreadyFailed => "already_failed",
         } }),
         )
+    }
+
+    async fn settle_upload(
+        &self,
+        live: &mut LiveSession,
+        id: gramvault_domain::OperationId,
+    ) -> Option<bool> {
+        let uploads = self.uploads().ok()?;
+        if !uploads.may_be_sending(id).await {
+            return None;
+        }
+        uploads.settle(id, &self.documents(live).await.ok()?).await
+    }
+
+    /// Gives back the space of uploads cancelled while being sent, as without
+    /// a connection. Asks Telegram only when there are some, and only with the
+    /// authority it has: housekeeping does not wait for a new one.
+    pub async fn settle_uploads(&self, live: &mut LiveSession) {
+        if let Ok(uploads) = self.uploads()
+            && !uploads.unsettled().await.is_empty()
+            && live.drain_updates().is_ok()
+            && live.session().destination().is_ok()
+            && let Ok(docs) = self.documents(live).await
+        {
+            uploads.settle_closed(&docs).await;
+        }
     }
 
     /// Queues again what a failed or cancelled operation tried to do, as a
@@ -1530,6 +1536,7 @@ impl LiveVault {
         let (next, stats) = {
             let docs = self.queue_documents(live).await?;
             self.mark("step_authorized");
+            self.uploads()?.settle_closed(&docs).await;
             let mut scheduler = Scheduler::new(
                 self.uploads()?,
                 self.handle(),

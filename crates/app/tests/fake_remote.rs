@@ -642,9 +642,21 @@ async fn pending_cancel_permission_failure_and_remote_deletion_are_distinct() {
     rig.fake.script([Mode::Pending]);
     let temp_id = pending(rig.control("pending".into(), FILE.to_vec()).await);
     let rig = rig.reopen();
-    assert!(rig.fake.cancel(rig.chat(), temp_id).await.unwrap());
+    // The id of a document that is not the one meant stops nothing.
+    assert!(!rig.fake.cancel(rig.chat(), temp_id, "other").await.unwrap());
+    assert!(
+        rig.fake
+            .cancel(rig.chat(), temp_id, "pending")
+            .await
+            .unwrap()
+    );
     let rig = rig.reopen();
-    assert!(!rig.fake.cancel(rig.chat(), temp_id).await.unwrap());
+    assert!(
+        !rig.fake
+            .cancel(rig.chat(), temp_id, "pending")
+            .await
+            .unwrap()
+    );
     assert!(rig.fake.finish(temp_id).is_none());
     let locator = confirmed(rig.control("data".into(), FILE.to_vec()).await);
     assert_eq!(

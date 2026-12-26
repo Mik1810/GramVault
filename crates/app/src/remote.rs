@@ -95,11 +95,15 @@ pub trait RemoteBackend: Send + Sync {
         offset: usize,
         limit: u16,
     ) -> impl Future<Output = Result<Vec<RemoteUpdate>, RemoteError>> + Send;
-    /// True only when a pending request was removed before publication.
+    /// True when a pending request was removed before publication, false when
+    /// nothing is being sent any more: it arrived, failed or is gone. An error
+    /// leaves it unknown. The caption tells the document: a temporary id is
+    /// given again to others after a restart.
     fn cancel(
         &self,
         chat: ChatId,
         temporary_message_id: i64,
+        caption: &str,
     ) -> impl Future<Output = Result<bool, RemoteError>> + Send;
     /// Deletes one document of a superseded checkpoint from the channel, for
     /// everyone (#65). The message is read first and deleted only when its

@@ -1066,26 +1066,54 @@ impl RemoteBackend for TdDocuments<'_> {
         Ok(true)
     }
 
-    async fn cancel(&self, chat: ChatId, temporary_message_id: i64) -> Result<bool, RemoteError> {
+    async fn cancel(
+        &self,
+        chat: ChatId,
+        temporary_message_id: i64,
+        caption: &str,
+    ) -> Result<bool, RemoteError> {
         self.ours(chat)?;
         let mut state = self.state.lock().await;
         self.authority(state.live)?;
-        let found = query(
-            state.live,
+        let request = Request::new(
             json!({"@type":"getMessage","chat_id":chat.get(),"message_id":temporary_message_id}),
         )
-        .await;
-        let Ok(found) = found else {
-            return Ok(false);
+        .map_err(|_| RemoteError::Unavailable)?;
+        let found = match state.live.perform(request).await {
+            Ok(message) => Some(message),
+            Err(LiveError::Telegram(Error::TdLib { code: 404, .. })) => None,
+            Err(_) => return Err(RemoteError::Unavailable),
         };
-        let message = found.payload();
-        if message["@type"] != "message"
-            || message["id"].as_i64() != Some(temporary_message_id)
-            || message["chat_id"].as_i64() != Some(chat.get())
-            || message["sending_state"]["@type"] != "messageSendingStatePending"
+        let temporary_message_id = match found
+            .as_ref()
+            .and_then(|message| still_sending(message.payload(), chat, caption))
         {
-            return Ok(false);
-        }
+            Some((id, true)) => id,
+            Some((_, false)) => return Ok(false),
+            // Sent and known by another id, or sent again by TDLib after a
+            // restart, which gives new temporary ids.
+            None => {
+                let recent = query(
+                    state.live,
+                    json!({"@type":"getChatHistory","chat_id":chat.get(),"from_message_id":0,"offset":0,"limit":100,"only_local":true}),
+                )
+                .await?;
+                // Never empty for an archive: TDLib does not know it yet.
+                let sending = recent.payload()["messages"]
+                    .as_array()
+                    .filter(|messages| !messages.is_empty())
+                    .ok_or(RemoteError::Unavailable)?
+                    .iter()
+                    .filter_map(|message| still_sending(message, chat, caption))
+                    .find(|(_, sending)| *sending);
+                match sending {
+                    Some((id, _)) => id,
+                    None => return Ok(false),
+                }
+            }
+        };
+        // An update that came with the answer may have revoked it.
+        self.authority(state.live)?;
         state.live.expect_deletion(&[temporary_message_id]);
         query(
             state.live,
@@ -1160,6 +1188,20 @@ fn to_picture(
         (false, true) => whole,
         (false, false) => named,
     }
+}
+
+/// The id of a message and whether TDLib is still sending it; None unless it
+/// is the document of this caption, which names its operation.
+fn still_sending(message: &Value, chat: ChatId, caption: &str) -> Option<(i64, bool)> {
+    let ours = message["@type"] == "message"
+        && message["chat_id"].as_i64() == Some(chat.get())
+        && message["content"]["@type"] == "messageDocument"
+        && message["content"]["caption"]["text"] == caption;
+    let sending = message["sending_state"]["@type"] == "messageSendingStatePending";
+    message["id"]
+        .as_i64()
+        .filter(|_| ours)
+        .map(|id| (id, sending))
 }
 
 /// Writes the small picture of a file (#121) beside its named copy, whose
@@ -1972,6 +2014,26 @@ mod tests {
             named_copy(dir.path(), "op", &staged, "a.jpg").unwrap(),
             first
         );
+    }
+
+    #[test]
+    fn only_the_send_of_the_same_document_is_stopped() {
+        let chat = ChatId::new(-10042).unwrap();
+        let message = |state: Value| {
+            json!({"@type":"message","id":91,"chat_id":chat.get(),"sending_state":state,
+                "content":{"@type":"messageDocument","caption":{"text":"GV1 DATA op=a"}}})
+        };
+        let pending = message(json!({"@type":"messageSendingStatePending"}));
+        let asked = |message: &Value, caption| still_sending(message, chat, caption);
+        assert_eq!(asked(&pending, "GV1 DATA op=a"), Some((91, true)));
+        // After a restart the same id may belong to another upload.
+        assert_eq!(asked(&pending, "GV1 DATA op=b"), None);
+        for over in [Value::Null, json!({"@type":"messageSendingStateFailed"})] {
+            assert_eq!(asked(&message(over), "GV1 DATA op=a"), Some((91, false)));
+        }
+        let mut elsewhere = pending;
+        elsewhere["chat_id"] = json!(-10043);
+        assert_eq!(asked(&elsewhere, "GV1 DATA op=a"), None);
     }
 
     #[test]

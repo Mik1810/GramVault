@@ -46,6 +46,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   between two parts.
 - Uploading a file stored in parts, the bar counts the whole file instead of
   starting again at each part, and stays while a part is checked.
+- Cancelling an upload while it is being sent no longer leaves its copy on this
+  PC, where large ones could make later uploads fail for lack of space.
 - Opening another archive during a download no longer leaves its progress
   behind; the download goes on when its archive opens again.
 
