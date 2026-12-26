@@ -11,7 +11,7 @@ import { useKeyringWait } from './Setup';
 const calm = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches;
 
 /** Milliseconds before it says what is going on, and before it offers the saved catalogs. */
-const WORDS = 1500;
+const WORDS = 2500;
 const OFFLINE = 5000;
 
 /** The logo, which keeps its place, and what is going on under it. */
