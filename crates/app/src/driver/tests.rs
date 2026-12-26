@@ -871,6 +871,7 @@ fn a_light_recheck_waits_for_the_file_being_sent() {
             done: 1,
             total: 2,
             files: 1,
+            waiting: false,
         })
     };
     for kind in [CheckKind::Activity, CheckKind::Idle] {

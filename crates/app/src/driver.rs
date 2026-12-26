@@ -2054,6 +2054,7 @@ async fn drive<I>(
                     download_runner = DownloadRunner::default();
                     // Its bar too: the download goes on when the vault is back.
                     live.set_download_frame(None);
+                    live.end_upload_frames();
                     for read in reads.drain(..) {
                         sink.finished(
                             read.id,

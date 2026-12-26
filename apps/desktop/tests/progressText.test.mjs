@@ -6,6 +6,8 @@ test('a download is finished when its bytes are, an upload when it leaves the ba
   assert.equal(finished('download', { done: 4, total: 5 }), false);
   assert.equal(finished('download', { done: 5, total: 5 }), true);
   assert.equal(finished('upload', { done: 5, total: 5 }), false);
+  assert.equal(finished('upload', { done: 5, total: 5, waiting: true }), true);
+  assert.equal(finished('upload', { done: 4, total: 5, waiting: true }), false);
   assert.equal(finished('download', null), true);
   assert.equal(finished('upload', null), true);
 });

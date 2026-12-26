@@ -160,6 +160,30 @@ impl LiveSession {
         self.transfers.set_frame(frame);
     }
 
+    /// The part of a file in parts being uploaded, for the bar.
+    pub fn set_upload_frame(
+        &mut self,
+        id: gramvault_domain::OperationId,
+        frame: crate::transfer_progress::UploadFrame,
+    ) {
+        self.transfers.set_upload_frame(id, frame);
+    }
+
+    pub(crate) fn upload_frames(&self) -> Vec<gramvault_domain::OperationId> {
+        self.transfers.upload_frames()
+    }
+
+    pub(crate) fn end_upload_frame(&mut self, id: gramvault_domain::OperationId) {
+        self.transfers.end_upload_frame(id);
+    }
+
+    /// Another archive opens: none of its files is in the bar yet.
+    pub(crate) fn end_upload_frames(&mut self) {
+        for id in self.transfers.upload_frames() {
+            self.transfers.end_upload_frame(id);
+        }
+    }
+
     /// Remembers the TDLib file of a document it goes on downloading after
     /// the call that asked for it; None once it is over.
     pub(crate) fn set_fetching(&mut self, document: RemoteLocator, file: Option<i32>) {

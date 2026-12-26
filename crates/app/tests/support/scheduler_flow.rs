@@ -2,6 +2,7 @@ use super::*;
 use gramvault_app::{
     committer::EventDocument,
     session::SessionEffect,
+    transfer_progress::UploadFrame,
     transfers::{
         CancelOutcome, CancelRegistry, CancelService, Clock as SchedulerClock, ExpectedDocument,
         Limits, RetryPolicy, Scheduler, Stager, SystemClock, UploadService, UploadStep,
@@ -36,6 +37,8 @@ struct Probe {
     active: AtomicUsize,
     peak: AtomicUsize,
     sends: AtomicUsize,
+    /// What the progress bar was told of files in parts.
+    frames: std::sync::Mutex<Vec<UploadFrame>>,
 }
 
 impl Probe {
@@ -48,6 +51,7 @@ impl Probe {
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             sends: AtomicUsize::new(0),
+            frames: Default::default(),
         })
     }
 }
@@ -78,6 +82,10 @@ impl UploadTransport for Probe {
         expected: ExpectedDocument,
     ) -> Result<Option<RemoteLocator>, RemoteError> {
         self.fake.find_confirmed(expected).await
+    }
+
+    async fn upload_frame(&self, _id: OperationId, frame: UploadFrame) {
+        self.frames.lock().unwrap().push(frame);
     }
 }
 
@@ -622,6 +630,37 @@ async fn a_file_with_its_copy_already_staged_passes_the_files_that_wait() {
     bed.rounds(&probe).await;
     assert_eq!(bed.state(ready).await.state, OperationState::Complete);
     assert_eq!(bed.states(&head).await, vec![OperationState::Complete; 2]);
+}
+
+/// The bar counts the whole file: every part says where it stands, also when
+/// it is only looked for on the channel, as after a restart.
+#[tokio::test]
+async fn every_part_sent_or_looked_for_tells_the_bar_where_it_stands() {
+    let (mut bed, fake) = Bed::new(Rig::new().await);
+    bed.staging = (10_000, 4_000, Some(4_000));
+    let large: Vec<u8> = (0..10_000_u32).map(|n| (n % 251) as u8).collect();
+    let id = bed.submit_file("large.bin", &large).await;
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    probe.fake.script([Mode::Confirm, Mode::Pending]);
+    let upload = bed.upload();
+    while upload.advance(id, 0, &*probe).await.unwrap() != UploadStep::Reconcile {}
+    upload.advance(id, 0, &*probe).await.unwrap();
+    let frames = probe.frames.lock().unwrap().clone();
+    let seen: Vec<_> = frames
+        .iter()
+        .map(|frame| (frame.before, frame.part, frame.stored_part, frame.whole))
+        .collect();
+    let first = frames[0].part;
+    assert_eq!(
+        seen,
+        [
+            (0, first, first, 10_000),
+            (first, first, first, 10_000),
+            (first, first, first, 10_000)
+        ]
+    );
+    assert_eq!(frames[0].staged, format!("{id}.p001.ready"));
+    assert_eq!(frames[1].staged, format!("{id}.p002.ready"));
 }
 
 #[tokio::test]

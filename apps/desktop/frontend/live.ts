@@ -22,7 +22,11 @@ export type Snapshot = {
   /** A download or open running in the background; other commands stay available. */
   task: string | null;
 };
-export type Transfer = { direction: 'upload' | 'download'; done: number; total: number; files: number };
+export type Transfer = {
+  direction: 'upload' | 'download'; done: number; total: number; files: number;
+  /** A file in parts goes up, but nothing moves: a part is being checked or prepared. */
+  waiting?: boolean;
+};
 export type Status = {
   running: boolean; snapshot: Snapshot | null; problem: UserError | null;
   /** No usable API credentials: the setup asks for them. */

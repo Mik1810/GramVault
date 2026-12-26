@@ -473,6 +473,15 @@ impl UploadTransport for TdDocuments<'_> {
         self.send(document).await
     }
 
+    /// The bar counts the whole file in parts, not only TDLib's part.
+    async fn upload_frame(
+        &self,
+        id: gramvault_domain::OperationId,
+        frame: crate::transfer_progress::UploadFrame,
+    ) {
+        self.state.lock().await.live.set_upload_frame(id, frame);
+    }
+
     async fn find_confirmed(
         &self,
         expected: ExpectedDocument,

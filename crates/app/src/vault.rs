@@ -1005,9 +1005,7 @@ impl LiveVault {
             }
             _ => None,
         };
-        // A file in parts (#87): the part being sent, so the window adds
-        // TDLib's counter for that part to the bytes of the parts already
-        // sent (`bytes_done`).
+        // A file in parts (#87): the part being sent.
         let current = op
             .parts
             .iter()
@@ -1022,7 +1020,6 @@ impl LiveVault {
             "bytes_total": op.transfer.as_ref().and_then(|transfer| transfer.size),
             "parts": (!op.parts.is_empty()).then_some(op.parts.len()),
             "part": current.map(|part| part.index),
-            "part_bytes": current.map(|part| part.size),
             "attempts": op.attempts,
             "retry_in_ms": op.retry_due_ms.map(|due| (due - now_ms()).max(0)),
             "reason": if op.state == S::Failed { Some(self.failure_reason(op).await) } else { None },
@@ -1076,6 +1073,7 @@ impl LiveVault {
                 }
             }
         }
+        self.end_upload_bars(live).await;
         Ok(
             json!({ "upload_stopped": upload_stopped, "outcome": match outcome {
             CancelOutcome::Cancelled { .. } => "cancelled",
@@ -1440,6 +1438,7 @@ impl LiveVault {
                 scheduler.run_until_idle(now_ms()).await?;
                 (scheduler.next_wake(), scheduler.stats())
             };
+            self.end_upload_bars(live).await;
             self.clean_staging().await;
             let pending = self
                 .handle()
@@ -1475,10 +1474,26 @@ impl LiveVault {
     /// Uploads keep running in TDLib between steps.
     pub async fn step(&self, live: &mut LiveSession) -> Result<StepReport, VaultError> {
         let result = self.step_inner(live).await;
+        self.end_upload_bars(live).await;
         if let Err(error) = &result {
             self.trace(live, "step_error", json!({ "error": error.to_string() }));
         }
         result
+    }
+
+    /// Takes off the bar the files in parts no longer being sent.
+    async fn end_upload_bars(&self, live: &mut LiveSession) {
+        use gramvault_catalog::outbox::OperationState as S;
+        for id in live.upload_frames() {
+            let sending = self
+                .handle()
+                .operation(self.vault(), id)
+                .await
+                .is_ok_and(|op| matches!(op.state, S::DataSending | S::DataUnknown));
+            if !sending {
+                live.end_upload_frame(id);
+            }
+        }
     }
 
     /// Removes the staged copies nothing needs any more (see

@@ -7,13 +7,15 @@ use crate::{
     committer::{Committer, EventTransport, SendOutcome},
     operations::{OperationService, ProgressGate},
     remote::{Document, DocumentSource, RemoteError},
+    transfer_progress::UploadFrame,
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
     outbox::{
         DataPlan, FailureCode, Intention, NextStep, OperationChange, OperationSnapshot,
-        OperationState, OperationUpdate, PartPlan, PartState, ProgressUpdate, TransferState,
+        OperationState, OperationUpdate, PartPlan, PartSnapshot, PartState, ProgressUpdate,
+        TransferState,
     },
 };
 use gramvault_domain::{BlobId, DomainError, Hash256, OperationId, VaultId, commands::Action};
@@ -51,6 +53,15 @@ pub trait UploadTransport: EventTransport {
         &self,
         expected: ExpectedDocument,
     ) -> impl Future<Output = Result<Option<RemoteLocator>, RemoteError>> + Send;
+    /// For the progress bar only: the part of a file in parts (#87) being
+    /// sent or read back. Ignored by default.
+    fn upload_frame(
+        &self,
+        _id: OperationId,
+        _frame: UploadFrame,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,6 +407,11 @@ impl UploadService {
             )
             .await?;
         let chat = self.chat().await?;
+        if let Some(part) = sending.part_in_flight() {
+            transport
+                .upload_frame(id, self.upload_frame(&sending, part)?)
+                .await;
+        }
         let name = if staged.stored.is_some() {
             None
         } else {
@@ -481,6 +497,29 @@ impl UploadService {
         })
     }
 
+    fn upload_frame(
+        &self,
+        op: &OperationSnapshot,
+        part: &PartSnapshot,
+    ) -> Result<UploadFrame, UploadError> {
+        let id = op.intention.command.operation_id;
+        let staged = self
+            .stager
+            .clone()
+            .for_blob(blob(op)?)
+            .part_path(id, part.index);
+        Ok(UploadFrame {
+            before: part.offset(&op.parts),
+            part: part.size,
+            stored_part: part.stored.map_or(part.size, |(bytes, _)| bytes),
+            whole: op.parts.iter().map(|part| part.size).sum(),
+            staged: staged
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        })
+    }
+
     fn part_caption(
         &self,
         op: &OperationSnapshot,
@@ -531,6 +570,16 @@ impl UploadService {
             return Ok(UploadStep::Reconcile);
         };
         let (bytes, sha256) = part.stored.unwrap_or((part.size, part.sha256));
+        // Also here: after a restart the part is already on its way.
+        if matches!(
+            op.state,
+            OperationState::DataSending | OperationState::DataUnknown
+        ) {
+            let id = op.intention.command.operation_id;
+            transport
+                .upload_frame(id, self.upload_frame(&op, &part)?)
+                .await;
+        }
         let expected = ExpectedDocument {
             chat: self.chat().await?,
             caption: self.part_caption(&op, part.index, part.stored.is_some())?,

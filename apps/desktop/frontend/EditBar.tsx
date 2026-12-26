@@ -165,6 +165,8 @@ function Progress({ transfer, busy }: { transfer: Transfer | null; busy: string 
   const fresh = transfer && transfer.direction === wanted ? transfer : null;
   if (fresh) {
     const list = sticky.current.samples;
+    // The pause between two parts says nothing about the speed of the next.
+    if (list.length && fresh.waiting) list.length = 0;
     if (list.length && fresh.done < list[list.length - 1].done) list.length = 0;
     list.push({ at: now, done: fresh.done });
     while (list.length > 2 && now - list[0].at > 8000) list.shift();

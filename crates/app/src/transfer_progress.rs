@@ -2,6 +2,7 @@
 //! `updateFile` (#16, #25). It is observed in the ordered update consumer,
 //! so it keeps moving while a long command holds the driver; a hook hands
 //! every change to the frontend without waiting for that command.
+use gramvault_domain::OperationId;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +21,9 @@ pub struct TransferProgress {
     pub done: u64,
     pub total: u64,
     pub files: u32,
+    /// A file in parts is being uploaded, but no byte moves: the part sent is
+    /// being read back, or the next one is being prepared.
+    pub waiting: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +31,7 @@ struct FileState {
     direction: Direction,
     done: u64,
     total: u64,
+    path: Option<String>,
     /// The file itself, when TDLib names it. After a send TDLib can know one
     /// file under several ids and reports each of them.
     same_as: Option<String>,
@@ -37,6 +42,13 @@ fn identity(file: &Value) -> Option<String> {
     [&file["remote"]["unique_id"], &file["local"]["path"]]
         .into_iter()
         .find_map(|value| value.as_str().filter(|text| !text.is_empty()))
+        .map(str::to_owned)
+}
+
+fn path(file: &Value) -> Option<String> {
+    file["local"]["path"]
+        .as_str()
+        .filter(|path| !path.is_empty())
         .map(str::to_owned)
 }
 
@@ -60,6 +72,37 @@ impl Frame {
     }
 }
 
+/// A file in parts being uploaded: as [`Frame`], for the part being sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadFrame {
+    pub before: u64,
+    pub part: u64,
+    /// Bytes of the document sent: more than `part` when it is encrypted.
+    pub stored_part: u64,
+    pub whole: u64,
+    /// Name of the staged document. TDLib may be given a copy with the user's
+    /// name instead, in a folder named after the operation.
+    pub staged: String,
+}
+
+/// An upload frame and the bytes of its part sent so far.
+struct Sending {
+    frame: UploadFrame,
+    reached: u64,
+}
+
+impl Sending {
+    /// Whether `file` is the part being sent. The size alone does not tell:
+    /// the first parts of two large files have the same.
+    fn sends(&self, id: &OperationId, file: &FileState) -> bool {
+        file.direction == Direction::Upload
+            && file.total == self.frame.stored_part
+            && file.path.as_ref().is_some_and(|path| {
+                path.contains(&self.frame.staged) || path.contains(&id.to_string())
+            })
+    }
+}
+
 /// Control documents (events, bootstrap, checkpoint roots) are a few KiB;
 /// below this size a file is not shown, so the bar follows the user's files.
 pub const MIN_SHOWN: u64 = 64 * 1024;
@@ -75,6 +118,9 @@ pub struct Transfers {
     frame: Option<Frame>,
     /// Bytes of the framed part TDLib has downloaded so far.
     reached: u64,
+    /// The files in parts being uploaded. Only what the hook is told counts
+    /// them: `last` stays about what TDLib is moving.
+    sending: BTreeMap<OperationId, Sending>,
 }
 
 impl Transfers {
@@ -89,6 +135,26 @@ impl Transfers {
         }
         self.frame = frame;
         self.publish();
+    }
+
+    /// Notes the part of a file in parts about to be sent, or being read back.
+    /// The bytes sent so far stay when it is the same part.
+    pub fn set_upload_frame(&mut self, id: OperationId, frame: UploadFrame) {
+        if self.sending.get(&id).is_none_or(|now| now.frame != frame) {
+            self.sending.insert(id, Sending { frame, reached: 0 });
+            self.publish();
+        }
+    }
+
+    pub fn upload_frames(&self) -> Vec<OperationId> {
+        self.sending.keys().copied().collect()
+    }
+
+    /// The file is complete, cancelled or put off.
+    pub fn end_upload_frame(&mut self, id: OperationId) {
+        if self.sending.remove(&id).is_some() {
+            self.publish();
+        }
     }
 
     pub fn current(&self) -> Option<TransferProgress> {
@@ -114,6 +180,7 @@ impl Transfers {
                 direction: Direction::Upload,
                 done: file["remote"]["uploaded_size"].as_u64().unwrap_or(0),
                 total,
+                path: path(file),
                 same_as: identity(file),
             })
         } else if file["local"]["is_downloading_active"] == true {
@@ -121,6 +188,7 @@ impl Transfers {
                 direction: Direction::Download,
                 done: file["local"]["downloaded_size"].as_u64().unwrap_or(0),
                 total,
+                path: path(file),
                 same_as: identity(file),
             })
         } else {
@@ -132,9 +200,13 @@ impl Transfers {
                 self.files.insert(id, state);
             }
             None => {
-                // The last report of a download says how far it got.
+                // The last report says how far it got.
                 if let Some(ended) = self.files.remove(&id) {
-                    let done = file["local"]["downloaded_size"].as_u64().unwrap_or(0);
+                    let done = match ended.direction {
+                        Direction::Upload => file["remote"]["uploaded_size"].as_u64(),
+                        Direction::Download => file["local"]["downloaded_size"].as_u64(),
+                    }
+                    .unwrap_or(0);
                     self.reach(&FileState { done, ..ended });
                 }
             }
@@ -149,18 +221,32 @@ impl Transfers {
         {
             self.reached = self.reached.max(file.done.min(frame.part));
         }
+        for (id, sending) in &mut self.sending {
+            if sending.sends(id, file) {
+                sending.reached = sending.reached.max(file.done.min(sending.frame.part));
+            }
+        }
     }
 
     /// Hands a changed summary to the hook. Between two parts of a file
     /// nothing moves, which is not the end: the hook keeps the last value.
     fn publish(&mut self) {
-        self.last = self.summary();
-        let next = self.last.or_else(|| {
+        self.last = self.summary(|_| true);
+        let next = self.upload_in_parts().or_else(|| {
+            // The read back of a part is not a download to show.
+            if self.sending.is_empty() {
+                self.last
+            } else {
+                self.summary(|file| !self.reads_back(file))
+            }
+        });
+        let next = next.or_else(|| {
             self.frame.map(|frame| TransferProgress {
                 direction: Direction::Download,
                 done: (frame.before + self.reached).min(frame.whole),
                 total: frame.whole,
                 files: 1,
+                waiting: false,
             })
         });
         if next != self.told {
@@ -171,10 +257,60 @@ impl Transfers {
         }
     }
 
+    /// Whether `file` is the download that verifies a part just sent.
+    fn reads_back(&self, file: &FileState) -> bool {
+        file.direction == Direction::Download
+            && self.frame.is_none_or(|frame| !frame.counts(file))
+            && self
+                .sending
+                .values()
+                .any(|sending| file.total == sending.frame.stored_part)
+    }
+
+    /// The bar while a file in parts is being uploaded: whole files, also
+    /// between two parts. None when there is none, or when only a download
+    /// asked for by the user is moving.
+    fn upload_in_parts(&self) -> Option<TransferProgress> {
+        if self.sending.is_empty() {
+            return None;
+        }
+        let others = self.summary(|file| {
+            !self.reads_back(file) && !self.sending.iter().any(|(id, part)| part.sends(id, file))
+        });
+        let moving = self
+            .last
+            .is_some_and(|last| last.direction == Direction::Upload);
+        let downloading = others.is_some_and(|others| others.direction == Direction::Download);
+        if !moving && (downloading || self.frame.is_some()) {
+            return None;
+        }
+        let mut progress = others
+            .filter(|others| others.direction == Direction::Upload)
+            .unwrap_or(TransferProgress {
+                direction: Direction::Upload,
+                done: 0,
+                total: 0,
+                files: 0,
+                waiting: false,
+            });
+        for Sending { frame, reached } in self.sending.values() {
+            progress.done += (frame.before + reached).min(frame.whole);
+            progress.total += frame.whole;
+            progress.files += 1;
+        }
+        progress.waiting = !moving;
+        Some(progress)
+    }
+
+    /// The files `counts` accepts that are moving in one direction.
     /// Uploads win over downloads: the verification read after an upload is
     /// part of the same operation and should not replace its bar.
-    fn summary(&self) -> Option<TransferProgress> {
-        let shown = || self.files.values().filter(|file| file.total >= MIN_SHOWN);
+    fn summary(&self, counts: impl Fn(&FileState) -> bool) -> Option<TransferProgress> {
+        let shown = || {
+            self.files
+                .values()
+                .filter(|file| file.total >= MIN_SHOWN && counts(file))
+        };
         let direction = if shown().any(|file| file.direction == Direction::Upload) {
             Direction::Upload
         } else if shown().next().is_none() {
@@ -187,13 +323,10 @@ impl Transfers {
             done: 0,
             total: 0,
             files: 0,
+            waiting: false,
         };
         let mut counted = BTreeSet::new();
-        for file in self
-            .files
-            .values()
-            .filter(|file| file.direction == direction && file.total >= MIN_SHOWN)
-        {
+        for file in shown().filter(|file| file.direction == direction) {
             if file
                 .same_as
                 .as_ref()
@@ -248,7 +381,8 @@ mod tests {
                 direction: Direction::Upload,
                 done: 100_000,
                 total: 4_000_000,
-                files: 2
+                files: 2,
+                waiting: false
             })
         );
         transfers.observe(&upload(1, 1_000_000, 1_000_000, false));
@@ -284,7 +418,8 @@ mod tests {
                 direction: Direction::Download,
                 done: 200_000,
                 total: 500_000,
-                files: 1
+                files: 1,
+                waiting: false
             })
         );
         transfers.observe(&upload(1, 10_000, 100_000, true));
@@ -421,6 +556,119 @@ mod tests {
         assert_eq!(
             transfers.current().map(|p| (p.done, p.total)),
             Some((100_000, 400_000))
+        );
+    }
+
+    fn part_sent(op: OperationId, id: i64, done: u64, active: bool) -> Value {
+        let mut update = upload(id, done, 400_500, active);
+        update["file"]["local"]["path"] = json!(format!("C:\\staging\\{op}.name\\film.mkv.001"));
+        update
+    }
+
+    fn sending(before: u64) -> UploadFrame {
+        UploadFrame {
+            before,
+            part: 400_000,
+            stored_part: 400_500,
+            whole: 800_000,
+            staged: "blob.001.age".into(),
+        }
+    }
+
+    /// With a real file of 2.2 GB the bar reached 98% of the first part and
+    /// started again, and the minutes spent reading a part back had no bar.
+    #[test]
+    fn a_file_in_parts_goes_up_as_one_file() {
+        let op = OperationId::new_random();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut transfers = Transfers::default();
+        let sink = seen.clone();
+        transfers.set_hook(Some(Box::new(move |progress: Option<TransferProgress>| {
+            sink.lock()
+                .unwrap()
+                .push(progress.map(|p| (p.direction, p.done, p.total, p.files, p.waiting)))
+        })));
+        transfers.set_upload_frame(op, sending(0));
+        transfers.observe(&part_sent(op, 1, 100_000, true));
+        transfers.observe(&part_sent(op, 1, 400_500, false));
+        // The read back is not shown as a download, nor sent again as progress.
+        transfers.observe(&download(2, 200_000, 400_500));
+        // Decisions still see what TDLib does.
+        assert_eq!(
+            transfers.current().map(|p| p.direction),
+            Some(Direction::Download)
+        );
+        let mut ended = download(2, 400_500, 400_500);
+        ended["file"]["local"]["is_downloading_active"] = json!(false);
+        transfers.observe(&ended);
+        transfers.set_upload_frame(op, sending(0));
+        transfers.set_upload_frame(op, sending(400_000));
+        transfers.observe(&part_sent(op, 3, 50_000, true));
+        transfers.end_upload_frame(op);
+        transfers.observe(&part_sent(op, 3, 50_000, false));
+        let up = |done, waiting| Some((Direction::Upload, done, 800_000, 1, waiting));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                up(0, true),
+                up(100_000, false),
+                up(400_000, true),
+                up(450_000, false),
+                Some((Direction::Upload, 50_000, 400_500, 1, false)),
+                None
+            ]
+        );
+    }
+
+    /// Two large files have first parts of the same size.
+    #[test]
+    fn two_files_in_parts_do_not_take_each_others_bytes() {
+        let (first, second) = (OperationId::new_random(), OperationId::new_random());
+        let mut transfers = Transfers::default();
+        transfers.set_upload_frame(first, sending(0));
+        transfers.set_upload_frame(second, sending(400_000));
+        transfers.observe(&part_sent(first, 1, 100_000, true));
+        transfers.observe(&part_sent(second, 2, 200_000, true));
+        // Another file going up at the same time counts on its own.
+        transfers.observe(&upload(3, 10_000, 90_000, true));
+        assert_eq!(
+            transfers.told.map(|p| (p.done, p.total, p.files)),
+            Some((710_000, 1_690_000, 3))
+        );
+        transfers.end_upload_frame(second);
+        assert_eq!(transfers.sending[&first].reached, 100_000);
+    }
+
+    #[test]
+    fn an_encrypted_part_is_known_by_its_staged_name() {
+        let op = OperationId::new_random();
+        let mut transfers = Transfers::default();
+        transfers.set_upload_frame(op, sending(0));
+        let mut update = upload(1, 300_000, 400_500, true);
+        update["file"]["local"]["path"] = json!("/staging/blob.001.age");
+        transfers.observe(&update);
+        assert_eq!(
+            transfers.told.map(|p| (p.done, p.total)),
+            Some((300_000, 800_000))
+        );
+    }
+
+    /// A download the user asked for has its bar while a part is read back.
+    #[test]
+    fn a_download_shows_while_a_part_sent_is_checked() {
+        let op = OperationId::new_random();
+        let mut transfers = Transfers::default();
+        transfers.set_upload_frame(op, sending(0));
+        transfers.observe(&download(1, 50_000, 400_500));
+        transfers.observe(&download(2, 20_000, 300_000));
+        assert_eq!(
+            transfers.told.map(|p| (p.direction, p.done, p.total)),
+            Some((Direction::Download, 20_000, 300_000))
+        );
+        transfers.observe(&part_sent(op, 3, 100_000, true));
+        assert_eq!(
+            transfers.told.map(|p| (p.direction, p.done, p.total)),
+            Some((Direction::Upload, 100_000, 800_000))
         );
     }
 }
