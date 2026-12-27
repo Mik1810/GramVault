@@ -6,6 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# A scripted TDLib for the tests of other crates: for dev-dependencies only.
+testing = []
+
 [dependencies]
 gramvault-domain.workspace = true
 serde.workspace = true

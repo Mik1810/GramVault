@@ -161,6 +161,15 @@ impl ProfileRuntime {
         })
     }
 
+    /// Without a key: a scripted TDLib has no database to open.
+    #[cfg(test)]
+    pub(crate) fn without_key(data_root: &Path, profile_id: Uuid) -> Result<Self, ProfileError> {
+        Ok(Self {
+            storage: ProfileStorage::open(data_root, profile_id)?,
+            key: None,
+        })
+    }
+
     pub fn database_directory(&self) -> PathBuf {
         self.storage.root.join("database")
     }

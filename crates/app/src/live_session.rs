@@ -95,7 +95,29 @@ impl LiveSession {
     ) -> Result<Self, LiveError> {
         let profile = ProfileRuntime::open(data_root, profile_id)?;
         let session = Session::new(profile.expected_account_id())?;
-        let (client, updates) = Client::open(dll, Options::default(), sink).await?;
+        let opened = Client::open(dll, Options::default(), sink).await?;
+        Self::begin(opened, profile, session, credentials).await
+    }
+
+    /// Over a scripted TDLib, already signed in.
+    #[cfg(test)]
+    pub(crate) async fn scripted(
+        opened: (Client, mpsc::Receiver<Observation>),
+        data_root: &Path,
+        profile_id: Uuid,
+    ) -> Result<Self, LiveError> {
+        let profile = ProfileRuntime::without_key(data_root, profile_id)?;
+        let session = Session::new(profile.expected_account_id())?;
+        let credentials = Credentials::new("1", &"0".repeat(32)).expect("test credentials");
+        Self::begin(opened, profile, session, credentials).await
+    }
+
+    async fn begin(
+        (client, updates): (Client, mpsc::Receiver<Observation>),
+        profile: ProfileRuntime,
+        session: Session,
+        credentials: Credentials,
+    ) -> Result<Self, LiveError> {
         let mut live = Self {
             client: Some(client),
             updates,

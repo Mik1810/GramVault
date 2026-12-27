@@ -1,0 +1,336 @@
+//! A Telegram small enough to read: one account, one private channel of its
+//! own, documents. It answers the JSON requests the app really makes, so the
+//! whole driver runs over it, and it can be made slow or say that the network
+//! is gone (it still answers).
+use super::*;
+use gramvault_telegram::{client::testing::Wire, updates::Observation};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicI64, Ordering},
+    },
+};
+
+pub(super) const ACCOUNT: i64 = 42;
+pub(super) const CHAT: i64 = -1_000_000_000_001;
+const GROUP: i64 = 1;
+
+/// Unlike in TDLib, ids of files are never shared by two of these: the app
+/// keeps some state by file id for the whole process.
+static NEXT_FILE: AtomicI64 = AtomicI64::new(1);
+
+struct File {
+    bytes: Vec<u8>,
+    /// The copy on this PC, once whole.
+    path: Option<PathBuf>,
+    wanted: bool,
+}
+
+struct Message {
+    caption: String,
+    /// None for the message that says the channel was created.
+    file: Option<i64>,
+    sending: bool,
+}
+
+struct State {
+    files_root: PathBuf,
+    files: BTreeMap<i64, File>,
+    messages: BTreeMap<i64, Message>,
+    hold_downloads: bool,
+    hold_sends: bool,
+    log: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct Telegram {
+    state: Arc<Mutex<State>>,
+    wire: Wire,
+}
+
+impl State {
+    fn file(&self, id: i64) -> Value {
+        let file = &self.files[&id];
+        let size = file.bytes.len();
+        let whole = file.path.is_some();
+        json!({"@type":"file","id":id,"size":size,"expected_size":size,
+            "local":{"@type":"localFile","path":file.path.as_ref().map_or("", |path| path.to_str().unwrap()),
+                "is_downloading_active":file.wanted && !whole,"is_downloading_completed":whole,
+                "download_offset":0,"downloaded_prefix_size":if whole { size } else { 0 },
+                "downloaded_size":if whole { size } else { 0 }},
+            "remote":{"@type":"remoteFile","id":format!("r{id}"),"unique_id":format!("test-{id}"),
+                "is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":size}})
+    }
+
+    fn message(&self, id: i64) -> Value {
+        let message = &self.messages[&id];
+        let content = match message.file {
+            None => json!({"@type":"messageSupergroupChatCreate","title":"Test"}),
+            Some(file) => json!({"@type":"messageDocument",
+                "document":{"@type":"document","file_name":"f","document":self.file(file)},
+                "caption":{"@type":"formattedText","text":message.caption,"entities":[]}}),
+        };
+        let mut value = json!({"@type":"message","id":id,"chat_id":CHAT,"is_outgoing":true,
+            "content":content});
+        if message.sending {
+            value["sending_state"] = json!({"@type":"messageSendingStatePending","sending_id":1});
+        }
+        value
+    }
+
+    fn chat(&self) -> Value {
+        let last = self.messages.keys().last().map(|id| self.message(*id));
+        json!({"@type":"chat","id":CHAT,"title":"Test","last_message":last,
+            "type":{"@type":"chatTypeSupergroup","supergroup_id":GROUP,"is_channel":true}})
+    }
+
+    fn fetch(&mut self, id: i64) {
+        let path = self.files_root.join(format!("document-{id}"));
+        let file = self.files.get_mut(&id).unwrap();
+        if file.path.is_none() {
+            std::fs::write(&path, &file.bytes).unwrap();
+            file.path = Some(path);
+        }
+        file.wanted = false;
+    }
+
+    /// Final ids are multiples of 2^20, as on a server; local ones are not.
+    fn next_final(&self) -> i64 {
+        let last = self.messages.keys().last().copied().unwrap_or(0);
+        ((last >> 20) + 1) << 20
+    }
+
+    fn confirm(&mut self, sending: i64) -> Value {
+        let mut message = self.messages.remove(&sending).unwrap();
+        message.sending = false;
+        let id = self.next_final();
+        self.messages.insert(id, message);
+        json!({"@type":"updateMessageSendSucceeded","old_message_id":sending,"message":self.message(id)})
+    }
+
+    fn answer(&mut self, request: Value) -> Vec<Value> {
+        let kind = request["@type"].as_str().unwrap().to_owned();
+        self.log.push(kind.clone());
+        let ok = || json!({"@type":"ok"});
+        let missing = || json!({"@type":"error","code":404,"message":"Not Found"});
+        let file = request["file_id"].as_i64().unwrap_or(0);
+        let one = match kind.as_str() {
+            "getAuthorizationState" => json!({"@type":"authorizationStateReady"}),
+            "getMe" => json!({"@type":"user","id":ACCOUNT}),
+            "close" | "logOut" => return vec![closed()],
+            "getChat" if request["chat_id"] == CHAT => self.chat(),
+            "getSupergroup" => json!({"@type":"supergroup","id":GROUP,"is_channel":true,
+                "status":{"@type":"chatMemberStatusCreator","is_member":true}}),
+            "getChatMember" => json!({"@type":"chatMember",
+                "member_id":{"@type":"messageSenderUser","user_id":ACCOUNT},
+                "status":{"@type":"chatMemberStatusCreator","is_member":true}}),
+            "getChatHistory" => {
+                let from = request["from_message_id"].as_i64().unwrap();
+                let limit = request["limit"].as_u64().unwrap() as usize;
+                let older = |id: &&i64| from == 0 || **id < from;
+                let found: Vec<Value> = self
+                    .messages
+                    .keys()
+                    .rev()
+                    .filter(older)
+                    .take(limit)
+                    .map(|id| self.message(*id))
+                    .collect();
+                json!({"@type":"messages","total_count":found.len(),"messages":found})
+            }
+            "getMessage" => match request["message_id"].as_i64() {
+                Some(id) if self.messages.contains_key(&id) => self.message(id),
+                _ => missing(),
+            },
+            "getChatSparseMessagePositions" => {
+                let documents: Vec<i64> = (self.messages.iter().rev())
+                    .filter(|(_, message)| message.file.is_some() && !message.sending)
+                    .map(|(id, _)| *id)
+                    .collect();
+                let from = request["from_message_id"].as_i64().unwrap();
+                let found: Vec<Value> = documents
+                    .iter()
+                    .filter(|id| **id < from)
+                    .map(|id| json!({"@type":"messagePosition","message_id":id}))
+                    .collect();
+                json!({"@type":"messagePositions","total_count":documents.len(),"positions":found})
+            }
+            "getFile" if self.files.contains_key(&file) => self.file(file),
+            "downloadFile" if self.files.contains_key(&file) => {
+                let wanted = self.files.get_mut(&file).unwrap();
+                wanted.wanted = true;
+                // The copy it was sent from may have been moved away since.
+                wanted.path.take_if(|path| !path.is_file());
+                if !self.hold_downloads {
+                    self.fetch(file);
+                }
+                self.file(file)
+            }
+            "cancelDownloadFile" => {
+                if let Some(file) = self.files.get_mut(&file) {
+                    file.wanted = false;
+                }
+                ok()
+            }
+            "deleteFile" => {
+                if let Some(path) = self.files.get_mut(&file).and_then(|file| file.path.take()) {
+                    let _ = std::fs::remove_file(path);
+                }
+                ok()
+            }
+            "sendMessage" => return self.send(&request),
+            "deleteMessages" => {
+                let ids = request["message_ids"].as_array().unwrap();
+                for id in ids.iter().filter_map(Value::as_i64) {
+                    self.messages.remove(&id);
+                }
+                let gone = json!({"@type":"updateDeleteMessages","chat_id":CHAT,
+                    "message_ids":ids,"is_permanent":true,"from_cache":false});
+                return vec![ok(), gone];
+            }
+            "getNetworkStatistics" => json!({"@type":"networkStatistics","entries":[]}),
+            "getStorageStatistics" | "optimizeStorage" => {
+                json!({"@type":"storageStatistics","size":0})
+            }
+            "openChat" | "closeChat" | "setNetworkType" => ok(),
+            other => panic!("the scripted Telegram does not know {other}"),
+        };
+        vec![one]
+    }
+
+    fn send(&mut self, request: &Value) -> Vec<Value> {
+        let content = &request["input_message_content"];
+        let path = PathBuf::from(content["document"]["document"]["path"].as_str().unwrap());
+        let file = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+        self.files.insert(
+            file,
+            File {
+                bytes: std::fs::read(&path).unwrap(),
+                path: Some(path),
+                wanted: false,
+            },
+        );
+        let sending = self.messages.keys().last().copied().unwrap_or(0) + 1;
+        self.messages.insert(
+            sending,
+            Message {
+                caption: content["caption"]["text"].as_str().unwrap().to_owned(),
+                file: Some(file),
+                sending: true,
+            },
+        );
+        let pending = self.message(sending);
+        let mut said = vec![
+            pending.clone(),
+            json!({"@type":"updateNewMessage","message":pending}),
+        ];
+        if !self.hold_sends {
+            said.push(self.confirm(sending));
+        }
+        said
+    }
+}
+
+fn closed() -> Value {
+    json!({"@type":"updateAuthorizationState",
+        "authorization_state":{"@type":"authorizationStateClosed"}})
+}
+
+impl Telegram {
+    /// Its channel is empty but for its own creation, and it is connected.
+    pub(super) fn new() -> Self {
+        let created = Message {
+            caption: String::new(),
+            file: None,
+            sending: false,
+        };
+        let telegram = Self {
+            state: Arc::new(Mutex::new(State {
+                files_root: PathBuf::new(),
+                files: BTreeMap::new(),
+                messages: BTreeMap::from([(1 << 20, created)]),
+                hold_downloads: false,
+                hold_sends: false,
+                log: Vec::new(),
+            })),
+            wire: Wire::default(),
+        };
+        telegram.connection("connectionStateReady");
+        telegram
+    }
+
+    pub(super) async fn sign_in(&self, data_root: &Path, profile: Uuid) -> LiveSession {
+        struct Sink;
+        impl gramvault_telegram::updates::ObservationSink for Sink {
+            fn commit(
+                &mut self,
+                _: &Observation,
+            ) -> Result<(), gramvault_telegram::requests::Error> {
+                Ok(())
+            }
+        }
+        let state = self.state.clone();
+        let answer = move |request| state.lock().unwrap().answer(request);
+        let opened = gramvault_telegram::client::testing::open(self.wire.clone(), answer, Sink)
+            .await
+            .unwrap();
+        let live = LiveSession::scripted(opened, data_root, profile)
+            .await
+            .unwrap();
+        self.lock().files_root = live.files_directory();
+        live
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    pub(super) fn connection(&self, state: &'static str) {
+        self.wire
+            .push(json!({"@type":"updateConnectionState","state":{"@type":state}}));
+    }
+
+    pub(super) fn hold_downloads(&self, hold: bool) {
+        let mut state = self.lock();
+        state.hold_downloads = hold;
+        if !hold {
+            let wanted = |(id, file): (&i64, &File)| file.wanted.then_some(*id);
+            for id in state.files.iter().filter_map(wanted).collect::<Vec<_>>() {
+                state.fetch(id);
+            }
+        }
+    }
+
+    /// While held, what is sent stays on its way.
+    pub(super) fn hold_sends(&self, hold: bool) {
+        let mut state = self.lock();
+        state.hold_sends = hold;
+        if !hold {
+            let sending = |(id, message): (&i64, &Message)| message.sending.then_some(*id);
+            for id in state
+                .messages
+                .iter()
+                .filter_map(sending)
+                .collect::<Vec<_>>()
+            {
+                let update = state.confirm(id);
+                self.wire.push(update);
+            }
+        }
+    }
+
+    /// The session ends from another device.
+    pub(super) fn end_session(&self) {
+        self.wire.push(closed());
+    }
+
+    /// How many requests of this kind were made so far.
+    pub(super) fn asked(&self, kind: &str) -> usize {
+        self.lock()
+            .log
+            .iter()
+            .filter(|asked| *asked == kind)
+            .count()
+    }
+}
