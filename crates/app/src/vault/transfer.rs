@@ -453,6 +453,10 @@ impl LiveVault {
             .await?
             .and_then(|node| node.name)
             .ok_or(CatalogError::NotFound)?;
+        // Replaced meanwhile: nobody waits for the version before.
+        if let Some(before) = copy_check.blob().filter(|blob| *blob != content.blob_id) {
+            self.abandon_file(live, before, destination).await;
+        }
         let copies = super::copies::LocalCopies::new(&self.paths.config);
         let found = copy_check
             .poll(
@@ -470,7 +474,7 @@ impl LiveVault {
             None => {
                 let downloads = self.downloads()?;
                 let outcome = {
-                    let docs = self.queue_documents(live).await?;
+                    let docs = self.reading(live).await?;
                     downloads
                         .export_node(node, destination, Conflict::Rename, &docs)
                         .await?

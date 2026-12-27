@@ -8,7 +8,9 @@
 use crate::{
     bootstrap::{BootstrapError, UnlockCredential},
     cache::{CacheError, DownloadArea},
-    folders::{ExportError, ImportError, ImportService, export_folder, resume_export},
+    folders::{
+        ExportChecks, ExportError, ImportError, ImportService, export_folder, resume_export,
+    },
     live_session::{LiveError, LiveSession},
     recovery::{
         ArchiveCheck, CheckScope, CheckStep, CheckpointJob, CheckpointOptions, CheckpointReport,
@@ -17,8 +19,8 @@ use crate::{
     remote::RemoteBackend,
     session::{Connection, SessionError},
     transfers::{
-        DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
-        TdDocuments, UploadService,
+        Attempts, DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, Step,
+        SystemClock, TdDocuments, UploadService, disk::DiskWork,
     },
 };
 use gramvault_catalog::{
@@ -214,6 +216,12 @@ pub struct StepReport {
     pub wait: Duration,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The upload limit and the size of a part, for small files in parts.
+    pub(crate) static PARTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+}
+
 pub struct LiveVault {
     catalog: Catalog,
     paths: AppPaths,
@@ -225,6 +233,10 @@ pub struct LiveVault {
     /// Queue steps, downloads and opens return while TDLib still fetches
     /// (see `in_background`); recovery and export always wait.
     background: Cell<bool>,
+    /// What goes on in background with the files downloaded and exported.
+    disk: DiskWork<Step>,
+    attempts: Attempts,
+    export_checks: ExportChecks,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
@@ -441,6 +453,9 @@ impl LiveVault {
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
+            disk: DiskWork::default(),
+            attempts: Attempts::default(),
+            export_checks: ExportChecks::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         // Import jobs finished by an earlier run but never closed.
@@ -622,6 +637,7 @@ impl LiveVault {
             Ok(found) => found,
             Err(error) => return Err((Some(Box::new(self)), error)),
         };
+        self.end_disk_work(live).await;
         let LiveVault {
             catalog,
             paths,
@@ -706,7 +722,23 @@ impl LiveVault {
         }
     }
 
+    /// Stops what goes on with the files being downloaded or exported. What
+    /// is left of them is not a file under its name.
+    async fn end_disk_work(&self, live: &mut LiveSession) {
+        let mut ended = std::pin::pin!(async {
+            self.disk.end_all().await;
+            self.export_checks.end_all().await;
+        });
+        if live.wait_for_input(&mut ended).await.is_err() {
+            // TDLib is gone: the rest does not need it.
+            ended.await;
+        }
+        // What TDLib has of them stays, for whoever asks again.
+        live.forget_kept();
+    }
+
     pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {
+        self.end_disk_work(live).await;
         close_catalog(live, self.catalog).await
     }
 
@@ -731,6 +763,12 @@ impl LiveVault {
         }
         self.authorize_now(live).await?;
         Ok(self.authorized_documents(live)?.without_waiting())
+    }
+
+    /// `queue_documents` for the downloads, which say when the copy TDLib has
+    /// of a document can go.
+    async fn reading<'a>(&self, live: &'a mut LiveSession) -> Result<TdDocuments<'a>, VaultError> {
+        Ok(self.queue_documents(live).await?.keeping_copies())
     }
 
     pub(crate) fn vault(&self) -> VaultId {
@@ -1271,8 +1309,12 @@ impl LiveVault {
     }
 
     fn uploads(&self) -> Result<UploadService, VaultError> {
-        let mut stager = Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
-            .with_part_size(PART_BYTES);
+        #[cfg(not(test))]
+        let (limit, part) = (UPLOAD_LIMIT, PART_BYTES);
+        #[cfg(test)]
+        let (limit, part) = PARTS.get().unwrap_or((UPLOAD_LIMIT, PART_BYTES));
+        let mut stager =
+            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, limit)?.with_part_size(part);
         if let Some(key) = &self.archive_key {
             stager = stager.with_archive_key(key.clone());
         }
@@ -1643,7 +1685,7 @@ impl LiveVault {
     ) -> Result<ExportStep, VaultError> {
         let downloads = self.downloads()?;
         let report = {
-            let docs = self.queue_documents(live).await?;
+            let docs = self.reading(live).await?;
             match resume {
                 Some(root) => resume_export(&downloads, root, &docs, None).await?,
                 None => {
@@ -1772,7 +1814,12 @@ impl LiveVault {
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {
         let area = DownloadArea::open(&self.paths.cache)?;
-        let downloads = DownloadService::new(self.handle(), self.vault(), area);
+        let wait = !self.background.get();
+        let downloads = DownloadService::new(self.handle(), self.vault(), area).with_works(
+            self.disk.clone().waiting(wait),
+            self.attempts.clone(),
+            self.export_checks.clone().waiting(wait),
+        );
         Ok(match &self.archive_key {
             Some(key) => downloads.with_archive_key(key.clone()),
             None => downloads,

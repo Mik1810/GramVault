@@ -2,6 +2,10 @@
 //! times and in what order (#123).
 use super::telegram::{CHAT, Telegram};
 use super::*;
+use crate::{
+    mirror::{HydrationEvent, Hydrations, hydration_folder},
+    transfers::disk::hold,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -23,6 +27,7 @@ enum Said {
 struct Log {
     said: Rc<RefCell<Vec<Said>>>,
     telegram: Telegram,
+    explorer: Hydrations,
 }
 
 impl Log {
@@ -32,6 +37,9 @@ impl Log {
 }
 
 impl DriverSink<u32> for Log {
+    fn mirror(&self) -> Option<Hydrations> {
+        Some(self.explorer.clone())
+    }
     fn state(&mut self, snapshot: &Snapshot) {
         self.say(Said::State(Box::new(snapshot.clone())));
     }
@@ -213,6 +221,7 @@ async fn session(story: impl AsyncFnOnce(&Window)) -> (Exit, Window) {
         labels: RefCell::default(),
         log: Log {
             said: Rc::default(),
+            explorer: Hydrations::default(),
             telegram: telegram.clone(),
         },
         root,
@@ -792,6 +801,423 @@ async fn an_archive_check_leaves_the_way_to_downloads_and_ends_with_its_archive(
             .shown("no check", |state| state.check.is_none())
             .await;
         assert_eq!(window.background(ARCHIVE_CHECK), 1);
+    })
+    .await;
+}
+
+/// How many files are in a folder, hidden ones too.
+fn files(folder: &Path) -> usize {
+    std::fs::read_dir(folder).map_or(0, |files| files.count())
+}
+
+impl Window {
+    /// Waits until the disk holds a work, and
+    /// checks that the other commands are answered meanwhile.
+    async fn slow_disk(&self) {
+        self.until("a work on the disk", |_| hold::waiting() == 1)
+            .await;
+        for _ in 0..3 {
+            let asked = Instant::now();
+            self.ask(Command::Transfers).await.unwrap();
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(READ_POLL / 2).await;
+        }
+        assert_eq!(hold::waiting(), 1);
+    }
+
+    async fn queue(&self, vault_id: VaultId, node: NodeId, folder: &Path) {
+        let (nodes, destination) = (vec![node], Some(folder.to_owned()));
+        self.ask(Command::QueueDownloads {
+            vault_id,
+            nodes,
+            destination,
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn queue_ended(&self) {
+        self.shown("an empty queue", |state| state.pending_downloads == Some(0))
+            .await;
+    }
+}
+
+/// A large file is added to its destination, then read again: neither holds
+/// the other commands, and nothing has its name before the end (#137).
+#[tokio::test]
+async fn a_download_on_a_slow_disk_does_not_hold_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        for (index, works) in [0, 1].into_iter().enumerate() {
+            let folder = window.folder(&format!("saved-{index}"));
+            hold::after(works);
+            let destination = Some(folder.clone());
+            let download = window.send(Command::DownloadFile { node, destination });
+            window.slow_disk().await;
+            assert!(!folder.join("a.txt").exists());
+            assert!(window.replies(download).is_empty());
+            hold::set(false);
+            window.reply(download).await.unwrap();
+            assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"hello");
+            assert_eq!(files(&folder), 1);
+
+            let folder = window.folder(&format!("queued-{index}"));
+            hold::after(works);
+            window.queue(vault, node, &folder).await;
+            window.slow_disk().await;
+            assert!(!folder.join("a.txt").exists());
+            hold::set(false);
+            window.queue_ended().await;
+            assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"hello");
+            assert_eq!(files(&folder), 1);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_export_on_a_slow_disk_does_not_hold_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        // Two works for each file, and the final check of them all.
+        for works in 0..5 {
+            hold::after(works);
+            let destination = window.folder(&format!("exported-{works}"));
+            let export = window.send(Command::ExportVault { destination });
+            window.slow_disk().await;
+            assert!(window.replies(export).is_empty());
+            hold::set(false);
+            let report = window.reply(export).await.unwrap();
+            assert_eq!(
+                (&report["complete"], &report["ok"], &report["files"]),
+                (&json!(true), &json!(2), &json!(2)),
+                "{works}"
+            );
+        }
+    })
+    .await;
+}
+
+/// What the final check of an export finds is still told.
+#[tokio::test]
+async fn a_file_changed_before_the_final_check_is_reported() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        hold::after(2);
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault {
+            destination: destination.clone(),
+        });
+        window.slow_disk().await;
+        let root = std::fs::read_dir(destination).unwrap().next().unwrap();
+        std::fs::write(root.unwrap().path().join("a.txt"), b"HELLO").unwrap();
+        hold::set(false);
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(
+            (&report["complete"], &report["mismatched"]),
+            (&json!(false), &json!(1))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_download_cancelled_while_it_is_written_leaves_nothing() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        for works in [0, 1] {
+            let folder = window.folder("saved");
+            hold::after(works);
+            window.queue(vault, node, &folder).await;
+            window.slow_disk().await;
+            let transfers = window.ask(Command::Transfers).await.unwrap();
+            let job = transfers["downloads"]["active"][0]["id"].clone();
+            let job = serde_json::from_value(job).unwrap();
+            let deleted = window.telegram.asked("deleteFile");
+            window.ask(Command::CancelDownload { job }).await.unwrap();
+            window.queue_ended().await;
+            window.until("nothing left", |_| files(&folder) == 0).await;
+            // The copy Telegram has too.
+            assert_eq!(window.telegram.asked("deleteFile"), deleted + 1);
+            hold::set(false);
+        }
+    })
+    .await;
+}
+
+/// The queue starts again from what Telegram has here, without fetching it.
+#[tokio::test]
+async fn closing_the_archive_while_a_file_is_written_leaves_nothing() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        for works in [0, 1] {
+            let (one, queued) = (window.folder("one"), window.folder("queued"));
+            hold::after(works);
+            let destination = Some(one.clone());
+            let download = window.send(Command::DownloadFile { node, destination });
+            window.slow_disk().await;
+            window.ask(Command::OpenVault).await.unwrap();
+            assert_eq!(
+                code(window.reply(download).await),
+                refused(CommandError::VaultChanged)
+            );
+            assert_eq!(files(&one), 0);
+
+            let deleted = window.telegram.asked("deleteFile");
+            hold::after(works);
+            window.queue(vault, node, &queued).await;
+            window.slow_disk().await;
+            window.ask(Command::OpenVault).await.unwrap();
+            assert_eq!(files(&queued), 0);
+            assert_eq!(window.telegram.asked("deleteFile"), deleted);
+            hold::set(false);
+            window.queue_ended().await;
+            assert_eq!(std::fs::read(queued.join("a.txt")).unwrap(), b"hello");
+            assert_eq!(files(&queued), 1);
+            std::fs::remove_file(queued.join("a.txt")).unwrap();
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_connection_lost_while_a_file_is_written_harms_nothing() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        for works in [0, 1] {
+            let folder = window.folder(&format!("saved-{works}"));
+            hold::after(works);
+            let destination = Some(folder.clone());
+            let download = window.send(Command::DownloadFile { node, destination });
+            window.slow_disk().await;
+            window.connection(CONNECTING, "Connecting").await;
+            hold::set(false);
+            tokio::time::sleep(READ_POLL * 3).await;
+            assert!(!folder.join("a.txt").exists());
+            window.connection(READY, "Ready").await;
+            window.reply(download).await.unwrap();
+            assert_eq!(files(&folder), 1);
+            // Given up, it leaves nothing.
+            let _patience = super::reads::Patience::of(READ_POLL);
+            let folder = window.folder(&format!("lost-{works}"));
+            hold::after(works);
+            let destination = Some(folder.clone());
+            let download = window.send(Command::DownloadFile { node, destination });
+            window.slow_disk().await;
+            window.connection(CONNECTING, "Connecting").await;
+            assert_eq!(
+                code(window.reply(download).await),
+                refused(CommandError::Offline)
+            );
+            window.until("nothing left", |_| files(&folder) == 0).await;
+            hold::set(false);
+            window.connection(READY, "Ready").await;
+        }
+    })
+    .await;
+}
+
+/// In parts, each is a work of its own, and what is done stays done.
+#[tokio::test]
+async fn a_file_in_parts_goes_on_from_the_part_it_was_at() {
+    crate::vault::PARTS.set(Some((8, 4)));
+    session(async |window| {
+        let vault = window.archive().await;
+        let bytes = b"one two three";
+        let node = window.upload(vault, "a.txt", bytes).await;
+        let parts = 4;
+        // The parts, and the reading of the whole.
+        for works in 0..=parts {
+            let one = window.folder(&format!("one-{works}"));
+            hold::after(works);
+            let destination = Some(one.clone());
+            let download = window.send(Command::DownloadFile { node, destination });
+            window.slow_disk().await;
+            assert!(!one.join("a.txt").exists());
+            hold::set(false);
+            window.reply(download).await.unwrap();
+            assert_eq!(std::fs::read(one.join("a.txt")).unwrap(), bytes);
+            assert_eq!(files(&one), 1);
+
+            let queued = window.folder(&format!("queued-{works}"));
+            hold::after(works);
+            window.queue(vault, node, &queued).await;
+            window.slow_disk().await;
+            let asked = window.telegram.asked("downloadFile");
+            window.ask(Command::OpenVault).await.unwrap();
+            hold::set(false);
+            window.queue_ended().await;
+            assert_eq!(std::fs::read(queued.join("a.txt")).unwrap(), bytes);
+            assert_eq!(files(&queued), 1);
+            // The parts not yet there, and the first event that opening reads.
+            let again = window.telegram.asked("downloadFile") - asked;
+            assert_eq!(again, parts - works + 1, "{works}");
+        }
+    })
+    .await;
+    crate::vault::PARTS.set(None);
+}
+
+/// As with a USB drive: the write fails, and it is done again.
+#[tokio::test]
+async fn a_folder_away_while_a_file_is_written_is_waited_for() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        for works in [0, 1] {
+            let (here, away) = (window.folder("drive"), window.root.path().join("away"));
+            hold::after(works);
+            window.queue(vault, node, &here).await;
+            window.slow_disk().await;
+            std::fs::rename(&here, &away).unwrap();
+            hold::set(false);
+            tokio::time::sleep(READ_POLL * 4).await;
+            assert_eq!(window.state().pending_downloads, Some(1));
+            std::fs::rename(&away, &here).unwrap();
+            window.queue_ended().await;
+            assert_eq!(std::fs::read(here.join("a.txt")).unwrap(), b"hello");
+            std::fs::remove_file(here.join("a.txt")).unwrap();
+            // Back before anybody saw it was away.
+            hold::after(works);
+            window.queue(vault, node, &here).await;
+            window.slow_disk().await;
+            window.connection(CONNECTING, "Connecting").await;
+            std::fs::rename(&here, &away).unwrap();
+            hold::set(false);
+            tokio::time::sleep(READ_POLL).await;
+            std::fs::rename(&away, &here).unwrap();
+            window.connection(READY, "Ready").await;
+            window.queue_ended().await;
+            assert_eq!(std::fs::read(here.join("a.txt")).unwrap(), b"hello");
+            assert_eq!(files(&here), 1);
+            std::fs::remove_file(here.join("a.txt")).unwrap();
+        }
+    })
+    .await;
+}
+
+/// The same bytes appear under the name wanted: the job ends with those.
+#[tokio::test]
+async fn a_queued_download_that_ends_early_leaves_nothing() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        let folder = window.folder("saved");
+        hold::set(true);
+        window.queue(vault, node, &folder).await;
+        window.slow_disk().await;
+        let deleted = window.telegram.asked("deleteFile");
+        std::fs::write(folder.join("a.txt"), b"hello").unwrap();
+        window.queue_ended().await;
+        window
+            .until("only the file", |window| {
+                hold::waiting() == 0
+                    && files(&folder) == 1
+                    && window.telegram.asked("deleteFile") == deleted + 1
+            })
+            .await;
+        hold::set(false);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn file_explorer_on_a_slow_disk_does_not_hold_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        let fetched = hydration_folder(&window.data(), super::telegram::ACCOUNT);
+        hold::set(true);
+        let events = window.log.explorer.request(vault, node, None);
+        window.slow_disk().await;
+        hold::set(false);
+        let mut ready = None;
+        window
+            .until("the content", |_| {
+                ready = events.try_iter().find_map(|event| match event {
+                    HydrationEvent::Ready(path) => Some(path),
+                    HydrationEvent::Progress { .. } => None,
+                    HydrationEvent::Failed(error) => panic!("{error}"),
+                });
+                ready.is_some()
+            })
+            .await;
+        let ready = ready.unwrap();
+        assert_eq!(std::fs::read(&ready).unwrap(), b"hello");
+        std::fs::remove_file(ready).unwrap();
+        // Whoever asked goes away meanwhile.
+        hold::set(true);
+        let events = window.log.explorer.request(vault, node, None);
+        window.slow_disk().await;
+        drop(events);
+        window.until("nothing left", |_| files(&fetched) == 0).await;
+        hold::set(false);
+    })
+    .await;
+}
+
+/// Damaged bytes are refused once, and are neither written nor asked again.
+#[tokio::test]
+async fn damaged_bytes_on_a_slow_disk_end_the_download() {
+    crate::vault::PARTS.set(Some((8, 4)));
+    session(async |window| {
+        let vault = window.archive().await;
+        let whole = window.upload(vault, "a.txt", b"hello").await;
+        let parts = window.upload(vault, "b.txt", b"one two three").await;
+        window.telegram.spoil();
+        for node in [whole, parts] {
+            let folder = window.folder("saved");
+            let asked = window.telegram.asked("downloadFile");
+            hold::set(true);
+            let destination = Some(folder.clone());
+            let download = window.send(Command::DownloadFile { node, destination });
+            window.slow_disk().await;
+            hold::set(false);
+            window.reply(download).await.unwrap_err();
+            assert_eq!(window.telegram.asked("downloadFile"), asked + 1);
+            window.until("nothing left", |_| files(&folder) == 0).await;
+
+            window.queue(vault, node, &folder).await;
+            window.queue_ended().await;
+            window.until("nothing left", |_| files(&folder) == 0).await;
+        }
+    })
+    .await;
+    crate::vault::PARTS.set(None);
+}
+
+/// A file that appears under the name of one being exported is left alone,
+/// and nothing stays of the export of that one.
+#[tokio::test]
+async fn a_name_taken_while_a_file_is_exported_leaves_nothing_else() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        hold::after(1);
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault {
+            destination: destination.clone(),
+        });
+        window.slow_disk().await;
+        let root = std::fs::read_dir(destination).unwrap().next().unwrap();
+        let root = root.unwrap().path();
+        assert_eq!(files(&root), 2, "the manifest and the one being written");
+        std::fs::write(root.join("a.txt"), b"mine").unwrap();
+        window
+            .until("nothing else left", |_| files(&root) == 2)
+            .await;
+        hold::set(false);
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(report["complete"], json!(false));
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"mine");
+        assert_eq!(files(&root), 2);
     })
     .await;
 }

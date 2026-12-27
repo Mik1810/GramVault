@@ -81,6 +81,11 @@ pub(crate) struct CopyCheck {
 }
 
 impl CopyCheck {
+    /// The content last asked for.
+    pub(crate) fn blob(&self) -> Option<BlobId> {
+        self.version.as_ref().map(|(blob, _)| *blob)
+    }
+
     pub(crate) async fn poll(
         &mut self,
         copies: &LocalCopies,

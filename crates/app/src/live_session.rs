@@ -57,6 +57,8 @@ pub struct LiveSession {
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
     fetching: BTreeMap<RemoteLocator, i32>,
+    /// Whole documents whose copy in TDLib waits for a work on it to end.
+    kept: BTreeMap<RemoteLocator, i32>,
     /// See `leave_when_offline`.
     leaves_offline: bool,
     pub(crate) checked: Option<Checked>,
@@ -132,6 +134,7 @@ impl LiveSession {
             transfers: Default::default(),
             rebuild: Default::default(),
             fetching: BTreeMap::new(),
+            kept: BTreeMap::new(),
             leaves_offline: false,
             checked: None,
             pictures: Default::default(),
@@ -263,6 +266,24 @@ impl LiveSession {
             Some(file) => self.fetching.insert(document, file),
             None => self.fetching.remove(&document),
         };
+    }
+
+    /// Remembers that TDLib's copy of `document` is to be deleted later.
+    pub(crate) fn set_kept(&mut self, document: RemoteLocator, file: i32) {
+        self.kept.insert(document, file);
+    }
+
+    pub(crate) fn take_kept(&mut self, document: RemoteLocator) -> Option<i32> {
+        self.kept.remove(&document)
+    }
+
+    /// The copies themselves stay where they are.
+    pub(crate) fn forget_kept(&mut self) {
+        self.kept.clear();
+    }
+
+    pub(crate) fn all_kept(&self) -> Vec<RemoteLocator> {
+        self.kept.keys().copied().collect()
     }
 
     /// Whether a download of the user was left going on `document`.

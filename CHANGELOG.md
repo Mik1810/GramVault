@@ -26,6 +26,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - If the connection drops while you open a file or export the archive, GramVault
   keeps responding. The export resumes when the connection is back; opening a file
   stops after two minutes with a clear message (#136).
+- GramVault keeps responding while a large file is written and checked at the end
+  of a download or an export. Before, it could stop answering for many seconds.
+  Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
 
 ## [1.9.0] - 2026-12-26
 

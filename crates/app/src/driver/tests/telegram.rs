@@ -352,6 +352,13 @@ impl Telegram {
         self.wire.push(closed());
     }
 
+    /// Every document in the channel gives other bytes, as many as before.
+    pub(super) fn spoil(&self) {
+        for file in self.lock().files.values_mut() {
+            file.bytes.iter_mut().for_each(|byte| *byte ^= 1);
+        }
+    }
+
     /// How many requests of this kind were made so far.
     pub(super) fn asked(&self, kind: &str) -> usize {
         self.lock()

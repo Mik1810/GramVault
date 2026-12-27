@@ -49,6 +49,9 @@ pub struct TdDocuments<'a> {
     /// False in the channel checks the driver starts: only the read back of a
     /// sent document is not waited for.
     wait_to_verify: bool,
+    /// TDLib's copy of a downloaded document stays until `release_document`,
+    /// so that a work on it that is interrupted downloads nothing again.
+    keep_copies: bool,
     /// An encrypted archive (#90): `GV2` captions only, and control
     /// documents sent only once opened with `key`, so without it none is.
     encrypted: bool,
@@ -130,6 +133,7 @@ impl<'a> TdDocuments<'a> {
             }),
             wait: true,
             wait_to_verify: true,
+            keep_copies: false,
             encrypted,
             key: None,
         })
@@ -141,6 +145,13 @@ impl<'a> TdDocuments<'a> {
     /// Events and other small documents are still waited for.
     pub fn without_waiting_to_verify(mut self) -> Self {
         self.wait_to_verify = false;
+        self
+    }
+
+    /// Whoever downloads says when TDLib's copy can go, with
+    /// `release_document`.
+    pub fn keeping_copies(mut self) -> Self {
+        self.keep_copies = true;
         self
     }
 
@@ -704,7 +715,7 @@ impl TdDocuments<'_> {
         let result = async {
             let source = download_cached(state.live, file_id, size, 0, self.wait).await?;
             self.authority(state.live)?;
-            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
+            let copy = tokio::task::spawn_blocking(move || link_or_copy(&source, &staging));
             state
                 .live
                 .wait_for_input(copy)
@@ -718,8 +729,10 @@ impl TdDocuments<'_> {
         // After an error too, TDLib may be going on with it.
         let going = result.is_err().then_some(file_id);
         state.live.set_fetching(locator, going);
-        // The verified bytes now live in GramVault's cache: drop TDLib's copy.
-        if result.is_ok() {
+        if result.is_ok() && self.keep_copies {
+            state.live.set_kept(locator, file_id);
+        } else if result.is_ok() {
+            // The bytes now live in GramVault's cache: drop TDLib's copy.
             release_tdlib_copy(state.live, file_id).await;
         }
         result
@@ -1013,6 +1026,13 @@ impl RemoteBackend for TdDocuments<'_> {
             return Err(RemoteError::InProgress);
         }
         result
+    }
+
+    async fn release_document(&self, locator: RemoteLocator) {
+        let mut state = self.state.lock().await;
+        if let Some(file) = state.live.take_kept(locator) {
+            release_tdlib_copy(state.live, file).await;
+        }
     }
 
     /// By media type, which TDLib always asks the server; a message it has in
@@ -1393,6 +1413,17 @@ fn stage_picture(
     Ok(target)
 }
 
+/// A second name for a file of TDLib, which never changes one it has whole:
+/// no byte is copied, and either name can be deleted. A copy where the disk
+/// knows no such names.
+fn link_or_copy(source: &Path, target: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_file() && !is_link(&metadata) && fs::hard_link(source, target).is_ok() {
+        return Ok(());
+    }
+    copy_new(source, target)
+}
+
 fn copy_new(source: &Path, target: &Path) -> std::io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if !metadata.is_file() || is_link(&metadata) {
@@ -1713,6 +1744,19 @@ pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwante
     unwanted && release_tdlib_copy(live, file).await
 }
 
+/// Deletes the copies of `documents` kept for a work that is over, whatever
+/// became of it.
+pub(crate) async fn release_kept(
+    live: &mut LiveSession,
+    documents: impl IntoIterator<Item = RemoteLocator>,
+) {
+    for document in documents {
+        if let Some(file) = live.take_kept(document) {
+            release_tdlib_copy(live, file).await;
+        }
+    }
+}
+
 /// Ends the download of a document the queue gave up (#87), if TDLib was left
 /// going on with it. The part it had fetched is deleted too, unless `shared`:
 /// another path fetching the same document asks again, and goes on from there.
@@ -1724,7 +1768,8 @@ pub(crate) async fn abandon_download(
     shared: bool,
     player: Option<&crate::stream::OpenStream>,
 ) {
-    let Some(file) = live.take_fetching(locator) else {
+    let kept = live.take_kept(locator);
+    let Some(file) = live.take_fetching(locator).or(kept) else {
         return;
     };
     forget_stall(file);
@@ -2096,7 +2141,7 @@ pub(crate) async fn mirror_step(
     match download_cached(live, file, size, 0, false).await {
         Ok(source) => {
             let target = staging.to_path_buf();
-            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &target));
+            let copy = tokio::task::spawn_blocking(move || link_or_copy(&source, &target));
             live.wait_for_input(copy)
                 .await
                 .map_err(|_| RemoteError::Unavailable)?
@@ -2130,6 +2175,25 @@ pub(crate) async fn stop_mirror(live: &mut LiveSession, file: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Windows a name is not deleted while the file is open, unless it was
+    /// opened to allow it.
+    #[test]
+    fn the_copy_of_tdlib_can_go_while_its_bytes_are_read() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (theirs, ours) = (root.join("theirs"), root.join("ours"));
+        fs::write(&theirs, b"hello").unwrap();
+        link_or_copy(&theirs, &ours).unwrap();
+        let (mut file, _) = crate::transfers::open_staged(&ours).unwrap();
+        fs::remove_file(&theirs).unwrap();
+        assert!(!theirs.exists());
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert!(link_or_copy(&ours, &ours).is_err(), "never over a file");
+    }
 
     #[test]
     fn a_download_checked_without_waiting_stalls_only_without_new_bytes() {

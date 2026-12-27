@@ -124,6 +124,11 @@ pub trait RemoteBackend: Send + Sync {
         staging: PathBuf,
         max_bytes: u64,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+    /// The bytes [`Self::download_document`] gave were checked and are where
+    /// they belong, or are of no use: a copy the backend kept can go.
+    fn release_document(&self, _locator: RemoteLocator) -> impl Future<Output = ()> + Send {
+        async {}
+    }
     /// Several documents, each into its own staging path, with one result
     /// per item in the order given (#65). By default they download
     /// together; a backend that holds one session overrides it.

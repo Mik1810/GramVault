@@ -28,7 +28,8 @@ impl Bed {
         fs::write(&assembly, bytes).unwrap();
         let name = LogicalName::new(name).unwrap();
         let name = validated_name(&name)?;
-        place(&assembly, dir, name, conflict, expected(bytes), false)
+        let verified = verify(&assembly, expected(bytes), &Stop::default())?;
+        place(&assembly, dir, name, conflict, &verified, false)
     }
 
     fn place(
@@ -69,16 +70,29 @@ fn wrong_bytes_are_deleted_and_never_take_the_name() {
     for bytes in [&b"01234"[..], b"0123456789abc", b"9876543210"] {
         let assembly = bed.out.join(".gramvault-x.part");
         fs::write(&assembly, bytes).unwrap();
-        let result = place(
-            &assembly,
-            &bed.out,
-            "b.bin",
-            Conflict::Rename,
-            expected(b"0123456789"),
-            true,
-        );
+        let result = verify(&assembly, expected(b"0123456789"), &Stop::default());
         assert!(matches!(result, Err(CacheError::Corrupt)), "{result:?}");
     }
+    assert_eq!(fs::read_dir(&bed.out).unwrap().count(), 0);
+}
+
+/// A moment can pass between the last reading and the name.
+#[test]
+fn bytes_changed_after_their_check_never_take_the_name() {
+    let bed = Bed::new();
+    let assembly = bed.out.join(".gramvault-x.part");
+    fs::write(&assembly, b"0123456789").unwrap();
+    let verified = verify(&assembly, expected(b"0123456789"), &Stop::default()).unwrap();
+    fs::write(&assembly, b"01234567890").unwrap();
+    let result = place(
+        &assembly,
+        &bed.out,
+        "b.bin",
+        Conflict::Rename,
+        &verified,
+        true,
+    );
+    assert!(matches!(result, Err(CacheError::Corrupt)), "{result:?}");
     assert_eq!(fs::read_dir(&bed.out).unwrap().count(), 0);
 }
 
@@ -143,12 +157,13 @@ fn a_kept_assembly_survives_a_taken_name() {
     fs::write(bed.out.join("a.txt"), b"someone else").unwrap();
     let assembly = bed.out.join(".gramvault-job.part");
     fs::write(&assembly, b"queued").unwrap();
+    let verified = verify(&assembly, expected(b"queued"), &Stop::default()).unwrap();
     let outcome = place(
         &assembly,
         &bed.out,
         "a.txt",
         Conflict::Skip,
-        expected(b"queued"),
+        &verified,
         true,
     )
     .unwrap();

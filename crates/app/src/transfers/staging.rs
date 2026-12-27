@@ -1,3 +1,4 @@
+use super::disk::Stop;
 use gramvault_domain::{BlobId, Hash256, OperationId};
 use gramvault_protocol::{
     Sha256Stream,
@@ -881,6 +882,17 @@ fn is_data_reparse_point(metadata: &Metadata) -> bool {
 }
 
 pub(crate) fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError> {
+    open_sharing(path, false)
+}
+
+/// Like [`open_regular`], for a file of our own that can be a second name of
+/// one of TDLib: on Windows neither name could be deleted while it is open.
+pub(crate) fn open_staged(path: &Path) -> Result<(File, Metadata), StagingError> {
+    open_sharing(path, true)
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn open_sharing(path: &Path, deletion: bool) -> Result<(File, Metadata), StagingError> {
     if !path.is_absolute()
         || path
             .components()
@@ -909,8 +921,8 @@ pub(crate) fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ only.
-        options.share_mode(1);
+        // FILE_SHARE_READ, and FILE_SHARE_DELETE if asked.
+        options.share_mode(if deletion { 5 } else { 1 });
         // FILE_FLAG_OPEN_REPARSE_POINT: a link swapped in after the check is
         // opened as itself, never followed. Not for a placeholder (cloud
         // file): opened normally so its owner provides the real bytes.
@@ -928,7 +940,7 @@ pub(crate) fn open_regular(path: &Path) -> Result<(File, Metadata), StagingError
     Ok((file, before))
 }
 
-fn same_snapshot(before: &Metadata, after: &Metadata) -> bool {
+pub(crate) fn same_snapshot(before: &Metadata, after: &Metadata) -> bool {
     if !after.is_file()
         || is_link(after)
         || before.len() != after.len()
@@ -965,10 +977,23 @@ pub(crate) fn stream(
     output: &mut impl Write,
     expected: u64,
 ) -> Result<Hash256, StagingError> {
+    stream_until(input, output, expected, &Stop::default())
+}
+
+/// Like [`stream`], but ends with an error once `stop` is set.
+pub(crate) fn stream_until(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    expected: u64,
+    stop: &Stop,
+) -> Result<Hash256, StagingError> {
     let mut buffer = vec![0; BUFFER_BYTES];
     let mut digest = Sha256::new();
     let mut size = 0_u64;
     loop {
+        if stop.is_set() {
+            return Err(StagingError::Io);
+        }
         let count = input.read(&mut buffer)?;
         if count == 0 {
             break;
@@ -994,11 +1019,25 @@ pub(crate) fn verify_download(
     expected: u64,
     hash: Hash256,
 ) -> Result<(), StagingError> {
+    verify_until(path, expected, hash, &Stop::default()).map(drop)
+}
+
+/// Like [`verify_download`], but ends with an error once `stop` is set; also
+/// what the file looked like, to tell later that it is still the same.
+pub(crate) fn verify_until(
+    path: &Path,
+    expected: u64,
+    hash: Hash256,
+    stop: &Stop,
+) -> Result<Metadata, StagingError> {
     let (mut file, metadata) = open_regular(path)?;
-    if metadata.len() != expected || stream(&mut file, &mut io::sink(), expected)? != hash {
+    if metadata.len() != expected
+        || stream_until(&mut file, &mut io::sink(), expected, stop)? != hash
+    {
         return Err(StagingError::SourceChanged);
     }
-    check_snapshot(path, &file, &metadata)
+    check_snapshot(path, &file, &metadata)?;
+    Ok(metadata)
 }
 
 /// Whether the file at `path`, whole at `size` bytes, has the expected

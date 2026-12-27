@@ -723,3 +723,61 @@ async fn a_junction_is_refused_as_a_folder_export_destination() {
     );
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+/// A damaged file is not downloaded again while the export goes on with the
+/// others.
+#[tokio::test]
+async fn damaged_files_are_tried_once_in_an_export() {
+    use gramvault_app::folders::resume_export;
+
+    struct Damaged<'a>(Started<'a>);
+    impl gramvault_app::transfers::DownloadTransport for Damaged<'_> {
+        async fn download(
+            &self,
+            locator: RemoteLocator,
+            bytes: u64,
+            staging: PathBuf,
+        ) -> Result<(), RemoteError> {
+            self.0.download(locator, bytes, staging.clone()).await?;
+            fs::write(staging, vec![0; bytes as usize]).unwrap();
+            // Its copy goes: asked again, it starts from nothing.
+            let id = locator.message_id.get();
+            self.0.started.lock().unwrap().remove(&id);
+            Ok(())
+        }
+    }
+
+    let rig = Rig::new().await;
+    let docs = put_dir(&rig, rig.seed.root_id, "Docs").await;
+    put_file(&rig, docs, "a.txt", b"alpha\n").await;
+    put_file(&rig, docs, "b.txt", b"beta\n").await;
+    let service = downloads(&rig);
+    let out = rig.path("damaged");
+    fs::create_dir(&out).unwrap();
+    let transport = Damaged(Started {
+        fake: &rig.fake,
+        started: Default::default(),
+        calls: Default::default(),
+    });
+    let mut report = export_folder(
+        &service,
+        &rig.catalog.handle(),
+        rig.seed.vault_id,
+        Some(docs),
+        &out,
+        &transport,
+        None,
+    )
+    .await
+    .unwrap();
+    while report.verify.is_none() {
+        report = resume_export(&service, &report.root, &transport, None)
+            .await
+            .unwrap();
+    }
+    assert!(!report.complete);
+    assert_eq!(report.summary.failed, 2);
+    // Started and then fetched, each once.
+    let calls = transport.0.calls.into_inner();
+    assert_eq!(calls, 4);
+}

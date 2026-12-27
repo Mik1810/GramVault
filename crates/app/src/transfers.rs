@@ -1,4 +1,5 @@
 mod cancel;
+pub(crate) mod disk;
 mod download;
 mod leases;
 mod retry;
@@ -8,8 +9,11 @@ mod tdlib;
 mod upload;
 
 pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
+pub(crate) use download::{
+    Attempts, Step, abandon_queued_assembly, append_part, discard_queued_assembly,
+    give_up_queued_assembly, queued_directory,
+};
 pub use download::{DownloadError, DownloadService, DownloadTransport};
-pub(crate) use download::{append_part, discard_queued_assembly, queued_directory};
 pub use leases::FileLease;
 pub(crate) use leases::wanted as reader_copy_wanted;
 pub use retry::{FailureClass, RetryDecision, RetryPolicy, classify};
@@ -19,7 +23,8 @@ pub use scheduler::{
 };
 pub use staging::{PartedFile, Prepared, StagedFile, Stager, StagingError};
 pub(crate) use staging::{
-    is_link, open_regular, read_stable, same_content, stream, verify_download,
+    is_link, open_regular, open_staged, read_stable, same_content, same_snapshot, stream_until,
+    verify_download, verify_until,
 };
 pub(crate) use tdlib::control_name;
 pub(crate) use tdlib::download_cached;
@@ -27,6 +32,6 @@ pub(crate) use tdlib::forget_stall;
 pub(crate) use tdlib::restore_holds;
 pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step, stop_mirror};
 pub use tdlib::{TD_CACHE_IMMUNITY_SECONDS, TdCacheLimit, TdDocuments};
-pub(crate) use tdlib::{abandon_check, abandon_download};
+pub(crate) use tdlib::{abandon_check, abandon_download, release_kept};
 pub(crate) use tdlib::{clear_reader_copy, close_reader_copy, fetch_messages, reader_file};
 pub use upload::{ExpectedDocument, UploadError, UploadService, UploadStep, UploadTransport};

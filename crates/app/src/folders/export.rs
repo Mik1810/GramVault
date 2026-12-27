@@ -5,8 +5,9 @@ use super::paths::{NameMapper, numbered_folder};
 use crate::{
     cache::{CacheError, Conflict, ExportOutcome},
     transfers::{
-        CancelToken, DownloadError, DownloadService, DownloadTransport, is_link, open_regular,
-        stream,
+        CancelToken, DownloadError, DownloadService, DownloadTransport,
+        disk::{DiskWork, Look, Stop},
+        is_link, open_regular, stream_until,
     },
 };
 use gramvault_catalog::{CatalogError, CatalogHandle, export::SnapshotEntry};
@@ -109,7 +110,8 @@ pub struct ExportReport {
     pub summary: ExportSummary,
     /// Every entry was written and still matches its fingerprint.
     pub complete: bool,
-    /// The final check of the files on disk; None while files are pending.
+    /// The final check of the files on disk; None while files are pending or
+    /// it goes on.
     pub verify: Option<VerifyReport>,
 }
 
@@ -447,7 +449,7 @@ pub async fn export_folder_with(
     let (mut complete, mut verify) = (false, None);
     if summary.pending == 0 {
         let mut written = read_manifest(&export_root)?;
-        verify = settle(&export_root, &mut written)?;
+        verify = settle(downloads.checks(), &export_root, &mut written).await?;
         complete = written.complete;
         if complete {
             save_manifest(&export_root, &written)?;
@@ -500,7 +502,7 @@ fn entry_path(root: &Path, relative: &str) -> Result<PathBuf, ExportError> {
 }
 
 /// True when the entry is present on disk with its recorded type and bytes.
-fn entry_ok(entry: &ManifestEntry, path: &Path) -> bool {
+fn entry_ok(entry: &ManifestEntry, path: &Path, stop: &Stop) -> bool {
     if entry.kind == "dir" {
         return plain_dir(path);
     }
@@ -509,7 +511,8 @@ fn entry_ok(entry: &ManifestEntry, path: &Path) -> bool {
             open_regular(path)
                 .ok()
                 .and_then(|(mut file, meta)| {
-                    (meta.len() == size).then(|| stream(&mut file, &mut io::sink(), size).ok())
+                    (meta.len() == size)
+                        .then(|| stream_until(&mut file, &mut io::sink(), size, stop).ok())
                 })
                 .flatten()
                 == Some(hash)
@@ -518,14 +521,22 @@ fn entry_ok(entry: &ManifestEntry, path: &Path) -> bool {
     }
 }
 
+/// The final checks going on, by export folder.
+///
+/// With the entries it was about: a manifest changed meanwhile is another one.
+pub(crate) type ExportChecks = DiskWork<(Vec<ManifestEntry>, Result<VerifyReport, ExportError>)>;
+
 /// Checks every entry recorded as written against the disk.
-fn check(root: &Path, entries: &[ManifestEntry]) -> Result<VerifyReport, ExportError> {
+fn check(root: &Path, entries: &[ManifestEntry], stop: &Stop) -> Result<VerifyReport, ExportError> {
     let mut report = VerifyReport::default();
     for entry in entries {
+        if stop.is_set() {
+            return Err(ExportError::Io);
+        }
         let folder = entry.kind == "dir";
         if entry.outcome != Outcome::Ok {
             report.incomplete.push(entry.path.clone());
-        } else if entry_ok(entry, &entry_path(root, &entry.path)?) {
+        } else if entry_ok(entry, &entry_path(root, &entry.path)?, stop) {
             report.verified += 1;
             report.files += u64::from(!folder);
             continue;
@@ -542,13 +553,32 @@ fn check(root: &Path, entries: &[ManifestEntry]) -> Result<VerifyReport, ExportE
 /// Decides whether the export is complete: with nothing pending, every file
 /// is read again, because one written by an earlier pass may have been
 /// removed or changed since (#122). Such a file keeps its outcome, so a
-/// resume reports it without downloading it again.
-fn settle(root: &Path, manifest: &mut Manifest) -> Result<Option<VerifyReport>, ExportError> {
+/// resume reports it without downloading it again. None while files are
+/// pending or that reading, as long as the export is large, goes on (#137).
+async fn settle(
+    checks: &ExportChecks,
+    root: &Path,
+    manifest: &mut Manifest,
+) -> Result<Option<VerifyReport>, ExportError> {
+    manifest.complete = false;
     if manifest.summary.pending > 0 {
-        manifest.complete = false;
         return Ok(None);
     }
-    let verify = check(root, &manifest.entries)?;
+    let verify = loop {
+        if !checks.has(root) {
+            let (folder, entries) = (root.to_owned(), manifest.entries.clone());
+            checks.start(root, None, move |stop| {
+                let verify = check(&folder, &entries, stop);
+                (entries, verify)
+            });
+        }
+        match checks.look(root).await {
+            Look::Done((entries, verify)) if entries == manifest.entries => break verify?,
+            Look::Done(_) => {}
+            Look::Working => return Ok(None),
+            Look::Nothing | Look::Lost => return Err(ExportError::Io),
+        }
+    };
     manifest.complete = manifest.summary.complete() && verify.mismatched.is_empty();
     Ok(Some(verify))
 }
@@ -586,8 +616,17 @@ pub async fn resume_export(
     let mut manifest = read_manifest(root)?;
     let mut waiting = false;
     let mut changed = false;
+    // Every file had its turn, and what is there is being read again.
+    let pending = |entry: &ManifestEntry| entry.outcome == Outcome::Pending;
+    let going_on = manifest.entries.iter().any(pending);
+    let checking = downloads.checks().has(root) && !going_on;
     for entry in manifest.entries.iter_mut() {
-        if entry.outcome == Outcome::Ok {
+        if checking || entry.outcome == Outcome::Ok {
+            continue;
+        }
+        // The run is not over: what failed in it is not downloaded again each
+        // time the next file is looked at.
+        if going_on && !matches!(entry.outcome, Outcome::Pending | Outcome::Offline) {
             continue;
         }
         if waiting && entry.outcome == Outcome::Pending {
@@ -596,10 +635,18 @@ pub async fn resume_export(
         let path = entry_path(root, &entry.path)?;
         let parent = path.parent().ok_or(ExportError::Manifest)?;
         let before = entry.outcome;
-        entry.outcome = if entry_ok(entry, &path) {
+        let there = fs::symlink_metadata(&path).is_ok();
+        if (there || !plain_dir(parent))
+            && before == Outcome::Pending
+            && let Some(blob) = entry.blob_id
+        {
+            // Its name was taken while it was being written.
+            downloads.abandon(blob, parent);
+        }
+        entry.outcome = if entry_ok(entry, &path, &Stop::default()) {
             // Written by a run interrupted before its manifest was saved.
             Outcome::Ok
-        } else if !plain_dir(parent) || fs::symlink_metadata(&path).is_ok() {
+        } else if there || !plain_dir(parent) {
             Outcome::WriteFailed
         } else if entry.kind == "dir" {
             match fs::create_dir(&path) {
@@ -631,7 +678,7 @@ pub async fn resume_export(
     }
     manifest.summary = summary;
     let before = manifest.complete;
-    let verify = settle(root, &mut manifest)?;
+    let verify = settle(downloads.checks(), root, &mut manifest).await?;
     // A pass that only found the same download still running rewrites nothing.
     if changed || manifest.complete != before {
         save_manifest(root, &manifest)?;
@@ -647,5 +694,5 @@ pub async fn resume_export(
 
 /// Checks an export using only its manifest and the files on disk.
 pub fn verify_export(root: &Path) -> Result<VerifyReport, ExportError> {
-    check(root, &read_manifest(root)?.entries)
+    check(root, &read_manifest(root)?.entries, &Stop::default())
 }

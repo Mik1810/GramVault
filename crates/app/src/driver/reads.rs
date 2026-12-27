@@ -158,13 +158,33 @@ async fn look<I>(
                         return Some(read);
                     }
                     // Nobody waits for it any more, once the connection is back.
-                    if let Job::Download { node, .. } = &read.job {
+                    if let Job::Download {
+                        node, destination, ..
+                    } = &read.job
+                    {
                         live.leave_when_offline(false);
-                        open.give_up_download(live, *node).await;
+                        open.give_up_download(live, *node, destination).await;
                     }
                     Err(UserError::from(CommandError::Offline))
                 }
-                result => result.map_err(UserError::from),
+                Err(error) => {
+                    if let Job::Download {
+                        destination,
+                        copy_check,
+                        ..
+                    } = &read.job
+                        && let Some(blob) = copy_check.blob()
+                        // The parts already here serve whoever asks again.
+                        && !matches!(
+                            error,
+                            VaultError::Download(crate::transfers::DownloadError::Offline)
+                        )
+                    {
+                        open.abandon_file(live, blob, destination).await;
+                    }
+                    Err(UserError::from(error))
+                }
+                Ok(report) => Ok(report),
             }
         }
     };
