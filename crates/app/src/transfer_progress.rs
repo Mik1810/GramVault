@@ -121,6 +121,9 @@ pub struct Transfers {
     /// The files in parts being uploaded. Only what the hook is told counts
     /// them: `last` stays about what TDLib is moving.
     sending: BTreeMap<OperationId, Sending>,
+    /// The file an archive check reads (#124), by remote id, and how much of
+    /// it is here: the user asked for no download, so the bar leaves it out.
+    aside: Option<(String, u64)>,
 }
 
 impl Transfers {
@@ -157,6 +160,23 @@ impl Transfers {
         }
     }
 
+    /// Leaves the file with this remote id out of the bar, or no file.
+    pub fn set_aside(&mut self, unique_id: Option<String>) {
+        if self.aside.as_ref().map(|(id, _)| id) != unique_id.as_ref() {
+            if let Some(id) = &unique_id {
+                self.files
+                    .retain(|_, file| file.same_as.as_ref() != Some(id));
+            }
+            self.aside = unique_id.map(|id| (id, 0));
+            self.publish();
+        }
+    }
+
+    /// Bytes here of the file left out of the bar.
+    pub fn aside_done(&self) -> u64 {
+        self.aside.as_ref().map_or(0, |(_, done)| *done)
+    }
+
     pub fn current(&self) -> Option<TransferProgress> {
         self.last
     }
@@ -170,6 +190,13 @@ impl Transfers {
         let Some(id) = file["id"].as_i64() else {
             return;
         };
+        if let Some((aside, done)) = self.aside.as_mut()
+            && file["remote"]["unique_id"].as_str() == Some(aside)
+            && file["remote"]["is_uploading_active"] != true
+        {
+            *done = file["local"]["downloaded_size"].as_u64().unwrap_or(0);
+            return;
+        }
         let total = file["size"]
             .as_u64()
             .filter(|size| *size > 0)
@@ -391,6 +418,27 @@ mod tests {
         // The repeated update did not notify twice; the end is reported.
         assert_eq!(seen.lock().unwrap().len(), 4);
         assert_eq!(seen.lock().unwrap().last(), Some(&None));
+    }
+
+    #[test]
+    fn a_file_read_by_a_check_stays_out_of_the_bar() {
+        let moving = |id: i64, name: &str, done: u64| {
+            json!({"@type":"updateFile","file":{"id":id,"size":900_000,
+                "local":{"is_downloading_active":true,"downloaded_size":done},
+                "remote":{"is_uploading_active":false,"unique_id":name}}})
+        };
+        let mut transfers = Transfers::default();
+        transfers.observe(&moving(1, "checked", 1_000));
+        transfers.set_aside(Some("checked".into()));
+        assert_eq!(transfers.current(), None);
+        transfers.observe(&moving(1, "checked", 400_000));
+        transfers.observe(&moving(2, "asked", 100_000));
+        assert_eq!(transfers.current().map(|p| p.done), Some(100_000));
+        assert_eq!(transfers.aside_done(), 400_000);
+        // The user asks for the same file: it is theirs to see.
+        transfers.set_aside(None);
+        transfers.observe(&moving(1, "checked", 500_000));
+        assert_eq!(transfers.current().map(|p| p.done), Some(600_000));
     }
 
     #[test]

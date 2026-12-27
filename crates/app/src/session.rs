@@ -189,7 +189,13 @@ pub struct Session {
     /// Messages GramVault itself is deleting (a cancelled send, a permanent
     /// deletion): their removal does not revoke the authority.
     own_deletions: std::collections::BTreeSet<i64>,
+    /// Messages of the selected channel deleted for good by others (#124),
+    /// with their chat: until the open archive looks for its own among them.
+    deleted: Vec<(i64, i64)>,
 }
+
+/// Bound of `deleted`: a presence check finds the rest.
+const DELETED: usize = 10_000;
 
 /// Bound of `own_deletions`: older expectations are dropped first.
 const OWN_DELETIONS: usize = 1024;
@@ -230,6 +236,7 @@ impl Session {
             bootstrap_message: None,
             full_scan_required: false,
             own_deletions: std::collections::BTreeSet::new(),
+            deleted: Vec::new(),
         })
     }
 
@@ -263,6 +270,10 @@ impl Session {
             self.own_deletions.remove(&id);
         }
         true
+    }
+
+    pub(crate) fn take_deleted(&mut self) -> Vec<(i64, i64)> {
+        std::mem::take(&mut self.deleted)
     }
 
     pub fn auth(&self) -> &AuthMachine {
@@ -398,6 +409,23 @@ impl Session {
             && self.own_deletion(update)
         {
             return Ok(SessionEffect::None);
+        }
+        // Leaving TDLib's own database is not a deletion.
+        if update["@type"] == "updateDeleteMessages"
+            && update["is_permanent"] == true
+            && update["from_cache"] != true
+            && self
+                .selected_channel()
+                .is_some_and(|selection| update["chat_id"].as_i64() == Some(selection.chat_id))
+        {
+            let chat = update["chat_id"].as_i64().unwrap_or_default();
+            let ids = update["message_ids"].as_array().into_iter().flatten();
+            let room = DELETED.saturating_sub(self.deleted.len());
+            self.deleted.extend(
+                ids.filter_map(Value::as_i64)
+                    .map(|id| (chat, id))
+                    .take(room),
+            );
         }
         if let Some(reason) = self.selected_channel().and_then(|selection| {
             let chat = Some(selection.chat_id);

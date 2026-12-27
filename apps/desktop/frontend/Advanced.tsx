@@ -8,6 +8,7 @@ import { PICTURE_FITS, previews, setPreviews, type PreviewSetting } from './prev
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState } from 'react';
+import { ChecksCard } from './ChecksCard';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
 import { readCatalogCheck } from './catalogCheck';
 import { readRestoreCheck, type RestoreCheck } from './restoreCheck';
@@ -368,17 +369,17 @@ function SpaceCard({ live }: { live: Live }) {
 }
 
 /**
- * The tools of Maintenance (#95). The two checks people need come first, in
- * plain words; the detailed tools stay for bug reports. The queue of changes
+ * The tools of Maintenance (#95), after the archive checks (#124). The one
+ * people need comes first, in plain words; the detailed tools stay for bug reports. The queue of changes
  * waiting is shown by Transfers.
  */
 type Tool = { command: string; extra?: Record<string, unknown>; title: Key; text: Key; run?: Key };
 const checkTools: Tool[] = [
-  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.checkArchive', text: 'settings.maintenance.checkArchiveText', run: 'settings.maintenance.check' },
   { command: 'verify_restore', title: 'settings.maintenance.tryRestore', text: 'settings.maintenance.tryRestoreText', run: 'settings.maintenance.tryRestoreRun' },
 ];
 const technicalTools: Tool[] = [
   { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
+  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
   { command: 'check_catalog', title: 'settings.maintenance.checkCatalog', text: 'settings.maintenance.checkCatalogText' },
   { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
 ];
@@ -438,6 +439,7 @@ function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: str
 function MaintenanceCards({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
   const { t } = useI18n();
   return <>
+    {open && <ChecksCard live={live} size={size} />}
     <section className="settings-card" aria-label={t('settings.maintenance.title')}>
       <ul className="tool-list">
         {checkTools.map((tool) => <ToolRow key={tool.command} tool={tool} live={live} busy={busy} open={open} />)}

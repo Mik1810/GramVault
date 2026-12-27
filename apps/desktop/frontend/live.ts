@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
 import { readFinishedPoll } from './finishedPoll';
+import { readAutoCheck, worthTelling, type AutoCheckDays, type CheckState } from './archiveChecks';
 import { useNotices, type Notices } from './notices';
 import type { Rebuild } from './rebuildProgress';
 import type { Queued } from './forkQueue';
@@ -17,6 +18,8 @@ export type Snapshot = {
   vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
   /** A checkpoint asked for is being published; other commands go on. */
   checkpointing?: boolean;
+  /** The archive check going on (#124). */
+  check?: CheckState | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
   /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */
@@ -114,7 +117,9 @@ export function useLive(): Live {
     const { finished, through, gap } = readFinishedPoll(finishedThrough.current, view);
     if (finished.length > 0) {
       // Periodic reads (the Transfers page) must not push other results out.
-      const shown = finished.filter((item) => !['transfers', 'auto_checkpoint', 'checkpoint_status'].includes(item.command));
+      const shown = finished.filter((item) => !['transfers', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check'].includes(item.command)
+        // Settings shows how a check went; elsewhere only what an automatic one found.
+        && !(item.ok && (item.command === 'start_check' || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
       if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 64));
       const ok = finished.filter((item) => item.ok);
       if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
@@ -208,11 +213,13 @@ export function useLive(): Live {
   const previewsOn = useSyncExternalStore(onPreviews, () => previews().on);
   useEffect(() => { void invoke('set_previews', { on: previewsOn }).catch(() => undefined); }, [previewsOn]);
 
-  // The driver makes no automatic checkpoint until told the setting: tell
-  // it each time an archive opens.
+  // The driver makes no automatic checkpoint or check until told the
+  // settings: tell it each time an archive opens.
   const vaultOpen = !!status?.snapshot?.vault_open;
   useEffect(() => {
-    if (vaultOpen) void send(autoCheckpointCommand());
+    if (!vaultOpen) return;
+    void send(autoCheckpointCommand());
+    void send(autoCheckCommand());
   }, [vaultOpen, send]);
 
   const notices = useNotices(openVault(status), results);
@@ -284,6 +291,21 @@ export function autoCheckpointCommand(setting: AutoCheckpointSetting = autoCheck
   return { command: 'auto_checkpoint', every: setting.on ? setting.every : 0, prune: setting.prune === true };
 }
 
+const AUTO_CHECK = 'gramvault.autoCheck';
+
+/** Days between two automatic quick checks (#124); 0, the default, is never. */
+export function autoCheck(): AutoCheckDays {
+  try { return readAutoCheck(window.localStorage.getItem(AUTO_CHECK)); } catch { return 0; }
+}
+
+export function setAutoCheck(days: AutoCheckDays) {
+  try { window.localStorage.setItem(AUTO_CHECK, String(days)); } catch { /* stays off */ }
+}
+
+export function autoCheckCommand(days: AutoCheckDays = autoCheck()): Command {
+  return { command: 'auto_check', days };
+}
+
 /**
  * Opening a file saves it in the same folder as Scarica (reusing a copy
  * already there and intact) and opens it from there.
@@ -300,7 +322,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

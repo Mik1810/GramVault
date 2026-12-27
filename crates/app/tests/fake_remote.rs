@@ -34,6 +34,9 @@ mod sync_flow;
 #[path = "support/reconcile_flow.rs"]
 mod reconcile_flow;
 
+#[path = "support/checks_flow.rs"]
+mod checks_flow;
+
 #[path = "support/versions_flow.rs"]
 mod versions_flow;
 

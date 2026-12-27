@@ -35,6 +35,16 @@ pub enum LiveError {
     AuthTimeout,
 }
 
+/// The document an archive check (#124) is downloading. Kept apart from the
+/// user's downloads, which may want the same file.
+pub(crate) struct Checked {
+    pub(crate) document: RemoteLocator,
+    pub(crate) file: i32,
+    /// Its bytes are all here and being compared.
+    pub(crate) comparing:
+        Option<tokio::task::JoinHandle<Result<bool, crate::transfers::StagingError>>>,
+}
+
 pub struct LiveSession {
     client: Option<Client>,
     updates: mpsc::Receiver<Observation>,
@@ -47,6 +57,7 @@ pub struct LiveSession {
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
     fetching: BTreeMap<RemoteLocator, i32>,
+    pub(crate) checked: Option<Checked>,
     pictures: crate::previews::PictureMaker,
     pictures_read: bool,
 }
@@ -97,6 +108,7 @@ impl LiveSession {
             transfers: Default::default(),
             rebuild: Default::default(),
             fetching: BTreeMap::new(),
+            checked: None,
             pictures: Default::default(),
             pictures_read: false,
         };
@@ -175,6 +187,21 @@ impl LiveSession {
         self.transfers.current()
     }
 
+    /// The file an archive check downloads (#124): not shown in the bar.
+    pub(crate) fn set_download_aside(&mut self, unique_id: Option<String>) {
+        self.transfers.set_aside(unique_id);
+    }
+
+    pub(crate) fn aside_done(&self) -> u64 {
+        self.transfers.aside_done()
+    }
+
+    /// Chat and message of documents another device deleted from the channel
+    /// selected then.
+    pub(crate) fn take_deleted(&mut self) -> Vec<(i64, i64)> {
+        self.session.take_deleted()
+    }
+
     /// The frame of a file in parts being downloaded (#87), for the bar.
     pub fn set_download_frame(&mut self, frame: Option<crate::transfer_progress::Frame>) {
         self.transfers.set_frame(frame);
@@ -211,6 +238,11 @@ impl LiveSession {
             Some(file) => self.fetching.insert(document, file),
             None => self.fetching.remove(&document),
         };
+    }
+
+    /// Whether a download of the user was left going on `document`.
+    pub(crate) fn is_fetching(&self, document: RemoteLocator) -> bool {
+        self.fetching.contains_key(&document)
     }
 
     /// The file of `document` when its download was left going.

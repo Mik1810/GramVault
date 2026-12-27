@@ -4,7 +4,19 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Archive check** in Settings, Maintenance. A quick check looks at the list of
+  files and at whether each one is still on Telegram, without downloading
+  anything; a full one also downloads every file and compares its content. Missing,
+  damaged and unchecked files are listed apart, each check shows its date, and one
+  that was stopped goes on with what is left. It can run by itself every week or
+  every month while GramVault is open; nothing is ever repaired or deleted (#124).
+
 ### Fixed
+
+- A file deleted from the channel while GramVault was closed is now found: the
+  check asks Telegram's servers instead of trusting what this PC remembers (#124).
 
 - An export says it is complete only when every file is there and matches its
   fingerprint; otherwise the notice names the files that are missing or

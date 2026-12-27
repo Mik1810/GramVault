@@ -7,7 +7,9 @@
 //! password) only reach [`AuthInput`]: they are never echoed in a snapshot,
 //! an outcome or a log line.
 use crate::live_session::{LiveError, LiveSession};
-use crate::recovery::{CheckpointJob, CheckpointStep};
+use crate::recovery::{
+    ArchiveCheck, CheckScope, CheckStage, CheckStep, CheckpointJob, CheckpointStep,
+};
 use crate::stream::{OpenStream, Player};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
@@ -337,6 +339,19 @@ pub enum Command {
     CheckCatalog,
     /// Space taken by the archive's files; local read.
     StorageSpace,
+    /// Starts an archive check (#124), which goes on beside other commands.
+    /// Reads only.
+    StartCheck {
+        scope: CheckScope,
+    },
+    StopCheck,
+    /// What the archive checks found; local read.
+    CheckStatus,
+    /// A quick check every `days` while the app is open; 0 never. Set by
+    /// the window from Settings.
+    AutoCheck {
+        days: u32,
+    },
     Reconcile {
         #[serde(default = "default_copy_checks")]
         copy_checks: u64,
@@ -394,6 +409,8 @@ pub enum CommandError {
     CopyChecks,
     #[error("checkpoint frequency out of range")]
     CheckpointEvery,
+    #[error("check frequency out of range")]
+    CheckEvery,
     #[error("confirmation needs the channel and the genesis hash")]
     Confirmation,
     #[error("authentication state changed since the request")]
@@ -497,6 +514,10 @@ impl Command {
             Self::VerifyRestore => "verify_restore",
             Self::CheckCatalog => "check_catalog",
             Self::StorageSpace => "storage_space",
+            Self::StartCheck { .. } => "start_check",
+            Self::StopCheck => "stop_check",
+            Self::CheckStatus => "check_status",
+            Self::AutoCheck { .. } => "auto_check",
             Self::Reconcile { .. } => "reconcile",
             Self::Close => "close",
             Self::Logout => "logout",
@@ -590,6 +611,7 @@ impl Command {
             Self::Reconcile { copy_checks } if *copy_checks > MAX_COPY_CHECKS => {
                 Err(CommandError::CopyChecks)
             }
+            Self::AutoCheck { days } if *days > MAX_CHECK_DAYS => Err(CommandError::CheckEvery),
             Self::AutoCheckpoint { every, .. } if *every > MAX_CHECKPOINT_EVERY => {
                 Err(CommandError::CheckpointEvery)
             }
@@ -678,6 +700,9 @@ impl Command {
                 | Self::CheckpointStatus
                 | Self::CheckCatalog
                 | Self::StorageSpace
+                | Self::StopCheck
+                | Self::CheckStatus
+                | Self::AutoCheck { .. }
                 | Self::CancelOperation { .. }
                 | Self::Close
                 | Self::Logout
@@ -778,6 +803,8 @@ pub struct Snapshot {
     pub busy: Option<&'static str>,
     /// A checkpoint asked for is being published; other commands go on.
     pub checkpointing: bool,
+    /// The archive check going on (#124).
+    pub check: Option<CheckState>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
     pub connection: String,
     /// The signed-in Telegram account, for the File Explorer folders (#52).
@@ -833,6 +860,7 @@ impl Snapshot {
             vault_encrypted: vault.is_some_and(LiveVault::encrypted),
             busy,
             checkpointing: false,
+            check: None,
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
             pending_operations: work.operations,
@@ -857,6 +885,7 @@ impl Snapshot {
             vault_encrypted: false,
             busy: None,
             checkpointing: false,
+            check: None,
             connection: "Unknown".into(),
             account_id: None,
             pending_operations: None,
@@ -1109,6 +1138,139 @@ pub(crate) fn recheck_worth_showing(report: &Value, known: &Value) -> bool {
         || report["replay_applied"].as_u64().unwrap_or(0) > 0
 }
 
+/// Label of the end of an archive check (#124).
+pub const ARCHIVE_CHECK: &str = "archive_check_done";
+/// Longest time between two automatic checks.
+const MAX_CHECK_DAYS: u32 = 366;
+/// How often the driver looks whether an automatic check is due.
+const CHECK_LOOK_EVERY: Duration = Duration::from_secs(60);
+/// Wait after an automatic check that could not be made.
+const CHECK_RETRY: Duration = Duration::from_secs(15 * 60);
+/// Wait after the user stopped a check, whoever began it.
+const CHECK_STOPPED: Duration = Duration::from_secs(24 * 3600);
+/// Refusals in a row that end a check: one may come from a connection that is
+/// just changing.
+const CHECK_REFUSED: u32 = 3;
+/// Between two steps of a check that has more to do at once.
+const CHECK_POLL: Duration = Duration::from_millis(50);
+
+/// Why a check is not going on now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckPause {
+    /// No connection, or the archive's channel cannot be read now.
+    Network,
+    /// The user's own transfers go first.
+    Transfers,
+}
+
+/// The archive check going on, as the window shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CheckState {
+    pub scope: CheckScope,
+    /// Started by the driver.
+    pub automatic: bool,
+    pub stage: CheckStage,
+    pub done: u64,
+    pub total: u64,
+    pub paused: Option<CheckPause>,
+}
+
+struct Checking {
+    job: ArchiveCheck,
+    work: PathBuf,
+    automatic: bool,
+    paused: Option<CheckPause>,
+    /// Its last step has more to do at once.
+    busy: bool,
+    refused: u32,
+    /// Bytes here of the document being read; they stay while it waits.
+    reading: u64,
+}
+
+impl Checking {
+    fn state(&self, live: &LiveSession) -> CheckState {
+        let progress = self.job.progress();
+        let waiting = if self.paused.is_some() {
+            self.reading
+        } else {
+            0
+        };
+        CheckState {
+            scope: self.job.scope(),
+            automatic: self.automatic,
+            stage: progress.stage,
+            done: (progress.done + live.aside_done().max(waiting)).min(progress.total),
+            total: progress.total,
+            paused: self.paused,
+        }
+    }
+
+    fn new(job: ArchiveCheck, work: PathBuf, automatic: bool) -> Self {
+        Self {
+            job,
+            work,
+            automatic,
+            paused: None,
+            busy: true,
+            refused: 0,
+            reading: 0,
+        }
+    }
+
+    async fn end(self, live: &mut LiveSession, open: Option<&LiveVault>) {
+        if let Some(open) = open {
+            open.stop_check_download(live, false).await;
+        }
+        let _ = std::fs::remove_dir_all(&self.work);
+    }
+}
+
+/// Automatic quick checks (#124): off until the window sends its setting. One
+/// overdue runs at the first quiet moment, so nothing is lost while closed.
+#[derive(Debug, Default)]
+pub(crate) struct AutoCheck {
+    days: u32,
+    not_before: Option<Instant>,
+}
+
+impl AutoCheck {
+    pub(crate) fn set(&mut self, days: u32) {
+        *self = Self {
+            days,
+            not_before: None,
+        };
+    }
+
+    pub(crate) fn due_to_look(&self, now: Instant) -> bool {
+        self.days > 0 && self.not_before.is_none_or(|at| now >= at)
+    }
+
+    pub(crate) fn looked(&mut self, now: Instant) {
+        self.not_before = Some(now + CHECK_LOOK_EVERY);
+    }
+
+    pub(crate) fn failed(&mut self, now: Instant) {
+        self.not_before = Some(now + CHECK_RETRY);
+    }
+
+    pub(crate) fn stopped(&mut self, now: Instant) {
+        self.not_before = Some(now + CHECK_STOPPED);
+    }
+
+    /// Whether the check that ended at `last` is old enough at `now`, both in
+    /// Unix seconds. One in the future comes from a clock set back.
+    pub(crate) fn wanted(&self, last: Option<i64>, now: i64) -> bool {
+        last.is_none_or(|last| last > now || now - last >= i64::from(self.days) * 86_400)
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// Label of a checkpoint the driver created by itself.
 pub const AUTO_CHECKPOINT: &str = "auto_checkpoint_done";
 /// Label of a cleanup of superseded checkpoints the driver ran (#65).
@@ -1337,6 +1499,15 @@ impl Watching {
     }
 }
 
+/// What goes on beside the commands and ends with the archive.
+struct Beside {
+    /// The archive check going on, a short step at a time.
+    checking: Option<Checking>,
+    /// Chat and message of deletions heard of and not looked into yet.
+    gone: Vec<(i64, i64)>,
+    watching: Watching,
+}
+
 struct Publishing<I> {
     job: CheckpointJob,
     /// Not before this: an unconfirmed send is looked for now and then.
@@ -1408,9 +1579,13 @@ pub async fn run<I>(
 ) -> Result<Exit, LiveError> {
     let mut vault: Option<LiveVault> = None;
     let mut publishing = None;
-    let mut watching = Watching {
-        player: sink.player().unwrap_or_default(),
-        open: None,
+    let mut beside = Beside {
+        checking: None,
+        gone: Vec::new(),
+        watching: Watching {
+            player: sink.player().unwrap_or_default(),
+            open: None,
+        },
     };
     let exit = drive(
         live,
@@ -1419,10 +1594,13 @@ pub async fn run<I>(
         sink,
         &mut vault,
         &mut publishing,
-        &mut watching,
+        &mut beside,
     )
     .await;
-    watching.close(live).await;
+    beside.watching.close(live).await;
+    if let Some(current) = beside.checking.take() {
+        current.end(live, vault.as_ref()).await;
+    }
     // However the session ends, a checkpoint in progress is given up and
     // whoever asked for it is told.
     if let Some(mut current) = publishing.take() {
@@ -1447,8 +1625,13 @@ async fn drive<I>(
     vault: &mut Option<LiveVault>,
     // The checkpoint being published, a document at a time.
     publishing: &mut Option<Publishing<I>>,
-    watching: &mut Watching,
+    beside: &mut Beside,
 ) -> Result<Exit, LiveError> {
+    let Beside {
+        checking,
+        gone,
+        watching,
+    } = beside;
     let mut last = None::<Snapshot>;
     let mut work = Work::default();
     let mut background = Background::default();
@@ -1474,6 +1657,7 @@ async fn drive<I>(
     let mut checks = ChannelCheck::default();
     let mut sweep = CopySweep::default();
     let mut auto_checkpoint = AutoCheckpoint::default();
+    let mut auto_check = AutoCheck::default();
     // The archive's channel as opened in TDLib, so that its new messages
     // arrive as updates (STORAGE-02), and the read-only state last reported.
     let mut open_chat = None::<i64>;
@@ -1501,6 +1685,36 @@ async fn drive<I>(
             }
         }
         checks.observe(live.session().connection());
+        if let Some(open) = vault.as_ref() {
+            gone.extend(live.take_deleted());
+            // A few at a time, and only while the channel can answer: losing
+            // access to it is not a deletion.
+            for _ in 0..5 {
+                if live.session().connection() != crate::session::Connection::Ready
+                    || live.session().destination().is_err()
+                {
+                    break;
+                }
+                let Some(message) = gone.last().copied() else {
+                    break;
+                };
+                match open.note_deleted(live, message).await {
+                    Ok(marked) => {
+                        gone.pop();
+                        if marked {
+                            tracing::info!(event = "copy_deleted_elsewhere");
+                            sink.catalog_changed();
+                        }
+                    }
+                    // Asked again at the next turn, behind the others.
+                    Err(error) => {
+                        tracing::warn!(event = "deletion_not_noted", error = %error);
+                        gone.rotate_right(1);
+                        break;
+                    }
+                }
+            }
+        }
         let queue_ready = work.downloads.unwrap_or(0) > 0
             && live.session().connection() == crate::session::Connection::Ready;
         let task = reads
@@ -1509,6 +1723,7 @@ async fn drive<I>(
             .or(queue_ready.then_some("download_file"));
         let mut snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, work, task);
         snapshot.checkpointing = asked_for(publishing);
+        snapshot.check = checking.as_ref().map(|current| current.state(live));
         if last.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             last = Some(snapshot);
@@ -1526,6 +1741,8 @@ async fn drive<I>(
         // followed as often as downloads.
         let tick = if !reads.is_empty() || !hydrating.is_empty() || queue_ready {
             READ_POLL
+        } else if let Some(current) = checking.as_ref() {
+            if current.busy { CHECK_POLL } else { READ_POLL }
         } else if work.total().unwrap_or(0) > 0 {
             step_wait.min(REFRESH)
         } else {
@@ -1556,6 +1773,93 @@ async fn drive<I>(
                     }
                 }
                 hydrating = still;
+            }
+            // An archive check, a short step at a time. Its downloads leave
+            // the line to the user's own transfers.
+            if let Some(open) = vault.as_ref()
+                && let Some(current) = checking.as_mut()
+            {
+                let reachable = live.session().connection() == crate::session::Connection::Ready
+                    && live.session().destination().is_ok();
+                let others = !reads.is_empty()
+                    || !hydrating.is_empty()
+                    || watching.open.is_some()
+                    || work.downloads.unwrap_or(0) > 0
+                    || live.transfer_progress().is_some();
+                let paused = if !reachable {
+                    Some(CheckPause::Network)
+                } else if others && current.job.stage() == CheckStage::Content {
+                    Some(CheckPause::Transfers)
+                } else {
+                    None
+                };
+                if paused == Some(CheckPause::Transfers) && current.paused != paused {
+                    open.stop_check_download(live, true).await;
+                }
+                if paused.is_none() {
+                    current.reading = live.aside_done();
+                }
+                current.paused = paused;
+                current.busy = false;
+                if paused.is_none() {
+                    let outcome = open
+                        .step_archive_check(live, &mut current.job, &current.work)
+                        .await;
+                    let refused = matches!(
+                        outcome,
+                        Err(crate::vault::VaultError::Recovery(
+                            crate::recovery::RecoveryError::Denied
+                        ))
+                    );
+                    current.refused = if refused { current.refused + 1 } else { 0 };
+                    let ended = match outcome {
+                        Err(_) if refused && current.refused < CHECK_REFUSED => {
+                            current.paused = Some(CheckPause::Network);
+                            None
+                        }
+                        Ok(CheckStep::Working) => {
+                            current.busy = true;
+                            None
+                        }
+                        Ok(CheckStep::Waiting) => None,
+                        Ok(CheckStep::Done) => Some(Ok(())),
+                        Err(error) => Some(Err(error)),
+                    };
+                    if let Some(ended) = ended
+                        && let Some(current) = checking.take()
+                    {
+                        let automatic = current.automatic;
+                        if automatic && ended.is_err() {
+                            auto_check.failed(Instant::now());
+                        }
+                        tracing::info!(event = "archive_checked", automatic, ok = ended.is_ok());
+                        current.end(live, Some(open)).await;
+                        // Files may have become missing, or be back.
+                        sink.catalog_changed();
+                        match ended {
+                            // Nobody asked: it is tried again later.
+                            Err(error) if automatic => {
+                                tracing::warn!(event = "auto_check_failed", error = %error)
+                            }
+                            // With its archive: another may be open by then.
+                            Err(error) => sink.background(
+                                ARCHIVE_CHECK,
+                                Ok(json!({
+                                    "vault_id": open.vault().as_uuid(),
+                                    "automatic": false,
+                                    "error": UserError::from(error),
+                                })),
+                            ),
+                            Ok(()) => {
+                                let outcome = open.check_status().await.map(|mut status| {
+                                    status["automatic"] = json!(automatic);
+                                    status
+                                });
+                                sink.background(ARCHIVE_CHECK, outcome.map_err(UserError::from));
+                            }
+                        }
+                    }
+                }
             }
             let now = Instant::now();
             // Housekeeping waits for a pause in the commands, as the queue and
@@ -1886,6 +2190,36 @@ async fn drive<I>(
                 }
             } else if quiet
                 && let Some(open) = vault.as_ref()
+                && checking.is_none()
+                && publishing.is_none()
+                && auto_check.due_to_look(now)
+                && checks.due(open.vault(), now).is_none()
+                && work.total() == Some(0)
+                && work.downloads == Some(0)
+                && reads.is_empty()
+                && live.session().connection() == crate::session::Connection::Ready
+                && live.session().destination().is_ok()
+            {
+                auto_check.looked(now);
+                let begun = match open.last_presence_check().await {
+                    Ok(last) if auto_check.wanted(last, unix_now()) => {
+                        open.begin_archive_check(CheckScope::Quick).map(Some)
+                    }
+                    Ok(_) => Ok(None),
+                    Err(error) => Err(error),
+                };
+                match begun {
+                    Ok(Some((job, work))) => {
+                        *checking = Some(Checking::new(job, work, true));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        auto_check.failed(now);
+                        tracing::warn!(event = "auto_check_failed", error = %error);
+                    }
+                }
+            } else if quiet
+                && let Some(open) = vault.as_ref()
                 && watching.open.is_none()
                 && tidied.is_none_or(|at| now.saturating_duration_since(at) >= TIDY_EVERY)
                 // The total leaves the downloads out.
@@ -1938,6 +2272,9 @@ async fn drive<I>(
         // the one being published is given up.
         if command.leaves_archive() {
             watching.close(live).await;
+            if let Some(current) = checking.take() {
+                current.end(live, vault.as_ref()).await;
+            }
         }
         if command.leaves_archive()
             && let Some(mut current) = publishing.take()
@@ -1968,6 +2305,41 @@ async fn drive<I>(
                     open.abandon_checkpoint(&mut current.job).await;
                 }
                 sink.finished(id, label, Ok(json!({ "every": every, "prune": prune })));
+            }
+            Command::AutoCheck { days } => {
+                auto_check.set(days);
+                if days == 0
+                    && checking.as_ref().is_some_and(|current| current.automatic)
+                    && let Some(current) = checking.take()
+                {
+                    current.end(live, vault.as_ref()).await;
+                }
+                sink.finished(id, label, Ok(json!({ "days": days })));
+            }
+            Command::StartCheck { scope } => {
+                let Some(open) = vault.as_ref() else {
+                    sink.finished(id, label, Err(UserError::from(CommandError::NoVault)));
+                    continue;
+                };
+                // What the user asks for now replaces one going on.
+                if let Some(current) = checking.take() {
+                    current.end(live, Some(open)).await;
+                }
+                match open.begin_archive_check(scope) {
+                    Ok((job, work)) => {
+                        *checking = Some(Checking::new(job, work, false));
+                        sink.finished(id, label, Ok(Value::Null));
+                    }
+                    Err(error) => sink.finished(id, label, Err(UserError::from(error))),
+                }
+            }
+            Command::StopCheck => {
+                if let Some(current) = checking.take() {
+                    // Not started again by itself a minute later.
+                    auto_check.stopped(Instant::now());
+                    current.end(live, vault.as_ref()).await;
+                }
+                sink.finished(id, label, Ok(Value::Null));
             }
             // Published a document at a time like the automatic one, and
             // answered when it is complete.
@@ -2073,6 +2445,7 @@ async fn drive<I>(
                 let mut busy =
                     Snapshot::of(live, challenge, vault.as_ref(), Some(label), work, task);
                 busy.checkpointing = asked_for(publishing);
+                busy.check = checking.as_ref().map(|current| current.state(live));
                 sink.state(&busy);
                 last = Some(busy);
                 // Reads belong to the open vault: a vault change ends them.
@@ -2401,6 +2774,7 @@ async fn execute(
                 Command::VerifyRestore => open.verify_restore(live).await,
                 Command::CheckCatalog => open.check_catalog().await,
                 Command::StorageSpace => open.storage_space().await,
+                Command::CheckStatus => open.check_status().await,
                 Command::Reconcile { copy_checks } => {
                     open.reconcile(live, copy_checks, "command", true).await
                 }

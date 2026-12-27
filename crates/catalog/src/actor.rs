@@ -157,6 +157,32 @@ enum Request {
         Reply<Vec<CopyToCheck>>,
     ),
     RecoveryCounts(VaultId, Reply<RecoveryCounts>),
+    Documents(
+        VaultId,
+        std::ops::Range<i64>,
+        Option<String>,
+        bool,
+        u16,
+        Reply<Vec<crate::checks::StoredDocument>>,
+    ),
+    NewestDocument(VaultId, Reply<i64>),
+    MarkSeen(VaultId, Vec<RemoteLocator>, Timestamp, Reply<()>),
+    RecordContent(VaultId, RemoteLocator, bool, Timestamp, Reply<()>),
+    BeginCheck(VaultId, crate::checks::CheckKind, Timestamp, Reply<()>),
+    FinishCheck(
+        VaultId,
+        crate::checks::CheckKind,
+        (String, i64),
+        Timestamp,
+        String,
+        Reply<()>,
+    ),
+    CheckRun(
+        VaultId,
+        crate::checks::CheckKind,
+        Reply<Option<crate::checks::CheckRun>>,
+    ),
+    CheckStatus(VaultId, Reply<crate::checks::CheckStatus>),
     RecordDuplicateCopies(VaultId, Reply<u64>),
     CheckpointRecords(VaultId, PathBuf, Reply<CheckpointSnapshot>),
     RestoreCheckpoint(Box<VaultSeed>, u64, Hash256, PathBuf, Reply<()>),
@@ -498,6 +524,75 @@ impl CatalogHandle {
     ) -> Result<Vec<CopyToCheck>, CatalogError> {
         self.call(|r| Request::CopiesToCheck(vault, availability, after_message, limit, r))
             .await
+    }
+    /// See [`crate::checks`] (#124), as the calls below.
+    /// Documents after `range.start` and up to `range.end`, included.
+    pub async fn stored_documents(
+        &self,
+        vault: VaultId,
+        range: std::ops::Range<i64>,
+        unverified_since: Option<String>,
+        newest_first: bool,
+        limit: u16,
+    ) -> Result<Vec<crate::checks::StoredDocument>, CatalogError> {
+        self.call(|r| Request::Documents(vault, range, unverified_since, newest_first, limit, r))
+            .await
+    }
+    /// The newest document the archive knows of; 0 without any.
+    pub async fn newest_document(&self, vault: VaultId) -> Result<i64, CatalogError> {
+        self.call(|r| Request::NewestDocument(vault, r)).await
+    }
+    pub async fn mark_seen(
+        &self,
+        vault: VaultId,
+        documents: Vec<RemoteLocator>,
+        at: Timestamp,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::MarkSeen(vault, documents, at, r))
+            .await
+    }
+    pub async fn record_content(
+        &self,
+        vault: VaultId,
+        document: RemoteLocator,
+        damaged: bool,
+        at: Timestamp,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::RecordContent(vault, document, damaged, at, r))
+            .await
+    }
+    pub async fn begin_check(
+        &self,
+        vault: VaultId,
+        kind: crate::checks::CheckKind,
+        at: Timestamp,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::BeginCheck(vault, kind, at, r)).await
+    }
+    pub async fn finish_check(
+        &self,
+        vault: VaultId,
+        kind: crate::checks::CheckKind,
+        since: String,
+        through: i64,
+        at: Timestamp,
+        detail: String,
+    ) -> Result<(), CatalogError> {
+        self.call(|r| Request::FinishCheck(vault, kind, (since, through), at, detail, r))
+            .await
+    }
+    pub async fn check_run(
+        &self,
+        vault: VaultId,
+        kind: crate::checks::CheckKind,
+    ) -> Result<Option<crate::checks::CheckRun>, CatalogError> {
+        self.call(|r| Request::CheckRun(vault, kind, r)).await
+    }
+    pub async fn check_status(
+        &self,
+        vault: VaultId,
+    ) -> Result<crate::checks::CheckStatus, CatalogError> {
+        self.call(|r| Request::CheckStatus(vault, r)).await
     }
     pub async fn recovery_counts(&self, vault: VaultId) -> Result<RecoveryCounts, CatalogError> {
         self.call(|r| Request::RecoveryCounts(vault, r)).await
@@ -926,6 +1021,40 @@ impl Catalog {
                         }
                         Request::CopiesToCheck(v, a, after, limit, r) => {
                             let _ = r.send(content::copies_to_check(&conn, v, a, after, limit));
+                        }
+                        Request::NewestDocument(v, r) => {
+                            let _ = r.send(crate::checks::newest(&conn, v));
+                        }
+                        Request::Documents(v, range, since, newest_first, limit, r) => {
+                            let _ = r.send(crate::checks::documents(
+                                &conn,
+                                v,
+                                range.start,
+                                range.end,
+                                since.as_deref(),
+                                newest_first,
+                                limit,
+                            ));
+                        }
+                        Request::MarkSeen(v, seen, t, r) => {
+                            let _ = r.send(crate::checks::mark_seen(&mut conn, v, &seen, &t));
+                        }
+                        Request::RecordContent(v, l, damaged, t, r) => {
+                            let _ = r.send(crate::checks::record_content(&conn, v, l, damaged, &t));
+                        }
+                        Request::BeginCheck(v, kind, t, r) => {
+                            let _ = r.send(crate::checks::begin_run(&mut conn, v, kind, &t));
+                        }
+                        Request::FinishCheck(v, kind, (since, through), t, detail, r) => {
+                            let _ = r.send(crate::checks::finish_run(
+                                &mut conn, v, kind, &since, through, &t, &detail,
+                            ));
+                        }
+                        Request::CheckRun(v, kind, r) => {
+                            let _ = r.send(crate::checks::run(&conn, v, kind));
+                        }
+                        Request::CheckStatus(v, r) => {
+                            let _ = r.send(crate::checks::status(&mut conn, v));
                         }
                         Request::RecoveryCounts(v, r) => {
                             let _ = r.send(content::recovery_counts(&conn, v));

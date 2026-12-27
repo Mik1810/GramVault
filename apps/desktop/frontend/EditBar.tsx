@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { Entry, Folder } from './demo';
+import { checkRows, type CheckEnd, type CheckStatus } from './archiveChecks';
 import { startDownloads } from './downloads';
 import { readExport } from './exportResult';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
@@ -31,7 +32,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -127,6 +128,15 @@ function outcome(item: Finished): string {
       const problems = checkProblems(item.result).join(' - ');
       const applied = check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : '';
       return [problems ? t('toast.checkProblems', { problems }) : '', applied].filter(Boolean).join(' ') || t('toast.checkOk');
+    }
+    case 'archive_check_done': {
+      // Only one that failed, or an automatic one that found something.
+      const { error } = item.result as CheckEnd;
+      if (error) return t('toast.failed', { title, error: errorText(error) });
+      const [list, presence] = checkRows(item.result as CheckStatus, null);
+      const found = [list.problems.length ? t('settings.checks.listProblems', { count: list.problems.length }) : '',
+        presence.bad.count ? t('settings.checks.missing', { count: presence.bad.count }) : ''].filter(Boolean).join(', ');
+      return t('toast.archiveCheck', { found });
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;

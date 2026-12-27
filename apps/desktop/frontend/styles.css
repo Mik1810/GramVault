@@ -731,6 +731,38 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .usage dd { margin: 0; }
 .settings .tool-list li { padding: 8px 10px; }
 
+/* Archive checks (#124): three results that open on their details. */
+.check-card > .settings-row:first-child { min-height: 32px; }
+.check-rows { display: grid; }
+.check-rows > div + div { border-top: 1px solid var(--stroke); }
+.check-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; width: 100%; padding: 11px 0; text-align: left; }
+button.check-row:hover { background: var(--hover); box-shadow: -8px 0 0 var(--hover), 8px 0 0 var(--hover); }
+.check-text { display: grid; gap: 2px; min-width: 0; }
+.check-text > span { font-size: .92308rem; }
+.check-icon, .check-chevron { width: 18px; height: 18px; color: var(--subtle); }
+.check-icon[data-tone=ok] { color: var(--accent); }
+.check-icon[data-tone=warn] { color: var(--danger); }
+.check-icon[data-tone=busy] { color: var(--accent); animation: check-spin 1.1s linear infinite; }
+@keyframes check-spin { to { transform: rotate(360deg); } }
+.check-chevron, .check-pick > .action svg { transition: transform .15s ease; }
+[aria-expanded=true] > .check-chevron, .check-pick > [aria-expanded=true] svg { transform: rotate(180deg); }
+.check-more { display: grid; gap: 12px; padding: 2px 0 14px 30px; }
+.check-more ul { max-height: 220px; margin: 3px 0 0; padding: 0; overflow: auto; list-style: none; color: var(--muted); overflow-wrap: anywhere; }
+.check-progress { display: grid; gap: 8px; padding: 0 0 14px 30px; }
+.check-auto { border-top: 1px solid var(--stroke); padding-top: 12px; }
+.check-pick { position: relative; flex: none; }
+.check-pick > .action { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; }
+.check-pick > .action.wide { min-width: 150px; }
+.check-pick > .action svg { width: 14px; height: 14px; }
+.check-menu { position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; display: grid; gap: 2px; min-width: 100%; padding: 4px; background: var(--layer); border: 1px solid var(--stroke-strong); border-radius: 8px; box-shadow: 0 8px 24px #00000066; animation: check-drop .13s ease-out; }
+@keyframes check-drop { from { opacity: 0; transform: translateY(-6px); } }
+.check-menu button { display: grid; grid-template-columns: 16px 1fr; gap: 10px; align-items: center; min-height: 32px; padding: 6px 14px 6px 10px; border-radius: 5px; text-align: left; white-space: nowrap; }
+.check-menu button:hover, .check-menu button:focus { outline: none; background: var(--hover); }
+.check-menu button[aria-checked=true] { background: var(--selected); }
+.check-menu svg { width: 16px; height: 16px; color: var(--accent); }
+.check-menu .hint { display: block; margin-top: 1px; }
+@media (prefers-reduced-motion: reduce) { .check-menu, .check-icon[data-tone=busy] { animation: none; } }
+
 /* ---------- Controls shared by every screen ---------- */
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .action {

@@ -11,9 +11,10 @@ use crate::{
     folders::{ExportError, ImportError, ImportService, export_folder, resume_export},
     live_session::{LiveError, LiveSession},
     recovery::{
-        CheckpointJob, CheckpointOptions, CheckpointReport, CheckpointStep, Reconciler,
-        RecoveryError, create_checkpoint, restore_with_progress,
+        ArchiveCheck, CheckScope, CheckStep, CheckpointJob, CheckpointOptions, CheckpointReport,
+        CheckpointStep, Reconciler, RecoveryError, create_checkpoint, restore_with_progress,
     },
+    remote::RemoteBackend,
     session::{Connection, SessionError},
     transfers::{
         DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
@@ -2011,6 +2012,91 @@ impl LiveVault {
             .await?
             .copies_unknown;
         Ok((checked, unknown))
+    }
+
+    /// An archive check (#124) and the folder for what it compares.
+    pub(crate) fn begin_archive_check(
+        &self,
+        scope: CheckScope,
+    ) -> Result<(ArchiveCheck, PathBuf), VaultError> {
+        let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
+        let work = work_dir(&self.paths, "check")?;
+        Ok((
+            ArchiveCheck::new(self.handle(), self.vault(), chat, scope),
+            work,
+        ))
+    }
+
+    pub(crate) async fn step_archive_check(
+        &self,
+        live: &mut LiveSession,
+        job: &mut ArchiveCheck,
+        work: &Path,
+    ) -> Result<CheckStep, VaultError> {
+        let docs = self.documents(live).await?.without_waiting();
+        Ok(job.step(&docs, work).await?)
+    }
+
+    /// Stops the download of a check. What is here of it stays when it only
+    /// makes room for the user's own transfers.
+    pub(crate) async fn stop_check_download(&self, live: &mut LiveSession, pause: bool) {
+        crate::transfers::abandon_check(live, &self.paths.staging, pause).await;
+    }
+
+    /// What the archive checks know, for the window.
+    pub async fn check_status(&self) -> Result<Value, VaultError> {
+        let status = self.handle().check_status(self.vault()).await?;
+        let mut value = serde_json::to_value(&status).map_err(|_| VaultError::Io)?;
+        if let Some(run) = &status.catalog {
+            value["catalog"]["detail"] =
+                serde_json::from_str(&run.detail).unwrap_or_else(|_| json!({}));
+        }
+        value["vault_id"] = json!(self.vault().as_uuid());
+        Ok(value)
+    }
+
+    /// When the last quick check ended, in Unix seconds.
+    pub(crate) async fn last_presence_check(&self) -> Result<Option<i64>, VaultError> {
+        Ok(self
+            .handle()
+            .check_run(self.vault(), gramvault_catalog::checks::CheckKind::Presence)
+            .await?
+            .and_then(|run| run.finished_unix))
+    }
+
+    /// Looks into one document said to be deleted by another device: true
+    /// when it is one of this archive and the channel no longer has it. An
+    /// error is no answer: ask again.
+    pub(crate) async fn note_deleted(
+        &self,
+        live: &mut LiveSession,
+        (chat, message): (i64, i64),
+    ) -> Result<bool, VaultError> {
+        let (true, Some(gone)) = (chat == self.seed.chat_id, locator(chat, message)) else {
+            return Ok(false);
+        };
+        let known = (self.handle())
+            .stored_documents(self.vault(), message - 1..message, None, false, 1)
+            .await?;
+        if known.is_empty() {
+            return Ok(false);
+        }
+        let docs = self.documents(live).await?;
+        let found = docs
+            .document_positions(gone.chat_id, Some(gone.message_id), 50)
+            .await
+            .map_err(RecoveryError::from)?;
+        if found.total == 0 {
+            return Err(RecoveryError::Unavailable.into());
+        }
+        if found.messages.first() == Some(&gone.message_id) {
+            return Ok(false);
+        }
+        Ok(
+            Reconciler::new(self.handle(), gone.chat_id, self.uploads()?)
+                .apply_deletion(gone, true, false)
+                .await?,
+        )
     }
 
     async fn reconcile_report(

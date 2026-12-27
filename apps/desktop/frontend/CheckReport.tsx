@@ -100,7 +100,7 @@ export function CheckReport({ result }: { result: unknown }) {
 }
 
 /** A problem of the catalog check in the current language; an unknown one keeps its code. */
-function problemLabel(code: string): string {
+export function problemLabel(code: string): string {
   return code in en.fsck.problems ? t(`fsck.problems.${code as keyof typeof en.fsck.problems}`) : code;
 }
 

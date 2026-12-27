@@ -294,6 +294,7 @@ impl From<CommandError> for UserError {
             | E::RelativePath
             | E::CopyChecks
             | E::CheckpointEvery
+            | E::CheckEvery
             | E::Confirmation
             | E::ArchiveDescription => Code::InvalidRequest,
             E::StaleChallenge => Code::AuthChanged,

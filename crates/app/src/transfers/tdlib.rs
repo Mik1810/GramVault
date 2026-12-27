@@ -1,12 +1,15 @@
 use super::leases;
 use super::{
     ExpectedDocument, UploadTransport,
-    staging::{is_link, verify_download},
+    staging::{is_link, same_content, verify_download},
 };
 use crate::{
     committer::SendOutcome,
-    live_session::{LiveError, LiveSession},
-    remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
+    live_session::{Checked, LiveError, LiveSession},
+    remote::{
+        Document, DocumentPositions, DocumentSource, RemoteBackend, RemoteError, RemoteMessage,
+        RemoteUpdate, VerifyRequest,
+    },
     session::{Destination, SessionError},
 };
 use gramvault_catalog::{VaultRecord, VaultSeed, outbox::FailureCode};
@@ -985,6 +988,137 @@ impl RemoteBackend for TdDocuments<'_> {
         result
     }
 
+    /// By media type, which TDLib always asks the server; a message it has in
+    /// its own database, or a text search, would not tell of a deletion or of
+    /// a new document (tried on a real channel, #124).
+    async fn document_positions(
+        &self,
+        chat: ChatId,
+        newest: Option<MessageId>,
+        limit: u16,
+    ) -> Result<DocumentPositions, RemoteError> {
+        self.ours(chat)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        // The message named is left out: ask from the one after it.
+        let from = newest
+            .and_then(|id| id.get().checked_add(1 << 20))
+            .map_or(NEWEST_MESSAGE, |id| id.min(NEWEST_MESSAGE));
+        let found = query(
+            state.live,
+            json!({"@type":"getChatSparseMessagePositions","chat_id":chat.get(),"filter":{"@type":"searchMessagesFilterDocument"},"from_message_id":from,"limit":limit.clamp(50, 2000),"saved_messages_topic_id":0}),
+        )
+        .await?;
+        positions(found.payload()).ok_or(RemoteError::Unavailable)
+    }
+
+    /// Compares TDLib's own file, so a large document is on the disk once.
+    async fn verify_document(
+        &self,
+        request: VerifyRequest,
+        _work: &Path,
+    ) -> Result<bool, RemoteError> {
+        let locator = request.locator;
+        self.ours(locator.chat_id)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let data = self.message(state.live, locator).await?;
+        let file = &data["content"]["document"]["document"];
+        if data["id"].as_i64() != Some(locator.message_id.get())
+            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
+        {
+            return Err(RemoteError::Missing);
+        }
+        // Something else in its place, or cut short.
+        if data["content"]["@type"] != "messageDocument"
+            || file["size"].as_u64() != Some(request.size)
+        {
+            abandon_check(state.live, &self.staging, false).await;
+            return Ok(false);
+        }
+        let file_id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(RemoteError::Unavailable)?;
+        let begun = (state.live.checked.as_mut())
+            .filter(|checked| checked.document == locator && checked.file == file_id);
+        let comparing = match begun {
+            Some(checked) => {
+                if (checked.comparing.as_ref()).is_some_and(|going| !going.is_finished()) {
+                    return Err(RemoteError::InProgress);
+                }
+                checked.comparing.take()
+            }
+            None => {
+                // The one before, if it was not given up.
+                abandon_check(state.live, &self.staging, false).await;
+                if leases::taken(file) {
+                    return Err(RemoteError::InProgress);
+                }
+                // What is here already says nothing of the channel, unless the
+                // user is downloading it: then it is theirs.
+                if state.live.is_fetching(locator) || !release_tdlib_copy(state.live, file_id).await
+                {
+                    return Err(RemoteError::Unavailable);
+                }
+                state.live.checked = Some(Checked {
+                    document: locator,
+                    file: file_id,
+                    comparing: None,
+                });
+                None
+            }
+        };
+        let name = file["remote"]["unique_id"].as_str().map(str::to_owned);
+        state.live.set_download_aside(name);
+        let small = request.size <= SMALL_CHECKED;
+        let comparing = match comparing {
+            Some(done) => done,
+            None => {
+                let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
+                let mut looks = if small { 10 } else { 1 };
+                let path = loop {
+                    looks -= 1;
+                    match download_cached(state.live, file_id, request.size, 0, false).await {
+                        Err(RemoteError::InProgress) if looks > 0 => {
+                            let pause = tokio::time::sleep(BATCH_CHECK);
+                            if state.live.wait_for_input(pause).await.is_err() {
+                                break Err(RemoteError::Unavailable);
+                            }
+                        }
+                        other => break other,
+                    }
+                };
+                settle_hold(held, &self.staging, &path);
+                let path = path?;
+                let (size, hash) = (request.size, request.sha256);
+                tokio::task::spawn_blocking(move || same_content(&path, size, hash))
+            }
+        };
+        // Gigabytes take a while: the commands do not wait for them.
+        if !small && !comparing.is_finished() {
+            if let Some(checked) = state.live.checked.as_mut() {
+                checked.comparing = Some(comparing);
+            }
+            return Err(RemoteError::InProgress);
+        }
+        let result = state
+            .live
+            .wait_for_input(comparing)
+            .await
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?;
+        abandon_check(state.live, &self.staging, false).await;
+        Ok(result)
+    }
+
+    async fn abandon_verify(&self) {
+        let mut state = self.state.lock().await;
+        abandon_check(state.live, &self.staging, false).await;
+    }
+
     async fn download_documents(
         &self,
         items: Vec<(RemoteLocator, PathBuf)>,
@@ -1578,6 +1712,33 @@ pub(crate) async fn abandon_download(
     }
 }
 
+/// Stops the download of an archive check (#124). With `pause` what is here
+/// stays, for when the check goes on. A document the user is downloading too,
+/// or has open, is left to them.
+pub(crate) async fn abandon_check(live: &mut LiveSession, staging: &Path, pause: bool) {
+    live.set_download_aside(None);
+    let Some((document, file)) = (live.checked.as_ref()).map(|now| (now.document, now.file)) else {
+        return;
+    };
+    if !pause {
+        live.checked = None;
+        forget_stall(file);
+    }
+    if live.is_fetching(document) {
+        return;
+    }
+    if let Ok(state) = query(live, documents::get_file(file)).await
+        && leases::held(state.payload())
+    {
+        return;
+    }
+    let _ = query(live, documents::cancel_download(file)).await;
+    if !pause {
+        release_tdlib_copy(live, file).await;
+        restore_holds(staging);
+    }
+}
+
 /// Deletes what a reader left of a document when the app was stopped. A file
 /// being downloaded now is somebody else's: asked again later, it is gone or
 /// they have given it up.
@@ -1698,6 +1859,29 @@ async fn await_send(
 
 /// A download is abandoned after this long without new bytes.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
+
+/// Newer than any message of a channel, and still a valid message id.
+const NEWEST_MESSAGE: i64 = 9_007_198_180_999_168;
+
+/// A document this small is waited for a moment when a check compares it.
+const SMALL_CHECKED: u64 = 1024 * 1024;
+
+/// The documents of a `messagePositions`, newest first as TDLib gives them.
+fn positions(value: &Value) -> Option<DocumentPositions> {
+    if value["@type"] != "messagePositions" {
+        return None;
+    }
+    let messages: Vec<MessageId> = value["positions"]
+        .as_array()?
+        .iter()
+        .map(|item| item["message_id"].as_i64().and_then(MessageId::new))
+        .collect::<Option<_>>()?;
+    let total = value["total_count"].as_u64()?;
+    if messages.windows(2).any(|pair| pair[0] <= pair[1]) || messages.len() as u64 > total {
+        return None;
+    }
+    Some(DocumentPositions { total, messages })
+}
 
 /// How often `download_batch` asks TDLib about its downloads.
 const BATCH_CHECK: Duration = Duration::from_millis(50);
@@ -1927,6 +2111,20 @@ mod tests {
         // Forgotten after the stall: a new attempt starts fresh.
         assert!(!stalled(file, 10, start + DOWNLOAD_STALL * 3));
         forget_stall(file);
+    }
+
+    #[test]
+    fn positions_are_read_newest_first_or_not_at_all() {
+        let answer = |total: u64, ids: &[i64]| {
+            json!({"@type":"messagePositions","total_count":total,"positions":
+                ids.iter().enumerate().map(|(i, id)| json!({"position":i,"message_id":id,"date":1})).collect::<Vec<_>>()})
+        };
+        let read = positions(&answer(5, &[30, 20, 10])).unwrap();
+        assert_eq!((read.total, read.messages.len()), (5, 3));
+        assert_eq!(read.messages[0].get(), 30);
+        assert!(positions(&answer(5, &[10, 20])).is_none());
+        assert!(positions(&answer(1, &[20, 10])).is_none());
+        assert!(positions(&json!({"@type":"ok"})).is_none());
     }
 
     #[test]

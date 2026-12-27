@@ -446,3 +446,28 @@ fn deletions_made_by_gramvault_keep_the_authority() {
     session.observe(&delete(&[1])).unwrap();
     assert!(session.full_scan_required());
 }
+
+#[test]
+fn only_what_others_deleted_from_the_channel_is_kept_for_the_archive() {
+    let mut session = ready();
+    session
+        .observe(&connection("connectionStateReady"))
+        .unwrap();
+    select(&mut session);
+    let delete = |session: &mut Session, chat: i64, id: i64, permanent: bool, cache: bool| {
+        session
+            .observe(&json!({"@type":"updateDeleteMessages","chat_id":chat,
+                "message_ids":[id],"is_permanent":permanent,"from_cache":cache}))
+            .unwrap();
+        session.take_deleted()
+    };
+    assert_eq!(
+        delete(&mut session, -100123, 9, true, false),
+        [(-100123, 9)]
+    );
+    assert!(delete(&mut session, -100123, 9, false, true).is_empty());
+    assert!(delete(&mut session, -100123, 9, true, true).is_empty());
+    assert!(delete(&mut session, -100999, 9, true, false).is_empty());
+    session.expect_deletion(&[12]);
+    assert!(delete(&mut session, -100123, 12, true, false).is_empty());
+}

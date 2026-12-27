@@ -3,6 +3,7 @@
 pub mod actor;
 pub mod apply;
 pub mod checkpoint;
+pub mod checks;
 mod connection;
 pub mod content;
 pub mod downloads;

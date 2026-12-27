@@ -38,4 +38,4 @@ La [CLI](WORKSPACE.md#diagnostica-wsl) apre il catalogo in sola lettura, anche c
 
 ## Nella finestra
 
-In Impostazioni → Manutenzione, «Controlla il catalogo» esegue lo stesso controllo e mostra i problemi uno per riga, gli errori in rosso. La scheda «Spazio dell'archivio» legge il rapporto sullo spazio ogni volta che si aprono le Impostazioni con un archivio aperto e ne mostra solo i file fuori dal cestino e il cestino; il resto è nella CLI. [Guida](../site/guide/settings.md).
+Il primo passo del «Controllo dell'archivio» (#124, vedi [RECONCILE.md](RECONCILE.md#controllo-dellarchivio)) è questo stesso controllo. In Impostazioni → Manutenzione → Per le segnalazioni, «Controlla il catalogo» lo esegue da solo e mostra i problemi uno per riga, gli errori in rosso. La scheda «Spazio dell'archivio» legge il rapporto sullo spazio ogni volta che si aprono le Impostazioni con un archivio aperto e ne mostra solo i file fuori dal cestino e il cestino; il resto è nella CLI. [Guida](../site/guide/settings.md).

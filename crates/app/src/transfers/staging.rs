@@ -1001,6 +1001,19 @@ pub(crate) fn verify_download(
     check_snapshot(path, &file, &metadata)
 }
 
+/// Whether the file at `path`, whole at `size` bytes, has the expected
+/// SHA-256. One cut short, replaced or changed while it was read says nothing:
+/// that is an error.
+pub(crate) fn same_content(path: &Path, size: u64, hash: Hash256) -> Result<bool, StagingError> {
+    let (mut file, metadata) = open_regular(path)?;
+    if metadata.len() != size {
+        return Err(StagingError::SourceChanged);
+    }
+    let found = stream(&mut file, &mut io::sink(), size)?;
+    check_snapshot(path, &file, &metadata)?;
+    Ok(found == hash)
+}
+
 pub(crate) fn read_stable(path: &Path, limit: u64) -> Result<Vec<u8>, StagingError> {
     let (mut file, before) = open_regular(path)?;
     if before.len() > limit {

@@ -537,6 +537,8 @@ fn only_writing_commands_invalidate_the_explorer() {
     for command in [
         r#"{"command":"check_catalog"}"#,
         r#"{"command":"storage_space"}"#,
+        r#"{"command":"check_status"}"#,
+        r#"{"command":"stop_check"}"#,
     ] {
         let parsed = parse(command);
         assert!(
@@ -920,4 +922,35 @@ fn a_checkpoint_asked_for_does_not_wait_for_ever() {
     assert!(!super::overdue(None, start + limit * 3));
     assert!(!super::overdue(Some(start), start + limit / 2));
     assert!(super::overdue(Some(start), start + limit));
+}
+
+#[test]
+fn automatic_checks_are_off_until_asked_and_an_overdue_one_is_not_lost() {
+    let now = Instant::now();
+    let mut auto = AutoCheck::default();
+    assert!(!auto.due_to_look(now));
+    auto.set(7);
+    assert!(auto.due_to_look(now));
+    let day = 86_400;
+    assert!(auto.wanted(None, 0), "never checked");
+    assert!(!auto.wanted(Some(10 * day), 16 * day));
+    assert!(auto.wanted(Some(10 * day), 17 * day));
+    assert!(auto.wanted(Some(10 * day), 60 * day), "the app was closed");
+    assert!(auto.wanted(Some(10 * day), 9 * day), "the clock went back");
+    auto.looked(now);
+    assert!(!auto.due_to_look(now + Duration::from_secs(59)));
+    assert!(auto.due_to_look(now + Duration::from_secs(60)));
+    auto.failed(now);
+    assert!(!auto.due_to_look(now + Duration::from_secs(60)));
+    auto.stopped(now);
+    assert!(!auto.due_to_look(now + Duration::from_secs(3600)));
+    auto.set(0);
+    assert!(!auto.due_to_look(now + Duration::from_secs(90_000)));
+
+    assert!(parse(r#"{"command":"start_check","scope":"unverified"}"#).needs_connection());
+    assert!(!parse(r#"{"command":"auto_check","days":7}"#).needs_connection());
+    assert_eq!(
+        parse(r#"{"command":"auto_check","days":4000}"#).validate(),
+        Err(CommandError::CheckEvery)
+    );
 }

@@ -1,9 +1,11 @@
 //! Remote history scan, event replay and lookup by known reference (#20).
 mod checkpoint;
+mod checks;
 mod history;
 mod reconcile;
 mod reference;
 
+pub use checks::{ArchiveCheck, CheckProgress, CheckScope, CheckStage, CheckStep};
 pub use reconcile::{Access, ReconcileReport, Reconciler};
 
 pub use reference::{
