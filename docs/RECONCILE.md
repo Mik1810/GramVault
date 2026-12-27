@@ -36,7 +36,7 @@ Il controllo locale del catalogo, che non contatta il canale, è descritto in [C
 
 ## Nell'app desktop
 
-Il driver (`ChannelCheck` in `crates/app/src/driver.rs`) esegue il controllo del canale:
+Il driver (`ChannelCheck` in `crates/app/src/driver/schedule.rs`) esegue il controllo del canale:
 
 - **all'apertura di ogni archivio** (`startup_check`), con la connessione pronta, il permesso di scrittura valido e nessun download in corso. L'esito compare sempre in un avviso.
 - **dopo ogni riconnessione** (`reconnect_check`): una caduta in «Rete assente» o «Connessione in corso» dopo il primo controllo lo rende di nuovo dovuto. I controlli sono distanziati di almeno 5 minuti, così un Wi-Fi instabile non li ripete di continuo. L'esito compare solo se c'è qualcosa da sapere: accesso perso, sola lettura, copie mancanti o inaccessibili, invii incerti, eventi non applicabili, o modifiche arrivate dal canale e applicate. Un controllo in ordine resta silenzioso.
