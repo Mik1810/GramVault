@@ -668,6 +668,63 @@ fn remote_message(value: &Value, chat: ChatId) -> Option<RemoteMessage> {
 }
 
 impl TdDocuments<'_> {
+    /// One attempt of `download_document`.
+    async fn copy_document(
+        &self,
+        state: &mut State<'_>,
+        locator: RemoteLocator,
+        staging: PathBuf,
+        max_bytes: u64,
+    ) -> Result<(), RemoteError> {
+        self.ours(locator.chat_id)?;
+        self.authority(state.live)?;
+        let data = self.message(state.live, locator).await?;
+        // Lost and back during the request: nothing more is asked before the
+        // channel is verified again.
+        self.authority(state.live)?;
+        let file = &data["content"]["document"]["document"];
+        if data["@type"] != "message"
+            || data["id"].as_i64() != Some(locator.message_id.get())
+            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
+            || data["content"]["@type"] != "messageDocument"
+            || file["@type"] != "file"
+        {
+            return Err(RemoteError::Missing);
+        }
+        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
+        if size > max_bytes {
+            return Err(RemoteError::Budget);
+        }
+        let file_id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(RemoteError::Unavailable)?;
+        let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
+        let result = async {
+            let source = download_cached(state.live, file_id, size, 0, self.wait).await?;
+            self.authority(state.live)?;
+            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
+            state
+                .live
+                .wait_for_input(copy)
+                .await
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)
+        }
+        .await;
+        settle_hold(held, &self.staging, &result);
+        // After an error too, TDLib may be going on with it.
+        let going = result.is_err().then_some(file_id);
+        state.live.set_fetching(locator, going);
+        // The verified bytes now live in GramVault's cache: drop TDLib's copy.
+        if result.is_ok() {
+            release_tdlib_copy(state.live, file_id).await;
+        }
+        result
+    }
+
     fn ours(&self, chat: ChatId) -> Result<(), RemoteError> {
         if chat.get() == self.destination.selection().chat_id {
             Ok(())
@@ -941,49 +998,19 @@ impl RemoteBackend for TdDocuments<'_> {
         staging: PathBuf,
         max_bytes: u64,
     ) -> Result<(), RemoteError> {
-        self.ours(locator.chat_id)?;
         let mut state = self.state.lock().await;
-        self.authority(state.live)?;
-        let data = self.message(state.live, locator).await?;
-        let file = &data["content"]["document"]["document"];
-        if data["@type"] != "message"
-            || data["id"].as_i64() != Some(locator.message_id.get())
-            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
-            || data["content"]["@type"] != "messageDocument"
-            || file["@type"] != "file"
+        let result = self
+            .copy_document(&mut state, locator, staging, max_bytes)
+            .await;
+        // A connection lost or changed meanwhile says nothing of this copy.
+        // Whoever does not wait asks again, once the channel is verified anew.
+        if !self.wait
+            && matches!(result, Err(RemoteError::Unavailable | RemoteError::Denied))
+            && (state.live.session())
+                .validate_destination(self.destination)
+                .is_err()
         {
-            return Err(RemoteError::Missing);
-        }
-        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
-        if size > max_bytes {
-            return Err(RemoteError::Budget);
-        }
-        let file_id = file["id"]
-            .as_i64()
-            .and_then(|id| i32::try_from(id).ok())
-            .filter(|id| *id > 0)
-            .ok_or(RemoteError::Unavailable)?;
-        let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
-        let result = async {
-            let source = download_cached(state.live, file_id, size, 0, self.wait).await?;
-            self.authority(state.live)?;
-            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
-            state
-                .live
-                .wait_for_input(copy)
-                .await
-                .map_err(|_| RemoteError::Unavailable)?
-                .map_err(|_| RemoteError::Unavailable)?
-                .map_err(|_| RemoteError::Unavailable)
-        }
-        .await;
-        settle_hold(held, &self.staging, &result);
-        // After an error too, TDLib may be going on with it.
-        let going = result.is_err().then_some(file_id);
-        state.live.set_fetching(locator, going);
-        // The verified bytes now live in GramVault's cache: drop TDLib's copy.
-        if result.is_ok() {
-            release_tdlib_copy(state.live, file_id).await;
+            return Err(RemoteError::InProgress);
         }
         result
     }
@@ -1569,6 +1596,14 @@ pub(crate) fn restore_holds(staging: &Path) {
 /// a staged copy or a user file; a failure only leaves the copy to the cache
 /// limit. False when the copy may still be there.
 async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
+    // TDLib does it by itself: no connection is needed.
+    let before = live.leave_when_offline(false);
+    let released = release_local_copy(live, file).await;
+    live.leave_when_offline(before);
+    released
+}
+
+async fn release_local_copy(live: &mut LiveSession, file: i32) -> bool {
     let Ok(response) = query(live, json!({"@type":"getFile","file_id":file})).await else {
         return false;
     };
@@ -1907,7 +1942,7 @@ fn stalled(file: i32, downloaded: u64, now: Instant) -> bool {
     stalled
 }
 
-fn forget_stall(file: i32) {
+pub(crate) fn forget_stall(file: i32) {
     if let Ok(mut progress) = PROGRESS.lock() {
         progress.remove(&file);
     }

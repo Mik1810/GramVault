@@ -23,6 +23,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   different. Before, it always reported success (#122).
 - A notice about something that ended while Settings was open is shown when you
   go back to the files, and one already closed does not come back.
+- If the connection drops while you open a file or export the archive, GramVault
+  keeps responding. The export resumes when the connection is back; opening a file
+  stops after two minutes with a clear message (#136).
 
 ## [1.9.0] - 2026-12-26
 

@@ -23,6 +23,7 @@ pub(crate) use staging::{
 };
 pub(crate) use tdlib::control_name;
 pub(crate) use tdlib::download_cached;
+pub(crate) use tdlib::forget_stall;
 pub(crate) use tdlib::restore_holds;
 pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step, stop_mirror};
 pub use tdlib::{TD_CACHE_IMMUNITY_SECONDS, TdCacheLimit, TdDocuments};

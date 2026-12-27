@@ -1,13 +1,71 @@
 //! Downloads, opens and exports that go on beside the other commands: each is
 //! looked at again until TDLib has its files, and then has its one reply. The
-//! end of the session drops them without.
+//! end of the session drops them without. Without a connection they wait here,
+//! never holding the driver.
 use super::*;
+use crate::vault::{ExportStep, REAUTHORIZE_LIMIT, VaultError};
 
 /// A download, open or export waiting for TDLib to finish fetching files.
 pub(super) struct Read<I> {
     pub(super) id: I,
     pub(super) label: &'static str,
     pub(super) job: Job,
+    /// Since when it has been waiting for the connection, if it is.
+    offline: Option<Instant>,
+    /// The last look at it, and the connections lost until then.
+    looked: Instant,
+    losses: u64,
+}
+
+impl<I> Read<I> {
+    pub(super) fn new(live: &LiveSession, id: I, label: &'static str, job: Job) -> Self {
+        Self {
+            id,
+            label,
+            job,
+            offline: None,
+            looked: Instant::now(),
+            losses: live.session().losses(),
+        }
+    }
+}
+
+/// Far longer than between two looks: the PC slept, or the driver was busy.
+/// It says nothing of the downloads, nor of how long the connection is gone.
+const GAP: Duration = Duration::from_secs(10);
+
+/// How long a download or an open waits for the connection. An export, which
+/// may have hours of work behind it, waits as long as the app is open.
+fn patience() -> Duration {
+    #[cfg(test)]
+    if let Some(patience) = PATIENCE.get() {
+        return patience;
+    }
+    REAUTHORIZE_LIMIT
+}
+
+#[cfg(test)]
+thread_local! {
+    static PATIENCE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// For the driver running on this thread, until dropped.
+#[cfg(test)]
+pub(super) struct Patience;
+
+#[cfg(test)]
+impl Patience {
+    pub(super) fn of(patience: Duration) -> Self {
+        PATIENCE.set(Some(patience));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Patience {
+    fn drop(&mut self) {
+        PATIENCE.set(None);
+    }
 }
 
 pub(super) enum Job {
@@ -25,14 +83,40 @@ pub(super) enum Job {
     },
 }
 
-/// Tries the read once. `Some` while TDLib is still fetching; otherwise
-/// the outcome has been reported and the read is over.
+/// Tries the read once. `Some` while TDLib is still fetching, or there is no
+/// connection; otherwise the outcome has been reported and the read is over.
 async fn advance_read<I>(
     live: &mut LiveSession,
     vault: Option<&LiveVault>,
     mut read: Read<I>,
     sink: &mut dyn DriverSink<I>,
 ) -> Option<Read<I>> {
+    let slept = read.looked.elapsed() > GAP;
+    let losses = live.session().losses();
+    if slept || read.offline.is_some() || losses != read.losses {
+        live.forget_stalls();
+    }
+    if slept {
+        read.offline = None;
+    }
+    // No request of a read holds the driver once the connection is gone.
+    live.leave_when_offline(true);
+    let kept = look(live, vault, read, sink).await;
+    live.leave_when_offline(false);
+    kept.map(|read| Read {
+        looked: Instant::now(),
+        losses,
+        ..read
+    })
+}
+
+async fn look<I>(
+    live: &mut LiveSession,
+    vault: Option<&LiveVault>,
+    mut read: Read<I>,
+    sink: &mut dyn DriverSink<I>,
+) -> Option<Read<I>> {
+    let losses = live.session().losses();
     let outcome = match vault {
         None => Err(UserError::from(CommandError::NoVault)),
         Some(open) => {
@@ -48,19 +132,38 @@ async fn advance_read<I>(
                 }
                 Job::Export { destination, root } => {
                     match open.export_step(live, destination, root.as_deref()).await {
-                        Ok(crate::vault::ExportStep::Running(folder)) => {
+                        Ok(ExportStep::Running(folder)) => {
                             *root = Some(folder);
+                            read.offline = None;
                             return Some(read);
                         }
-                        Ok(crate::vault::ExportStep::Done(report)) => Ok(report),
+                        Ok(ExportStep::Done(report)) => Ok(report),
                         Err(error) => Err(error),
                     }
                 }
             };
             match result {
-                Err(crate::vault::VaultError::Download(
-                    crate::transfers::DownloadError::InProgress,
-                )) => return Some(read),
+                Err(VaultError::Download(crate::transfers::DownloadError::InProgress)) => {
+                    // Only a look without a loss in it is one with a connection.
+                    if live.session().losses() == losses {
+                        read.offline = None;
+                    } else {
+                        read.offline.get_or_insert_with(Instant::now);
+                    }
+                    return Some(read);
+                }
+                Err(VaultError::NoConnection) => {
+                    let since = *read.offline.get_or_insert_with(Instant::now);
+                    if matches!(read.job, Job::Export { .. }) || since.elapsed() < patience() {
+                        return Some(read);
+                    }
+                    // Nobody waits for it any more, once the connection is back.
+                    if let Job::Download { node, .. } = &read.job {
+                        live.leave_when_offline(false);
+                        open.give_up_download(live, *node).await;
+                    }
+                    Err(UserError::from(CommandError::Offline))
+                }
                 result => result.map_err(UserError::from),
             }
         }

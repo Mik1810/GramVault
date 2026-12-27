@@ -175,6 +175,7 @@ pub struct Session {
     selected: Option<(Selection, i64)>,
     bootstrap: BootstrapEvidence,
     generation: u64,
+    losses: u64,
     intent: Intent,
     invalidated: bool,
     auth_update_failed: bool,
@@ -229,6 +230,7 @@ impl Session {
             selected: None,
             bootstrap: BootstrapEvidence::Unverified,
             generation: 0,
+            losses: 0,
             intent: Intent::None,
             invalidated: false,
             auth_update_failed: false,
@@ -330,6 +332,11 @@ impl Session {
     pub fn connection(&self) -> Connection {
         self.connection
     }
+    /// How many times the connection was lost so far: it may be back already
+    /// when somebody looks.
+    pub(crate) fn losses(&self) -> u64 {
+        self.losses
+    }
     pub fn invalidated(&self) -> bool {
         self.invalidated
     }
@@ -367,6 +374,7 @@ impl Session {
 
     pub fn observe(&mut self, update: &Value) -> Result<SessionEffect, SessionError> {
         if update["@type"] == "updateConnectionState" {
+            let was = self.connection;
             self.connection = match update["state"]["@type"].as_str() {
                 Some("connectionStateWaitingForNetwork") => Connection::WaitingForNetwork,
                 Some("connectionStateConnecting" | "connectionStateConnectingToProxy") => {
@@ -377,6 +385,7 @@ impl Session {
                 _ => Connection::Unknown,
             };
             if self.connection != Connection::Ready {
+                self.losses += u64::from(was == Connection::Ready);
                 self.invalidate_destination();
                 self.last_revocation = Some("connection_state");
                 return Ok(SessionEffect::StopJobs);

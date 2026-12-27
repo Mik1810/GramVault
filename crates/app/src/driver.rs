@@ -334,7 +334,12 @@ async fn drive<I>(
             REFRESH
         };
         let next = next_command(&mut work_due, tick, commands);
-        let Some(next) = live.wait_for_input(next).await? else {
+        let next = match live.wait_for_input(next).await {
+            // Ended from another device: the state is shown, then it is over.
+            Err(_) if live.closed() => continue,
+            next => next?,
+        };
+        let Some(next) = next else {
             reads.advance(live, vault.as_ref(), sink).await;
             if queue_ready
                 && reads.is_empty()
@@ -411,7 +416,12 @@ async fn drive<I>(
             {
                 reauthorized_at = Some(now);
                 reauthorize_refused = None;
-                if let Err(error) = open.reauthorize(live).await {
+                let outcome = open.reauthorize(live).await;
+                // Lost again meanwhile: not a refusal.
+                if matches!(outcome, Err(crate::vault::VaultError::NoConnection)) {
+                    continue;
+                }
+                if let Err(error) = outcome {
                     tracing::warn!(event = "reauthorize_failed", error = %error);
                     reauthorize_refused = Some(UserError::from(error));
                     refusals += 1;
@@ -516,6 +526,9 @@ async fn drive<I>(
                 let before = work.total().unwrap_or(0);
                 watched.extend(open.queued_ids().await);
                 match open.step(live).await {
+                    // Lost at that moment: not a failure, the queue goes on
+                    // when the connection is back.
+                    Err(crate::vault::VaultError::NoConnection) => step_wait = STOP_PAUSE,
                     Ok(report) => {
                         background.record(Instant::now(), true);
                         step_wait = report.wait;
@@ -692,14 +705,17 @@ async fn drive<I>(
                 && let Some(open) = vault.as_ref()
                 && checkpoints.idle()
                 && now.saturating_duration_since(trimmed) >= TRIM_EVERY
-                && !offline(live.session().connection())
+                // It verifies the channel, and would wait for the connection.
+                && live.session().connection() == crate::session::Connection::Ready
                 && live.transfer_progress().is_none()
             {
                 // Quiet housekeeping: the result is not shown to the user.
                 trimmed = now;
                 open.clean_staging().await;
                 open.settle_uploads(live).await;
-                if let Err(error) = open.trim_tdlib_cache(live, TDLIB_CACHE_TARGET).await {
+                if live.session().connection() == crate::session::Connection::Ready
+                    && let Err(error) = open.trim_tdlib_cache(live, TDLIB_CACHE_TARGET).await
+                {
                     tracing::warn!(event = "tdlib_cache_trim_failed", error = %error);
                 }
             }

@@ -625,6 +625,7 @@ impl From<VaultError> for UserError {
             E::Lock(_) => Code::ArchiveInUse,
             E::Paths(_) | E::Io => Code::LocalFiles,
             E::Pending => Code::UploadsPending,
+            E::NoConnection => Code::Offline,
             E::KeyStorage => Code::ArchiveKeyStorage,
             E::RecoveryIncomplete => Code::ArchiveRestoreIncomplete,
             E::NotBehind => Code::ArchiveNotBehind,

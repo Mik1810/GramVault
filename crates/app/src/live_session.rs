@@ -57,6 +57,8 @@ pub struct LiveSession {
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
     fetching: BTreeMap<RemoteLocator, i32>,
+    /// See `leave_when_offline`.
+    leaves_offline: bool,
     pub(crate) checked: Option<Checked>,
     pictures: crate::previews::PictureMaker,
     pictures_read: bool,
@@ -130,6 +132,7 @@ impl LiveSession {
             transfers: Default::default(),
             rebuild: Default::default(),
             fetching: BTreeMap::new(),
+            leaves_offline: false,
             checked: None,
             pictures: Default::default(),
             pictures_read: false,
@@ -272,6 +275,14 @@ impl LiveSession {
         self.fetching.remove(&document)
     }
 
+    /// After a time without a connection: that no byte arrived meanwhile does
+    /// not make the downloads left going stalled.
+    pub(crate) fn forget_stalls(&self) {
+        for file in self.fetching.values() {
+            crate::transfers::forget_stall(*file);
+        }
+    }
+
     /// Requests for a reader that must go on while this session is busy.
     pub fn reader_requests(&self) -> Option<gramvault_telegram::client::Requests> {
         self.client.as_ref().map(|client| client.requests(4))
@@ -368,8 +379,13 @@ impl LiveSession {
             directory,
             effects,
             transfers,
+            leaves_offline,
             ..
         } = self;
+        let gone = |session: &Session| *leaves_offline && session.connection() != Connection::Ready;
+        if gone(session) {
+            return Err(SessionError::NotAuthorized.into());
+        }
         let response = client
             .as_ref()
             .ok_or(Error::Closed)?
@@ -382,6 +398,9 @@ impl LiveSession {
                     let update = update.ok_or(Error::Closed)?;
                     observe(update.payload());
                     consume(session,directory,effects,transfers,update)?;
+                    if gone(session) {
+                        return Err(SessionError::NotAuthorized.into());
+                    }
                 },
             }
         };
@@ -421,6 +440,13 @@ impl LiveSession {
                 return Ok(true);
             }
         }
+    }
+
+    /// While on, a request ends with an error as soon as there is no
+    /// connection, instead of holding the session until its time is over. For
+    /// reads only: what became of a send would be unknown. Gives what it was.
+    pub(crate) fn leave_when_offline(&mut self, leave: bool) -> bool {
+        std::mem::replace(&mut self.leaves_offline, leave)
     }
 
     /// Tells TDLib whether the system has a network: without it TDLib waits
@@ -464,6 +490,12 @@ impl LiveSession {
                 update=self.updates.recv()=>consume(&mut self.session,&mut self.directory,&mut self.effects,&mut self.transfers,update.ok_or(Error::Closed)?)?,
             }
         }
+    }
+
+    /// TDLib said that the session is over: nothing more comes from it.
+    pub(crate) fn closed(&self) -> bool {
+        let challenge = self.session.auth().challenge();
+        challenge.is_some_and(|challenge| challenge.kind == AuthKind::Closed)
     }
 
     /// Only parameters and getMe are automatic. Phone/code/password/email,

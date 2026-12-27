@@ -179,27 +179,21 @@ pub(super) async fn serve<I>(
                 sink.finished(id, label, Err(UserError::from(CommandError::NoDownloads)));
                 return None;
             };
-            let read = Read {
-                id,
-                label,
-                job: Job::Download {
-                    node,
-                    destination,
-                    open,
-                    copy_check: CopyCheck::default(),
-                },
+            let job = Job::Download {
+                node,
+                destination,
+                open,
+                copy_check: CopyCheck::default(),
             };
+            let read = Read::new(live, id, label, job);
             reads.begin(live, vault.as_ref(), read, sink).await;
         }
         Command::ExportVault { destination } => {
-            let read = Read {
-                id,
-                label,
-                job: Job::Export {
-                    destination,
-                    root: None,
-                },
+            let job = Job::Export {
+                destination,
+                root: None,
             };
+            let read = Read::new(live, id, label, job);
             reads.begin(live, vault.as_ref(), read, sink).await;
         }
         command => {

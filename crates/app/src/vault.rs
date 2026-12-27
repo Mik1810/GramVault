@@ -73,7 +73,7 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(900);
 /// How long one block of a sync may hold the driver (#96).
 const SYNC_STEP: Duration = Duration::from_millis(500);
 /// Upper bound for waiting for the connection and re-verifying authority.
-const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
 
 /// Whether a drain round moved forward: fewer operations pending, or staged
 /// space given back. Each side is (pending, released).
@@ -134,6 +134,9 @@ pub enum VaultError {
     KeyStorage,
     #[error("the complete archive history could not be verified")]
     RecoveryIncomplete,
+    /// Whoever does not wait for the connection asks again later.
+    #[error("there is no connection to Telegram")]
+    NoConnection,
     /// STORAGE-03: realigning a copy that did not lose a fork.
     #[error("this copy of the archive is not behind the channel")]
     NotBehind,
@@ -716,17 +719,18 @@ impl LiveVault {
         self.background.set(true);
     }
 
-    /// Like `documents`, without waiting for downloads in background mode.
+    /// Like `documents`, for downloads and queue steps. In background mode it
+    /// waits neither for downloads nor for the connection: without one it is
+    /// `NoConnection` at once, and the caller looks again later.
     async fn queue_documents<'a>(
         &self,
         live: &'a mut LiveSession,
     ) -> Result<TdDocuments<'a>, VaultError> {
-        let docs = self.documents(live).await?;
-        Ok(if self.background.get() {
-            docs.without_waiting()
-        } else {
-            docs
-        })
+        if !self.background.get() {
+            return self.documents(live).await;
+        }
+        self.authorize_now(live).await?;
+        Ok(self.authorized_documents(live)?.without_waiting())
     }
 
     pub(crate) fn vault(&self) -> VaultId {
@@ -776,17 +780,32 @@ impl LiveVault {
         &self,
         live: &'a mut LiveSession,
     ) -> Result<TdDocuments<'a>, VaultError> {
+        self.authorize(live, true).await?;
+        self.authorized_documents(live)
+    }
+
+    /// The verification of `documents`. Without `wait` a missing connection
+    /// is `NoConnection` at once.
+    async fn authorize(&self, live: &mut LiveSession, wait: bool) -> Result<(), VaultError> {
         let deadline = Instant::now() + REAUTHORIZE_LIMIT;
         loop {
             live.drain_updates()?;
             if live.session().destination().is_ok() {
-                break;
+                return Ok(());
+            }
+            let connected = live.session().connection() == Connection::Ready;
+            if !connected && !wait {
+                return Err(VaultError::NoConnection);
             }
             if Instant::now() > deadline {
                 self.trace(live, "reauthorize_timeout", json!({}));
-                return Err(SessionError::NotAuthorized.into());
+                return Err(if connected {
+                    SessionError::NotAuthorized.into()
+                } else {
+                    VaultError::NoConnection
+                });
             }
-            if live.session().connection() != Connection::Ready {
+            if !connected {
                 live.wait_for_input(tokio::time::sleep(Duration::from_millis(500)))
                     .await?;
                 continue;
@@ -823,6 +842,29 @@ impl LiveVault {
                 json!({ "targeted": targeted, "ms": started.elapsed().as_millis() as u64 }),
             );
         }
+    }
+
+    /// `authorize` without ever waiting for the connection.
+    async fn authorize_now(&self, live: &mut LiveSession) -> Result<(), VaultError> {
+        let losses = live.session().losses();
+        let before = live.leave_when_offline(true);
+        let result = self.authorize(live, false).await;
+        live.leave_when_offline(before);
+        // Lost in the middle of it, even if back already: not a refusal.
+        result.map_err(|error| {
+            let session = live.session();
+            if session.connection() == Connection::Ready && session.losses() == losses {
+                error
+            } else {
+                VaultError::NoConnection
+            }
+        })
+    }
+
+    fn authorized_documents<'a>(
+        &self,
+        live: &'a mut LiveSession,
+    ) -> Result<TdDocuments<'a>, VaultError> {
         let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
         Ok(match &self.archive_key {
             Some(key) => documents.with_archive_key(key.clone()),
@@ -833,7 +875,7 @@ impl LiveVault {
     /// Gets the write authority back after a revocation (a connection change
     /// clears it), so the next edit does not have to wait for it.
     pub async fn reauthorize(&self, live: &mut LiveSession) -> Result<(), VaultError> {
-        self.documents(live).await.map(|_| ())
+        self.authorize_now(live).await
     }
 
     /// One JSON line per event in the vault log directory: counters, states
@@ -1591,7 +1633,8 @@ impl LiveVault {
     /// One pass of an export. Without `resume` it creates the export folder
     /// inside `destination`; with it, it continues that folder. In background
     /// mode a file still downloading in TDLib ends the pass with `Running`
-    /// and the folder to resume; the caller asks again later.
+    /// and the folder to resume; the caller asks again later, as after
+    /// `NoConnection`, which changes nothing.
     pub async fn export_step(
         &self,
         live: &mut LiveSession,
@@ -1674,7 +1717,10 @@ impl LiveVault {
             }
             return Ok(queue.len() as u64);
         }
-        let docs = self.documents(live).await?;
+        let docs = match self.queue_documents(live).await {
+            Err(VaultError::NoConnection) => return Ok(queue.len() as u64),
+            docs => docs?,
+        };
         for item in &queue {
             let (Some(chat_id), Some(message_id)) = (
                 ChatId::new(item.chat_id),

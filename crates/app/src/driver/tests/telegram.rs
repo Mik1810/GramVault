@@ -40,6 +40,10 @@ struct State {
     messages: BTreeMap<i64, Message>,
     hold_downloads: bool,
     hold_sends: bool,
+    /// At the next request of this kind the connection goes through these.
+    at: Option<(&'static str, &'static [&'static str])>,
+    /// Requests of this kind get no answer.
+    mute: Option<&'static str>,
     log: Vec<String>,
 }
 
@@ -112,6 +116,9 @@ impl State {
     fn answer(&mut self, request: Value) -> Vec<Value> {
         let kind = request["@type"].as_str().unwrap().to_owned();
         self.log.push(kind.clone());
+        if self.mute == Some(kind.as_str()) {
+            return Vec::new();
+        }
         let ok = || json!({"@type":"ok"});
         let missing = || json!({"@type":"error","code":404,"message":"Not Found"});
         let file = request["file_id"].as_i64().unwrap_or(0);
@@ -196,7 +203,11 @@ impl State {
             "openChat" | "closeChat" | "setNetworkType" => ok(),
             other => panic!("the scripted Telegram does not know {other}"),
         };
-        vec![one]
+        let mut said = vec![one];
+        if let Some((_, states)) = self.at.take_if(|(at, _)| *at == kind) {
+            said.extend(states.iter().map(|state| connection(state)));
+        }
+        said
     }
 
     fn send(&mut self, request: &Value) -> Vec<Value> {
@@ -232,6 +243,10 @@ impl State {
     }
 }
 
+fn connection(state: &str) -> Value {
+    json!({"@type":"updateConnectionState","state":{"@type":state}})
+}
+
 fn closed() -> Value {
     json!({"@type":"updateAuthorizationState",
         "authorization_state":{"@type":"authorizationStateClosed"}})
@@ -252,6 +267,8 @@ impl Telegram {
                 messages: BTreeMap::from([(1 << 20, created)]),
                 hold_downloads: false,
                 hold_sends: false,
+                at: None,
+                mute: None,
                 log: Vec::new(),
             })),
             wire: Wire::default(),
@@ -287,8 +304,18 @@ impl Telegram {
     }
 
     pub(super) fn connection(&self, state: &'static str) {
-        self.wire
-            .push(json!({"@type":"updateConnectionState","state":{"@type":state}}));
+        self.wire.push(connection(state));
+    }
+
+    /// The connection goes through `states` right after the answer to the
+    /// next request of this kind.
+    pub(super) fn connection_at(&self, kind: &'static str, states: &'static [&'static str]) {
+        self.lock().at = Some((kind, states));
+    }
+
+    /// Leaves the requests of this kind without an answer.
+    pub(super) fn mute(&self, kind: Option<&'static str>) {
+        self.lock().mute = kind;
     }
 
     pub(super) fn hold_downloads(&self, hold: bool) {

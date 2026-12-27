@@ -33,6 +33,18 @@ fn timestamp() -> Result<Timestamp, VaultError> {
     Timestamp::from_system_time(SystemTime::now()).ok_or(VaultError::Io)
 }
 
+async fn abandon_content(
+    live: &mut LiveSession,
+    content: &ContentRef,
+    shared: bool,
+    player: Option<&OpenStream>,
+) {
+    let parts = content.parts.iter().map(|part| part.locator);
+    for document in content.copies.iter().map(|copy| copy.locator).chain(parts) {
+        abandon_download(live, document, shared, player).await;
+    }
+}
+
 impl LiveVault {
     pub(crate) async fn enqueue_downloads(
         &self,
@@ -106,10 +118,7 @@ impl LiveVault {
         if let Some(job) = running {
             live.set_download_frame(None);
             if let Ok(content) = catalog.blob_content(self.vault(), job.blob).await {
-                let parts = content.parts.iter().map(|part| part.locator);
-                for document in content.copies.iter().map(|copy| copy.locator).chain(parts) {
-                    abandon_download(live, document, shared, player).await;
-                }
+                abandon_content(live, &content, shared, player).await;
             }
             // Not waited for: a network folder can take long.
             drop(tokio::task::spawn_blocking(move || {
@@ -117,6 +126,15 @@ impl LiveVault {
             }));
         }
         Ok(json!({ "cancelled": true }))
+    }
+
+    /// A download outside the queue is over without its file: TDLib does not go
+    /// on with it. What it had fetched stays, for whoever asks again.
+    pub(crate) async fn give_up_download(&self, live: &mut LiveSession, node: NodeId) {
+        live.set_download_frame(None);
+        if let Ok(content) = self.handle().node_content(self.vault(), node).await {
+            abandon_content(live, &content, true, None).await;
+        }
     }
 
     /// Deletes what cancelled downloads left in a folder that was away, such
@@ -178,9 +196,13 @@ impl LiveVault {
         if runner.retry_at.is_some_and(|at| Instant::now() < at) {
             return Ok(false);
         }
-        let (ok, result) = match self.deliver_queued(live, &job, runner).await {
+        let before = live.leave_when_offline(true);
+        let delivered = self.deliver_queued(live, &job, runner).await;
+        live.leave_when_offline(before);
+        let (ok, result) = match delivered {
             Ok(Some(path)) => (true, json!({ "saved": path.to_string_lossy() })),
-            Ok(None) | Err(VaultError::Download(DownloadError::InProgress)) => {
+            Ok(None)
+            | Err(VaultError::Download(DownloadError::InProgress) | VaultError::NoConnection) => {
                 return Ok(false);
             }
             Err(VaultError::Download(

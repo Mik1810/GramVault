@@ -362,26 +362,161 @@ async fn an_edit_is_shown_answered_and_then_the_views_reload() {
     .await;
 }
 
-/// As it is today: a single download, like an export, asks for the write
-/// authority at every look, and without a connection that waits inside the
-/// driver. The other commands wait with it, then each has its answer.
+/// Without a connection a download waits aside: the window is told, and the
+/// other commands are answered.
 #[tokio::test]
-async fn a_download_waits_out_a_reconnection_and_is_answered_once() {
+async fn a_download_waits_for_the_connection_and_the_rest_goes_on() {
     session(async |window| {
         let vault = window.archive().await;
         let node = window.upload(vault, "a.txt", b"hello").await;
         let download = window.held_download(node).await;
-        window.telegram.connection(CONNECTING);
+        window.connection(CONNECTING, "Connecting").await;
         // Well over two looks at the download.
-        tokio::time::sleep(READ_POLL * 6).await;
-        let other = window.send(Command::Transfers);
-        tokio::time::sleep(READ_POLL * 2).await;
-        assert!(window.replies(download).is_empty() && window.replies(other).is_empty());
-        window.telegram.connection(READY);
-        window.reply(other).await.unwrap();
+        tokio::time::sleep(READ_POLL * 3).await;
+        window.ask(Command::Transfers).await.unwrap();
+        assert_eq!(window.state().connection, "Connecting");
+        assert_eq!(window.state().task, Some("download_file"));
         assert!(window.replies(download).is_empty());
+        window.connection(READY, "Ready").await;
         window.telegram.hold_downloads(false);
         window.reply(download).await.unwrap();
+        window
+            .shown("no download", |state| state.task.is_none())
+            .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_download_gives_up_when_the_connection_does_not_come_back() {
+    let _patience = super::reads::Patience::of(READ_POLL * 2);
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        let download = window.held_download(node).await;
+        window.connection(CONNECTING, "Connecting").await;
+        assert_eq!(
+            code(window.reply(download).await),
+            refused(CommandError::Offline)
+        );
+        // Nor does Telegram go on with it.
+        assert_eq!(window.telegram.asked("cancelDownloadFile"), 1);
+        window
+            .shown("no download", |state| state.task.is_none())
+            .await;
+    })
+    .await;
+}
+
+/// Unlike a download, an export has no limit: its folder is half written.
+#[tokio::test]
+async fn an_export_waits_for_the_connection_and_ends_whole() {
+    // A download would end at its first look.
+    let _patience = super::reads::Patience::of(Duration::ZERO);
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        window.telegram.hold_downloads(true);
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault { destination });
+        window
+            .shown("the export", |state| state.task == Some("export_vault"))
+            .await;
+        window.connection(NO_NETWORK, "WaitingForNetwork").await;
+        tokio::time::sleep(READ_POLL * 4).await;
+        window.ask(Command::Transfers).await.unwrap();
+        assert!(window.replies(export).is_empty());
+        window.connection(READY, "Ready").await;
+        window.telegram.hold_downloads(false);
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(
+            (&report["complete"], &report["ok"]),
+            (&json!(true), &json!(2))
+        );
+    })
+    .await;
+}
+
+/// Lost and back while the channel is being verified again: by the time the
+/// verification fails the connection is there, and yet nothing was refused.
+#[tokio::test]
+async fn a_connection_lost_again_while_verifying_does_not_end_an_export() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.telegram.hold_downloads(true);
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault { destination });
+        window
+            .shown("the export", |state| state.task == Some("export_vault"))
+            .await;
+        window.connection(CONNECTING, "Connecting").await;
+        let flap = &[CONNECTING, READY];
+        window.telegram.connection_at("getMessage", flap);
+        window.telegram.connection(READY);
+        window.telegram.hold_downloads(false);
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(report["complete"], true);
+    })
+    .await;
+}
+
+/// A request without an answer is not waited for once the connection is gone.
+#[tokio::test]
+async fn a_connection_lost_while_verifying_does_not_hold_the_driver() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        let download = window.held_download(node).await;
+        window.connection(CONNECTING, "Connecting").await;
+        window.telegram.mute(Some("getChatMember"));
+        let asked = window.telegram.asked("getChatMember");
+        window.telegram.connection(READY);
+        window
+            .until("the verification", |window| {
+                window.telegram.asked("getChatMember") > asked
+            })
+            .await;
+        window.telegram.connection(CONNECTING);
+        let lost = Instant::now();
+        window.ask(Command::Transfers).await.unwrap();
+        // The request itself would last 30 seconds.
+        assert!(lost.elapsed() < Duration::from_secs(15));
+        window.telegram.mute(None);
+        window.telegram.hold_downloads(false);
+        window.telegram.connection(READY);
+        window.reply(download).await.unwrap();
+    })
+    .await;
+}
+
+/// The connection goes while a file is being fetched: nothing is wrong with
+/// that file, nor with the ones after it.
+#[tokio::test]
+async fn a_connection_lost_during_an_export_fails_no_file() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        window.telegram.connection_at("downloadFile", &[CONNECTING]);
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault { destination });
+        window
+            .shown("the loss", |state| state.connection == "Connecting")
+            .await;
+        window.ask(Command::Transfers).await.unwrap();
+        assert!(window.replies(export).is_empty());
+        window.connection(READY, "Ready").await;
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(
+            (&report["complete"], &report["ok"]),
+            (&json!(true), &json!(2))
+        );
+        // Nor is it remembered as out of reach.
+        let destination = window.folder("again");
+        let report = window.ask(Command::ExportVault { destination }).await;
+        assert_eq!(report.unwrap()["complete"], true);
     })
     .await;
 }
@@ -563,6 +698,20 @@ async fn a_session_ended_elsewhere_answers_the_checkpoint_asked_for() {
     })
     .await;
     assert_eq!(exit, Exit::Closed);
+}
+
+#[tokio::test]
+async fn a_session_ended_elsewhere_while_idle_is_closed_and_not_an_error() {
+    let (exit, window) = session(async |window| {
+        window.archive().await;
+        window.telegram.end_session();
+        window
+            .shown("the end", |state| state.state == "Closed")
+            .await;
+    })
+    .await;
+    assert_eq!(exit, Exit::Closed);
+    assert_eq!(window.telegram.asked("logOut"), 0);
 }
 
 /// The channel is read before what is already in the queue is sent.
