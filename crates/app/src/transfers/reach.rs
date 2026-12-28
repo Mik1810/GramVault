@@ -142,6 +142,8 @@ pub(crate) mod silent {
         owner: ThreadId,
         /// Its last look was answered, before it went silent.
         answered: bool,
+        /// It still answers, until it is looked at.
+        later: bool,
     }
 
     #[derive(Default)]
@@ -175,8 +177,19 @@ pub(crate) mod silent {
             path: path.clone(),
             owner: thread::current().id(),
             answered,
+            later: false,
         });
         Silent(path)
+    }
+
+    /// The same from the next look on: what was being done there ends.
+    pub(crate) fn silence_at_next_look(folder: &Path) -> Silent {
+        let silent = silence(folder);
+        let mut all = all();
+        let found = (all.silent.iter_mut()).find(|folder| folder.path == silent.0);
+        found.unwrap().later = true;
+        drop(all);
+        silent
     }
 
     impl Drop for Silent {
@@ -207,6 +220,10 @@ pub(crate) mod silent {
                     }
                     return;
                 };
+                if folder.later && !look {
+                    return;
+                }
+                folder.later = false;
                 if folder.owner == thread::current().id() {
                     let answered = folder.answered && !look;
                     drop(all);

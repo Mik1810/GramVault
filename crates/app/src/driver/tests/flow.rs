@@ -5,7 +5,10 @@ use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
     sync::{BlockResult, Run},
-    transfers::{disk::hold, reach::silent::silence},
+    transfers::{
+        disk::hold,
+        reach::silent::{silence, silence_at_next_look},
+    },
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1323,11 +1326,15 @@ impl Window {
 
 /// The notes of the exports going on, wherever they are under `data`.
 fn export_notes(data: &Path) -> usize {
+    notes(data, "exports.json")
+}
+
+fn notes(data: &Path, name: &str) -> usize {
     let entries = std::fs::read_dir(data).into_iter().flatten().flatten();
     entries
         .map(|entry| match entry.file_type().unwrap().is_dir() {
-            true => export_notes(&entry.path()),
-            false => usize::from(entry.file_name() == "exports.json"),
+            true => notes(&entry.path(), name),
+            false => usize::from(entry.file_name() == name),
         })
         .sum()
 }
@@ -2008,6 +2015,140 @@ async fn a_synced_folder_that_does_not_answer_does_not_hold_the_commands() {
             tokio::time::sleep(READ_POLL).await;
         }
         assert_eq!((run.uploaded, run.left.len()), (2, 0));
+    })
+    .await;
+}
+
+/// A folder with `count` files, ten in each of its folders.
+fn folder_of(window: &Window, name: &str, count: usize) -> PathBuf {
+    let source = window.folder(name);
+    for n in 0..count {
+        let inside = source.join(format!("d{}", n / 10));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join(format!("{n}.txt")), format!("{n}")).unwrap();
+    }
+    source
+}
+
+impl Window {
+    fn import(&self, path: PathBuf) -> u32 {
+        let paths = vec![path];
+        self.send(Command::ImportPaths {
+            paths,
+            parent: None,
+        })
+    }
+
+    /// How many files called `<number>.txt` the archive has.
+    fn numbered(&self, vault: VaultId) -> usize {
+        let paths = gramvault_platform::paths::AppPaths::for_vault(
+            &self.data(),
+            super::telegram::ACCOUNT,
+            vault.as_uuid(),
+        )
+        .unwrap();
+        let reader = gramvault_catalog::CatalogReader::open(&paths.catalog.join("catalog.sqlite3"));
+        let tree = reader.unwrap().tree(vault).unwrap();
+        let names = tree.iter().filter_map(|entry| entry.node.name.as_ref());
+        names.filter(|name| name.as_str().ends_with(".txt")).count()
+    }
+
+    async fn all_uploaded(&self, vault: VaultId, files: usize) {
+        self.until("the uploads", |window| {
+            window.state().pending_operations == Some(0) && window.numbered(vault) == files
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_folder_is_read_and_queued_beside_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let source = folder_of(window, "big", 60);
+        let import = window.import(source);
+        for _ in 0..3 {
+            window.ask(Command::Transfers).await.unwrap();
+            assert!(window.replies(import).is_empty(), "still being read");
+        }
+        let report = window.reply(import).await.unwrap();
+        assert_eq!(
+            (&report["folders"], &report["skipped"]),
+            (&json!(1), &json!([]))
+        );
+        window.all_uploaded(vault, 60).await;
+        assert_eq!(notes(&window.data(), "imports.json"), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_upload_from_a_folder_that_does_not_answer_does_not_hold_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let source = folder_of(window, "share/big", 20);
+        let share = window.folder("share");
+        let answered = async |import| {
+            for _ in 0..3 {
+                let asked = Instant::now();
+                window.ask(Command::Transfers).await.unwrap();
+                assert!(asked.elapsed() < Duration::from_secs(1));
+                assert!(window.replies(import).is_empty());
+                tokio::time::sleep(READ_POLL).await;
+            }
+        };
+        // Before it is read, and while it is.
+        let silent = silence(&share);
+        let import = window.import(source.clone());
+        answered(import).await;
+        drop(silent);
+        window
+            .until("the reading", |window| {
+                notes(&window.data(), "imports.json") == 1
+            })
+            .await;
+        let silent = silence_at_next_look(&share);
+        answered(import).await;
+        drop(silent);
+        window.reply(import).await.unwrap();
+        window.all_uploaded(vault, 20).await;
+
+        // Not there at all.
+        let gone = window.root.path().join("nowhere").join("big");
+        let report = window.reply(window.import(gone)).await.unwrap();
+        assert_eq!(report["skipped"][0]["reason"], "away");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_upload_cut_short_by_the_closing_goes_on_without_doubles() {
+    let mut vault = None;
+    let (_, window) = session(async |window| {
+        vault = Some(window.archive().await);
+        window.import(folder_of(window, "big", 60));
+        window
+            .until("the reading", |window| {
+                notes(&window.data(), "imports.json") == 1
+            })
+            .await;
+    })
+    .await;
+    let vault = vault.unwrap();
+    assert_eq!(notes(&window.data(), "imports.json"), 1);
+    assert!(window.numbered(vault) < 60);
+
+    reopened(window, async |window| {
+        window.start(vault).await;
+        window
+            .until("the rest", |window| window.background("import_paths") == 1)
+            .await;
+        window.all_uploaded(vault, 60).await;
+        assert_eq!(notes(&window.data(), "imports.json"), 0);
+        // Nothing is left that would keep the folder from being moved.
+        let node = window.node(vault, "big").unwrap();
+        let name = "moved".to_owned();
+        window.ask(Command::Rename { node, name }).await.unwrap();
     })
     .await;
 }

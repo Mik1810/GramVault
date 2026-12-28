@@ -194,6 +194,16 @@ pub(super) async fn serve<I>(
             let read = Read::new(live, Some(id), label, job);
             reads.begin(live, vault.as_ref(), read, sink).await;
         }
+        Command::ImportPaths { paths, parent } => {
+            let Some(open) = vault.as_ref() else {
+                sink.finished(id, label, Err(UserError::from(CommandError::NoVault)));
+                return None;
+            };
+            let job = Job::Import(Box::new(open.begin_import(paths, parent)));
+            let read = Read::new(live, Some(id), label, job);
+            reads.begin(live, vault.as_ref(), read, sink).await;
+            *work = Work::of(vault.as_ref()).await;
+        }
         Command::Exports => {
             let of = vault.as_ref().map(LiveVault::vault);
             let listing = json!({ "vault_id": of, "exports": reads.exports() });
@@ -275,6 +285,10 @@ pub(super) async fn serve<I>(
                 open.in_background();
                 if reopens {
                     reads.resume(live, open.noted_exports());
+                    if realigning.is_some() && outcome.is_ok() {
+                        open.forget_imports();
+                    }
+                    reads.resume_imports(live, open.noted_imports());
                 }
             }
             let changed = changes && outcome.is_ok();
@@ -543,7 +557,6 @@ async fn execute(
                     Ok(_) => open.cache_usage(live).await,
                     Err(error) => Err(error),
                 },
-                Command::ImportPaths { paths, parent } => open.import_paths(&paths, parent).await,
                 Command::UploadVersion { node, source } => open.upload_version(node, &source).await,
                 // The window may have switched archive since the preview.
                 Command::SyncStep { vault_id, .. } | Command::SyncStop { vault_id, .. }

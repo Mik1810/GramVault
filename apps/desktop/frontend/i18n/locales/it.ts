@@ -674,6 +674,7 @@ export const it: Messages = {
     name_taken: 'esiste già un elemento con questo nome',
     link: 'è un collegamento, non un file',
     unreadable: 'non leggibile',
+    away: 'cartella non raggiungibile',
     in_use: 'non si può leggere, forse è aperto in un’altra app: chiudila e riprova',
     changed: 'è cambiato mentre veniva preparato: riprova quando non viene più modificato',
     invalid_name: 'nome non valido',

@@ -49,7 +49,10 @@ mod edit;
 pub use edit::Batch;
 mod exports;
 pub(crate) use exports::ExportJob;
+mod imports;
+pub(crate) use imports::ImportJob;
 mod left_out;
+mod notes;
 mod queued_download;
 pub(crate) use queued_download::DownloadRunner;
 mod transfer;
@@ -233,6 +236,8 @@ pub struct LiveVault {
     export_loads: DiskWork<Option<ExportRun>>,
     /// The folders of downloads and exports that have not answered yet.
     folders: Arc<Reach>,
+    /// The folders still being read: their jobs are not over.
+    importing: std::cell::RefCell<std::collections::HashSet<gramvault_domain::JobId>>,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
@@ -455,8 +460,10 @@ impl LiveVault {
             export_checks: ExportChecks::default(),
             export_loads: DiskWork::default().waiting(false),
             folders: Arc::default(),
+            importing: Default::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
+        vault.noted_imports();
         // Import jobs finished by an earlier run but never closed.
         vault.settle_imports().await?;
         // The open-copies folder of earlier versions is no longer used.
@@ -1186,11 +1193,10 @@ impl LiveVault {
         }
         match (&op.intention.command.action, &op.intention.data) {
             (Action::CreateFile { parent_id, .. }, DataPlan::Upload { source }) => {
-                if !source.exists() {
+                if !self.source_there(source).await {
                     return Err(VaultError::SourceMissing);
                 }
-                self.import_paths(std::slice::from_ref(source), Some(*parent_id))
-                    .await
+                self.import_again(source, *parent_id).await
             }
             (
                 Action::AddFileVersion {
@@ -1211,7 +1217,7 @@ impl LiveVault {
                 {
                     return Err(VaultError::ArchiveFileChanged);
                 }
-                if !source.exists() {
+                if !self.source_there(source).await {
                     return Err(VaultError::SourceMissing);
                 }
                 self.upload_version(*node_id, source).await

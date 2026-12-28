@@ -690,6 +690,7 @@ export const en = {
     name_taken: 'an item with this name already exists',
     link: 'it is a shortcut, not a file',
     unreadable: 'unreadable',
+    away: 'folder out of reach',
     in_use: 'it cannot be read, it may be open in another app: close it and try again',
     changed: 'it changed while being prepared: try again when it is no longer being modified',
     invalid_name: 'invalid name',

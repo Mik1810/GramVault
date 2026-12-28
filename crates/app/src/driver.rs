@@ -359,7 +359,11 @@ async fn drive<I>(
                 || live.session().connection() == crate::session::Connection::Ready
                     && vault.as_ref().is_some_and(check_due);
             reads.share(others && live.session().destination().is_ok());
+            let importing = reads.importing();
             reads.advance(live, vault.as_ref(), sink).await;
+            if importing {
+                *work = Work::of(vault.as_ref()).await;
+            }
             if queue_ready
                 && !reads.busy()
                 && live.session().destination().is_ok()
@@ -535,6 +539,8 @@ async fn drive<I>(
             }
             if let Some(open) = vault.as_ref()
                 && background.due(work.total(), live.session().connection(), now)
+                // Going through a queue that grows would hold the commands.
+                && !reads.importing()
                 // Getting the authority back while still connecting would
                 // hold the session until the connection is there.
                 && (live.session().destination().is_ok()

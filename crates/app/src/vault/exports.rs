@@ -1,6 +1,6 @@
 //! The exports going on, noted in `config/exports.json` so that they go on
 //! when the archive is open again.
-use super::{LiveVault, VaultError};
+use super::{LiveVault, VaultError, notes::Notes};
 use crate::{
     folders::{ExportChecks, ExportError, ExportReport, ExportRun, Pass, export_folder},
     live_session::{LiveError, LiveSession},
@@ -16,10 +16,8 @@ use gramvault_protocol::scalars::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    fs,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
@@ -55,40 +53,7 @@ pub(crate) struct NotedExport {
     cancelled: bool,
 }
 
-/// One change at a time: some are made beside the commands.
-static CHANGING: Mutex<()> = Mutex::new(());
-
-#[derive(Clone)]
-struct Notes(PathBuf);
-
-impl Notes {
-    /// None when it is not ours any more.
-    fn all(&self) -> io::Result<Vec<NotedExport>> {
-        match fs::read(&self.0) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// On the disk before the name changes: it must outlive a power cut.
-    fn change(&self, change: impl FnOnce(&mut Vec<NotedExport>)) -> io::Result<()> {
-        let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all = self.all()?;
-        change(&mut all);
-        if all.is_empty() {
-            return match fs::remove_file(&self.0) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            };
-        }
-        let mut temp = tempfile::NamedTempFile::new_in(self.0.parent().unwrap_or(Path::new(".")))?;
-        temp.write_all(&serde_json::to_vec(&all)?)?;
-        temp.as_file().sync_all()?;
-        temp.persist(&self.0)?;
-        Ok(())
-    }
-
+impl Notes<NotedExport> {
     fn forget(&self, id: Uuid) -> io::Result<()> {
         self.change(|all| all.retain(|noted| noted.id != id))
     }
@@ -324,8 +289,8 @@ fn report(vault: VaultId, report: &ExportReport) -> Value {
 }
 
 impl LiveVault {
-    fn export_notes(&self) -> Notes {
-        Notes(self.paths.config.join("exports.json"))
+    fn export_notes(&self) -> Notes<NotedExport> {
+        Notes::new(self.paths.config.join("exports.json"))
     }
 
     /// The exports to go on with, now that the archive is open.
@@ -554,6 +519,7 @@ impl LiveVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn noted(name: &str) -> NotedExport {
         NotedExport {
@@ -568,7 +534,7 @@ mod tests {
     #[test]
     fn exports_are_noted_until_they_are_over() {
         let dir = tempfile::tempdir().unwrap();
-        let notes = Notes(dir.path().join("exports.json"));
+        let notes = Notes::new(dir.path().join("exports.json"));
         assert_eq!(notes.all().unwrap(), []);
         let (one, two) = (noted("one"), noted("two"));
         notes.change(|all| all.push(one.clone())).unwrap();
@@ -577,9 +543,9 @@ mod tests {
         notes.change(|all| all.retain(|n| n.id != one.id)).unwrap();
         assert_eq!(notes.all().unwrap(), [two]);
         notes.change(Vec::clear).unwrap();
-        assert!(!notes.0.exists());
+        assert!(!notes.path.exists());
         notes.change(Vec::clear).unwrap();
-        fs::write(&notes.0, b"not ours").unwrap();
+        fs::write(&notes.path, b"not ours").unwrap();
         assert_eq!(notes.all().unwrap(), []);
     }
 }

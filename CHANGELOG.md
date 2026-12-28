@@ -49,6 +49,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - The same for synced folders and uploads from a network drive. A sync whose
   folder is out of reach stops and says so, and the automatic one tries its
   files again later; before, it called them changed and could skip them.
+- GramVault keeps responding while a folder with thousands of files is being
+  queued for upload; before, it stopped answering until all of them were. If it
+  is closed meanwhile, the rest is queued when the archive opens again.
 - During an export of many small files GramVault keeps responding, and queued
   downloads no longer wait for the export to end.
 

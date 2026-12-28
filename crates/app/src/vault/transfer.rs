@@ -10,11 +10,11 @@ use super::watched::{Watched, WatchedDocument};
 use super::{CopyCheck, LiveVault, MAX_FILE_BYTES, VaultError};
 use crate::cache::{Conflict, ExportOutcome};
 use crate::driver::PictureOf;
-use crate::folders::ImportService;
 use crate::live_session::LiveSession;
 use crate::previews::{Asked, Pictures};
 use crate::remote::RemoteError;
 use crate::stream::{Document, OpenStream, Piece, StreamError, close_documents};
+use crate::transfers::reach::{self, Found};
 use crate::transfers::{clear_reader_copy, fetch_messages, reader_file};
 use gramvault_catalog::{
     CatalogError,
@@ -23,12 +23,12 @@ use gramvault_catalog::{
     queries::RemoteAvailability,
 };
 use gramvault_domain::{
-    BlobId, Hash256, LogicalName, NodeId, NodeKind, OperationId, VersionId,
+    BlobId, Hash256, NodeId, NodeKind, OperationId, VersionId,
     commands::{Action, Command},
 };
 use gramvault_protocol::{crypto::SealedLayout, scalars::RemoteLocator};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Upper bound for the items of one drop.
 pub const MAX_DROPPED: usize = 1000;
@@ -51,13 +51,6 @@ fn gone(availability: RemoteAvailability) -> bool {
 }
 
 /// Why a dropped path was not queued; shown next to its name.
-fn skipped(path: &Path, reason: &str) -> Value {
-    json!({
-        "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
-        "reason": reason,
-    })
-}
-
 /// Between two commands: a large film can be in hundreds of parts.
 const CLEARED_AT_ONCE: usize = 8;
 
@@ -280,114 +273,33 @@ impl LiveVault {
         gone.len()
     }
 
-    /// Uploads dropped files and folders below `parent` (the root by default).
-    pub async fn import_paths(
+    /// Uploads again the file at `source` below `parent`.
+    pub(super) async fn import_again(
         &self,
-        paths: &[PathBuf],
-        parent: Option<NodeId>,
+        source: &Path,
+        parent: NodeId,
     ) -> Result<Value, VaultError> {
-        let parent = parent.unwrap_or(self.seed.root_id);
-        let uploads = self.uploads()?;
-        let importer = ImportService::new(self.handle(), uploads.clone());
-        let (mut files, mut folders) = (0_u64, 0_u64);
-        let mut skipped_items = Vec::new();
-        for path in paths.iter().take(MAX_DROPPED) {
-            let metadata = match std::fs::symlink_metadata(path) {
-                Ok(metadata) if !crate::transfers::is_link(&metadata) => metadata,
-                Ok(_) => {
-                    skipped_items.push(skipped(path, "link"));
-                    continue;
-                }
-                Err(_) => {
-                    skipped_items.push(skipped(path, "unreadable"));
-                    continue;
-                }
-            };
-            if metadata.is_file() && metadata.len() > MAX_FILE_BYTES {
-                skipped_items.push(skipped(path, "too_large"));
-                continue;
-            }
-            if metadata.is_dir() {
-                match importer.import_folder(path, parent).await {
-                    Ok(_) => folders += 1,
-                    Err(error) => skipped_items.push(skipped(path, &error.to_string())),
-                }
-                continue;
-            }
-            let Some(name) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| LogicalName::new(name).ok())
-            else {
-                skipped_items.push(skipped(path, "invalid_name"));
-                continue;
-            };
-            let command = Command {
-                operation_id: OperationId::new_random(),
-                vault_id: self.vault(),
-                action: Action::CreateFile {
-                    node_id: NodeId::new_random(),
-                    parent_id: parent,
-                    name,
-                    version_id: VersionId::new_random(),
-                    blob_id: BlobId::new_random(),
-                },
-            };
-            // A name already used in the folder is reported, never replaced.
-            if let Err(error) = self.handle().validate(command.clone()).await {
-                let reason = match error {
-                    CatalogError::Domain(gramvault_domain::DomainError::NameConflict {
-                        ..
-                    }) => "name_taken".to_owned(),
-                    other => other.to_string(),
-                };
-                skipped_items.push(skipped(path, &reason));
-                continue;
-            }
-            match uploads
-                .submit(Intention::new(
-                    command,
-                    DataPlan::Upload {
-                        source: path.clone(),
-                    },
-                ))
-                .await
-            {
-                Ok(_) => files += 1,
-                Err(crate::transfers::UploadError::Staging(
-                    crate::transfers::StagingError::Budget,
-                )) => {
-                    skipped_items.push(skipped(path, "no_space"));
-                }
-                // The file is staged now: another application holding it
-                // open, or a change during the copy, is reported at once.
-                Err(crate::transfers::UploadError::Staging(crate::transfers::StagingError::Io)) => {
-                    skipped_items.push(skipped(path, "in_use"));
-                }
-                Err(crate::transfers::UploadError::Staging(
-                    crate::transfers::StagingError::SourceChanged
-                    | crate::transfers::StagingError::InvalidSource,
-                )) => skipped_items.push(skipped(path, "changed")),
-                Err(error) => skipped_items.push(skipped(path, &error.to_string())),
+        let mut job = self.begin_import(vec![source.to_owned()], Some(parent));
+        loop {
+            if let Some(report) = self.import_step(&mut job).await? {
+                return Ok(report);
             }
         }
-        if paths.len() > MAX_DROPPED {
-            skipped_items.push(json!({ "name": null, "reason": "too_many_items" }));
-        }
-        // Queued only: background steps upload and confirm, so the window
-        // stays usable during a long upload.
-        Ok(json!({
-            "queued": true,
-            "files": files,
-            "folders": folders,
-            "skipped": skipped_items,
-        }))
+    }
+
+    /// Whether the file is there, for who cannot come back later.
+    pub(super) async fn source_there(&self, source: &Path) -> bool {
+        let folder = source.parent().unwrap_or(source);
+        reach::answer(folder).await == Some(Found::Folder) && source.exists()
     }
 
     /// Uploads `source` as the new content of the file `node`, which keeps
     /// its name and place (a file changed in a folder outside the app, #52).
     /// Returns once queued, like a drop.
     pub async fn upload_version(&self, node: NodeId, source: &Path) -> Result<Value, VaultError> {
+        if !self.source_there(source).await {
+            return Err(VaultError::SourceMissing);
+        }
         let metadata = std::fs::symlink_metadata(source).map_err(|_| VaultError::SourceMissing)?;
         if crate::transfers::is_link(&metadata) || !metadata.is_file() {
             return Err(VaultError::SourceMissing);

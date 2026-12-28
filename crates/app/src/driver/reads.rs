@@ -3,7 +3,7 @@
 //! end of the session drops them without. Without a connection they wait here,
 //! never holding the driver.
 use super::*;
-use crate::vault::{ExportJob, REAUTHORIZE_LIMIT, VaultError};
+use crate::vault::{ExportJob, ImportJob, REAUTHORIZE_LIMIT, VaultError};
 
 /// A download, open or export waiting for TDLib to finish fetching files.
 pub(super) struct Read<I> {
@@ -34,6 +34,14 @@ impl<I> Read<I> {
     }
 
     fn answer(self, sink: &mut dyn DriverSink<I>, outcome: Result<Value, UserError>) {
+        let queued = matches!(self.job, Job::Import(_)) && outcome.is_ok();
+        self.tell(sink, outcome);
+        if queued {
+            sink.catalog_changed();
+        }
+    }
+
+    fn tell(self, sink: &mut dyn DriverSink<I>, outcome: Result<Value, UserError>) {
         match self.id {
             Some(id) => sink.finished(id, self.label, outcome),
             None => sink.background(self.label, outcome),
@@ -43,14 +51,28 @@ impl<I> Read<I> {
     fn export(&self) -> Option<&ExportJob> {
         match &self.job {
             Job::Export(job) => Some(job),
-            Job::Download { .. } => None,
+            Job::Download { .. } | Job::Import(_) => None,
         }
     }
 
     fn export_mut(&mut self) -> Option<&mut ExportJob> {
         match &mut self.job {
             Job::Export(job) => Some(job),
-            Job::Download { .. } => None,
+            Job::Download { .. } | Job::Import(_) => None,
+        }
+    }
+
+    /// It has more to read at once.
+    fn importing(&self) -> bool {
+        !self.silent && matches!(self.job, Job::Import(_))
+    }
+
+    /// It goes on when the archive is open again.
+    fn goes_on(&self) -> bool {
+        match &self.job {
+            Job::Download { .. } => false,
+            Job::Export(job) => job.noted(),
+            Job::Import(job) => job.noted(),
         }
     }
 
@@ -58,6 +80,7 @@ impl<I> Read<I> {
         match &self.job {
             Job::Download { destination, .. } => destination,
             Job::Export(job) => job.folder(),
+            Job::Import(job) => job.folder(),
         }
     }
 
@@ -106,6 +129,8 @@ impl Drop for Patience {
 
 /// The label of an export, also of one that goes on by itself.
 const EXPORT: &str = "export_vault";
+/// The same for files and folders being queued.
+const IMPORT: &str = "import_paths";
 
 pub(super) enum Job {
     /// Download, or Open when `open`: both save into `destination`.
@@ -116,6 +141,8 @@ pub(super) enum Job {
         copy_check: CopyCheck,
     },
     Export(Box<ExportJob>),
+    /// Dropped files and folders being read and queued.
+    Import(Box<ImportJob>),
 }
 
 /// Tries the read once. `Some` while TDLib is still fetching, or there is no
@@ -166,6 +193,11 @@ async fn look<I>(
                     open.deliver_file(live, *node, destination, *opening, copy_check)
                         .await
                 }
+                Job::Import(job) => match open.import_step(job).await {
+                    Ok(None) => return Some(read),
+                    Ok(Some(report)) => Ok(report),
+                    Err(error) => Err(error),
+                },
                 Job::Export(job) => match open.export_step(live, job).await {
                     Ok(None) => {
                         read.offline = None;
@@ -226,6 +258,10 @@ async fn look<I>(
             }
         }
     };
+    if let (Err(error), None, Job::Import(_)) = (&outcome, &read.id, &read.job) {
+        tracing::warn!(event = "import_not_resumed", error = %error);
+        return None;
+    }
     let outcome = match (outcome, vault) {
         // The window tells what ended by itself from the archive it names.
         (Err(error), Some(open)) if read.id.is_none() => {
@@ -259,7 +295,12 @@ impl<I> Reads<I> {
     /// Whether one of them stopped only to let the commands in.
     pub(super) fn ready(&self) -> bool {
         let mut exports = self.0.iter().filter_map(Read::export);
-        exports.any(ExportJob::ready)
+        exports.any(ExportJob::ready) || self.importing()
+    }
+
+    /// Whether files are being read and queued: they are sent after it.
+    pub(super) fn importing(&self) -> bool {
+        self.0.iter().any(Read::importing)
     }
 
     /// The one shown as the task of the driver.
@@ -281,6 +322,13 @@ impl<I> Reads<I> {
         let resumed = exports.into_iter();
         self.0
             .extend(resumed.map(|job| Read::new(live, None, EXPORT, Job::Export(Box::new(job)))));
+    }
+
+    /// The same for what was being queued.
+    pub(super) fn resume_imports(&mut self, live: &LiveSession, imports: Vec<ImportJob>) {
+        let resumed = imports.into_iter();
+        self.0
+            .extend(resumed.map(|job| Read::new(live, None, IMPORT, Job::Import(Box::new(job)))));
     }
 
     /// The channel has been checked: they may download.
@@ -357,8 +405,15 @@ impl<I> Reads<I> {
     pub(super) async fn end(&mut self, sink: &mut dyn DriverSink<I>) {
         self.save().await;
         for read in self.0.drain(..) {
-            let goes_on = read.export().is_some_and(ExportJob::noted);
-            if !goes_on {
+            if let Job::Import(job) = &read.job
+                && read.goes_on()
+            {
+                let mut report = job.report();
+                report["interrupted"] = json!(true);
+                if read.id.is_some() {
+                    read.answer(sink, Ok(report));
+                }
+            } else if !read.goes_on() {
                 read.answer(sink, Err(UserError::from(CommandError::VaultChanged)));
             } else if read.id.is_some() {
                 read.answer(sink, Ok(json!({ "interrupted": true })));

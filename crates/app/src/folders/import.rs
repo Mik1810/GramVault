@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 const BATCH: usize = 256;
@@ -61,7 +61,7 @@ pub struct ImportSummary {
     pub cancelled: u64,
 }
 
-fn derived(job: JobId, role: &[u8], relative: &str) -> [u8; 16] {
+pub(crate) fn derived(job: JobId, role: &[u8], relative: &str) -> [u8; 16] {
     let mut digest = Sha256::new();
     digest.update(b"gramvault-import-v1");
     digest.update(job.as_bytes());
@@ -72,6 +72,21 @@ fn derived(job: JobId, role: &[u8], relative: &str) -> [u8; 16] {
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     bytes
+}
+
+/// A folder being read, a few entries at a time.
+pub(crate) struct Walk {
+    source: PathBuf,
+    started: ImportStarted,
+    stack: Vec<Frame>,
+    /// Discovered and not recorded yet.
+    batch: Vec<DiscoveredItem>,
+}
+
+impl Walk {
+    pub(crate) fn source(&self) -> &Path {
+        &self.source
+    }
 }
 
 struct Frame {
@@ -92,6 +107,7 @@ fn skip_reason(error: &io::Error) -> &'static str {
 
 /// Lists one directory, sorted by name so every scan has the same order.
 fn list(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    crate::transfers::reach::touch(path);
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(fs::DirEntry::file_name);
     Ok(entries)
@@ -147,6 +163,34 @@ impl ImportService {
         parent: NodeId,
         resume: bool,
     ) -> Result<ImportStarted, ImportError> {
+        let mut walk = self.open(job, source, parent, resume).await?;
+        while !self.go_on(&mut walk, None).await? {}
+        Ok(walk.started)
+    }
+
+    /// Starts the import `job`, or goes on with it. None when it is over.
+    pub(crate) async fn begin(
+        &self,
+        job: JobId,
+        source: &Path,
+        parent: NodeId,
+    ) -> Result<Option<Walk>, ImportError> {
+        let resume = match self.catalog.job(self.vault, job).await {
+            Ok(job) if !job.state.is_active() => return Ok(None),
+            Ok(_) => true,
+            Err(CatalogError::NotFound) => false,
+            Err(error) => return Err(error.into()),
+        };
+        self.open(job, source, parent, resume).await.map(Some)
+    }
+
+    async fn open(
+        &self,
+        job: JobId,
+        source: &Path,
+        parent: NodeId,
+        resume: bool,
+    ) -> Result<Walk, ImportError> {
         let metadata = fs::symlink_metadata(source).map_err(|_| ImportError::InvalidSource)?;
         if !source.is_absolute() || !metadata.is_dir() || is_link(&metadata) {
             return Err(ImportError::InvalidSource);
@@ -191,7 +235,7 @@ impl ImportService {
         operations
             .submit(Intention::new(root_command, DataPlan::None))
             .await?;
-        let mut batch = vec![DiscoveredItem {
+        let batch = vec![DiscoveredItem {
             node_id: root,
             parent: None,
             source: source_text.to_owned(),
@@ -199,13 +243,13 @@ impl ImportService {
             state: ItemState::Running,
             error: None,
         }];
-        let mut started = ImportStarted {
+        let started = ImportStarted {
             job,
             root,
             discovered: 1,
             skipped: 0,
         };
-        let mut stack = vec![Frame {
+        let stack = vec![Frame {
             path: source.to_owned(),
             relative: String::new(),
             node: root,
@@ -214,6 +258,30 @@ impl ImportService {
                 .map_err(|_| ImportError::InvalidSource)?
                 .into_iter(),
         }];
+        Ok(Walk {
+            source: source.to_owned(),
+            started,
+            stack,
+            batch,
+        })
+    }
+
+    /// Queues what it finds until `until`, one entry at least, or until
+    /// something cannot be read: the folder may have gone. Whether all of it
+    /// was read.
+    pub(crate) async fn go_on(
+        &self,
+        walk: &mut Walk,
+        until: Option<Instant>,
+    ) -> Result<bool, ImportError> {
+        let job = walk.started.job;
+        let operations = OperationService::new(self.catalog.clone());
+        let Walk {
+            started,
+            stack,
+            batch,
+            ..
+        } = walk;
         while let Some(frame) = stack.last_mut() {
             let Some(entry) = frame.entries.next() else {
                 stack.pop();
@@ -239,6 +307,7 @@ impl ImportService {
                 error: None,
             };
             let name = file_name.to_str().and_then(|n| LogicalName::new(n).ok());
+            crate::transfers::reach::touch(&path);
             match (fs::symlink_metadata(&path), name) {
                 (Err(error), _) => item.error = Some(skip_reason(&error).into()),
                 (Ok(meta), _) if is_link(&meta) => item.error = Some("link".into()),
@@ -308,6 +377,7 @@ impl ImportService {
                 }
                 (Ok(_), Some(_)) => item.error = Some("not_regular".into()),
             }
+            let doubtful = matches!(item.error.as_deref(), Some("vanished" | "unreadable"));
             started.discovered += 1;
             if item.state == ItemState::Skipped {
                 started.skipped += 1;
@@ -315,13 +385,16 @@ impl ImportService {
             batch.push(item);
             if batch.len() >= BATCH {
                 self.catalog
-                    .append_job_items(self.vault, job, std::mem::take(&mut batch))
+                    .append_job_items(self.vault, job, std::mem::take(batch))
                     .await?;
+            }
+            if until.is_some_and(|until| doubtful || Instant::now() >= until) {
+                return Ok(false);
             }
         }
         if !batch.is_empty() {
             self.catalog
-                .append_job_items(self.vault, job, batch)
+                .append_job_items(self.vault, job, std::mem::take(batch))
                 .await?;
         }
         let state = self.catalog.job(self.vault, job).await?.state;
@@ -330,7 +403,7 @@ impl ImportService {
                 .set_job_state(self.vault, job, JobState::Running, None)
                 .await?;
         }
-        Ok(started)
+        Ok(true)
     }
 
     /// Persistent summary from recorded items and their operations. The job
