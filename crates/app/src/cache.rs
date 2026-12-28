@@ -114,6 +114,7 @@ pub(crate) fn validated_name(name: &LogicalName) -> Result<&str, CacheError> {
 /// `dir` as a download destination: an absolute directory, never a link.
 /// Returns the form every file API accepts at any length.
 pub(crate) fn usable_dir(dir: &Path) -> Result<PathBuf, CacheError> {
+    crate::transfers::reach::touch(dir);
     let metadata = fs::symlink_metadata(dir).map_err(|_| CacheError::InvalidDestination)?;
     if !dir.is_absolute() || !metadata.is_dir() || is_link(&metadata) {
         return Err(CacheError::InvalidDestination);

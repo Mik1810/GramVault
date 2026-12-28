@@ -5,7 +5,9 @@ use crate::{
     stream::OpenStream,
     transfers::{
         DownloadError, abandon_download, abandon_queued_assembly, discard_queued_assembly,
-        give_up_queued_assembly, queued_directory, release_kept,
+        give_up_queued_assembly, queued_directory,
+        reach::{self, Found},
+        release_kept,
     },
     usecases::{FileOps, OpsError},
     user_error::UserError,
@@ -30,6 +32,8 @@ pub(crate) struct DownloadRunner {
     copy: CopyCheck,
     target_check: Option<JoinHandle<bool>>,
     retry_at: Option<Instant>,
+    /// Since when its folder has not answered.
+    silent: Option<Instant>,
 }
 
 fn timestamp() -> Result<Timestamp, VaultError> {
@@ -49,14 +53,39 @@ async fn abandon_content(
 }
 
 impl LiveVault {
+    /// Whether downloads can be queued for `destination`. One that does not
+    /// answer is accepted: the queue waits for it, the commands do not.
+    async fn accepts(&self, destination: &Path) -> Result<(), VaultError> {
+        if !destination.is_absolute()
+            || matches!(
+                reach::answer(destination).await,
+                Some(Found::Away | Found::Other)
+            )
+        {
+            return Err(CatalogError::InvalidOptions.into());
+        }
+        Ok(())
+    }
+
+    /// Looks at a folder chosen by the user before it is used: `InProgress`
+    /// while it does not answer.
+    pub(super) async fn reached(&self, folder: &Path) -> Result<Found, DownloadError> {
+        let wait = !self.background.get();
+        let found = self.folders.look(folder, wait).await;
+        found.ok_or(DownloadError::InProgress)
+    }
+
+    /// Whether `folder` was asked and does not answer.
+    pub(crate) fn silent(&self, folder: &Path) -> bool {
+        self.folders.pending(folder)
+    }
+
     pub(crate) async fn enqueue_downloads(
         &self,
         nodes: Vec<NodeId>,
         destination: PathBuf,
     ) -> Result<Value, VaultError> {
-        if !destination.is_absolute() || !destination.is_dir() {
-            return Err(CatalogError::InvalidOptions.into());
-        }
+        self.accepts(&destination).await?;
         let queued = self
             .handle()
             .change_download(
@@ -78,9 +107,7 @@ impl LiveVault {
         label: &str,
         destination: PathBuf,
     ) -> Result<Value, VaultError> {
-        if !destination.is_absolute() || !destination.is_dir() {
-            return Err(CatalogError::InvalidOptions.into());
-        }
+        self.accepts(&destination).await?;
         let queued = FileOps::new(self.handle(), self.vault())
             .download_version(node, version, label, destination, timestamp()?)
             .await?;
@@ -139,7 +166,7 @@ impl LiveVault {
         live.set_download_frame(None);
         if let Ok(content) = self.handle().node_content(self.vault(), node).await {
             if let Ok(downloads) = self.downloads() {
-                downloads.give_up(content.blob_id, destination);
+                downloads.give_up(content.blob_id, destination).await;
             }
             abandon_content(live, &content, true, None).await;
         }
@@ -153,7 +180,7 @@ impl LiveVault {
         destination: &Path,
     ) {
         if let Ok(downloads) = self.downloads() {
-            downloads.abandon(blob, destination);
+            downloads.abandon(blob, destination).await;
         }
         self.release_content(live, blob).await;
     }
@@ -164,7 +191,7 @@ impl LiveVault {
         &self,
         live: &mut LiveSession,
         blob: BlobId,
-        folder: Option<&Path>,
+        folder: &Path,
         shared: bool,
         player: Option<&OpenStream>,
     ) {
@@ -172,8 +199,8 @@ impl LiveVault {
         if let Ok(content) = self.handle().blob_content(self.vault(), blob).await {
             abandon_content(live, &content, shared, player).await;
         }
-        if let (Ok(downloads), Some(folder)) = (self.downloads(), folder) {
-            downloads.abandon(blob, folder);
+        if let Ok(downloads) = self.downloads() {
+            downloads.abandon(blob, folder).await;
         }
     }
 
@@ -265,6 +292,7 @@ impl LiveVault {
             }
             Err(VaultError::Download(DownloadError::DestinationUnavailable)) => {
                 give_up_queued_assembly(&self.disk, &job);
+                runner.folder_away();
                 runner.retry_at = Some(Instant::now() + Duration::from_secs(2));
                 return Ok(false);
             }
@@ -275,11 +303,12 @@ impl LiveVault {
             }
             Err(_)
                 if matches!(
-                    queued_directory(&job.destination),
-                    Err(DownloadError::DestinationUnavailable)
+                    reach::answer(&job.destination).await,
+                    None | Some(Found::Away)
                 ) =>
             {
                 give_up_queued_assembly(&self.disk, &job);
+                runner.folder_away();
                 runner.retry_at = Some(Instant::now() + Duration::from_secs(2));
                 return Ok(false);
             }
@@ -312,6 +341,21 @@ impl LiveVault {
         runner: &mut DownloadRunner,
     ) -> Result<Option<PathBuf>, VaultError> {
         let content = queued_content(&self.handle(), self.vault(), job).await?;
+        let found = match self.reached(&job.destination).await {
+            Ok(found) => found,
+            Err(error) => {
+                runner.silent.get_or_insert_with(Instant::now);
+                return Err(error.into());
+            }
+        };
+        // A slow folder is not one that was away.
+        let silent = runner.silent.take();
+        if silent.is_some_and(|since| since.elapsed() >= Duration::from_secs(2)) {
+            runner.folder_away();
+        }
+        if found == Found::Away {
+            return Err(DownloadError::DestinationUnavailable.into());
+        }
         let io_dir = queued_directory(&job.destination)?;
         let copies = LocalCopies::new(&self.paths.config);
         let target = match &job.target {
@@ -373,6 +417,12 @@ impl LiveVault {
 }
 
 impl DownloadRunner {
+    /// What was found there may not be when the folder is back.
+    fn folder_away(&mut self) {
+        self.copy = CopyCheck::default();
+        self.target_check = None;
+    }
+
     async fn verify_target(
         &mut self,
         path: PathBuf,

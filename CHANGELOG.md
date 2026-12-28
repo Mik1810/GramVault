@@ -38,6 +38,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   stops after two minutes with a clear message (#136).
 - GramVault keeps responding while a large file is written and checked at the end
   of a download or an export. Before, it could stop answering for many seconds.
+- GramVault keeps responding when the folder of a download or an export is on a
+  network drive that does not answer, as when that computer is off. A queued
+  download, or an export already started, goes on when the folder is back.
   Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
 - During an export of many small files GramVault keeps responding, and queued
   downloads no longer wait for the export to end.

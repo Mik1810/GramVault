@@ -51,7 +51,8 @@ fn delete(leftover: &Leftover) {
 /// One work on a thread of its own. Dropped, it stops by itself.
 pub(crate) struct Work<T> {
     stop: Stop,
-    handle: JoinHandle<T>,
+    /// None when there was only a file to delete.
+    handle: JoinHandle<Option<T>>,
     /// Useless without the end of the work: deleted when it is given up.
     leftover: Leftover,
     /// Never looked at: a small file is worth a short wait, once.
@@ -81,12 +82,27 @@ impl<T: Send + 'static> Work<T> {
             if asked.is_set() {
                 delete(&unfinished);
             }
-            result
+            Some(result)
         });
         Self {
             stop,
             handle,
             leftover,
+            fresh: true,
+        }
+    }
+
+    /// Only deletes `file`. Whoever asks for the same one waits for it.
+    fn clearing(file: PathBuf) -> Self {
+        let stop = Stop::default();
+        stop.set();
+        Self {
+            stop,
+            handle: tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_file(file);
+                None
+            }),
+            leftover: Leftover::default(),
             fresh: true,
         }
     }
@@ -102,7 +118,7 @@ impl<T: Send + 'static> Work<T> {
         } else {
             return None;
         };
-        Some(ended.map_err(|_| Lost))
+        Some(ended.ok().flatten().ok_or(Lost))
     }
 
     /// Stops it, waits for it to be over and deletes what is of no use.
@@ -217,14 +233,25 @@ impl<T: Send + 'static> DiskWork<T> {
         if let Some(work) = works.get(about) {
             work.stop.set();
         }
-        // Those given up before too. At once: the same file could be started
-        // again right away.
+        // Those given up before too. What is left of them is deleted beside
+        // the commands, its folder could be away, and until then it stays
+        // known: the same file could be started again right away.
         works.retain(|_, work| {
-            let over = work.stop.is_set() && work.handle.is_finished();
-            if over {
-                delete(&work.leftover);
+            if !work.stop.is_set() || !work.handle.is_finished() {
+                return true;
             }
-            !over
+            let leftover = work
+                .leftover
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            match leftover {
+                Some(file) => {
+                    *work = Work::clearing(file);
+                    true
+                }
+                None => false,
+            }
         });
     }
 
@@ -238,6 +265,13 @@ impl<T: Send + 'static> DiskWork<T> {
         }
         self.give_up(about);
         true
+    }
+
+    /// Deletes `file`, on which no work is, beside the commands.
+    pub(crate) fn discard(&self, file: PathBuf) {
+        self.lock()
+            .entry(file.clone())
+            .or_insert_with(|| Work::clearing(file));
     }
 
     /// Stops them all without waiting: they only read.

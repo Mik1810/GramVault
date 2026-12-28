@@ -2,6 +2,7 @@ mod cancel;
 pub(crate) mod disk;
 mod download;
 mod leases;
+pub(crate) mod reach;
 mod retry;
 mod scheduler;
 mod staging;
@@ -10,8 +11,8 @@ mod upload;
 
 pub use cancel::{CancelOutcome, CancelRegistry, CancelService, CancelToken};
 pub(crate) use download::{
-    Attempts, Step, abandon_queued_assembly, append_part, assembly_name, discard_assemblies,
-    discard_queued_assembly, give_up_queued_assembly, queued_directory,
+    Attempts, Folders, Step, abandon_queued_assembly, append_part, assembly_name,
+    discard_assemblies, discard_queued_assembly, give_up_queued_assembly, queued_directory,
 };
 pub use download::{DownloadError, DownloadService, DownloadTransport};
 pub use leases::FileLease;

@@ -9,6 +9,7 @@ use crate::{
     transfers::{
         StagingError,
         disk::{DiskWork, Look, Stop},
+        reach::{self, Found},
     },
 };
 use gramvault_catalog::{
@@ -138,6 +139,9 @@ pub(crate) struct Attempt {
 /// By the file being rebuilt.
 pub(crate) type Attempts = Arc<Mutex<HashMap<PathBuf, Attempt>>>;
 
+/// The folders files were rebuilt in, by the path they were asked with.
+pub(crate) type Folders = Arc<Mutex<HashMap<PathBuf, PathBuf>>>;
+
 /// What a downloaded document must be, and where its bytes go.
 struct Expected {
     index: usize,
@@ -157,6 +161,7 @@ pub struct DownloadService {
     disk: DiskWork<Step>,
     attempts: Attempts,
     checks: ExportChecks,
+    folders: Folders,
 }
 
 impl DownloadService {
@@ -169,6 +174,7 @@ impl DownloadService {
             disk: DiskWork::default(),
             attempts: Attempts::default(),
             checks: ExportChecks::default(),
+            folders: Folders::default(),
         }
     }
 
@@ -184,10 +190,12 @@ impl DownloadService {
         disk: DiskWork<Step>,
         attempts: Attempts,
         checks: ExportChecks,
+        folders: Folders,
     ) -> Self {
         self.disk = disk;
         self.attempts = attempts;
         self.checks = checks;
+        self.folders = folders;
         self
     }
 
@@ -239,6 +247,8 @@ impl DownloadService {
     ) -> Result<ExportOutcome, DownloadError> {
         let name = cache::validated_name(name)?.to_owned();
         let io_dir = cache::usable_dir(destination)?;
+        (self.folders.lock().unwrap_or_else(PoisonError::into_inner))
+            .insert(destination.to_owned(), io_dir.clone());
         self.check_key(content).await?;
         let _flight = self.area.flight(content.blob_id).await;
         if conflict == Conflict::Skip && fs::symlink_metadata(io_dir.join(&name)).is_ok() {
@@ -272,25 +282,35 @@ impl DownloadService {
         .map_err(placed)
     }
 
+    /// The file `blob` is rebuilt in, in `destination`, and whether the folder
+    /// is there. While it is away the path is the one of the last use: another
+    /// download of the same file could be going on elsewhere.
+    async fn rebuilt_in(&self, blob: BlobId, destination: &Path) -> Option<(PathBuf, bool)> {
+        let here = reach::answer(destination).await == Some(Found::Folder);
+        let io_dir = match here {
+            true => cache::usable_dir(destination).ok(),
+            false => None,
+        };
+        let known = || {
+            let folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            folders.get(destination).cloned()
+        };
+        let here = io_dir.is_some();
+        Some((assembly(&io_dir.or_else(known)?, blob), here))
+    }
+
     /// Nobody waits any more for `blob` in `destination`: a work on it stops
     /// by itself, and only whole parts stay.
-    pub(crate) fn give_up(&self, blob: BlobId, destination: &Path) {
-        if let Ok(io_dir) = cache::usable_dir(destination) {
-            self.disk.give_up(&assembly(&io_dir, blob));
+    pub(crate) async fn give_up(&self, blob: BlobId, destination: &Path) {
+        if let Some((rebuilt, _)) = self.rebuilt_in(blob, destination).await {
+            self.disk.give_up(&rebuilt);
         }
     }
 
     /// `blob` is not to be written in `destination` any more, nor asked again:
     /// not even the whole parts stay. Not waited for.
-    pub(crate) fn abandon(&self, blob: BlobId, destination: &Path) {
-        // Its folder could be away: the work is found by the name of its file.
-        let file = assembly(Path::new(""), blob);
-        let working = file.to_str().and_then(|name| self.disk.named(name));
-        let Some(assembly) = cache::usable_dir(destination)
-            .ok()
-            .map(|io_dir| assembly(&io_dir, blob))
-            .or(working)
-        else {
+    pub(crate) async fn abandon(&self, blob: BlobId, destination: &Path) {
+        let Some((assembly, here)) = self.rebuilt_in(blob, destination).await else {
             return;
         };
         self.attempts
@@ -298,8 +318,11 @@ impl DownloadService {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&assembly);
         if !self.disk.abandon(&assembly, assembly.clone()) {
-            // At once: the same file could be started again right away.
-            let _ = fs::remove_file(assembly);
+            match here {
+                // At once: the same file could be started again right away.
+                true => drop(fs::remove_file(assembly)),
+                false => self.disk.discard(assembly),
+            }
         }
     }
 
@@ -758,15 +781,13 @@ impl DownloadService {
 
 pub(crate) fn queued_directory(path: &Path) -> Result<PathBuf, DownloadError> {
     fn directory_error(error: io::Error) -> DownloadError {
-        match error.kind() {
-            io::ErrorKind::NotFound
-            | io::ErrorKind::NotConnected
-            | io::ErrorKind::NetworkUnreachable
-            | io::ErrorKind::HostUnreachable => DownloadError::DestinationUnavailable,
-            _ => CacheError::InvalidDestination.into(),
+        match reach::away(&error) {
+            true => DownloadError::DestinationUnavailable,
+            false => CacheError::InvalidDestination.into(),
         }
     }
 
+    reach::touch(path);
     let metadata = path.symlink_metadata().map_err(directory_error)?;
     if !path.is_absolute() || !metadata.is_dir() || crate::transfers::is_link(&metadata) {
         return Err(CacheError::InvalidDestination.into());
@@ -1041,6 +1062,7 @@ mod tests {
                 DiskWork::default().waiting(false),
                 Attempts::default(),
                 ExportChecks::default(),
+                Folders::default(),
             );
         let content = ContentRef {
             blob_id: BlobId::new_random(),
@@ -1075,6 +1097,70 @@ mod tests {
         };
         hold::set(false);
         assert!(matches!(result, Err(DownloadError::Cache(CacheError::Io))));
+        catalog.close().unwrap();
+    }
+
+    /// A folder that does not answer is not looked at, and the same file being
+    /// rebuilt in another one is left alone.
+    #[tokio::test]
+    async fn giving_up_in_a_silent_folder_leaves_the_others_alone() {
+        use crate::transfers::reach::silent::silence;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let catalog = gramvault_catalog::Catalog::open_with_guard(
+            gramvault_catalog::CatalogOptions::new(
+                root.join("catalog.sqlite3"),
+                root.join("backups"),
+            ),
+            gramvault_platform::lock::WriterLock::acquire(&root).unwrap(),
+        )
+        .unwrap();
+        let (disk, folders) = (DiskWork::default().waiting(false), Folders::default());
+        let area = DownloadArea::open(&root.join("area")).unwrap();
+        let service = DownloadService::new(catalog.handle(), VaultId::new_random(), area)
+            .with_works(
+                disk.clone(),
+                Attempts::default(),
+                ExportChecks::default(),
+                folders.clone(),
+            );
+        let blob = BlobId::new_random();
+        let (away, here) = (root.join("away"), root.join("here"));
+        for folder in [&away, &here] {
+            fs::create_dir(folder).unwrap();
+            fs::write(assembly(folder, blob), b"half").unwrap();
+        }
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        disk.start(&assembly(&here, blob), None, move |stop| {
+            let _ = held.recv();
+            assert!(!stop.is_set());
+            Step::Verified {
+                copy: None,
+                result: Err(CacheError::Io),
+            }
+        });
+        let silent = silence(&away);
+        // Nothing is known of it: nothing is done.
+        service.give_up(blob, &away).await;
+        service.abandon(blob, &away).await;
+        assert!(assembly(&away, blob).exists());
+        (folders.lock().unwrap()).insert(away.clone(), away.clone());
+        service.give_up(blob, &away).await;
+        service.abandon(blob, &away).await;
+        // Whoever asks for the same file again finds it gone.
+        while matches!(disk.look(&assembly(&away, blob)).await, Look::Working) {}
+        assert!(!assembly(&away, blob).exists());
+        drop(silent);
+        release.send(()).unwrap();
+        let ended = loop {
+            match disk.look(&assembly(&here, blob)).await {
+                Look::Working => tokio::time::sleep(std::time::Duration::from_millis(1)).await,
+                ended => break ended,
+            }
+        };
+        assert!(matches!(ended, Look::Done(_)), "stopped with the other");
+        assert!(assembly(&here, blob).exists());
         catalog.close().unwrap();
     }
 
@@ -1139,6 +1225,7 @@ mod tests {
                         DiskWork::default().waiting(false),
                         Attempts::default(),
                         ExportChecks::default(),
+                        Folders::default(),
                     );
             let assembly = root.join("rebuilt");
             let result = loop {

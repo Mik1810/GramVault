@@ -190,7 +190,7 @@ pub async fn run<I>(
         downloads,
         ..
     } = ongoing;
-    reads.save();
+    reads.save().await;
     // Whoever waits for a file is let go before the archive closes.
     drop((downloads, reads));
     watching.close(live).await;

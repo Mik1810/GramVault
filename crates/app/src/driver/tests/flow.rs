@@ -4,7 +4,7 @@ use super::telegram::{CHAT, Telegram};
 use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
-    transfers::disk::hold,
+    transfers::{disk::hold, reach::silent::silence},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1662,6 +1662,133 @@ async fn an_export_of_many_small_files_lets_the_commands_in() {
             (&report["complete"], &report["ok"]),
             (&json!(true), &json!(8))
         );
+    })
+    .await;
+}
+
+/// A folder of the network on a computer that is off keeps whoever looks at
+/// it waiting for 20 seconds. The commands never are.
+#[tokio::test]
+async fn a_folder_that_does_not_answer_does_not_hold_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        let folder = |name: &str| window.folder(name);
+        let answered = async || {
+            for _ in 0..3 {
+                let asked = Instant::now();
+                window.ask(Command::Transfers).await.unwrap();
+                assert!(asked.elapsed() < Duration::from_secs(1));
+                tokio::time::sleep(READ_POLL).await;
+            }
+        };
+
+        let queued = folder("queued");
+        let silent = silence(&queued);
+        window.queue(vault, node, &queued).await;
+        answered().await;
+        assert_eq!(window.state().pending_downloads, Some(1));
+        drop(silent);
+        window.queue_ended().await;
+        assert_eq!(std::fs::read(queued.join("a.txt")).unwrap(), b"hello");
+
+        let one = folder("one");
+        let silent = silence(&one);
+        let destination = Some(one.clone());
+        let download = window.send(Command::DownloadFile { node, destination });
+        answered().await;
+        assert!(window.replies(download).is_empty());
+        // The queue goes on meanwhile, in a folder that answers.
+        let other = folder("other");
+        window.queue(vault, node, &other).await;
+        window.queue_ended().await;
+        assert_eq!(std::fs::read(other.join("a.txt")).unwrap(), b"hello");
+        assert!(window.replies(download).is_empty());
+        drop(silent);
+        window.reply(download).await.unwrap();
+        assert_eq!(std::fs::read(one.join("a.txt")).unwrap(), b"hello");
+
+        let destination = folder("exported");
+        let silent = silence(&destination);
+        let export = window.send(Command::ExportVault { destination });
+        answered().await;
+        assert!(window.replies(export).is_empty());
+        drop(silent);
+        assert_eq!(window.reply(export).await.unwrap()["complete"], true);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_goes_on_in_a_folder_that_does_not_answer_can_be_cancelled() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        for works in [0, 1] {
+            let folder = window.folder("queued");
+            hold::after(works);
+            window.queue(vault, node, &folder).await;
+            window.slow_disk().await;
+            let silent = silence(&folder);
+            tokio::time::sleep(READ_POLL * 2).await;
+            let transfers = window.ask(Command::Transfers).await.unwrap();
+            let job = &transfers["downloads"]["active"][0]["id"];
+            let job = serde_json::from_value(job.clone()).unwrap();
+            let asked = Instant::now();
+            let cancelled = window.ask(Command::CancelDownload { job }).await.unwrap();
+            assert_eq!(cancelled["cancelled"], true);
+            window.queue_ended().await;
+            assert!(asked.elapsed() < Duration::from_secs(2));
+            hold::set(false);
+            drop(silent);
+            window
+                .until("an empty folder", |_| files(&folder) == 0)
+                .await;
+        }
+        let (export, root) = window.held_export().await;
+        window.telegram.hold_downloads(false);
+        let silent = silence(&root);
+        tokio::time::sleep(READ_POLL * 2).await;
+        let running = window.exports().await[0]["id"].clone();
+        let id = serde_json::from_value(running).unwrap();
+        let asked = Instant::now();
+        window
+            .ask(Command::CancelExport { export: id })
+            .await
+            .unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert_eq!(window.reply(export).await.unwrap()["cancelled"], true);
+        drop(silent);
+        window
+            .until("a cleared folder", |window| {
+                export_notes(&window.data()) == 0
+            })
+            .await;
+        assert_eq!(files(&root), 1);
+        assert_eq!(manifest(&root).summary.cancelled, 1);
+    })
+    .await;
+}
+
+/// Closing does not wait for it either, and the export goes on later.
+#[tokio::test]
+async fn an_export_whose_folder_does_not_answer_goes_on_when_it_does() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        let (_, root) = window.held_export().await;
+        window.telegram.hold_downloads(false);
+        let silent = silence(&root);
+        let asked = Instant::now();
+        window.ask(Command::OpenVault).await.unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert_eq!(window.background(EXPORT), 0);
+        drop(silent);
+        window.resumed_export_ends().await;
+        assert!(manifest(&root).complete);
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(files(&root), 2);
     })
     .await;
 }

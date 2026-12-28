@@ -146,6 +146,7 @@ fn long_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn plain_dir(path: &Path) -> bool {
+    crate::transfers::reach::touch(path);
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link(&m))
 }
 
@@ -720,6 +721,10 @@ impl ExportRun {
         self.manifest.summary.pending == 0
     }
 
+    pub(crate) fn unsaved(&self) -> bool {
+        self.changed
+    }
+
     /// Writes the manifest, if something changed since the last time.
     pub(crate) fn save(&mut self) -> Result<(), ExportError> {
         self.saved = Instant::now();
@@ -878,7 +883,7 @@ impl ExportRun {
                 && let Some(blob) = entry.blob_id
             {
                 // Its name was taken while it was being written.
-                downloads.abandon(blob, parent);
+                downloads.abandon(blob, parent).await;
             }
             entry.outcome = if there {
                 // Written by a run interrupted before its manifest was saved?

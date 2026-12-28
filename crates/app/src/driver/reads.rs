@@ -16,6 +16,8 @@ pub(super) struct Read<I> {
     /// The last look at it, and the connections lost until then.
     looked: Instant,
     losses: u64,
+    /// Its folder does not answer: the other work need not wait for it.
+    silent: bool,
 }
 
 impl<I> Read<I> {
@@ -27,6 +29,7 @@ impl<I> Read<I> {
             offline: None,
             looked: Instant::now(),
             losses: live.session().losses(),
+            silent: false,
         }
     }
 
@@ -51,8 +54,15 @@ impl<I> Read<I> {
         }
     }
 
+    fn folder(&self) -> &Path {
+        match &self.job {
+            Job::Download { destination, .. } => destination,
+            Job::Export(job) => job.folder(),
+        }
+    }
+
     fn busy(&self) -> bool {
-        self.export().is_none_or(|job| !job.idle())
+        !self.silent && self.export().is_none_or(|job| !job.idle())
     }
 }
 
@@ -131,6 +141,7 @@ async fn advance_read<I>(
     kept.map(|read| Read {
         looked: Instant::now(),
         losses,
+        silent: vault.is_some_and(|open| open.silent(read.folder())),
         ..read
     })
 }
@@ -163,7 +174,7 @@ async fn look<I>(
                     Ok(Some(report)) => Ok(report),
                     // Noted still: tried again when the archive opens next.
                     Err(error) if !matches!(error, VaultError::NoConnection) => {
-                        job.save();
+                        job.save().await;
                         Err(error)
                     }
                     Err(error) => Err(error),
@@ -314,9 +325,10 @@ impl<I> Reads<I> {
     }
 
     /// The archive closes: what the exports wrote is recorded in their folders.
-    pub(super) fn save(&mut self) {
-        let exports = self.0.iter_mut().filter_map(Read::export_mut);
-        exports.for_each(ExportJob::save);
+    pub(super) async fn save(&mut self) {
+        for job in self.0.iter_mut().filter_map(Read::export_mut) {
+            job.save().await;
+        }
     }
 
     pub(super) async fn begin(
@@ -342,8 +354,8 @@ impl<I> Reads<I> {
 
     /// Reads belong to the open vault: a vault change ends them. An export
     /// goes on when its archive is open again.
-    pub(super) fn end(&mut self, sink: &mut dyn DriverSink<I>) {
-        self.save();
+    pub(super) async fn end(&mut self, sink: &mut dyn DriverSink<I>) {
+        self.save().await;
         for read in self.0.drain(..) {
             let goes_on = read.export().is_some_and(ExportJob::noted);
             if !goes_on {

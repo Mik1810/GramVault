@@ -17,8 +17,8 @@ use crate::{
     remote::RemoteBackend,
     session::{Connection, SessionError},
     transfers::{
-        Attempts, DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, Step,
-        SystemClock, TdDocuments, UploadService, disk::DiskWork,
+        Attempts, DownloadService, Folders, Limits, RetryPolicy, Scheduler, Stager, StagingError,
+        Step, SystemClock, TdDocuments, UploadService, disk::DiskWork, reach::Reach,
     },
 };
 use gramvault_catalog::{
@@ -227,9 +227,12 @@ pub struct LiveVault {
     /// What goes on in background with the files downloaded and exported.
     disk: DiskWork<Step>,
     attempts: Attempts,
+    rebuilt_in: Folders,
     export_checks: ExportChecks,
     /// The folders of exports to go on with, being looked at.
     export_loads: DiskWork<Option<ExportRun>>,
+    /// The folders of downloads and exports that have not answered yet.
+    folders: Reach,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
@@ -448,8 +451,10 @@ impl LiveVault {
             background: Cell::new(false),
             disk: DiskWork::default(),
             attempts: Attempts::default(),
+            rebuilt_in: Folders::default(),
             export_checks: ExportChecks::default(),
             export_loads: DiskWork::default().waiting(false),
+            folders: Reach::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         // Import jobs finished by an earlier run but never closed.
@@ -1744,6 +1749,7 @@ impl LiveVault {
             self.disk.clone().waiting(wait),
             self.attempts.clone(),
             self.export_checks.clone().waiting(wait),
+            self.rebuilt_in.clone(),
         );
         Ok(match &self.archive_key {
             Some(key) => downloads.with_archive_key(key.clone()),

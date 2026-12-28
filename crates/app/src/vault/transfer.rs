@@ -443,7 +443,9 @@ impl LiveVault {
         open: bool,
         copy_check: &mut CopyCheck,
     ) -> Result<Value, VaultError> {
-        if !destination.is_absolute() || !destination.is_dir() {
+        if !destination.is_absolute()
+            || self.reached(destination).await? != crate::transfers::reach::Found::Folder
+        {
             return Err(CatalogError::InvalidOptions.into());
         }
         let content = self.handle().node_content(self.vault(), node).await?;

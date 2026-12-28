@@ -242,7 +242,7 @@ pub(super) async fn serve<I>(
                 // Its bar too: the download goes on when the vault is back.
                 live.set_download_frame(None);
                 live.end_upload_frames();
-                reads.end(sink);
+                reads.end(sink).await;
             }
             let changes = command.changes_catalog();
             let realigning = match &command {

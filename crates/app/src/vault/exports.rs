@@ -8,6 +8,7 @@ use crate::{
     transfers::{
         discard_assemblies,
         disk::{Look, Stop},
+        reach::{self, Found},
     },
 };
 use gramvault_domain::{BlobId, Hash256, VaultId};
@@ -140,7 +141,7 @@ pub(crate) struct ExportJob {
     later: Option<Instant>,
     turn: Turn,
     /// The file Telegram was fetching when the folder went away.
-    fetching: Option<BlobId>,
+    fetching: Option<(BlobId, PathBuf)>,
 }
 
 impl ExportJob {
@@ -208,6 +209,15 @@ impl ExportJob {
         matches!(&self.state, State::Going(_, run) if run.checking())
     }
 
+    /// The folder it is to be looked at in.
+    pub(crate) fn folder(&self) -> &Path {
+        match &self.state {
+            State::New(destination) => destination,
+            State::Noted(noted, _) => &noted.root,
+            State::Going(_, run) => run.root(),
+        }
+    }
+
     /// It has more to do at once.
     pub(crate) fn ready(&self) -> bool {
         !self.idle() && matches!(&self.state, State::Going(_, run) if run.ready)
@@ -248,8 +258,12 @@ impl ExportJob {
     }
 
     /// What was written so far goes on the disk: the archive closes.
-    pub(crate) fn save(&mut self) {
+    /// Without an answer from its folder it is not: what is there is looked
+    /// at when it goes on.
+    pub(crate) async fn save(&mut self) {
         if let State::Going(_, run) = &mut self.state
+            && run.unsaved()
+            && reach::answer(run.root()).await == Some(Found::Folder)
             && let Err(error) = run.save()
         {
             tracing::warn!(event = "export_manifest_not_saved", error = %error);
@@ -351,6 +365,11 @@ impl LiveVault {
         job: &mut ExportJob,
     ) -> Result<Option<Value>, VaultError> {
         if let State::New(destination) = &job.state {
+            match self.reached(destination).await {
+                Ok(Found::Folder) => {}
+                Ok(_) => return Err(ExportError::InvalidDestination.into()),
+                Err(_) => return Ok(None),
+            }
             let downloads = self.downloads()?;
             let (handle, vault) = (self.handle(), self.vault());
             let docs = self.reading(live).await?;
@@ -408,6 +427,21 @@ impl LiveVault {
             return Ok(None);
         };
         job.later = None;
+        match self.reached(run.root()).await {
+            Ok(Found::Away) => {
+                // What was being checked there may change before it is back.
+                self.export_checks.give_up(run.root());
+                job.fetching = run.current().cloned();
+                live.set_download_frame(None);
+                job.state = State::Noted(noted.clone(), Some(Instant::now() + AWAY_EVERY));
+                return Ok(None);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                run.ready = false;
+                return Ok(None);
+            }
+        }
         run.save_when_due();
         let downloads = self.downloads()?;
         let docs = match self.reading(live).await {
@@ -438,7 +472,7 @@ impl LiveVault {
                 Ok(None)
             }
             Pass::Away => {
-                job.fetching = run.current().map(|(blob, _)| *blob);
+                job.fetching = run.current().cloned();
                 drop(docs);
                 live.set_download_frame(None);
                 // Read again from there once it is back.
@@ -471,10 +505,10 @@ impl LiveVault {
     ) -> Result<(), VaultError> {
         let notes = self.export_notes();
         if let State::Going(noted, run) = &job.state
-            && !run.here()
+            && (reach::answer(run.root()).await != Some(Found::Folder) || !run.here())
         {
-            // Gone since the last look.
-            job.fetching = run.current().map(|(blob, _)| *blob);
+            // Gone since the last look, or it does not answer.
+            job.fetching = run.current().cloned();
             job.state = State::Noted(noted.clone(), None);
         }
         match &mut job.state {
@@ -490,8 +524,8 @@ impl LiveVault {
                     return Err(VaultError::Io);
                 }
                 self.export_loads.give_up(&noted.root);
-                if let Some(blob) = job.fetching {
-                    self.abandon_export_file(live, blob, None, shared, player)
+                if let Some((blob, folder)) = job.fetching.take() {
+                    self.abandon_export_file(live, blob, &folder, shared, player)
                         .await;
                 }
                 notes.clear_cancelled(noted.clone(), self.vault());
@@ -500,11 +534,14 @@ impl LiveVault {
                 notes.forget(job.id).map_err(|_| VaultError::Io)?;
                 let current = run.current().cloned();
                 let unfinished = run.cancel(&self.export_checks);
+                // At once, while the folder is known to answer.
+                if let Err(error) = run.save() {
+                    tracing::warn!(event = "export_manifest_not_saved", error = %error);
+                }
                 if let Some((blob, folder)) = current {
-                    self.abandon_export_file(live, blob, Some(&folder), shared, player)
+                    self.abandon_export_file(live, blob, &folder, shared, player)
                         .await;
                 }
-                job.save();
                 drop(tokio::task::spawn_blocking(move || {
                     discard_assemblies(unfinished);
                 }));
