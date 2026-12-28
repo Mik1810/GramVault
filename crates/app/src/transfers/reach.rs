@@ -56,7 +56,8 @@ pub(crate) fn away(error: &io::Error) -> bool {
 }
 
 fn probe(folder: &Path) -> Found {
-    touch(folder);
+    #[cfg(test)]
+    silent::look(folder);
     match fs::symlink_metadata(folder) {
         Ok(found) if found.is_dir() => Found::Folder,
         Ok(found) if is_link(&found) && folder.is_dir() => Found::Folder,
@@ -129,45 +130,96 @@ pub(crate) use silent::touch;
 
 /// Folders that do not answer, as those of a computer that is off. Whoever
 /// looks at them waits, and the thread that made them so must never be one.
+/// Only a folder that went silent between a look and what is done right after
+/// it is let through: the next look finds out.
 #[cfg(test)]
 pub(crate) mod silent {
     use super::{Duration, Instant, Mutex, Path, PathBuf, PoisonError};
     use std::thread::{self, ThreadId};
 
-    static FOLDERS: Mutex<Vec<(PathBuf, ThreadId)>> = Mutex::new(Vec::new());
+    struct Folder {
+        path: PathBuf,
+        owner: ThreadId,
+        /// Its last look was answered, before it went silent.
+        answered: bool,
+    }
+
+    #[derive(Default)]
+    struct All {
+        silent: Vec<Folder>,
+        /// Folders whose looks were answered.
+        looked: Vec<PathBuf>,
+    }
+
+    static ALL: Mutex<All> = Mutex::new(All {
+        silent: Vec::new(),
+        looked: Vec::new(),
+    });
+
+    fn all() -> std::sync::MutexGuard<'static, All> {
+        ALL.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn real(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_owned())
+    }
 
     /// Until it is dropped.
     pub(crate) struct Silent(PathBuf);
 
     pub(crate) fn silence(folder: &Path) -> Silent {
-        let folder = folder.canonicalize().unwrap();
-        let mut all = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
-        all.push((folder.clone(), thread::current().id()));
-        Silent(folder)
+        let path = folder.canonicalize().unwrap();
+        let mut all = all();
+        let answered = all.looked.iter().any(|looked| looked.starts_with(&path));
+        all.silent.push(Folder {
+            path: path.clone(),
+            owner: thread::current().id(),
+            answered,
+        });
+        Silent(path)
     }
 
     impl Drop for Silent {
         fn drop(&mut self) {
-            let mut all = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
-            all.retain(|(folder, _)| *folder != self.0);
+            all().silent.retain(|folder| folder.path != self.0);
         }
     }
 
+    /// Whether the folder answers, asked beside the commands.
+    pub(super) fn look(path: &Path) {
+        wait(path, true);
+    }
+
     pub(crate) fn touch(path: &Path) {
+        wait(path, false);
+    }
+
+    fn wait(path: &Path, look: bool) {
         let started = Instant::now();
-        let real = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let real = real(path);
         loop {
-            let found = {
-                let all = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
-                all.iter()
-                    .find(|(folder, _)| real.starts_with(folder))
-                    .map(|(_, thread)| *thread)
-            };
-            let Some(owner) = found else { return };
-            assert!(
-                owner != thread::current().id(),
-                "the commands wait for a folder that does not answer"
-            );
+            {
+                let mut all = all();
+                let found = (all.silent.iter_mut()).find(|folder| real.starts_with(&folder.path));
+                let Some(folder) = found else {
+                    if look && !all.looked.contains(&real) {
+                        all.looked.push(real);
+                    }
+                    return;
+                };
+                if folder.owner == thread::current().id() {
+                    let answered = folder.answered && !look;
+                    drop(all);
+                    assert!(
+                        answered,
+                        "the commands wait for a folder that does not answer"
+                    );
+                    return;
+                }
+                if look {
+                    folder.answered = false;
+                }
+            }
             assert!(started.elapsed() < Duration::from_secs(30), "forgotten");
             thread::sleep(Duration::from_millis(5));
         }
@@ -207,5 +259,28 @@ mod tests {
         drop(silent);
         assert_eq!(reach.look(dir.path(), true).await, Some(Found::Folder));
         assert!(reach.lock().is_empty());
+    }
+
+    fn refused(folder: &Path) -> bool {
+        std::panic::catch_unwind(|| touch(folder)).is_err()
+    }
+
+    #[tokio::test]
+    async fn a_silent_folder_can_be_used_only_right_after_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        // Never looked at.
+        let silent = silent::silence(dir.path());
+        assert!(refused(dir.path()));
+        drop(silent);
+
+        let reach = Reach::default();
+        assert_eq!(reach.look(dir.path(), true).await, Some(Found::Folder));
+        // It went silent after the answer, until the next look.
+        let silent = silent::silence(dir.path());
+        assert!(!refused(dir.path()));
+        assert_eq!(answer(dir.path()).await, None);
+        assert!(refused(dir.path()));
+        drop(silent);
+        assert!(!refused(dir.path()));
     }
 }
