@@ -15,6 +15,13 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - **Folder sizes**: the list shows how much each folder holds, subfolders
   included, and the Details pane also says how many files. Trash and earlier
   versions are not counted.
+- **Exports resume by themselves**: after closing GramVault, or when the drive was
+  disconnected, an export goes on from where it was.
+
+### Changed
+
+- **Export** moved from the toolbar to Settings, Archive. The export is started,
+  followed and cancelled there.
 
 ### Fixed
 
@@ -32,6 +39,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - GramVault keeps responding while a large file is written and checked at the end
   of a download or an export. Before, it could stop answering for many seconds.
   Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
+- During an export of many small files GramVault keeps responding, and queued
+  downloads no longer wait for the export to end.
 
 ## [1.9.0] - 2026-12-26
 

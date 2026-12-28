@@ -65,6 +65,10 @@ What the archive's files take, worked out from the catalog on your PC:
 - **Files**: how many files are outside the trash and their total size. Two identical files count twice; files deleted from the trash do not count.
 - **In the trash**: the files in the trash and the space that emptying it would free.
 
+### Export the archive
+
+Copies every file into a folder you choose, for example on another disk. The progress and **Cancel** are here too. See [Backup and export](./backup#export-the-archive).
+
 ### Archive password
 
 Only in an encrypted archive: **Change password** sets a new password. See [Encrypted archives](./encryption#change-the-password).

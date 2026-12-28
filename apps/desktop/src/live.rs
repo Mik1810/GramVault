@@ -665,14 +665,18 @@ impl LiveCore {
                     .build()
                     .map_err(|error| UserError::new(Code::Unexpected).detail(error))
                     .and_then(|runtime| {
-                        runtime.block_on(session(
+                        let ended = runtime.block_on(session(
                             config,
                             credentials,
                             receiver,
                             &mut sink,
                             progress,
                             maker,
-                        ))
+                        ));
+                        // A look at a network folder that does not answer
+                        // must not keep the app from closing.
+                        runtime.shutdown_timeout(Duration::from_secs(5));
+                        ended
                     });
                 sink.update(|status| {
                     status.transfer = None;

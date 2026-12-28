@@ -211,8 +211,22 @@ impl Window {
 /// Runs `story` against the driver. Leaving it closes the queue, as a window
 /// that goes away. Whatever happened, no command had more than one reply.
 async fn session(story: impl AsyncFnOnce(&Window)) -> (Exit, Window) {
-    let telegram = Telegram::new();
-    let root = tempfile::tempdir().unwrap();
+    session_on(Telegram::new(), tempfile::tempdir().unwrap(), story).await
+}
+
+/// Each story has a data folder of its own.
+const PROFILE: Uuid = Uuid::from_u128(1);
+
+/// Starts the app again on the same PC and account.
+async fn reopened(window: Window, story: impl AsyncFnOnce(&Window)) -> (Exit, Window) {
+    session_on(window.telegram.again(), window.root, story).await
+}
+
+async fn session_on(
+    telegram: Telegram,
+    root: tempfile::TempDir,
+    story: impl AsyncFnOnce(&Window),
+) -> (Exit, Window) {
     let (sender, mut commands) = mpsc::channel(64);
     let window = Window {
         telegram: telegram.clone(),
@@ -228,7 +242,7 @@ async fn session(story: impl AsyncFnOnce(&Window)) -> (Exit, Window) {
     };
     let data = window.data();
     std::fs::create_dir_all(&data).unwrap();
-    let mut live = telegram.sign_in(&data, Uuid::new_v4()).await;
+    let mut live = telegram.sign_in(&data, PROFILE).await;
     let mut sink = window.log.clone();
     let driver = run(&mut live, &data, &mut commands, &mut sink);
     let told = async {
@@ -1218,6 +1232,436 @@ async fn a_name_taken_while_a_file_is_exported_leaves_nothing_else() {
         assert_eq!(report["complete"], json!(false));
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"mine");
         assert_eq!(files(&root), 2);
+    })
+    .await;
+}
+
+const EXPORT: &str = "export_vault";
+
+impl Window {
+    /// The exports going on.
+    async fn exports(&self) -> Vec<Value> {
+        let listing = self.ask(Command::Exports).await.unwrap();
+        listing["exports"].as_array().unwrap().clone()
+    }
+
+    /// Waits until the only export is in this state, and gives it.
+    async fn export_in(&self, state: &str) -> Value {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            let exports = self.exports().await;
+            if exports.len() == 1 && exports[0]["state"] == state {
+                return exports[0].clone();
+            }
+            assert!(Instant::now() < deadline, "never {state}: {exports:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Starts an export that Telegram keeps waiting; gives its folder too.
+    async fn held_export(&self) -> (u32, PathBuf) {
+        self.telegram.hold_downloads(true);
+        let destination = self.folder("exported");
+        let id = self.send(Command::ExportVault { destination });
+        let export = self.export_in("running").await;
+        (id, PathBuf::from(export["folder"].as_str().unwrap()))
+    }
+
+    async fn resumed_export_ends(&self) {
+        self.until("the end of the export", |window| {
+            window.background(EXPORT) == 1
+        })
+        .await;
+        assert!(self.exports().await.is_empty());
+    }
+
+    async fn start(&self, vault: VaultId) {
+        self.ask(Command::Start { chat_id: None }).await.unwrap();
+        assert_eq!(
+            self.state().selection.unwrap().vault_id,
+            vault.as_uuid(),
+            "the archive of before"
+        );
+    }
+}
+
+/// The notes of the exports going on, wherever they are under `data`.
+fn export_notes(data: &Path) -> usize {
+    let entries = std::fs::read_dir(data).into_iter().flatten().flatten();
+    entries
+        .map(|entry| match entry.file_type().unwrap().is_dir() {
+            true => export_notes(&entry.path()),
+            false => usize::from(entry.file_name() == "exports.json"),
+        })
+        .sum()
+}
+
+fn manifest(root: &Path) -> crate::folders::Manifest {
+    let bytes = std::fs::read(root.join(crate::folders::MANIFEST)).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Whoever exports nothing has nothing that starts, now or later.
+#[tokio::test]
+async fn without_exports_nothing_goes_on_by_itself() {
+    let mut vault = None;
+    let (_, window) = session(async |window| {
+        let id = window.archive().await;
+        window.upload(id, "a.txt", b"hello").await;
+        assert!(window.exports().await.is_empty());
+        vault = Some(id);
+    })
+    .await;
+    let (_, window) = reopened(window, async |window| {
+        window.start(vault.unwrap()).await;
+        window
+            .until("the check at opening", |window| {
+                window.background(STARTUP_CHECK) == 1
+            })
+            .await;
+        tokio::time::sleep(READ_POLL * 2).await;
+        assert!(window.exports().await.is_empty());
+        assert_eq!(window.state().task, None);
+        assert_eq!(window.background(EXPORT), 0);
+    })
+    .await;
+    assert_eq!(export_notes(&window.data()), 0);
+}
+
+#[tokio::test]
+async fn an_export_goes_on_when_the_app_starts_again() {
+    let mut going = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        let (_, root) = window.held_export().await;
+        going = Some((vault, root));
+    })
+    .await;
+    let (vault, root) = going.unwrap();
+    assert_eq!(export_notes(&window.data()), 1);
+    assert_eq!(manifest(&root).summary.pending, 2);
+    let (_, window) = reopened(window, async |window| {
+        window.start(vault).await;
+        let export = window.export_in("running").await;
+        assert_eq!((&export["done"], &export["total"]), (&json!(0), &json!(2)));
+        // Not before what is uncertain in the channel is known.
+        assert_eq!(window.background(STARTUP_CHECK), 1);
+        window.telegram.hold_downloads(false);
+        window.resumed_export_ends().await;
+    })
+    .await;
+    assert!(manifest(&root).complete);
+    assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"hello");
+    assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"world");
+    assert_eq!(files(&root), 3);
+    assert_eq!(export_notes(&window.data()), 0);
+}
+
+/// The power went before the manifest was saved: what is on the disk is
+/// checked, not fetched again, and a file that is not ours is not touched.
+#[tokio::test]
+async fn files_written_but_not_recorded_are_checked_and_kept() {
+    let mut going = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        for (name, bytes) in [
+            ("a.txt", b"hello"),
+            ("b.txt", b"world"),
+            ("c.txt", b"other"),
+        ] {
+            window.upload(vault, name, bytes).await;
+        }
+        let (_, root) = window.held_export().await;
+        going = Some((vault, root));
+    })
+    .await;
+    let (vault, root) = going.unwrap();
+    std::fs::write(root.join("a.txt"), b"hello").unwrap();
+    std::fs::write(root.join("b.txt"), b"WORLD").unwrap();
+    std::fs::write(root.join(".gramvault-manifest-xyz123"), b"{").unwrap();
+    // The window keeps the folder until the end.
+    let (_, _window) = reopened(window, async |window| {
+        window.telegram.hold_downloads(false);
+        hold::set(true);
+        window.start(vault).await;
+        window.slow_disk().await;
+        hold::set(false);
+        window.resumed_export_ends().await;
+    })
+    .await;
+    let manifest = manifest(&root);
+    let summary = manifest.summary;
+    assert!(!manifest.complete);
+    // Fetched again, a.txt would not have taken the place of the one there.
+    assert_eq!((summary.ok, summary.failed, summary.pending), (2, 1, 0));
+    assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"WORLD");
+    let names = std::fs::read_dir(&root).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+}
+
+#[tokio::test]
+async fn an_export_goes_on_when_its_archive_is_opened_again() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        let (export, root) = window.held_export().await;
+        window.ask(Command::OpenVault).await.unwrap();
+        let ended = window.reply(export).await.unwrap();
+        assert_eq!(ended["interrupted"], true);
+        window.telegram.hold_downloads(false);
+        window.resumed_export_ends().await;
+        assert!(manifest(&root).complete);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_export_keeps_its_files_and_does_not_come_back() {
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        // The second file is being written.
+        hold::after(2);
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault { destination });
+        window.slow_disk().await;
+        let going = window.export_in("running").await;
+        assert_eq!((&going["done"], &going["total"]), (&json!(1), &json!(2)));
+        let root = PathBuf::from(going["folder"].as_str().unwrap());
+        let id = serde_json::from_value(going["id"].clone()).unwrap();
+        let cancel = Command::CancelExport { export: id };
+        assert_eq!(window.ask(cancel).await.unwrap()["cancelled"], true);
+        assert_eq!(window.reply(export).await.unwrap()["cancelled"], true);
+        hold::set(false);
+        window
+            .until("only what was written", |_| files(&root) == 2)
+            .await;
+        let summary = manifest(&root).summary;
+        assert_eq!((summary.ok, summary.cancelled), (1, 1));
+        // Asked twice, there is nothing left to cancel.
+        let cancel = Command::CancelExport { export: id };
+        assert_eq!(window.ask(cancel).await.unwrap()["cancelled"], false);
+        window.ask(Command::OpenVault).await.unwrap();
+        assert!(window.exports().await.is_empty());
+    })
+    .await;
+    assert_eq!(export_notes(&window.data()), 0);
+}
+
+/// A drive taken away while the export goes on: nothing failed, the other
+/// work does not wait for it, and it goes on once the drive is back.
+#[tokio::test]
+async fn an_export_waits_for_its_folder() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        let (export, root) = window.held_export().await;
+        let away = window.root.path().join("away");
+        std::fs::rename(&root, &away).unwrap();
+        window.telegram.hold_downloads(false);
+        window.export_in("away").await;
+        window.shown("no task", |state| state.task.is_none()).await;
+        window.upload(vault, "c.txt", b"other").await;
+        // Another folder with its name is not it.
+        std::fs::create_dir(&root).unwrap();
+        let mut other = manifest(&away);
+        other.head_seq += 1;
+        let bytes = serde_json::to_vec(&other).unwrap();
+        std::fs::write(root.join(crate::folders::MANIFEST), bytes).unwrap();
+        tokio::time::sleep(READ_POLL * 4).await;
+        window.export_in("away").await;
+        assert_eq!(files(&root), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::rename(&away, &root).unwrap();
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(
+            (&report["complete"], &report["ok"]),
+            (&json!(true), &json!(2))
+        );
+    })
+    .await;
+}
+
+/// The archive as it was when the export began, but for what is gone.
+#[tokio::test]
+async fn a_file_deleted_for_good_meanwhile_is_reported_missing() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        let gone = window.upload(vault, "b.txt", b"world").await;
+        let (export, root) = window.held_export().await;
+        let trash = Command::Trash {
+            node: Some(gone),
+            nodes: Vec::new(),
+        };
+        window.ask(trash).await.unwrap();
+        window
+            .shown("it in the trash", |state| {
+                state.pending_operations == Some(0)
+            })
+            .await;
+        window
+            .ask(Command::Purge {
+                nodes: Some(vec![gone]),
+                delete_remote: true,
+            })
+            .await
+            .unwrap();
+        // The channel is left alone while the export reads it.
+        let away = window.root.path().join("away");
+        std::fs::rename(&root, &away).unwrap();
+        window.telegram.hold_downloads(false);
+        window
+            .until("its copy deleted", |window| {
+                window.telegram.asked("deleteMessages") > 0
+            })
+            .await;
+        std::fs::rename(&away, &root).unwrap();
+        let report = window.reply(export).await.unwrap();
+        assert_eq!((&report["ok"], &report["failed"]), (&json!(1), &json!(1)));
+        let missing = |entry: &crate::folders::ManifestEntry| {
+            entry.path == "b.txt" && entry.outcome == crate::folders::Outcome::Missing
+        };
+        assert!(manifest(&root).entries.iter().any(missing));
+    })
+    .await;
+}
+
+/// Telegram does not give the last file for a while: it is asked for again,
+/// and the export is not over without it.
+#[tokio::test]
+async fn an_export_asks_again_for_a_file_telegram_did_not_give() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        window.telegram.fail(Some("downloadFile"));
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault { destination });
+        window.export_in("waiting").await;
+        tokio::time::sleep(READ_POLL * 4).await;
+        assert!(window.replies(export).is_empty());
+        window.telegram.fail(None);
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(report["complete"], true);
+    })
+    .await;
+}
+
+/// The queue does not wait for the end of an export, which can take days.
+#[tokio::test]
+async fn an_export_and_the_queue_go_on_in_turn() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let node = window.upload(vault, "a.txt", b"hello").await;
+        window.upload(vault, "b.txt", b"world").await;
+        window.upload(vault, "c.txt", b"other").await;
+        let (export, _) = window.held_export().await;
+        window.queue(vault, node, &window.folder("queued")).await;
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        window.telegram.hold_downloads(false);
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(report["complete"], true);
+        window.queue_ended().await;
+        let empty = window.position("an empty queue after one", {
+            let queued = Cell::new(false);
+            move |said| match said {
+                Said::State(state) if state.pending_downloads == Some(1) => {
+                    queued.set(true);
+                    false
+                }
+                Said::State(state) => queued.get() && state.pending_downloads == Some(0),
+                _ => false,
+            }
+        });
+        assert!(empty < window.finished(export));
+    })
+    .await;
+}
+
+/// What it left on the drive goes when the drive is back.
+#[tokio::test]
+async fn an_export_cancelled_while_its_folder_is_away_is_cleared_later() {
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+        let (export, root) = window.held_export().await;
+        let blob = manifest(&root).entries[0].blob_id.unwrap();
+        std::fs::write(root.join(format!(".gramvault-{blob}.part")), b"he").unwrap();
+        // The drive goes, with the folder the export was made in.
+        let (drive, away) = (root.parent().unwrap(), window.root.path().join("away"));
+        std::fs::rename(drive, &away).unwrap();
+        let going = window.export_in("away").await;
+        let id = serde_json::from_value(going["id"].clone()).unwrap();
+        let cancel = Command::CancelExport { export: id };
+        assert_eq!(window.ask(cancel).await.unwrap()["cancelled"], true);
+        assert_eq!(window.reply(export).await.unwrap()["cancelled"], true);
+        assert!(window.exports().await.is_empty());
+        std::fs::rename(&away, drive).unwrap();
+        assert_eq!(files(&root), 2);
+        window.ask(Command::OpenVault).await.unwrap();
+        assert!(window.exports().await.is_empty());
+        window
+            .until("only the manifest", |_| files(&root) == 1)
+            .await;
+        window
+            .until("nothing noted", |window| export_notes(&window.data()) == 0)
+            .await;
+        assert_eq!(manifest(&root).summary.cancelled, 1);
+    })
+    .await;
+    assert_eq!(export_notes(&window.data()), 0);
+}
+
+/// Only what GramVault left there goes, not a file of the user named alike.
+#[tokio::test]
+async fn an_exported_file_named_like_a_leftover_stays() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let name = ".gramvault-manifest-abc123";
+        window.upload(vault, name, b"hello").await;
+        window.upload(vault, "z.txt", b"world").await;
+        let (_, root) = window.held_export().await;
+        window.ask(Command::OpenVault).await.unwrap();
+        std::fs::write(root.join(".gramvault-manifest-AAAAAA"), b"{").unwrap();
+        std::fs::write(root.join(name), b"hello").unwrap();
+        window.ask(Command::OpenVault).await.unwrap();
+        window.telegram.hold_downloads(false);
+        window.resumed_export_ends().await;
+        assert!(manifest(&root).complete);
+        assert_eq!(files(&root), 3);
+    })
+    .await;
+}
+
+/// Small files come one right after the other: the commands get in between.
+#[tokio::test]
+async fn an_export_of_many_small_files_lets_the_commands_in() {
+    session(async |window| {
+        let vault = window.archive().await;
+        for index in 0..8 {
+            window
+                .upload(vault, &format!("{index}.txt"), b"hello")
+                .await;
+        }
+        let destination = window.folder("exported");
+        let export = window.send(Command::ExportVault { destination });
+        let mut seen = std::collections::BTreeSet::new();
+        while window.replies(export).is_empty() {
+            for export in window.exports().await {
+                seen.insert(export["done"].as_u64());
+            }
+        }
+        assert!(seen.len() > 3, "{seen:?}");
+        let report = window.reply(export).await.unwrap();
+        assert_eq!(
+            (&report["complete"], &report["ok"]),
+            (&json!(true), &json!(8))
+        );
     })
     .await;
 }

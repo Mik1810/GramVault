@@ -42,4 +42,4 @@ Large files stored in parts are normally assembled in a temporary file in your d
 
 ## Export the whole archive
 
-**Export** copies the entire archive into a folder you choose, with a list of every file and its fingerprint. It is the way to keep an independent copy: see [Backup and export](./backup).
+**Download** takes the files you select. To copy the entire archive, folders included, use **Export the archive** in Settings, **Archive**: it writes everything into a folder you choose, with a list of every file and its fingerprint. It is the way to keep an independent copy: see [Backup and export](./backup).

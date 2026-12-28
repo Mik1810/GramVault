@@ -1,7 +1,7 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
   File, Folder as FolderIcon, FolderOpen, FolderPlus, History, Home, Loader2, PanelRight, Play, RotateCw,
-  Search, Settings, Share2, Trash2, Upload, VideoOff, X,
+  Search, Settings, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
@@ -1008,7 +1008,6 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           <span className="separator" />
           <button className="command" disabled><Download aria-hidden="true" />{t('commands.download')}</button>
           <button className="command icon-only" disabled data-tip={t('commands.delete')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
-          <button className="command" disabled><Share2 aria-hidden="true" />{t('commands.export')}</button>
         </Commands>}
         <ViewMenu view={fileView} setView={(view) => { setFileView(view); saveFileView(view); }} disabled={transfers?.active}
           sortKey={sortKey} descending={descending} sortBy={sortBy} />

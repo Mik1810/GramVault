@@ -186,10 +186,11 @@ pub async fn run<I>(
         mut checkpoints,
         mut checks,
         mut watching,
-        reads,
+        mut reads,
         downloads,
         ..
     } = ongoing;
+    reads.save();
     // Whoever waits for a file is let go before the archive closes.
     drop((downloads, reads));
     watching.close(live).await;
@@ -324,7 +325,9 @@ async fn drive<I>(
         // With work queued the next step comes as soon as it is worth it.
         // File Explorer requests (#52) are picked up within REFRESH, then
         // followed as often as downloads.
-        let tick = if !reads.is_empty() || !hydrating.is_empty() || queue_ready {
+        let tick = if reads.ready() {
+            Duration::from_millis(1)
+        } else if reads.busy() || !hydrating.is_empty() || queue_ready {
             READ_POLL
         } else if let Some(pace) = checks.pace() {
             pace
@@ -340,9 +343,25 @@ async fn drive<I>(
             next => next?,
         };
         let Some(next) = next else {
+            // First the check at the opening of the archive: uncertain sends
+            // and what other PCs did come before a download of hours.
+            if vault.as_ref().is_some_and(|open| {
+                channel_check.due(open.vault(), Instant::now()) != Some(CheckKind::Startup)
+            }) {
+                reads.release();
+            }
+            // Queued downloads, or a look at the channel that is due.
+            let check_due = |open: &LiveVault| {
+                let due = channel_check.due(open.vault(), Instant::now());
+                due.is_some_and(|kind| !kind.waits_for(live.transfer_progress()))
+            };
+            let others = queue_ready
+                || live.session().connection() == crate::session::Connection::Ready
+                    && vault.as_ref().is_some_and(check_due);
+            reads.share(others && live.session().destination().is_ok());
             reads.advance(live, vault.as_ref(), sink).await;
             if queue_ready
-                && reads.is_empty()
+                && !reads.busy()
                 && live.session().destination().is_ok()
                 && let Some(open) = vault.as_ref()
             {
@@ -367,7 +386,7 @@ async fn drive<I>(
             // An archive check, a short step at a time. Its downloads leave
             // the line to the user's own transfers.
             if let Some(open) = vault.as_ref() {
-                let others = !reads.is_empty()
+                let others = reads.busy()
                     || !hydrating.is_empty()
                     || watching.open.is_some()
                     || work.downloads.unwrap_or(0) > 0
@@ -458,7 +477,7 @@ async fn drive<I>(
             if let Some(open) = vault.as_ref()
                 && let Some(kind) = channel_check.due(open.vault(), now)
                 && !kind.waits_for(live.transfer_progress())
-                && reads.is_empty()
+                && !reads.busy()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
             {
@@ -573,7 +592,7 @@ async fn drive<I>(
                 && checkpoints.idle()
                 && let Some(every) = checkpoints.auto.due_to_look(now)
                 && work.total() == Some(0)
-                && reads.is_empty()
+                && !reads.busy()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
             {
@@ -611,7 +630,7 @@ async fn drive<I>(
                 && checkpoints.idle()
                 && checkpoints.auto.prune_wanted(now)
                 && work.total() == Some(0)
-                && reads.is_empty()
+                && !reads.busy()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
             {
@@ -636,7 +655,7 @@ async fn drive<I>(
                 && channel_check.due(open.vault(), now).is_none()
                 && sweep.due(now)
                 && work.total() == Some(0)
-                && reads.is_empty()
+                && !reads.busy()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
             {
@@ -663,7 +682,7 @@ async fn drive<I>(
                 && channel_check.due(open.vault(), now).is_none()
                 && work.total() == Some(0)
                 && work.downloads == Some(0)
-                && reads.is_empty()
+                && !reads.busy()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()
             {
@@ -690,7 +709,7 @@ async fn drive<I>(
                 // The total leaves the downloads out.
                 && work.downloads == Some(0)
                 && work.total() == Some(0)
-                && reads.is_empty()
+                && !reads.busy()
                 && hydrating.is_empty()
                 && live.session().connection() == crate::session::Connection::Ready
                 && live.session().destination().is_ok()

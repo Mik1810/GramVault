@@ -2,6 +2,7 @@
 //! and archive checks are only begun here and go on in the loop; the others
 //! hold it until they are over.
 use super::*;
+use crate::vault::ExportJob;
 
 /// `loadChats` rounds of 200 chats at most for one channel list.
 const CHANNEL_LOADS: usize = 50;
@@ -185,16 +186,31 @@ pub(super) async fn serve<I>(
                 open,
                 copy_check: CopyCheck::default(),
             };
-            let read = Read::new(live, id, label, job);
+            let read = Read::new(live, Some(id), label, job);
             reads.begin(live, vault.as_ref(), read, sink).await;
         }
         Command::ExportVault { destination } => {
-            let job = Job::Export {
-                destination,
-                root: None,
-            };
-            let read = Read::new(live, id, label, job);
+            let job = Job::Export(Box::new(ExportJob::new(destination)));
+            let read = Read::new(live, Some(id), label, job);
             reads.begin(live, vault.as_ref(), read, sink).await;
+        }
+        Command::Exports => {
+            let of = vault.as_ref().map(LiveVault::vault);
+            let listing = json!({ "vault_id": of, "exports": reads.exports() });
+            sink.finished(id, label, Ok(listing));
+        }
+        Command::CancelExport { export } => {
+            let cancelled = match vault.as_ref() {
+                Some(open) => {
+                    let player = watching.open.as_ref();
+                    reads
+                        .cancel_export(live, open, export, turn.hydrating, player, sink)
+                        .await
+                }
+                None => Ok(false),
+            };
+            let cancelled = cancelled.map(|cancelled| json!({ "cancelled": cancelled }));
+            sink.finished(id, label, cancelled.map_err(UserError::from));
         }
         command => {
             let mut busy = Snapshot::of(
@@ -210,7 +226,7 @@ pub(super) async fn serve<I>(
             sink.state(&busy);
             *shown = Some(busy);
             // Reads belong to the open vault: a vault change ends them.
-            if matches!(
+            let reopens = matches!(
                 command,
                 Command::Start { .. }
                     | Command::CreateArchive { .. }
@@ -220,7 +236,8 @@ pub(super) async fn serve<I>(
                     | Command::AdoptVault { .. }
                     | Command::RealignVault { .. }
                     | Command::UnlockArchive { .. }
-            ) {
+            );
+            if reopens {
                 *downloads = DownloadRunner::default();
                 // Its bar too: the download goes on when the vault is back.
                 live.set_download_frame(None);
@@ -256,6 +273,9 @@ pub(super) async fn serve<I>(
             }
             if let Some(open) = vault.as_ref() {
                 open.in_background();
+                if reopens {
+                    reads.resume(live, open.noted_exports());
+                }
             }
             let changed = changes && outcome.is_ok();
             *work = Work::of(vault.as_ref()).await;

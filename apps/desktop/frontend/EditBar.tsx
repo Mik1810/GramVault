@@ -1,10 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
+import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { Entry, Folder } from './demo';
 import { checkRows, type CheckEnd, type CheckStatus } from './archiveChecks';
 import { startDownloads } from './downloads';
-import { readExport } from './exportResult';
+import { exportStopped, readExport, type ExportResult } from './exportResult';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
 import { folderName } from './Explorer';
@@ -32,7 +32,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'cancel_export', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -59,6 +59,13 @@ function itemReason(name: string | null, reason: string): string {
 }
 
 type Skipped = { name: string | null; reason: string };
+
+/** What is wrong with an export that is not complete. */
+export function exportProblem({ unsound, folders, names }: ExportResult): string {
+  const list = names.join(', ');
+  const count = unsound || folders;
+  return t(unsound ? 'toast.exportIncomplete' : 'toast.exportFolders', { count, names: count > names.length ? t(unsound ? 'toast.exportMore' : 'toast.exportMoreFolders', { names: list, count: count - names.length }) : list });
+}
 
 /** One line for the outcome of the last command, in the user's words. */
 function outcome(item: Finished): string {
@@ -103,12 +110,14 @@ function outcome(item: Finished): string {
       if (!items && skipped) return t('toast.notUploaded', { skipped });
       return [t('toast.queuedUpload', { items }), skipped ? t('toast.skippedList', { list: skipped }) : ''].filter(Boolean).join(' ');
     }
+    case 'cancel_export': return t((item.result as { cancelled?: boolean } | null)?.cancelled === false ? 'toast.exportEnded' : 'toast.exportCancelled');
     case 'export_vault': {
-      const { complete, files, unsound, folders, names } = readExport(item.result);
-      if (complete) return t('toast.exportDone', { count: files });
-      const list = names.join(', ');
-      const count = unsound || folders;
-      return t(unsound ? 'toast.exportIncomplete' : 'toast.exportFolders', { count, names: count > names.length ? t(unsound ? 'toast.exportMore' : 'toast.exportMoreFolders', { names: list, count: count - names.length }) : list });
+      const { error } = (item.result ?? {}) as { error?: Finished['error'] };
+      if (error) return t('toast.failed', { title, error: errorText(error) });
+      const stopped = exportStopped(item.result);
+      if (stopped) return t(stopped === 'cancelled' ? 'toast.exportCancelled' : 'toast.exportInterrupted');
+      const exported = readExport(item.result);
+      return exported.complete ? t('toast.exportDone', { count: exported.files }) : exportProblem(exported);
     }
     case 'background_drain': {
       const drained = result as { all_confirmed?: boolean; failed?: number };
@@ -261,7 +270,7 @@ function MainToast({ live, notices, quiet }: { live: Live; notices: Notices; qui
   // Problems stay on screen until closed, like skipped items.
   const skipped = (partial.skipped?.length ?? 0) + (Array.isArray(partial.failed) && last?.command !== 'background_drain' ? partial.failed.length : 0)
     + (last && channelChecks.has(last.command) ? checkProblems(last.result).length : 0);
-  const unsound = !!last && last.ok && last.command === 'export_vault' && !readExport(last.result).complete;
+  const unsound = !!last && last.ok && last.command === 'export_vault' && !exportStopped(last.result) && !readExport(last.result).complete;
   const fades = !!last && last.ok && !skipped && !unsound && !busy && !task && !live.notice && message === outcome(last);
   const [fading, setFading] = useState<Finished | null>(null);
   useEffect(() => {
@@ -383,12 +392,6 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
     if (paths.length) void live.send({ command: 'import_paths', paths, parent });
   }
 
-  async function exportAll() {
-    setKind(null);
-    const destination = await invoke<string | null>('pick_folder', { title: t('pickers.export') }).catch(() => null);
-    if (destination) void live.send({ command: 'export_vault', destination });
-  }
-
   /** Straight to the trash, like Windows: Ripristina brings it back. */
   function trash() {
     if (!targets.length) return;
@@ -432,8 +435,6 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
       <span className="separator" />
       <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} data-tip={t('commands.renameTip')}><PencilLine aria-hidden="true" /><span className="sr-only">{t('commands.rename')}</span></button>
       <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} data-tip={t('commands.deleteTip')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
-      <span className="separator" />
-      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />{t('commands.export')}</button>
     </Commands>
     {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}

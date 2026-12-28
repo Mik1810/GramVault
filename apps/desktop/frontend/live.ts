@@ -117,7 +117,7 @@ export function useLive(): Live {
     const { finished, through, gap } = readFinishedPoll(finishedThrough.current, view);
     if (finished.length > 0) {
       // Periodic reads (the Transfers page) must not push other results out.
-      const shown = finished.filter((item) => !['transfers', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check'].includes(item.command)
+      const shown = finished.filter((item) => !['transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check'].includes(item.command)
         // Settings shows how a check went; elsewhere only what an automatic one found.
         && !(item.ok && (item.command === 'start_check' || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
       if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 64));
@@ -322,7 +322,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

@@ -30,3 +30,9 @@ export function readExport(result: unknown): ExportResult {
   const names = Array.isArray(list) ? list.filter((name): name is string => typeof name === 'string') : [];
   return { complete: raw.complete === true && !unsound && !folders, files: number(raw.files), unsound, folders, names: names.slice(0, SHOWN) };
 }
+
+/** Why an export ended without a report: the user stopped it, or its archive was closed and it goes on later. */
+export function exportStopped(result: unknown): 'cancelled' | 'interrupted' | null {
+  const raw = (result ?? {}) as Record<string, unknown>;
+  return raw.cancelled === true ? 'cancelled' : raw.interrupted === true ? 'interrupted' : null;
+}

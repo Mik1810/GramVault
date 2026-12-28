@@ -158,6 +158,25 @@ impl LiveVault {
         self.release_content(live, blob).await;
     }
 
+    /// The file an export was at is not wanted any more; `shared` and
+    /// `player` as in `abandon_download`.
+    pub(super) async fn abandon_export_file(
+        &self,
+        live: &mut LiveSession,
+        blob: BlobId,
+        folder: Option<&Path>,
+        shared: bool,
+        player: Option<&OpenStream>,
+    ) {
+        live.set_download_frame(None);
+        if let Ok(content) = self.handle().blob_content(self.vault(), blob).await {
+            abandon_content(live, &content, shared, player).await;
+        }
+        if let (Ok(downloads), Some(folder)) = (self.downloads(), folder) {
+            downloads.abandon(blob, folder);
+        }
+    }
+
     /// The copies of a content kept for its work. One no longer known, as when
     /// its file was deleted for good, cannot tell which: then all.
     async fn release_content(&self, live: &mut LiveSession, blob: BlobId) {

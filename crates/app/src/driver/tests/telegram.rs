@@ -44,6 +44,8 @@ struct State {
     at: Option<(&'static str, &'static [&'static str])>,
     /// Requests of this kind get no answer.
     mute: Option<&'static str>,
+    /// Requests of this kind fail, for a while.
+    fail: Option<&'static str>,
     log: Vec<String>,
 }
 
@@ -118,6 +120,9 @@ impl State {
         self.log.push(kind.clone());
         if self.mute == Some(kind.as_str()) {
             return Vec::new();
+        }
+        if self.fail == Some(kind.as_str()) {
+            return vec![json!({"@type":"error","code":500,"message":"Internal"})];
         }
         let ok = || json!({"@type":"ok"});
         let missing = || json!({"@type":"error","code":404,"message":"Not Found"});
@@ -269,8 +274,19 @@ impl Telegram {
                 hold_sends: false,
                 at: None,
                 mute: None,
+                fail: None,
                 log: Vec::new(),
             })),
+            wire: Wire::default(),
+        };
+        telegram.connection("connectionStateReady");
+        telegram
+    }
+
+    /// The same account and channel, for an app that was started again.
+    pub(super) fn again(&self) -> Self {
+        let telegram = Self {
+            state: self.state.clone(),
             wire: Wire::default(),
         };
         telegram.connection("connectionStateReady");
@@ -316,6 +332,11 @@ impl Telegram {
     /// Leaves the requests of this kind without an answer.
     pub(super) fn mute(&self, kind: Option<&'static str>) {
         self.lock().mute = kind;
+    }
+
+    /// Answers the requests of this kind with an error that passes.
+    pub(super) fn fail(&self, kind: Option<&'static str>) {
+        self.lock().fail = kind;
     }
 
     pub(super) fn hold_downloads(&self, hold: bool) {

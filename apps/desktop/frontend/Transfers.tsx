@@ -210,8 +210,9 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
     : candidates.find((entry) => entry.bytes_total === upload?.total);
   const sentBy = (entry: Entry) => (owner && entry.id === owner.id ? upload : null);
   const received = task === 'download_file' && live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
-  // Opening a file or an export also runs in the background, without a row.
-  const otherTask = task && task !== 'download_file' ? task : null;
+  // Opening a file also runs in the background, without a row. An export is
+  // followed where it is started, in Settings.
+  const opening = task === 'open_file';
   const activeCount = listing.active.length + listing.downloads.active.length;
   const recent = [
     ...listing.recent.map((entry) => ({ at: entry.at, row: <Row key={entry.id} entry={entry} live={live} sent={null} /> })),
@@ -220,8 +221,8 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
   return <div className="transfers">
     <section>
       <h2>{t('transfers.active')}</h2>
-      {otherTask && <p className="hint">{otherTask === 'export_vault' ? t('transfers.exporting') : t('transfers.openingFile')}</p>}
-      {activeCount === 0 && !otherTask ? <p className="hint">{t('transfers.none')}</p>
+      {opening && <p className="hint">{t('transfers.openingFile')}</p>}
+      {activeCount === 0 && !opening ? <p className="hint">{t('transfers.none')}</p>
         : <ul>
           {listing.downloads.active.map((item) => <DownloadRow key={item.id} item={item} live={live} received={item.state === 'running' ? received : null} />)}
           {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}

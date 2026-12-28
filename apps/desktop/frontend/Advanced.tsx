@@ -10,6 +10,7 @@ import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type Pa
 import { useEffect, useRef, useState } from 'react';
 import { ChecksCard } from './ChecksCard';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
+import { ExportCard } from './ExportCard';
 import { readCatalogCheck } from './catalogCheck';
 import { readRestoreCheck, type RestoreCheck } from './restoreCheck';
 import { RebuildBar } from './RebuildBar';
@@ -645,6 +646,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
       }
       case 'archive': return <>
         {open && <SpaceCard live={live} />}
+        {open && <ExportCard live={live} busy={!!busy} />}
         {encryptedVault && <ArchivePasswordCard key={encryptedVault} vault={encryptedVault} live={live} busy={busy} />}
         <CheckpointCard live={live} busy={busy} open={open} />
         <section className="settings-card">

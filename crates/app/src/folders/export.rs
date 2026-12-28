@@ -5,7 +5,7 @@ use super::paths::{NameMapper, numbered_folder};
 use crate::{
     cache::{CacheError, Conflict, ExportOutcome},
     transfers::{
-        CancelToken, DownloadError, DownloadService, DownloadTransport,
+        CancelToken, DownloadError, DownloadService, DownloadTransport, assembly_name,
         disk::{DiskWork, Look, Stop},
         is_link, open_regular, stream_until,
     },
@@ -14,15 +14,18 @@ use gramvault_catalog::{CatalogError, CatalogHandle, export::SnapshotEntry};
 use gramvault_domain::{BlobId, Hash256, LogicalName, NodeId, VaultId, VersionId};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub const MANIFEST: &str = "gramvault-export.json";
 pub const MANIFEST_FORMAT: &str = "gramvault-export";
 pub const MANIFEST_VERSION: u32 = 1;
+/// The names of a manifest being written, before it takes its own.
+const UNPUBLISHED: &str = ".gramvault-manifest-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,7 +161,8 @@ fn create_child(parent: &Path, name: &str) -> io::Result<PathBuf> {
 
 fn outcome(error: &DownloadError) -> Outcome {
     match error {
-        DownloadError::NoCopy => Outcome::Missing,
+        // Or deleted for good since the export began.
+        DownloadError::NoCopy | DownloadError::Catalog(CatalogError::NotFound) => Outcome::Missing,
         DownloadError::Denied => Outcome::Denied,
         DownloadError::Offline => Outcome::Offline,
         DownloadError::InProgress => Outcome::Pending,
@@ -180,7 +184,7 @@ impl ManifestWriter {
         // Both the temporary file and its final name use the long form, so
         // the rename works beyond 260 characters on Windows.
         let temp = tempfile::Builder::new()
-            .prefix(".gramvault-manifest-")
+            .prefix(UNPUBLISHED)
             .tempfile_in(crate::cache::extended(dir)?)?;
         let mut file = BufWriter::new(temp);
         let head = serde_json::to_string(header).map_err(|_| ExportError::Io)?;
@@ -351,6 +355,7 @@ pub async fn export_folder_with(
         },
     )?;
     // Only directories need a path for their children.
+    let started = Instant::now();
     let mut waiting = false;
     let mut dirs: HashMap<NodeId, (PathBuf, String, bool)> = HashMap::new();
     dirs.insert(root.node_id, (export_root.clone(), String::new(), true));
@@ -374,6 +379,7 @@ pub async fn export_folder_with(
             }
         } else {
             let blob = entry.blob_id.ok_or(ExportError::Io)?;
+            waiting |= spent(downloads, started);
             write_blob(
                 downloads,
                 transport,
@@ -576,7 +582,9 @@ async fn settle(
             Look::Done((entries, verify)) if entries == manifest.entries => break verify?,
             Look::Done(_) => {}
             Look::Working => return Ok(None),
-            Look::Nothing | Look::Lost => return Err(ExportError::Io),
+            // Given up while its folder was away: read again from the start.
+            Look::Nothing => {}
+            Look::Lost => return Err(ExportError::Io),
         }
     };
     manifest.complete = manifest.summary.complete() && verify.mismatched.is_empty();
@@ -586,7 +594,7 @@ async fn settle(
 /// Replaces the manifest of `root` atomically.
 fn save_manifest(root: &Path, manifest: &Manifest) -> Result<(), ExportError> {
     let mut temp = tempfile::Builder::new()
-        .prefix(".gramvault-manifest-")
+        .prefix(UNPUBLISHED)
         .tempfile_in(crate::cache::extended(root)?)?;
     {
         let mut writer = BufWriter::new(temp.as_file_mut());
@@ -599,97 +607,401 @@ fn save_manifest(root: &Path, manifest: &Manifest) -> Result<(), ExportError> {
     Ok(())
 }
 
+/// How often the manifest of an export going on is written again: with many
+/// files, once for each would take longer than the files themselves.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+
+/// Where the commands do not wait for an export, a pass begins no other file
+/// after this: small ones come one right after the other, for hours.
+#[cfg(not(test))]
+const PASS: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const PASS: Duration = Duration::from_millis(1);
+
+fn spent(downloads: &DownloadService, since: Instant) -> bool {
+    !downloads.checks().waits() && since.elapsed() >= PASS
+}
+
+/// An export going on in its folder, between one look and the next. What was
+/// written since the manifest was last saved is found on the disk if the app
+/// stops suddenly.
+pub(crate) struct ExportRun {
+    root: PathBuf,
+    manifest: Manifest,
+    changed: bool,
+    saved: Instant,
+    /// When the folder was made: another one can take its place, as with two
+    /// drives that get the same letter. None where the disk does not tell.
+    made: Option<SystemTime>,
+    /// The file being fetched, and its folder.
+    current: Option<(BlobId, PathBuf)>,
+    /// The other work has its turn: no other file is begun.
+    pub(crate) yielding: bool,
+    /// The last pass ended only to let the commands in.
+    pub(crate) ready: bool,
+    /// A file Telegram did not give is asked for again later, instead of
+    /// being reported as failed.
+    pub(crate) patient: bool,
+}
+
+fn made(root: &Path) -> Option<SystemTime> {
+    fs::symlink_metadata(root).ok()?.created().ok()
+}
+
+/// How a pass over the files of an export ended.
+pub(crate) enum Pass {
+    /// Something is being downloaded, written or checked: look again.
+    Running,
+    /// The folder is not there, as on a drive taken away. Nothing that
+    /// happened to it meanwhile is recorded.
+    Away,
+    /// Telegram did not give the last files: ask again in a while.
+    Later,
+    Done(ExportReport),
+}
+
+impl ExportRun {
+    /// The export whose manifest is in `root`.
+    pub(crate) fn open(root: &Path) -> Result<Self, ExportError> {
+        if !root.is_absolute() || !plain_dir(root) {
+            return Err(ExportError::InvalidDestination);
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            manifest: read_manifest(root)?,
+            changed: false,
+            saved: Instant::now(),
+            made: made(root),
+            current: None,
+            yielding: false,
+            ready: false,
+            patient: false,
+        })
+    }
+
+    /// Whether its folder is there, and is still that one.
+    pub(crate) fn here(&self) -> bool {
+        plain_dir(&self.root) && made(&self.root) == self.made
+    }
+
+    /// The first pass, which made the folder, left a file being fetched.
+    pub(crate) fn begun(&mut self) {
+        let mut entries = self.manifest.entries.iter();
+        let waiting = entries.find(|entry| entry.outcome == Outcome::Pending);
+        self.current = waiting.and_then(|entry| {
+            let path = entry_path(&self.root, &entry.path).ok()?;
+            Some((entry.blob_id?, path.parent()?.to_owned()))
+        });
+    }
+
+    pub(crate) fn current(&self) -> Option<&(BlobId, PathBuf)> {
+        self.current.as_ref()
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Which archive it is of, and at which point of its history.
+    pub(crate) fn origin(&self) -> (VaultId, u64, Hash256) {
+        let of = &self.manifest;
+        (of.vault_id, of.head_seq, of.head_hash)
+    }
+
+    /// The files written, and how many there are.
+    pub(crate) fn progress(&self) -> (u64, u64) {
+        let files = || self.manifest.entries.iter().filter(|e| e.kind != "dir");
+        let done = files().filter(|e| e.outcome == Outcome::Ok).count();
+        (done as u64, files().count() as u64)
+    }
+
+    /// Every file had its turn: what is on the disk is being read again.
+    pub(crate) fn checking(&self) -> bool {
+        self.manifest.summary.pending == 0
+    }
+
+    /// Writes the manifest, if something changed since the last time.
+    pub(crate) fn save(&mut self) -> Result<(), ExportError> {
+        self.saved = Instant::now();
+        if self.changed {
+            if !self.here() {
+                return Err(ExportError::InvalidDestination);
+            }
+            save_manifest(&self.root, &self.manifest)?;
+            self.changed = false;
+        }
+        Ok(())
+    }
+
+    /// The same, but not at every look. A failure is not the end: it is tried
+    /// again, and the last one, when the export is over, tells.
+    pub(crate) fn save_when_due(&mut self) {
+        if self.changed
+            && self.saved.elapsed() >= SAVE_EVERY
+            && let Err(error) = self.save()
+        {
+            tracing::warn!(event = "export_manifest_not_saved", error = %error);
+        }
+    }
+
+    pub(crate) fn unanswered(&self) -> bool {
+        let mut entries = self.manifest.entries.iter();
+        entries.any(|entry| entry.outcome == Outcome::Offline)
+    }
+
+    /// Whether Telegram did not give some file; it is then to be asked again.
+    fn postpone(&mut self) -> bool {
+        let mut any = false;
+        for entry in &mut self.manifest.entries {
+            if entry.outcome == Outcome::Offline {
+                entry.outcome = Outcome::Pending;
+                any = true;
+            }
+        }
+        if any {
+            self.changed = true;
+            self.recount();
+        }
+        any
+    }
+
+    /// Nothing more is to be written or checked. Gives the files not
+    /// finished, each with its folder: what there is of them is of no use.
+    pub(crate) fn cancel(&mut self, checks: &ExportChecks) -> Vec<(BlobId, PathBuf)> {
+        checks.give_up(&self.root);
+        // An exported file can have the name of one of ours.
+        let names: HashSet<String> = (self.manifest.entries.iter())
+            .filter_map(|entry| entry.path.rsplit('/').next())
+            .filter(|name| name.ends_with(".part"))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let mut unfinished = Vec::new();
+        for entry in &mut self.manifest.entries {
+            if !matches!(entry.outcome, Outcome::Pending | Outcome::Offline) {
+                continue;
+            }
+            if let (Some(blob), Ok(path)) = (entry.blob_id, entry_path(&self.root, &entry.path)) {
+                checks.give_up(&path);
+                if let Some(parent) = path.parent()
+                    && !names.contains(&assembly_name(blob))
+                {
+                    unfinished.push((blob, parent.to_owned()));
+                }
+            }
+            entry.outcome = Outcome::Cancelled;
+            self.changed = true;
+        }
+        self.current = None;
+        self.recount();
+        unfinished
+    }
+
+    /// Deletes the manifests it was about to publish when it was stopped
+    /// suddenly. An exported file can have a name like theirs.
+    pub(crate) fn clear_leftovers(&self) {
+        let ours = |name: &str| {
+            name.strip_prefix(UNPUBLISHED).is_some_and(|random| {
+                random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            }) && !self.manifest.entries.iter().any(|entry| entry.path == name)
+        };
+        for entry in fs::read_dir(&self.root).into_iter().flatten().flatten() {
+            if entry.file_name().to_str().is_some_and(ours)
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    fn recount(&mut self) {
+        let mut summary = ExportSummary::default();
+        for entry in &self.manifest.entries {
+            summary.count(entry);
+        }
+        self.manifest.summary = summary;
+    }
+
+    /// Retries every entry the manifest records as not written. Finished
+    /// entries are left untouched, even when their file is gone or changed
+    /// (the final check reports them), and an existing file is never
+    /// overwritten. The head is unchanged because blobs are immutable.
+    pub(crate) async fn pass(
+        &mut self,
+        downloads: &DownloadService,
+        transport: &impl DownloadTransport,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Pass, ExportError> {
+        if !self.here() {
+            // What was being checked there may change before it is back.
+            downloads.checks().give_up(&self.root);
+            return Ok(Pass::Away);
+        }
+        let (root, folder_made) = (&self.root, self.made);
+        let gone = || !plain_dir(root) || made(root) != folder_made;
+        let started = Instant::now();
+        self.ready = false;
+        let mut waiting = false;
+        // Every file had its turn, and what is there is being read again.
+        let pending = |entry: &ManifestEntry| entry.outcome == Outcome::Pending;
+        let going_on = self.manifest.entries.iter().any(pending);
+        let checking = downloads.checks().has(root) && !going_on;
+        for entry in self.manifest.entries.iter_mut() {
+            if checking || entry.outcome == Outcome::Ok {
+                continue;
+            }
+            // The run is not over: what failed in it is not downloaded again
+            // each time the next file is looked at.
+            if going_on && !matches!(entry.outcome, Outcome::Pending | Outcome::Offline) {
+                continue;
+            }
+            // Asked for again once the others are written.
+            if going_on && self.patient && entry.outcome == Outcome::Offline {
+                continue;
+            }
+            if waiting && entry.outcome == Outcome::Pending {
+                continue;
+            }
+            if entry.outcome == Outcome::Pending && spent(downloads, started) {
+                self.ready = true;
+                waiting = true;
+                continue;
+            }
+            let path = entry_path(root, &entry.path)?;
+            let parent = path.parent().ok_or(ExportError::Manifest)?;
+            let before = entry.outcome;
+            let begun = (self.current)
+                .take_if(|(of, _)| Some(*of) == entry.blob_id)
+                .is_some();
+            let there = fs::symlink_metadata(&path).is_ok();
+            if (there || !plain_dir(parent))
+                && before == Outcome::Pending
+                && let Some(blob) = entry.blob_id
+            {
+                // Its name was taken while it was being written.
+                downloads.abandon(blob, parent);
+            }
+            entry.outcome = if there {
+                // Written by a run interrupted before its manifest was saved?
+                match intact(downloads.checks(), root, entry, &path).await? {
+                    Some(true) => Outcome::Ok,
+                    Some(false) => Outcome::WriteFailed,
+                    None => {
+                        waiting = true;
+                        Outcome::Pending
+                    }
+                }
+            } else if !plain_dir(parent) {
+                Outcome::WriteFailed
+            } else if entry.kind == "dir" {
+                match fs::create_dir(&path) {
+                    Ok(()) => Outcome::Ok,
+                    Err(_) => Outcome::WriteFailed,
+                }
+            } else {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or(ExportError::Manifest)?;
+                let blob = entry.blob_id.ok_or(ExportError::Manifest)?;
+                if self.yielding && !begun {
+                    waiting = true;
+                    continue;
+                }
+                let written = write_blob(
+                    downloads,
+                    transport,
+                    blob,
+                    parent,
+                    name,
+                    cancel,
+                    &mut waiting,
+                )
+                .await;
+                self.current = (written == Outcome::Pending).then(|| (blob, parent.to_owned()));
+                written
+            };
+            if entry.outcome == Outcome::WriteFailed && gone() {
+                entry.outcome = before;
+                return Ok(Pass::Away);
+            }
+            self.changed |= entry.outcome != before;
+        }
+        self.recount();
+        if self.patient && self.manifest.summary.pending == 0 && self.postpone() {
+            return Ok(Pass::Later);
+        }
+        let before = self.manifest.complete;
+        let verify = settle(downloads.checks(), &self.root, &mut self.manifest).await?;
+        self.changed |= self.manifest.complete != before;
+        if verify.is_none() {
+            return Ok(Pass::Running);
+        }
+        if !self.here() {
+            return Ok(Pass::Away);
+        }
+        Ok(Pass::Done(self.report(verify)))
+    }
+
+    fn report(&self, verify: Option<VerifyReport>) -> ExportReport {
+        ExportReport {
+            root: self.root.clone(),
+            manifest: self.root.join(MANIFEST),
+            summary: self.manifest.summary,
+            complete: self.manifest.complete,
+            verify,
+        }
+    }
+}
+
+/// Whether what is at `path` is the entry, with its type and bytes. A large
+/// file is read beside the other commands: None until that is over.
+async fn intact(
+    checks: &ExportChecks,
+    root: &Path,
+    entry: &ManifestEntry,
+    path: &Path,
+) -> Result<Option<bool>, ExportError> {
+    if entry.kind == "dir" {
+        return Ok(Some(plain_dir(path)));
+    }
+    let same_size = |meta: fs::Metadata| meta.is_file() && Some(meta.len()) == entry.size;
+    if !fs::symlink_metadata(path).is_ok_and(same_size) {
+        return Ok(Some(false));
+    }
+    if !checks.has(path) {
+        let mut entry = entry.clone();
+        entry.outcome = Outcome::Ok;
+        let root = root.to_owned();
+        checks.start(path, None, move |stop| {
+            let entries = vec![entry];
+            let verify = check(&root, &entries, stop);
+            (entries, verify)
+        });
+    }
+    Ok(match checks.look(path).await {
+        Look::Done((_, verify)) => Some(verify?.mismatched.is_empty()),
+        Look::Working | Look::Nothing => None,
+        Look::Lost => return Err(ExportError::Io),
+    })
+}
+
 /// Retries, in the same folder, every entry the manifest records as not
-/// written. Finished entries are left untouched, even when their file is
-/// gone or changed (the final check reports them), and an existing file is
-/// never overwritten. The manifest is replaced atomically at the end; the
-/// head is unchanged because blobs are immutable.
+/// written (see [`ExportRun::pass`]), and replaces the manifest atomically at
+/// the end.
 pub async fn resume_export(
     downloads: &DownloadService,
     root: &Path,
     transport: &impl DownloadTransport,
     cancel: Option<&CancelToken>,
 ) -> Result<ExportReport, ExportError> {
-    if !root.is_absolute() || !plain_dir(root) {
-        return Err(ExportError::InvalidDestination);
-    }
-    let mut manifest = read_manifest(root)?;
-    let mut waiting = false;
-    let mut changed = false;
-    // Every file had its turn, and what is there is being read again.
-    let pending = |entry: &ManifestEntry| entry.outcome == Outcome::Pending;
-    let going_on = manifest.entries.iter().any(pending);
-    let checking = downloads.checks().has(root) && !going_on;
-    for entry in manifest.entries.iter_mut() {
-        if checking || entry.outcome == Outcome::Ok {
-            continue;
-        }
-        // The run is not over: what failed in it is not downloaded again each
-        // time the next file is looked at.
-        if going_on && !matches!(entry.outcome, Outcome::Pending | Outcome::Offline) {
-            continue;
-        }
-        if waiting && entry.outcome == Outcome::Pending {
-            continue;
-        }
-        let path = entry_path(root, &entry.path)?;
-        let parent = path.parent().ok_or(ExportError::Manifest)?;
-        let before = entry.outcome;
-        let there = fs::symlink_metadata(&path).is_ok();
-        if (there || !plain_dir(parent))
-            && before == Outcome::Pending
-            && let Some(blob) = entry.blob_id
-        {
-            // Its name was taken while it was being written.
-            downloads.abandon(blob, parent);
-        }
-        entry.outcome = if entry_ok(entry, &path, &Stop::default()) {
-            // Written by a run interrupted before its manifest was saved.
-            Outcome::Ok
-        } else if there || !plain_dir(parent) {
-            Outcome::WriteFailed
-        } else if entry.kind == "dir" {
-            match fs::create_dir(&path) {
-                Ok(()) => Outcome::Ok,
-                Err(_) => Outcome::WriteFailed,
-            }
-        } else {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or(ExportError::Manifest)?;
-            let blob = entry.blob_id.ok_or(ExportError::Manifest)?;
-            write_blob(
-                downloads,
-                transport,
-                blob,
-                parent,
-                name,
-                cancel,
-                &mut waiting,
-            )
-            .await
-        };
-        changed |= entry.outcome != before;
-    }
-    let mut summary = ExportSummary::default();
-    for entry in &manifest.entries {
-        summary.count(entry);
-    }
-    manifest.summary = summary;
-    let before = manifest.complete;
-    let verify = settle(downloads.checks(), root, &mut manifest).await?;
-    // A pass that only found the same download still running rewrites nothing.
-    if changed || manifest.complete != before {
-        save_manifest(root, &manifest)?;
-    }
-    Ok(ExportReport {
-        root: root.to_path_buf(),
-        manifest: root.join(MANIFEST),
-        summary,
-        complete: manifest.complete,
-        verify,
-    })
+    let mut run = ExportRun::open(root)?;
+    let report = match run.pass(downloads, transport, cancel).await? {
+        Pass::Away => return Err(ExportError::InvalidDestination),
+        Pass::Running | Pass::Later => run.report(None),
+        Pass::Done(report) => report,
+    };
+    run.save()?;
+    Ok(report)
 }
 
 /// Checks an export using only its manifest and the files on disk.

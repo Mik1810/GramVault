@@ -8,9 +8,7 @@
 use crate::{
     bootstrap::{BootstrapError, UnlockCredential},
     cache::{CacheError, DownloadArea},
-    folders::{
-        ExportChecks, ExportError, ImportError, ImportService, export_folder, resume_export,
-    },
+    folders::{ExportChecks, ExportError, ExportRun, ImportError, ImportService},
     live_session::{LiveError, LiveSession},
     recovery::{
         ArchiveCheck, CheckScope, CheckStep, CheckpointJob, CheckpointOptions, CheckpointReport,
@@ -49,6 +47,8 @@ mod copies;
 pub(crate) use copies::CopyCheck;
 mod edit;
 pub use edit::Batch;
+mod exports;
+pub(crate) use exports::ExportJob;
 mod left_out;
 mod queued_download;
 pub(crate) use queued_download::DownloadRunner;
@@ -196,15 +196,6 @@ fn restores_version(op: &gramvault_catalog::outbox::OperationSnapshot) -> bool {
         )
 }
 
-/// Outcome of one export pass.
-#[derive(Debug)]
-pub enum ExportStep {
-    /// Files are still downloading: resume this export folder later.
-    Running(PathBuf),
-    /// Finished and verified against the manifest.
-    Done(Value),
-}
-
 /// Outcome of one background step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport {
@@ -237,6 +228,8 @@ pub struct LiveVault {
     disk: DiskWork<Step>,
     attempts: Attempts,
     export_checks: ExportChecks,
+    /// The folders of exports to go on with, being looked at.
+    export_loads: DiskWork<Option<ExportRun>>,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
@@ -456,6 +449,7 @@ impl LiveVault {
             disk: DiskWork::default(),
             attempts: Attempts::default(),
             export_checks: ExportChecks::default(),
+            export_loads: DiskWork::default().waiting(false),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         // Import jobs finished by an earlier run but never closed.
@@ -729,6 +723,8 @@ impl LiveVault {
             self.disk.end_all().await;
             self.export_checks.end_all().await;
         });
+        // Nothing depends on them, and a folder of the network can take long.
+        self.export_loads.drop_all();
         if live.wait_for_input(&mut ended).await.is_err() {
             // TDLib is gone: the rest does not need it.
             ended.await;
@@ -1657,77 +1653,6 @@ impl LiveVault {
             completed: stats.completed,
             wait: Duration::from_millis(wait as u64),
         })
-    }
-
-    /// Exports the whole vault into a new folder inside `destination` and
-    /// verifies every written file against the manifest hashes.
-    pub async fn export(
-        &self,
-        live: &mut LiveSession,
-        destination: &Path,
-    ) -> Result<Value, VaultError> {
-        match self.export_step(live, destination, None).await? {
-            ExportStep::Done(report) => Ok(report),
-            ExportStep::Running(_) => Err(VaultError::Pending),
-        }
-    }
-
-    /// One pass of an export. Without `resume` it creates the export folder
-    /// inside `destination`; with it, it continues that folder. In background
-    /// mode a file still downloading in TDLib ends the pass with `Running`
-    /// and the folder to resume; the caller asks again later, as after
-    /// `NoConnection`, which changes nothing.
-    pub async fn export_step(
-        &self,
-        live: &mut LiveSession,
-        destination: &Path,
-        resume: Option<&Path>,
-    ) -> Result<ExportStep, VaultError> {
-        let downloads = self.downloads()?;
-        let report = {
-            let docs = self.reading(live).await?;
-            match resume {
-                Some(root) => resume_export(&downloads, root, &docs, None).await?,
-                None => {
-                    export_folder(
-                        &downloads,
-                        &self.handle(),
-                        self.vault(),
-                        None,
-                        destination,
-                        &docs,
-                        None,
-                    )
-                    .await?
-                }
-            }
-        };
-        let Some(verify) = report.verify else {
-            return Ok(ExportStep::Running(report.root));
-        };
-        // Files and folders apart; enough names for the notice, the counts
-        // say how many there are.
-        let folders: std::collections::HashSet<&String> = verify.folders.iter().collect();
-        let unsound: Vec<&String> = verify
-            .mismatched
-            .iter()
-            .chain(&verify.incomplete)
-            .filter(|path| !folders.contains(path))
-            .collect();
-        Ok(ExportStep::Done(json!({
-            "complete": report.complete,
-            "ok": report.summary.ok,
-            "failed": report.summary.failed,
-            "renamed": report.summary.renamed,
-            "verified": verify.verified,
-            "files": verify.files,
-            "unsound": unsound.len(),
-            "unsound_names": &unsound[..unsound.len().min(20)],
-            "folders": verify.folders.len(),
-            "folder_names": &verify.folders[..verify.folders.len().min(20)],
-            "mismatched": verify.mismatched.len(),
-            "incomplete": verify.incomplete.len(),
-        })))
     }
 
     /// Closes the deletions of purged content and, when the user chose so,

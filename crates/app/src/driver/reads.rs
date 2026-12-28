@@ -3,11 +3,12 @@
 //! end of the session drops them without. Without a connection they wait here,
 //! never holding the driver.
 use super::*;
-use crate::vault::{ExportStep, REAUTHORIZE_LIMIT, VaultError};
+use crate::vault::{ExportJob, REAUTHORIZE_LIMIT, VaultError};
 
 /// A download, open or export waiting for TDLib to finish fetching files.
 pub(super) struct Read<I> {
-    pub(super) id: I,
+    /// None for an export that goes on by itself: no command waits for it.
+    id: Option<I>,
     pub(super) label: &'static str,
     pub(super) job: Job,
     /// Since when it has been waiting for the connection, if it is.
@@ -18,7 +19,7 @@ pub(super) struct Read<I> {
 }
 
 impl<I> Read<I> {
-    pub(super) fn new(live: &LiveSession, id: I, label: &'static str, job: Job) -> Self {
+    pub(super) fn new(live: &LiveSession, id: Option<I>, label: &'static str, job: Job) -> Self {
         Self {
             id,
             label,
@@ -27,6 +28,31 @@ impl<I> Read<I> {
             looked: Instant::now(),
             losses: live.session().losses(),
         }
+    }
+
+    fn answer(self, sink: &mut dyn DriverSink<I>, outcome: Result<Value, UserError>) {
+        match self.id {
+            Some(id) => sink.finished(id, self.label, outcome),
+            None => sink.background(self.label, outcome),
+        }
+    }
+
+    fn export(&self) -> Option<&ExportJob> {
+        match &self.job {
+            Job::Export(job) => Some(job),
+            Job::Download { .. } => None,
+        }
+    }
+
+    fn export_mut(&mut self) -> Option<&mut ExportJob> {
+        match &mut self.job {
+            Job::Export(job) => Some(job),
+            Job::Download { .. } => None,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.export().is_none_or(|job| !job.idle())
     }
 }
 
@@ -68,6 +94,9 @@ impl Drop for Patience {
     }
 }
 
+/// The label of an export, also of one that goes on by itself.
+const EXPORT: &str = "export_vault";
+
 pub(super) enum Job {
     /// Download, or Open when `open`: both save into `destination`.
     Download {
@@ -76,11 +105,7 @@ pub(super) enum Job {
         open: bool,
         copy_check: CopyCheck,
     },
-    /// `root` is the export folder once the first pass created it.
-    Export {
-        destination: PathBuf,
-        root: Option<PathBuf>,
-    },
+    Export(Box<ExportJob>),
 }
 
 /// Tries the read once. `Some` while TDLib is still fetching, or there is no
@@ -130,17 +155,19 @@ async fn look<I>(
                     open.deliver_file(live, *node, destination, *opening, copy_check)
                         .await
                 }
-                Job::Export { destination, root } => {
-                    match open.export_step(live, destination, root.as_deref()).await {
-                        Ok(ExportStep::Running(folder)) => {
-                            *root = Some(folder);
-                            read.offline = None;
-                            return Some(read);
-                        }
-                        Ok(ExportStep::Done(report)) => Ok(report),
-                        Err(error) => Err(error),
+                Job::Export(job) => match open.export_step(live, job).await {
+                    Ok(None) => {
+                        read.offline = None;
+                        return Some(read);
                     }
-                }
+                    Ok(Some(report)) => Ok(report),
+                    // Noted still: tried again when the archive opens next.
+                    Err(error) if !matches!(error, VaultError::NoConnection) => {
+                        job.save();
+                        Err(error)
+                    }
+                    Err(error) => Err(error),
+                },
             };
             match result {
                 Err(VaultError::Download(crate::transfers::DownloadError::InProgress)) => {
@@ -154,7 +181,7 @@ async fn look<I>(
                 }
                 Err(VaultError::NoConnection) => {
                     let since = *read.offline.get_or_insert_with(Instant::now);
-                    if matches!(read.job, Job::Export { .. }) || since.elapsed() < patience() {
+                    if matches!(read.job, Job::Export(_)) || since.elapsed() < patience() {
                         return Some(read);
                     }
                     // Nobody waits for it any more, once the connection is back.
@@ -188,7 +215,14 @@ async fn look<I>(
             }
         }
     };
-    sink.finished(read.id, read.label, outcome);
+    let outcome = match (outcome, vault) {
+        // The window tells what ended by itself from the archive it names.
+        (Err(error), Some(open)) if read.id.is_none() => {
+            Ok(json!({ "vault_id": open.vault(), "complete": false, "error": error }))
+        }
+        (outcome, _) => outcome,
+    };
+    read.answer(sink, outcome);
     None
 }
 
@@ -206,9 +240,83 @@ impl<I> Reads<I> {
         self.0.is_empty()
     }
 
+    /// Whether one of them is at work, and not only waiting for its folder.
+    pub(super) fn busy(&self) -> bool {
+        self.0.iter().any(Read::busy)
+    }
+
+    /// Whether one of them stopped only to let the commands in.
+    pub(super) fn ready(&self) -> bool {
+        let mut exports = self.0.iter().filter_map(Read::export);
+        exports.any(ExportJob::ready)
+    }
+
     /// The one shown as the task of the driver.
     pub(super) fn label(&self) -> Option<&'static str> {
-        self.0.first().map(|read| read.label)
+        self.0
+            .iter()
+            .find(|read| read.export().is_none_or(ExportJob::shown))
+            .map(|read| read.label)
+    }
+
+    /// The exports, for the page where they are started.
+    pub(super) fn exports(&self) -> Vec<Value> {
+        let exports = self.0.iter().filter_map(Read::export);
+        exports.map(ExportJob::view).collect()
+    }
+
+    /// Exports left by an earlier opening of the archive go on.
+    pub(super) fn resume(&mut self, live: &LiveSession, exports: Vec<ExportJob>) {
+        let resumed = exports.into_iter();
+        self.0
+            .extend(resumed.map(|job| Read::new(live, None, EXPORT, Job::Export(Box::new(job)))));
+    }
+
+    /// The channel has been checked: they may download.
+    pub(super) fn release(&mut self) {
+        let exports = self.0.iter_mut().filter_map(Read::export_mut);
+        exports.for_each(ExportJob::release);
+    }
+
+    /// Other work waits, or not: the exports have the line in turn with it.
+    pub(super) fn share(&mut self, others: bool) {
+        let exports = self.0.iter_mut().filter_map(Read::export_mut);
+        exports.for_each(|job| job.share(others));
+    }
+
+    /// False when there is no such export any more.
+    pub(super) async fn cancel_export(
+        &mut self,
+        live: &mut LiveSession,
+        vault: &LiveVault,
+        export: Uuid,
+        hydrating: bool,
+        player: Option<&OpenStream>,
+        sink: &mut dyn DriverSink<I>,
+    ) -> Result<bool, VaultError> {
+        let wanted = |read: &Read<I>| read.export().is_some_and(|job| job.id == export);
+        let Some(at) = self.0.iter().position(wanted) else {
+            return Ok(false);
+        };
+        let mut read = self.0.remove(at);
+        // Another reader may be fetching the same file.
+        let shared = hydrating || !self.is_empty();
+        if let Some(job) = read.export_mut()
+            && let Err(error) = vault.cancel_export(live, job, shared, player).await
+        {
+            self.0.insert(at, read);
+            return Err(error);
+        }
+        if read.id.is_some() {
+            read.answer(sink, Ok(json!({ "cancelled": true })));
+        }
+        Ok(true)
+    }
+
+    /// The archive closes: what the exports wrote is recorded in their folders.
+    pub(super) fn save(&mut self) {
+        let exports = self.0.iter_mut().filter_map(Read::export_mut);
+        exports.for_each(ExportJob::save);
     }
 
     pub(super) async fn begin(
@@ -232,14 +340,17 @@ impl<I> Reads<I> {
         }
     }
 
-    /// Reads belong to the open vault: a vault change ends them.
+    /// Reads belong to the open vault: a vault change ends them. An export
+    /// goes on when its archive is open again.
     pub(super) fn end(&mut self, sink: &mut dyn DriverSink<I>) {
+        self.save();
         for read in self.0.drain(..) {
-            sink.finished(
-                read.id,
-                read.label,
-                Err(UserError::from(CommandError::VaultChanged)),
-            );
+            let goes_on = read.export().is_some_and(ExportJob::noted);
+            if !goes_on {
+                read.answer(sink, Err(UserError::from(CommandError::VaultChanged)));
+            } else if read.id.is_some() {
+                read.answer(sink, Ok(json!({ "interrupted": true })));
+            }
         }
     }
 }

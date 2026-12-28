@@ -774,11 +774,30 @@ pub(crate) fn queued_directory(path: &Path) -> Result<PathBuf, DownloadError> {
     path.canonicalize().map_err(directory_error)
 }
 
+/// Deletes what there is of files rebuilt outside the queue, each in its
+/// folder, that nobody wants any more.
+pub(crate) fn discard_assemblies(files: Vec<(BlobId, PathBuf)>) {
+    let mut last: Option<(PathBuf, Option<PathBuf>)> = None;
+    for (blob, folder) in files {
+        if last.as_ref().is_none_or(|(of, _)| *of != folder) {
+            let io_dir = cache::usable_dir(&folder).ok();
+            last = Some((folder, io_dir));
+        }
+        if let Some((_, Some(io_dir))) = &last {
+            let _ = fs::remove_file(assembly(io_dir, blob));
+        }
+    }
+}
+
 /// Where a content is rebuilt outside the queue. A stable name: the parts
 /// already appended survive while TDLib still downloads the next one, or the
 /// connection comes back.
 fn assembly(io_dir: &Path, blob: BlobId) -> PathBuf {
-    io_dir.join(format!(".gramvault-{blob}.part"))
+    io_dir.join(assembly_name(blob))
+}
+
+pub(crate) fn assembly_name(blob: BlobId) -> String {
+    format!(".gramvault-{blob}.part")
 }
 
 /// The copy of a document whose work is over goes, unless the folder went away

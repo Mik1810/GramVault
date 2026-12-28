@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readExport } from '../frontend/exportResult.ts';
+import { exportStopped, readExport } from '../frontend/exportResult.ts';
 
 test('an export whose files all match is complete', () => {
   const result = readExport({ complete: true, ok: 5, failed: 0, files: 3, unsound: 0, unsound_names: [], folders: 0, folder_names: [] });
@@ -28,4 +28,11 @@ test('a result that does not say complete is never taken for one', () => {
   assert.equal(readExport({ files: 3 }).complete, false);
   assert.equal(readExport({ complete: true, unsound: 1 }).complete, false);
   assert.equal(readExport({ complete: true, folders: 1 }).complete, false);
+});
+
+test('an export stopped or put off is not one that failed', () => {
+  assert.equal(exportStopped({ cancelled: true }), 'cancelled');
+  assert.equal(exportStopped({ interrupted: true }), 'interrupted');
+  assert.equal(exportStopped({ complete: false, unsound: 2 }), null);
+  assert.equal(exportStopped(null), null);
 });

@@ -154,6 +154,11 @@ impl<T: Send + 'static> DiskWork<T> {
         self
     }
 
+    /// Whether who asks waits for the end of the work.
+    pub(crate) fn waits(&self) -> bool {
+        self.wait
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Work<T>>> {
         self.works.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -233,6 +238,11 @@ impl<T: Send + 'static> DiskWork<T> {
         }
         self.give_up(about);
         true
+    }
+
+    /// Stops them all without waiting: they only read.
+    pub(crate) fn drop_all(&self) {
+        self.lock().clear();
     }
 
     /// Stops them all and waits for them: the archive closes.

@@ -294,6 +294,12 @@ pub enum Command {
     ExportVault {
         destination: PathBuf,
     },
+    /// The exports going on, for the page where they are started.
+    Exports,
+    /// Stops one of them; the files written stay.
+    CancelExport {
+        export: Uuid,
+    },
     CreateCheckpoint,
     /// Automatic checkpoints every `every` confirmed changes since the newest
     /// complete one; 0 turns them off. With `prune`, superseded checkpoints
@@ -480,6 +486,8 @@ impl Command {
             Self::Restore { .. } => "restore",
             Self::OpenFile { .. } => "open_file",
             Self::ExportVault { .. } => "export_vault",
+            Self::Exports => "exports",
+            Self::CancelExport { .. } => "cancel_export",
             Self::CreateCheckpoint => "create_checkpoint",
             Self::AutoCheckpoint { .. } => "auto_checkpoint",
             Self::CheckpointStatus => "checkpoint_status",
@@ -667,6 +675,8 @@ impl Command {
                 | Self::QueueDownloads { .. }
                 | Self::DownloadVersion { .. }
                 | Self::CancelDownload { .. }
+                | Self::Exports
+                | Self::CancelExport { .. }
                 | Self::CloseStream { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus

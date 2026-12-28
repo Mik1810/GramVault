@@ -379,6 +379,10 @@ nav.folder-nav > ul { flex: 0 1 auto; min-height: 0; overflow-x: auto; overflow-
 .transfer-side { display: grid; justify-items: end; gap: 6px; flex: none; }
 .transfer-side .action { height: 26px; padding: 0 10px; font-size: 0.92308rem; }
 .transfer-detail { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.92308rem; }
+.transfer-detail[data-ended='good'] .transfer-state { color: var(--accent); }
+.transfer-detail[data-ended='bad'] { color: var(--danger); }
+.export-state { display: grid; gap: 8px; min-width: 0; }
+.export-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-state { width: 14px; height: 14px; flex: none; }
 .transfer-row[data-state='done'] .transfer-state { color: var(--accent); }
 .transfer-row[data-state='failed'] .transfer-state, .transfer-row[data-state='failed'] .transfer-detail { color: var(--danger); }
