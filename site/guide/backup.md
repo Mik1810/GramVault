@@ -14,7 +14,7 @@ Telegram also deletes accounts that stay inactive, with all their data: after 18
 - the same folder structure as in GramVault;
 - a list called `gramvault-export.json` with every file, its path and its fingerprint.
 
-The export is a normal, readable folder, including when you export an encrypted archive. Names that Windows does not allow are adapted, and the change is written in the list. An interrupted export resumes in the same folder, without downloading again what is already there.
+The export is a normal, readable folder, including when you export an encrypted archive. Names that Windows does not allow are adapted, and the change is written in the list. If the connection drops, the export waits and goes on when it is back, as long as GramVault stays open. If you close GramVault, start a new export.
 
 The export runs in the background; [Transfers](./transfers) shows its progress.
 
