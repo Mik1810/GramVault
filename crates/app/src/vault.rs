@@ -232,7 +232,7 @@ pub struct LiveVault {
     /// The folders of exports to go on with, being looked at.
     export_loads: DiskWork<Option<ExportRun>>,
     /// The folders of downloads and exports that have not answered yet.
-    folders: Reach,
+    folders: Arc<Reach>,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
@@ -454,7 +454,7 @@ impl LiveVault {
             rebuilt_in: Folders::default(),
             export_checks: ExportChecks::default(),
             export_loads: DiskWork::default().waiting(false),
-            folders: Reach::default(),
+            folders: Arc::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
         };
         // Import jobs finished by an earlier run but never closed.
@@ -1319,7 +1319,8 @@ impl LiveVault {
         if let Some(key) = &self.archive_key {
             stager = stager.with_archive_key(key.clone());
         }
-        Ok(UploadService::new(self.handle(), self.vault(), stager))
+        Ok(UploadService::new(self.handle(), self.vault(), stager)
+            .with_folders(self.folders.clone()))
     }
 
     /// Queues one block of a synced folder (#96) and reports how the run's

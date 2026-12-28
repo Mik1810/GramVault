@@ -4,6 +4,7 @@ use super::telegram::{CHAT, Telegram};
 use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
+    sync::{BlockResult, Run},
     transfers::{disk::hold, reach::silent::silence},
 };
 use std::{
@@ -188,6 +189,41 @@ impl Window {
                     .is_some_and(|found| found.as_str() == name)
             })
             .map(|node| node.id)
+    }
+
+    /// What a "Sync now" of `source` into the top of the archive does.
+    fn sync(&self, vault: VaultId, source: &Path) -> Run {
+        let paths = gramvault_platform::paths::AppPaths::for_vault(
+            &self.data(),
+            super::telegram::ACCOUNT,
+            vault.as_uuid(),
+        )
+        .unwrap();
+        let reader = gramvault_catalog::CatalogReader::open(&paths.catalog.join("catalog.sqlite3"));
+        let view = reader.unwrap().sync_view(vault).unwrap();
+        let (plan, _) = crate::sync::build(
+            source,
+            view.root,
+            &view,
+            &Default::default(),
+            &Default::default(),
+            &[],
+            &Default::default(),
+            &Default::default(),
+            &mut |_| (),
+        )
+        .unwrap();
+        Run::new(&plan)
+    }
+
+    /// Sends the next block of `run`; None once it is over.
+    async fn sync_step(&self, vault: VaultId, run: &mut Run) -> Option<BlockResult> {
+        let block = run.next_block()?;
+        let vault_id = vault.as_uuid();
+        let answer = self.ask(Command::SyncStep { vault_id, block }).await;
+        let result = serde_json::from_value(answer.unwrap()).unwrap();
+        run.record(&result);
+        Some(result)
     }
 
     fn folder(&self, name: &str) -> PathBuf {
@@ -1927,4 +1963,51 @@ mod encrypted {
         readable(&root);
         assert_eq!(export_notes(&window.data()), 0);
     }
+}
+
+/// The same for a synced folder: while its files are queued, and while they
+/// are copied to be sent.
+#[tokio::test]
+async fn a_synced_folder_that_does_not_answer_does_not_hold_the_commands() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let source = window.folder("synced");
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(source.join(name), name).unwrap();
+        }
+        let mut run = window.sync(vault, &source);
+        let quick = async |run: &mut Run| {
+            for _ in 0..3 {
+                let asked = Instant::now();
+                let result = window.sync_step(vault, run).await.unwrap();
+                window.ask(Command::Transfers).await.unwrap();
+                assert!(asked.elapsed() < Duration::from_secs(1));
+                assert!(result.handled.is_empty() && result.finished.is_empty());
+                tokio::time::sleep(READ_POLL).await;
+            }
+        };
+
+        let silent = silence(&source);
+        quick(&mut run).await;
+        drop(silent);
+        while window
+            .sync_step(vault, &mut run)
+            .await
+            .unwrap()
+            .handled
+            .is_empty()
+        {
+            tokio::time::sleep(READ_POLL).await;
+        }
+
+        let silent = silence(&source);
+        quick(&mut run).await;
+        assert_eq!(run.outstanding(), 2);
+        drop(silent);
+        while window.sync_step(vault, &mut run).await.is_some() {
+            tokio::time::sleep(READ_POLL).await;
+        }
+        assert_eq!((run.uploaded, run.left.len()), (2, 0));
+    })
+    .await;
 }

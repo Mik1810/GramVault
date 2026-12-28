@@ -1209,7 +1209,7 @@ pub async fn sync_open(
     blocking(move || {
         let folder = crate::sync::folder(&archive, id)?;
         if !folder.source.is_dir() {
-            return Err(UserError::new(Code::SourceMissing));
+            return Err(UserError::new(Code::SyncFolderAway));
         }
         gramvault_platform::open::open_folder(&folder.source).map_err(|error| {
             UserError::new(Code::OpenFailed)

@@ -126,6 +126,8 @@ pub struct Skipped {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// The synced folder it was made from.
+    pub source: PathBuf,
     /// What was left out to make it: stale once the folder says otherwise.
     pub exclusions: Exclusions,
     /// Parents come before their children.
@@ -819,7 +821,14 @@ impl Scan<'_> {
 
 /// Whether nothing is at `path`; false when that cannot be told.
 pub(super) fn absent(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    fs::symlink_metadata(path).is_err_and(|error| not_there(&error))
+}
+
+/// Windows also says "not found" of a drive or a computer that is gone, which
+/// tells nothing of the file.
+fn not_there(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+        && !(cfg!(windows) && matches!(error.raw_os_error(), Some(15 | 53 | 67)))
 }
 
 /// The path of `node` from the root of the archive.
@@ -889,6 +898,7 @@ pub fn build(
         .map(|entry| (entry.node.id, entry))
         .collect();
     let mut plan = Plan {
+        source: source.to_owned(),
         exclusions: exclude.clone(),
         ..Plan::default()
     };

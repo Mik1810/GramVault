@@ -121,6 +121,7 @@ codes! {
     SourceUnreadable = "source_unreadable",
     SourceChanged = "source_changed",
     ArchiveFileChanged = "archive_file_changed",
+    SyncFolderAway = "sync_folder_away",
     SyncFolderLink = "sync_folder_link",
     SyncFolderReserved = "sync_folder_reserved",
     SyncFolderOverlaps = "sync_folder_overlaps",

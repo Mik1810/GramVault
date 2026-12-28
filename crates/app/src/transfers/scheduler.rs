@@ -363,7 +363,8 @@ enum Job {
 enum Outcome {
     Refresh,
     Reconcile,
-    /// Check again in a moment (a verification download is running).
+    /// Check again in a moment (a verification download is running, or the
+    /// folder of a file does not answer).
     Soon,
     Park(ParkReason),
     Error,
@@ -934,6 +935,7 @@ async fn run_operation<T: UploadTransport + Sync>(
         Ok(UploadStep::WaitingForDependencies) => Outcome::Park(ParkReason::Dependencies),
         Ok(UploadStep::WaitingForSpace) => Outcome::Park(ParkReason::Space),
         Ok(UploadStep::WaitingForUnresolved) => Outcome::Park(ParkReason::Unresolved),
+        Ok(UploadStep::WaitingForSource) => Outcome::Soon,
         Ok(_) => Outcome::Refresh,
         // Staging failures were persisted as terminal by the service.
         Err(UploadError::Staging(_)) => Outcome::Refresh,

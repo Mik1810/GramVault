@@ -46,6 +46,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   network drive that does not answer, as when that computer is off. A queued
   download, or an export already started, goes on when the folder is back.
   Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
+- The same for synced folders and uploads from a network drive. A sync whose
+  folder is out of reach stops and says so, and the automatic one tries its
+  files again later; before, it called them changed and could skip them.
 - During an export of many small files GramVault keeps responding, and queued
   downloads no longer wait for the export to end.
 

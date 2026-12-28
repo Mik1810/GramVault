@@ -1220,6 +1220,7 @@ export const it: Messages = {
     source_unreadable: 'Il file o la cartella non si può leggere: forse è aperto in un’altra app.',
     source_changed: 'Il file è cambiato mentre veniva preparato o inviato: riprova quando non viene più modificato.',
     archive_file_changed: 'Nell’archivio c’è già un contenuto diverso di questo file: sincronizza di nuovo la cartella.',
+    sync_folder_away: 'Cartella non raggiungibile: controlla che il disco sia collegato o che il computer di rete sia acceso.',
     sync_folder_link: 'Questa cartella è un collegamento e non si può sincronizzare.',
     sync_folder_reserved: 'Questa cartella contiene, o sta dentro, una cartella usata da GramVault.',
     sync_folder_overlaps: 'Questa cartella contiene, o sta dentro, una cartella già sincronizzata.',

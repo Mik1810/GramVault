@@ -1,5 +1,6 @@
 use super::{
     Prepared, StagedFile, Stager, StagingError,
+    reach::{Found, Reach},
     retry::{RetryDecision, RetryPolicy},
     staging::Snapshot,
 };
@@ -23,7 +24,7 @@ use gramvault_protocol::{
     caption::Marker,
     scalars::{ChatId, RemoteLocator, WireInt},
 };
-use std::{future::Future, time::Instant};
+use std::{future::Future, path::Path, sync::Arc, time::Instant};
 
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
@@ -80,6 +81,9 @@ pub enum UploadStep {
     /// As above, but the room depends on a send whose outcome is unknown,
     /// which may never end: the files behind need not wait.
     WaitingForUnresolved,
+    /// The folder of the file does not answer: ask again in a moment. The
+    /// saved state is unchanged.
+    WaitingForSource,
 }
 
 #[derive(Clone)]
@@ -88,6 +92,9 @@ pub struct UploadService {
     vault: VaultId,
     stager: Stager,
     retry: RetryPolicy,
+    /// The folders of the files to upload, asked before they are read. Only
+    /// who shares them comes back later: without, the answer is waited for.
+    folders: Option<Arc<Reach>>,
 }
 
 impl UploadService {
@@ -97,6 +104,38 @@ impl UploadService {
             vault,
             stager,
             retry: RetryPolicy::default(),
+            folders: None,
+        }
+    }
+
+    /// Shares what is known of the folders with who else looks at them.
+    pub(crate) fn with_folders(mut self, folders: Arc<Reach>) -> Self {
+        self.folders = Some(folders);
+        self
+    }
+
+    /// None while `folder` does not answer: to be asked again later.
+    pub(crate) async fn look(&self, folder: &Path) -> Option<Found> {
+        match &self.folders {
+            Some(folders) => folders.look(folder, false).await,
+            None => Reach::default().look(folder, true).await,
+        }
+    }
+
+    /// Looks at the folder of `source` before the file is read, as reading
+    /// holds the queue and the commands. None when it can be read now.
+    async fn wait_for_source(
+        &self,
+        op: &OperationSnapshot,
+        source: &Path,
+    ) -> Result<Option<UploadStep>, UploadError> {
+        let Some(folder) = source.parent() else {
+            return Ok(None);
+        };
+        match self.look(folder).await {
+            None => Ok(Some(UploadStep::WaitingForSource)),
+            Some(Found::Away) => self.fail_staging(op, StagingError::Io).await.map(Some),
+            Some(Found::Folder | Found::Other) => Ok(None),
         }
     }
 
@@ -176,6 +215,12 @@ impl UploadService {
                     op = self.change(&op, OperationChange::BeginPreparation).await?;
                 }
                 let stager = self.stager.clone().for_blob(blob(&op)?);
+                // A copy already made is all it needs.
+                if !stager.has_copy(id)
+                    && let Some(step) = self.wait_for_source(&op, &source).await?
+                {
+                    return Ok(step);
+                }
                 crate::debug_marks::mark("prepare_begin", id);
                 let original = source.clone();
                 let result = tokio::task::spawn_blocking(move || stager.prepare_any(id, &source))
@@ -360,6 +405,11 @@ impl UploadService {
         // The first part carries the picture of the whole file (#121).
         let whole = (part.index == 1).then(|| source.clone());
         let stager = self.stager.clone().for_blob(blob(&op)?);
+        if stager.part_bytes_on_disk(id, part.index) == 0
+            && let Some(step) = self.wait_for_source(&op, &source).await?
+        {
+            return Ok(step);
+        }
         let part_stager = stager.clone();
         let staged = tokio::task::spawn_blocking(move || {
             // A restart, or a copy that could not be removed, must not keep

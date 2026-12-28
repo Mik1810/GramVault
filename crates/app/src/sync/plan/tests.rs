@@ -756,3 +756,11 @@ fn a_folder_spelled_otherwise_here_does_not_look_gone() {
     fs::remove_file(bed.dir.path().join("album/notes.txt")).unwrap();
     assert!(bed.plan().released.is_empty());
 }
+
+#[cfg(windows)]
+#[test]
+fn a_computer_that_is_gone_does_not_make_its_files_look_gone() {
+    let told = |code| not_there(&std::io::Error::from_raw_os_error(code));
+    assert!(told(2) && told(3));
+    assert!(!told(15) && !told(53) && !told(67) && !told(64));
+}

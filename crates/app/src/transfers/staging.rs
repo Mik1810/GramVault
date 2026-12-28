@@ -900,6 +900,7 @@ fn open_sharing(path: &Path, deletion: bool) -> Result<(File, Metadata), Staging
     {
         return Err(StagingError::InvalidSource);
     }
+    super::reach::touch(path);
     for ancestor in path.ancestors().skip(1).filter(|p| p.has_root()) {
         let metadata = fs::symlink_metadata(ancestor)?;
         if !metadata.is_dir() || is_link(&metadata) {

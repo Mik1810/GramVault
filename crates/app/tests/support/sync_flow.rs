@@ -406,7 +406,7 @@ async fn a_folder_of_this_run_moved_before_its_files_are_queued_is_noticed() {
         &rig,
         &Block {
             entries: files,
-            watch: Vec::new(),
+            ..Block::default()
         },
     )
     .await;
@@ -679,4 +679,37 @@ async fn a_restored_version_is_not_undone_by_the_next_sync() {
     finish(&rig, &mut run).await;
     assert_eq!(run.uploaded, 1);
     assert_eq!(look(&memory).unchanged, 1);
+}
+
+#[tokio::test]
+async fn a_folder_that_goes_away_says_nothing_of_its_files() {
+    let rig = Rig::new().await;
+    let source = pictures(&rig);
+    let elsewhere = rig.path("Elsewhere");
+
+    // Before they are queued.
+    let mut run = Run::new(&scan(&rig, &source));
+    fs::rename(&source, &elsewhere).unwrap();
+    let result = send(&rig, &run.next_block().unwrap()).await;
+    assert!(result.away && result.handled.is_empty());
+    run.record(&result);
+    assert_eq!(left(&run), vec![]);
+
+    // Queued, and not copied yet: they fail, and that is not remembered.
+    fs::rename(&elsewhere, &source).unwrap();
+    let result = send(&rig, &run.next_block().unwrap()).await;
+    assert!(!result.away);
+    run.record(&result);
+    fs::rename(&source, &elsewhere).unwrap();
+    settle(&rig).await;
+    let result = send(&rig, &run.next_block().unwrap()).await;
+    assert!(result.away && result.failed.is_empty());
+    run.record(&result);
+    assert_eq!((run.uploaded, left(&run)), (0, vec![]));
+
+    // Back: the next sync uploads them.
+    fs::rename(&elsewhere, &source).unwrap();
+    let mut run = Run::new(&scan(&rig, &source));
+    finish(&rig, &mut run).await;
+    assert_eq!((run.uploaded, left(&run)), (2, vec![]));
 }

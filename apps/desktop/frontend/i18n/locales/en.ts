@@ -1248,6 +1248,7 @@ export const en = {
     source_unreadable: 'The file or folder cannot be read: it may be open in another app.',
     source_changed: 'The file changed while it was being prepared or uploaded: try again when it is no longer being modified.',
     archive_file_changed: 'The archive already has other content for this file: sync the folder again.',
+    sync_folder_away: 'Folder out of reach: check that the drive is connected or that the network computer is on.',
     sync_folder_link: 'This folder is a link and cannot be synced.',
     sync_folder_reserved: 'This folder holds, or is inside, a folder GramVault uses.',
     sync_folder_overlaps: 'This folder holds, or is inside, a folder already synced.',
