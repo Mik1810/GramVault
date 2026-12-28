@@ -52,6 +52,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 - GramVault keeps responding while a folder with thousands of files is being
   queued for upload; before, it stopped answering until all of them were. If it
   is closed meanwhile, the rest is queued when the archive opens again.
+- Uploading many files no longer makes GramVault stop responding for several
+  seconds at a time.
 - During an export of many small files GramVault keeps responding, and queued
   downloads no longer wait for the export to end.
 

@@ -75,6 +75,11 @@ const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
 /// operations ending or staging given back): a large file on a slow line may
 /// take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
+/// After this long a step of the queue starts nothing more: the commands wait
+/// for it to end.
+const ROUND: Duration = Duration::from_millis(250);
+/// Before the next step, when there was more to do.
+const ROUND_PAUSE: Duration = Duration::from_millis(20);
 /// How long one block of a sync may hold the driver (#96).
 const SYNC_STEP: Duration = Duration::from_millis(500);
 /// Upper bound for waiting for the connection and re-verifying authority.
@@ -1624,7 +1629,7 @@ impl LiveVault {
             runner.advance(job).await?;
         }
         let round_started = Instant::now();
-        let (next, stats) = {
+        let (next, stats, cut) = {
             let docs = self.queue_documents(live).await?;
             self.mark("step_authorized");
             self.uploads()?.settle_closed(&docs).await;
@@ -1638,9 +1643,9 @@ impl LiveVault {
             );
             scheduler.rebuild().await?;
             self.mark("step_round_start");
-            scheduler.run_until_idle(now_ms()).await?;
+            let cut = scheduler.run_for(now_ms(), ROUND).await?;
             self.mark("step_round_done");
-            (scheduler.next_wake(), scheduler.stats())
+            (scheduler.next_wake(), scheduler.stats(), cut)
         };
         let deletions = self.delete_purged(live).await?;
         let pending = self.pending_operations().await?
@@ -1660,10 +1665,14 @@ impl LiveVault {
             }),
         );
         let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));
+        let wait = match cut {
+            true => ROUND_PAUSE,
+            false => Duration::from_millis(wait as u64),
+        };
         Ok(StepReport {
             pending,
             completed: stats.completed,
-            wait: Duration::from_millis(wait as u64),
+            wait,
         })
     }
 

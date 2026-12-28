@@ -340,6 +340,36 @@ async fn scheduler_completes_mixed_work_within_lane_limits() {
 }
 
 #[tokio::test]
+async fn a_round_ends_in_time_and_the_next_ones_go_on() {
+    let (bed, fake) = Bed::new(Rig::new().await);
+    let mut ids = Vec::new();
+    for n in 0..30 {
+        let name = format!("file-{n}.txt");
+        ids.push(bed.submit_file(&name, name.as_bytes()).await);
+    }
+    let probe = Probe::new(fake, Duration::from_millis(20), false);
+    let mut rounds = 0;
+    loop {
+        let mut scheduler = bed.scheduler(&probe, Limits::default());
+        scheduler.rebuild().await.unwrap();
+        let budget = Duration::from_millis(30);
+        if !scheduler.run_for(0, budget).await.unwrap() {
+            break;
+        }
+        rounds += 1;
+        if rounds == 1 {
+            let sent = probe.sends.load(Ordering::SeqCst);
+            assert!(sent < 30, "all sent in one round");
+        }
+        assert!(rounds < 200, "the rounds do not go on");
+    }
+    for id in &ids {
+        assert_eq!(bed.state(*id).await.state, OperationState::Complete);
+    }
+    assert_eq!(probe.sends.load(Ordering::SeqCst), 30, "each sent once");
+}
+
+#[tokio::test]
 async fn service_wait_is_never_retried_early_and_survives_a_restart() {
     let (bed, fake) = Bed::new(Rig::new().await);
     let id = bed.submit_file("limited.txt", FILE).await;

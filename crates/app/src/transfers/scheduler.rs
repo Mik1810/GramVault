@@ -829,6 +829,22 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
         }
     }
 
+    /// The same, but starts nothing more once `budget` is over: what runs is
+    /// waited for. Whether it was cut short, so that there may be more to do.
+    pub async fn run_for(&mut self, now_ms: i64, budget: Duration) -> Result<bool, CatalogError> {
+        let started = std::time::Instant::now();
+        let mut cut = false;
+        loop {
+            if !cut {
+                self.dispatch(now_ms).await?;
+            }
+            if !self.complete_one().await? {
+                return Ok(cut);
+            }
+            cut = cut || started.elapsed() >= budget;
+        }
+    }
+
     pub fn next_wake(&self) -> Option<i64> {
         match (self.queue.next_due(), self.commit_due) {
             (Some(a), Some(b)) => Some(a.min(b)),
