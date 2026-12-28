@@ -10,6 +10,9 @@ pub enum ErrorClass {
     /// Telegram refused the app's api_id/api_hash (`API_ID_INVALID`,
     /// `API_ID_PUBLISHED_FLOOD`): the user must enter other credentials.
     ApiCredentials,
+    /// A SOCKS5 proxy did not take the user name and password, or asks for
+    /// them. An HTTP one does not say why it refuses.
+    ProxyCredentials,
     Other,
 }
 
@@ -42,6 +45,12 @@ pub enum Error {
     #[error("confirmation journal full; reconciliation required")]
     JournalFull,
 }
+
+/// The same for a proxy that refuses who connects.
+const PROXY_CREDENTIAL_ERRORS: [&str; 2] = [
+    "Wrong username or password",
+    "Unsupported authentication mode",
+];
 
 /// Arbitrary request JSON remains private to avoid accidental credential logging.
 pub struct Request(Value);
@@ -114,6 +123,7 @@ pub(crate) fn result(value: Value) -> Result<Response, Error> {
         let message = value["message"].as_str().ok_or(Error::InvalidEnvelope)?;
         let class = match code {
             400 if API_CREDENTIAL_ERRORS.contains(&message) => ErrorClass::ApiCredentials,
+            400 if PROXY_CREDENTIAL_ERRORS.contains(&message) => ErrorClass::ProxyCredentials,
             429 | 500..=599 => ErrorClass::Retry,
             401 => ErrorClass::Authentication,
             403 => ErrorClass::Permission,

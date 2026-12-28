@@ -90,6 +90,8 @@ GramVault checks the format straight away. Telegram checks the pair itself when 
 
 Enter your phone number, then the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
 
+If your network blocks Telegram, click **Use a proxy** under the phone number: see [Proxy for Telegram](./settings#proxy).
+
 ### 4. Archive
 
 <img class="shot" src="/images/setup-archive.png" alt="Choosing the archive">

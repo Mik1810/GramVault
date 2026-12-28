@@ -2,8 +2,9 @@ use crate::bridge::{CommandId, Submit};
 use crate::catalog::{
     Browser, FolderPage, FolderRequest, FolderSizes, SizesRequest, Source, View, ViewRequest,
 };
-use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus};
+use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus, ProxyInfo};
 use gramvault_app::driver::Command;
+use gramvault_app::proxy::{Proxy, SavedProxy};
 use gramvault_app::user_error::{Code, UserError};
 use gramvault_catalog::CatalogError;
 use serde::Serialize;
@@ -467,6 +468,51 @@ pub async fn save_api_credentials(
     api_hash: String,
 ) -> Result<(), UserError> {
     state.core.save_credentials(&api_id, &api_hash)
+}
+
+/// The saved proxy, without its secrets. Async, as every read of what the
+/// system protects: it may wait for the keyring.
+#[tauri::command]
+pub async fn proxy_info(
+    state: tauri::State<'_, LiveState>,
+) -> Result<Option<ProxyInfo>, UserError> {
+    Ok(state.core.saved_proxy()?.as_ref().map(ProxyInfo::from))
+}
+
+/// The saved proxy as it was entered, for the form that changes it.
+#[tauri::command]
+pub async fn proxy_edit(state: tauri::State<'_, LiveState>) -> Result<Option<Proxy>, UserError> {
+    Ok(state.core.saved_proxy()?.map(|saved| saved.proxy))
+}
+
+/// Whether a proxy reaches Telegram; nothing is saved.
+#[tauri::command]
+pub async fn proxy_test(state: tauri::State<'_, LiveState>, proxy: Proxy) -> Result<(), UserError> {
+    state.core.test_proxy(&proxy).await
+}
+
+/// Saves a proxy and uses it from now on.
+#[tauri::command]
+pub async fn proxy_save(state: tauri::State<'_, LiveState>, proxy: Proxy) -> Result<(), UserError> {
+    let saved = SavedProxy {
+        enabled: true,
+        proxy,
+    };
+    state.core.set_proxy(Some(saved)).await
+}
+
+/// Turns the saved proxy on or off; it stays saved.
+#[tauri::command]
+pub async fn proxy_enable(
+    state: tauri::State<'_, LiveState>,
+    enabled: bool,
+) -> Result<(), UserError> {
+    state.core.enable_proxy(enabled).await
+}
+
+#[tauri::command]
+pub async fn proxy_remove(state: tauri::State<'_, LiveState>) -> Result<(), UserError> {
+    state.core.set_proxy(None).await
 }
 
 #[tauri::command]

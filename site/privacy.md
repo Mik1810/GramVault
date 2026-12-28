@@ -21,6 +21,7 @@ In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux
 | --- | --- |
 | Telegram session | The session database is encrypted with a key protected for your user account, by Windows or on Linux by the system keyring |
 | Your API credentials (`api_id`, `api_hash`) | Encrypted for your user account, by Windows or on Linux with a key in the system keyring; the `api_hash` is never shown again |
+| The proxy for Telegram, if you add one | Encrypted for your user account, like the API credentials. While it is on, whoever runs the proxy sees your IP address, as with any proxy |
 | Archive key (encrypted archives) | Protected for your user by Windows or the Linux system keyring. Signing out from GramVault removes the local key. |
 | Catalog of the archive | Stored in a local database |
 | Downloaded files | Not kept here: they go straight to the folder you choose, and are yours |

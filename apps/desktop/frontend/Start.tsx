@@ -8,8 +8,9 @@ import { t as translate, useI18n } from './i18n';
 import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
 import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, useKeyringWait, Welcome, type ApiInfo, type StepButton } from './Setup';
 import { commandLabel, type Finished, type Live } from './live';
-import { WaitScreen } from './OpeningScreen';
+import { HELP, OpeningHelp, proxyUnread, WaitScreen } from './OpeningScreen';
 import { PasswordField } from './PasswordField';
+import { ProxyOffer } from './ProxySettings';
 import { RebuildBar } from './RebuildBar';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
@@ -89,7 +90,7 @@ function Waiting({ text }: { text: string }) {
  * whether there is nothing to show yet; `covered`: the opening is over the
  * window meanwhile.
  */
-export function Start({ live, ready, offline, demo, pick = false, chat, create, takeEncryption, credentialsFirst = false, covered = false, waits }: { live: Live; ready: (source: Source) => void; offline: () => void; demo?: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean; covered?: boolean; waits?: (waits: boolean) => void }) {
+export function Start({ live, ready, offline, proxy, demo, pick = false, chat, create, takeEncryption, credentialsFirst = false, covered = false, waits }: { live: Live; ready: (source: Source) => void; offline: () => void; proxy?: () => void; demo?: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean; covered?: boolean; waits?: (waits: boolean) => void }) {
   const { status, results, notice } = live;
   const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
@@ -236,12 +237,15 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
   const reopening = !setup && !pick && chat === undefined && create === undefined && !!status && !needsCredentials;
   const savedPending = signedIn && !!snapshot?.saved_selection && !adopt && !emptyChannel
     && (!lastStart || (lastStart.ok && (!!busy || !!vault)) || (!lastStart.ok && !!busy));
+  const unread = proxyUnread(live);
   const quiet = reopening && (
-    (!status?.running && !status?.problem)
+    unread
+    || (!status?.running && !status?.problem)
     || (!!status?.running && !snapshot)
     || (!!snapshot && !signedIn && ['Parameters', 'Ready'].includes(snapshot.state))
     || savedPending);
   const quietSlow = useDelayed(quiet, 700);
+  const quietLong = useDelayed(quiet, HELP);
   const known = !!status;
   useEffect(() => { if (known) waits?.(quiet); }, [known, quiet, waits]);
 
@@ -357,9 +361,8 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
   // The first poll arrives within milliseconds: nothing to show until then.
   if (!status) return <main className="catalog-launcher" />;
 
-  if (quiet) return quietSlow && !covered ? <WaitScreen text={keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')}>
-    {!signedIn && offlineLink}
-  </WaitScreen> : <main className="catalog-launcher" />;
+  if (quiet) return quietSlow && !covered ? <WaitScreen text={unread ? undefined : keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')}
+    help={(unread || quietLong) && <OpeningHelp unread={unread} offline={offline} proxy={proxy} />} /> : <main className="catalog-launcher" />;
 
   // Telegram is starting: in the setup, the sign-in page without its field yet.
   if (setup && ((!status.running && !status.problem) || !snapshot)) return show(STEP.signIn, t('signIn.phone.title'),
@@ -368,7 +371,9 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
   if ((!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, t('signIn.starting'), <Waiting text={keyringWait ? t('signIn.keyring') : t('signIn.startingApp')} />);
 
   if (!status.running) return show(STEP.signIn, t('signIn.notStarted'),
-    <><ErrorMessage error={status.problem} />{offlineLink}</>,
+    <><ErrorMessage error={status.problem} />
+      {status.problem?.code === 'proxy_not_saved' && <button type="button" className="link-button" onClick={proxy}>{t('proxy.use')}</button>}
+      {offlineLink}</>,
     { label: t('signIn.retry'), run: live.start }, setup ? { label: t('signIn.credentials'), run: () => setPage('credentials') } : undefined);
 
   if (!snapshot) return show(STEP.signIn, t('signIn.connection'), <><Waiting text={t('signIn.connecting')} />{offlineLink}</>);
@@ -389,6 +394,7 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
         </label>}
       <p className="hint">{question.hint}</p>
     </form>
+    {snapshot.state === 'Phone' && <ProxyOffer className="hint" open={proxy} />}
     {answerMissing && <p role="alert" className="start-error">{t('signIn.fillIn', { field: question.label })}</p>}
     {lastAnswer && !lastAnswer.ok && <div role="alert" className="start-error"><p>{answerProblem(snapshot.state, lastAnswer.error)}</p><ErrorDetails error={lastAnswer.error} /></div>}
     {notice && <p role="alert">{notice}</p>}
@@ -521,6 +527,7 @@ export function Start({ live, ready, offline, demo, pick = false, chat, create, 
     {retrySaved}
     {notice && <p role="alert">{notice}</p>}
     {!setup && offlineLink}
+    {snapshot.connection === 'Connecting' && <ProxyOffer className="hint" open={proxy} />}
   </form>, busy === 'create_archive' ? waitButton(t('setup.next'), t('archive.creatingNow'))
     : busy === 'start' ? waitButton(t('archive.open'), t('archive.openingNow'))
       : { label: choice !== 'new' ? t('archive.open') : confirmCreate ? t('archive.confirmCreate') : t('setup.next'), form: ARCHIVE_FORM, disabled: choice === 'new' && (!title.trim() || !protection.ready) },

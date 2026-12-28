@@ -12,6 +12,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   damaged and unchecked files are listed apart, each check shows its date, and one
   that was stopped goes on with what is left. It can run by itself every week or
   every month while GramVault is open; nothing is ever repaired or deleted (#124).
+- **Proxy for Telegram**, for networks that block it: MTProto, SOCKS5 or HTTP, from
+  a link or typed by hand. It is in Settings, Account, and also on the opening
+  screen and before the sign-in. GramVault tries it before saving it, keeps it
+  encrypted on this PC, and never goes back to a direct connection by itself.
 - **Folder sizes**: the list shows how much each folder holds, subfolders
   included, and the Details pane also says how many files. Trash and earlier
   versions are not counted.

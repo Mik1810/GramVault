@@ -20,6 +20,7 @@ import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import { PasswordField } from './PasswordField';
+import { ProxyCard } from './ProxySettings';
 import { useFromStore } from './storeInstall';
 import { SyncSettings } from './SyncSettings';
 import { UpdatesCard } from './UpdateNotice';
@@ -677,6 +678,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           </div>
           {confirmCredentials && <p className="hint">{t('settings.account.changeApiHint')}</p>}
         </section>
+        <ProxyCard live={live} />
         {/* Signing out stays last, apart from the rest. */}
         <section className="settings-card">
           <h2><LogOut aria-hidden="true" />{t('settings.account.logout')}</h2>

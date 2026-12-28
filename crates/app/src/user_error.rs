@@ -163,6 +163,10 @@ codes! {
     LogoutFirst = "logout_first",
     TelegramNotClosed = "telegram_not_closed",
     CredentialsNotSaved = "credentials_not_saved",
+    ProxyInvalid = "proxy_invalid",
+    ProxyNoAnswer = "proxy_no_answer",
+    ProxyRefused = "proxy_refused",
+    ProxyNotSaved = "proxy_not_saved",
     PickerFailed = "picker_failed",
     OpenBrowserFailed = "open_browser_failed",
     InstalledOnly = "installed_only",
@@ -340,6 +344,7 @@ impl From<TelegramError> for UserError {
             E::TdLib { code: 429, .. } => Code::TooManyAttempts,
             E::TdLib { class, .. } => match class {
                 ErrorClass::ApiCredentials => Code::ApiCredentialsRefused,
+                ErrorClass::ProxyCredentials => Code::ProxyRefused,
                 ErrorClass::Permission => Code::NoPermission,
                 ErrorClass::Retry => Code::TelegramSlow,
                 ErrorClass::Authentication | ErrorClass::Parameters | ErrorClass::Other => {

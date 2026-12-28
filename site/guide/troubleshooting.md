@@ -50,6 +50,10 @@ They are text files: the system opens them with its text editor. A minimal syste
 
 Another GramVault window is running on this PC, and only one can use the Telegram session. Close it, or look for it in the taskbar, and try again.
 
+### GramVault does not connect to Telegram
+
+If other sites work, your network may block Telegram. On the opening screen, click **It is taking longer than usual**, which appears after a few seconds, then **Use a proxy**; the phone number page has it too. You can also add one later in [Settings, Account](./settings#proxy).
+
 ### Telegram does not accept the API credentials
 
 The setup goes back to the credentials page. Check `api_id` and `api_hash` on [my.telegram.org](https://my.telegram.org), under "API development tools", or create a new app there; see [API credentials](./getting-started#_2-api-credentials).

@@ -90,7 +90,20 @@ A checkpoint is a full copy of the catalog saved in the channel. It makes rebuil
 Your Telegram account on this PC. To open another archive or create a new one, use the menu at the top of the folder tree (see [Files and folders](./files)).
 
 - **API credentials** shows the `api_id` in use. **Change API credentials** signs out and reopens the credentials page of the setup, after a confirmation.
+- **Proxy for Telegram** connects GramVault to Telegram through a proxy, for networks that block it. See [below](#proxy).
 - **Sign out of Telegram**: **Sign out** ends the session on this PC, after a confirmation. Your archives and files stay in the channel; you sign in again on the next launch.
+
+### Proxy for Telegram {#proxy}
+
+Click **Add** and paste its link: the ones Telegram uses (`https://t.me/proxy?…`, `tg://socks?…`), or `socks5://` and `http://` addresses, also with `user:password@`. To type the details yourself, choose **MTProto**, **SOCKS5** or **HTTP**.
+
+**Save** first tries to reach Telegram through the proxy, for up to ten seconds, then turns it on. If the proxy does not answer, check the details or choose **Save anyway**. One proxy is saved at a time. The switch turns it off and keeps it saved; **Change** and **Remove** do the rest.
+
+While the proxy is on, GramVault never goes back to a direct connection by itself. If the proxy stops answering, the card says so: try another one or turn it off.
+
+The proxy is only for Telegram: the check for new versions and the pages that open in your browser do not use it. It is encrypted on this PC like your API credentials, and signing out does not remove it.
+
+Before you sign in, and when the opening takes long, **Use a proxy** opens the same form. If the saved proxy cannot be read, GramVault does not connect: the opening screen says so, and a click on the message lets you enter another one or remove it.
 
 ## Maintenance
 
