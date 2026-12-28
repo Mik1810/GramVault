@@ -284,6 +284,44 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
             .entries
             .is_empty()
     );
+    // The size of a folder, whole even beyond what a JavaScript number holds.
+    let sizes = |folders| SizesRequest {
+        source: source.clone(),
+        folders,
+    };
+    let item = branch.entries[1].id;
+    // One at a time: a slow machine may answer for fewer than asked.
+    for (id, bytes, files) in [(docs, "9007199254740993", 1), (item, "0", 0)] {
+        let bytes = bytes.into();
+        assert_eq!(
+            browser.folder_sizes(sizes(vec![id])).unwrap(),
+            FolderSizes {
+                sizes: vec![FolderSize { id, bytes, files }],
+                read: 1
+            }
+        );
+    }
+    assert!(matches!(
+        browser.folder_sizes(sizes(vec![docs; 201])),
+        Err(CatalogError::InvalidOptions)
+    ));
+    // Late, for another archive: the sidebar and the central pane keep
+    // their cursors.
+    let more = browser.folders(folders(root, None)).unwrap().next;
+    assert!(
+        browser
+            .folder_sizes(SizesRequest {
+                source: other_source.clone(),
+                folders: vec![docs],
+            })
+            .unwrap()
+            .sizes
+            .is_empty()
+    );
+    assert_eq!(
+        browser.folders(folders(root, more)).unwrap().entries.len(),
+        31
+    );
     // A delayed sidebar read for an archive other than the one in the
     // central pane must not reset that pane's cursor.
     assert!(
@@ -446,6 +484,10 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
     ));
     assert!(matches!(
         browser.folders(folders(root, None)),
+        Err(gramvault_catalog::CatalogError::Busy)
+    ));
+    assert!(matches!(
+        browser.folder_sizes(sizes(vec![docs])),
         Err(gramvault_catalog::CatalogError::Busy)
     ));
     browser.hold(None);

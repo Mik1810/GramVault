@@ -232,6 +232,7 @@ fn main() -> tauri::Result<()> {
             ipc::catalog_sources,
             ipc::catalog_view,
             ipc::catalog_folders,
+            ipc::catalog_folder_sizes,
             ipc::live_start,
             ipc::live_poll,
             ipc::api_credentials,

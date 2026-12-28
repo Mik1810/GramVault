@@ -237,6 +237,8 @@ export const it: Messages = {
     fileType: 'File {ext}',
     file: 'File',
     tipType: 'Tipo: {type}',
+    contains: 'Contiene',
+    containsFiles: { one: '{count} file', other: '{count} file' },
     tipSize: 'Dimensione: {size}',
     tipUploaded: 'Caricato il: {date}',
     tipCopy: 'Copia: {status}',

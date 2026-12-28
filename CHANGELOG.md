@@ -12,6 +12,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   damaged and unchecked files are listed apart, each check shows its date, and one
   that was stopped goes on with what is left. It can run by itself every week or
   every month while GramVault is open; nothing is ever repaired or deleted (#124).
+- **Folder sizes**: the list shows how much each folder holds, subfolders
+  included, and the Details pane also says how many files. Trash and earlier
+  versions are not counted.
 
 ### Fixed
 

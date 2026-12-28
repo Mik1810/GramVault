@@ -17,6 +17,7 @@ import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import { mark, working, type SyncStatus } from './sync';
 import type { FolderPage } from './sidebarPages';
+import { listedSizes, readSizes, sizesToRead, withSizes, type KnownSize, type SizesAnswer } from './folderSizes';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
 import { isUploading, withUploads, type Uploading } from './uploadRows';
@@ -42,6 +43,8 @@ type View = {
   highlights: ReadonlyMap<string, Highlight>;
   /** New files still uploading into this folder (first page). */
   uploading: Uploading[];
+  /** The request of the first page: a new one each time the list is read again. */
+  round: CatalogQuery;
 };
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives, notice }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode; notice?: React.ReactNode }) {
@@ -200,14 +203,14 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         const page = {
           path: result.path, entries, next: result.next, total: result.total, query: request,
           insideAt: insideStart(null, result.insideFrom), highlights: new Map(marked),
-          uploading: result.uploading ?? [],
+          uploading: result.uploading ?? [], round: request,
         };
         setView((previous) => {
           if (cursor === null) return page;
           if (!previous || !canAppendCatalogPage(request, previous.query, previous.next)) return previous;
           // Later pages keep the total and the divider from the first ones.
           return {
-            ...page, entries: [...previous.entries, ...entries], total: previous.total,
+            ...page, entries: [...previous.entries, ...entries], total: previous.total, round: previous.round,
             insideAt: insideStart({ count: previous.entries.length, at: previous.insideAt }, result.insideFrom),
             highlights: new Map([...previous.highlights, ...marked]),
             // Each page brings the uploads that belong among its rows.
@@ -227,6 +230,29 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     return () => { active = false; window.clearTimeout(timer); };
   }, [request, source]);
 
+
+  // The list is shown at once; the sizes of its folders follow, but not in
+  // the trash: what was deleted inside a folder would not be counted.
+  const [folderSizes, setFolderSizes] = useState<ReadonlyMap<string, KnownSize>>(() => new Map());
+  const knownSizes = useRef(folderSizes);
+  const listed = view && !view.query.trash ? view : null;
+  useEffect(() => {
+    if (!listed) return;
+    let active = true;
+    const { entries, round } = listed;
+    knownSizes.current = listedSizes(entries, knownSizes.current);
+    void readSizes(sizesToRead(entries, knownSizes.current, round), {
+      ask: (folders) => invoke<SizesAnswer>('catalog_folder_sizes', { request: { source: { account, vault }, folders } }),
+      active: () => active,
+      busy: (reason) => toUserError(reason).code === 'busy_retry',
+      wait: () => new Promise((resolve) => { window.setTimeout(resolve, 2000); }),
+      found: (read, sizes) => {
+        knownSizes.current = withSizes(knownSizes.current, read, sizes, round);
+        setFolderSizes(knownSizes.current);
+      },
+    });
+    return () => { active = false; };
+  }, [listed, account, vault]);
 
   function load(next: CatalogQuery) {
     setShowTransfers(false);
@@ -395,7 +421,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     editor={editor} shown={shown} selectedId={selectedId} select={select} selectedIds={selection.ids} selectMany={selectMany}
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
-    insideAt={view.insideAt} matches={view.highlights}
+    insideAt={view.insideAt} matches={view.highlights} folderSizes={request.trash ? undefined : folderSizes}
     contextMenu={live && canEdit ? menuItems : undefined}
     archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}

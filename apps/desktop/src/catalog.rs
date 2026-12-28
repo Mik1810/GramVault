@@ -48,6 +48,35 @@ pub struct FolderRequest {
     pub cursor: Option<OperationId>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SizesRequest {
+    pub source: Source,
+    pub folders: Vec<NodeId>,
+}
+
+/// A folder with everything below it: current versions only, no trash.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSize {
+    pub id: NodeId,
+    pub bytes: String,
+    pub files: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct FolderSizes {
+    pub sizes: Vec<FolderSize>,
+    /// How many of the folders asked for were read; the window asks again
+    /// for the rest.
+    pub read: usize,
+}
+
+/// The most folders one request may ask for, and the time after which it
+/// answers with those read so far: other reads wait meanwhile.
+const SIZES_AT_ONCE: usize = 200;
+const SIZES_TIME: std::time::Duration = std::time::Duration::from_millis(40);
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -200,6 +229,9 @@ pub struct Browser {
     sources: Vec<(Source, PathBuf)>,
     open: Option<OpenVault>,
     sidebar: Option<OpenVault>,
+    /// For the folder sizes: a late request for an archive no longer shown
+    /// must not reset the cursors of the other two.
+    sizes: Option<OpenVault>,
     /// A realignment rebuilds and replaces the catalog of this vault
     /// (STORAGE-03): it is not kept open meanwhile.
     held: Option<VaultId>,
@@ -265,6 +297,7 @@ impl Browser {
             sources: Vec::new(),
             open: None,
             sidebar: None,
+            sizes: None,
             held: None,
         }
     }
@@ -275,7 +308,7 @@ impl Browser {
     pub fn hold(&mut self, vault: Option<VaultId>) {
         self.held = vault;
         if let Some(vault) = vault {
-            for slot in [&mut self.open, &mut self.sidebar] {
+            for slot in [&mut self.open, &mut self.sidebar, &mut self.sizes] {
                 if slot.as_ref().is_some_and(|open| open.source.vault == vault) {
                     *slot = None;
                 }
@@ -365,6 +398,7 @@ impl Browser {
         self.sources = sources;
         self.open = None;
         self.sidebar = None;
+        self.sizes = None;
         Ok(result)
     }
 
@@ -420,6 +454,29 @@ impl Browser {
                 .map(|item| Entry::node(item.node))
                 .collect(),
             next: open.cursors.remember(page.next, 128),
+        })
+    }
+
+    /// The sizes of folders already listed.
+    pub fn folder_sizes(&mut self, request: SizesRequest) -> Result<FolderSizes, CatalogError> {
+        if request.folders.len() > SIZES_AT_ONCE {
+            return Err(CatalogError::InvalidOptions);
+        }
+        let open = Self::open_source(&self.sources, &mut self.sizes, &request.source, self.held)?;
+        let found = open
+            .reader
+            .folder_sizes(open.source.vault, &request.folders, SIZES_TIME)?;
+        Ok(FolderSizes {
+            sizes: found
+                .sizes
+                .into_iter()
+                .map(|size| FolderSize {
+                    id: size.node_id,
+                    bytes: size.bytes.to_string(),
+                    files: size.files,
+                })
+                .collect(),
+            read: found.read,
         })
     }
 

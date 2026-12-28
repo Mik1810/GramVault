@@ -242,6 +242,8 @@ export const en = {
     fileType: '{ext} File',
     file: 'File',
     tipType: 'Type: {type}',
+    contains: 'Contains',
+    containsFiles: { one: '{count} file', other: '{count} files' },
     tipSize: 'Size: {size}',
     tipUploaded: 'Uploaded: {date}',
     tipCopy: 'Status: {status}',
