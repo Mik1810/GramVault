@@ -131,6 +131,8 @@ impl State {
             "getAuthorizationState" => json!({"@type":"authorizationStateReady"}),
             "getMe" => json!({"@type":"user","id":ACCOUNT}),
             "close" | "logOut" => return vec![closed()],
+            // Its only channel, as if made now.
+            "createNewSupergroupChat" => self.chat(),
             "getChat" if request["chat_id"] == CHAT => self.chat(),
             "getSupergroup" => json!({"@type":"supergroup","id":GROUP,"is_channel":true,
                 "status":{"@type":"chatMemberStatusCreator","is_member":true}}),
@@ -381,6 +383,14 @@ impl Telegram {
     }
 
     /// How many requests of this kind were made so far.
+    /// Whether any document in the channel has these bytes in it.
+    #[cfg(windows)]
+    pub(super) fn holds(&self, bytes: &[u8]) -> bool {
+        let state = self.lock();
+        let mut files = state.files.values();
+        files.any(|file| file.bytes.windows(bytes.len()).any(|found| found == bytes))
+    }
+
     pub(super) fn asked(&self, kind: &str) -> usize {
         self.lock()
             .log

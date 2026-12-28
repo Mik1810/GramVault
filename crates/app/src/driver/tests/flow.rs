@@ -1665,3 +1665,139 @@ async fn an_export_of_many_small_files_lets_the_commands_in() {
     })
     .await;
 }
+
+/// Encrypted archives need the system to protect their key, and only Windows
+/// does it without a desktop session.
+#[cfg(windows)]
+mod encrypted {
+    use super::*;
+    use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SEAL_OVERHEAD};
+
+    const PASSWORD: &str = "a password for tests";
+    const SMALL: &[u8] = b"a small file to be kept secret";
+    const LARGE: &[u8] = b"a larger file, stored in several parts, also secret";
+
+    impl Window {
+        async fn encrypted_archive(&self) -> VaultId {
+            let encryption = json!({
+                "password": PASSWORD,
+                "recovery_key": ArchiveKey::generate().recovery_key().expose_secret(),
+                "recovery_saved": true,
+            });
+            let made = self
+                .ask(Command::CreateArchive {
+                    title: "Test".into(),
+                    description: None,
+                    encryption: Some(serde_json::from_value(encryption).unwrap()),
+                })
+                .await
+                .unwrap();
+            assert_eq!(made["created"], true);
+            self.until("the check at opening", |window| {
+                window.background(STARTUP_CHECK) == 1
+            })
+            .await;
+            let state = self.state();
+            assert!(state.vault_encrypted);
+            VaultId::from_uuid(state.selection.unwrap().vault_id).unwrap()
+        }
+
+        /// An export closed with the small file written and the large one not.
+        async fn half_exported(&self) -> (VaultId, PathBuf) {
+            let vault = self.encrypted_archive().await;
+            self.upload(vault, "a.txt", SMALL).await;
+            // One document takes 40 bytes of a file, once sealed.
+            crate::vault::PARTS.set(Some((40 + SEAL_OVERHEAD + 16, 20)));
+            let sent = self.telegram.asked("sendMessage");
+            self.upload(vault, "b.txt", LARGE).await;
+            crate::vault::PARTS.set(None);
+            // Three parts and the event at least.
+            assert!(self.telegram.asked("sendMessage") - sent >= 4);
+            assert!(!self.telegram.holds(b"secret"));
+            hold::after(2);
+            let destination = self.folder("exported");
+            self.send(Command::ExportVault { destination });
+            self.until("a work on the disk", |_| hold::waiting() == 1)
+                .await;
+            self.telegram.hold_downloads(true);
+            hold::set(false);
+            let deadline = Instant::now() + LIMIT;
+            let export = loop {
+                let export = self.export_in("running").await;
+                if export["done"] == 1 {
+                    break export;
+                }
+                assert!(Instant::now() < deadline, "never one file: {export}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            (vault, PathBuf::from(export["folder"].as_str().unwrap()))
+        }
+    }
+
+    /// Whole, readable and with nothing else in the folder.
+    fn readable(root: &Path) {
+        assert!(manifest(root).complete);
+        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), SMALL);
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), LARGE);
+        assert_eq!(files(root), 3);
+    }
+
+    #[tokio::test]
+    async fn an_export_goes_on_when_the_app_starts_again() {
+        let mut going = None;
+        let (_, window) = session(async |window| {
+            going = Some(window.half_exported().await);
+        })
+        .await;
+        let (vault, root) = going.unwrap();
+        assert_eq!(manifest(&root).summary.pending, 1);
+        let (_, window) = reopened(window, async |window| {
+            window.start(vault).await;
+            let export = window.export_in("running").await;
+            assert_eq!((&export["done"], &export["total"]), (&json!(1), &json!(2)));
+            window.telegram.hold_downloads(false);
+            window.resumed_export_ends().await;
+        })
+        .await;
+        readable(&root);
+        assert_eq!(export_notes(&window.data()), 0);
+    }
+
+    /// Without its key on this PC the archive stays closed, and so does its
+    /// export, until the password is given.
+    #[tokio::test]
+    async fn an_export_waits_for_the_password() {
+        let mut going = None;
+        let (_, window) = session(async |window| {
+            going = Some(window.half_exported().await);
+        })
+        .await;
+        let (vault, root) = going.unwrap();
+        let account = super::super::telegram::ACCOUNT;
+        crate::archive_key::forget_account(&window.data(), account).unwrap();
+        let (_, window) = reopened(window, async |window| {
+            window.telegram.hold_downloads(false);
+            let started = window.ask(Command::Start { chat_id: None }).await.unwrap();
+            assert_eq!(started["opened"], false);
+            let genesis = started["needs_unlock"]["genesis_hash"].as_str().unwrap();
+            let unlock = |value: &str| Command::UnlockArchive {
+                confirm_chat_id: CHAT,
+                genesis_hash: genesis.to_owned(),
+                previous_writer_stopped: false,
+                recovery_key: false,
+                value: value.to_owned().into(),
+            };
+            assert!(window.ask(unlock("not the password")).await.is_err());
+            tokio::time::sleep(READ_POLL * 2).await;
+            assert_eq!(window.background(EXPORT), 0);
+            assert_eq!(export_notes(&window.data()), 1);
+            assert!(!root.join("b.txt").exists());
+            window.ask(unlock(PASSWORD)).await.unwrap();
+            assert_eq!(window.state().selection.unwrap().vault_id, vault.as_uuid());
+            window.resumed_export_ends().await;
+        })
+        .await;
+        readable(&root);
+        assert_eq!(export_notes(&window.data()), 0);
+    }
+}
