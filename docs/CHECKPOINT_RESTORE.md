@@ -34,9 +34,9 @@ Codice: `crates/app/src/recovery/checkpoint.rs`, `crates/catalog/src/checkpoint.
 
 `export_reference` scrive un piccolo file JSON (`gramvault-restore-reference`, versione 1) con l'identità del vault, il genesis, la chat e la root dell'ultimo checkpoint completo, con la sua head. Non contiene credenziali, sessione, staging né percorsi locali. `load_reference` lo rilegge e la sua root diventa il primo candidato di `restore`, letto direttamente anche quando la scansione della history è incompleta. Il file non è un'autorità: root e parti vengono comunque validate per intero, e una head più recente può esistere sul canale. Test: `a_portable_reference_starts_a_restore_by_direct_lookup`.
 
-## Da fare
+## Adattatore TDLib
 
-- Fare una prova con l'adattatore TDLib sul canale reale. `TdDocuments` invia le parti solo se sono file regolari sotto la cartella di staging del vault, entro 16 MiB, e la root solo dopo averla validata e averne confrontato vault e checkpoint con il marker. Per questo con TDLib la cartella di lavoro del checkpoint deve stare dentro lo staging del vault.
+Creazione e ripristino dei checkpoint sono provati sul canale reale dal 28 novembre 2026 ([prova del vault reale](validation/LIVE_VAULT.md)). `TdDocuments` invia le parti solo se sono file regolari sotto la cartella di staging del vault, entro 16 MiB, e la root solo dopo averla validata e averne confrontato vault e checkpoint con il marker. Per questo con TDLib la cartella di lavoro del checkpoint deve stare dentro lo staging del vault.
 
 ## Checkpoint automatici
 

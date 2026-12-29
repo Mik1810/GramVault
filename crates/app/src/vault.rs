@@ -17,8 +17,8 @@ use crate::{
     remote::RemoteBackend,
     session::{Connection, SessionError},
     transfers::{
-        Attempts, DownloadService, Folders, Limits, RetryPolicy, Scheduler, Stager, StagingError,
-        Step, SystemClock, TdDocuments, UploadService, disk::DiskWork, reach::Reach,
+        Attempts, DownloadService, Folders, Limits, MissingEvents, RetryPolicy, Scheduler, Stager,
+        StagingError, Step, SystemClock, TdDocuments, UploadService, disk::DiskWork, reach::Reach,
     },
 };
 use gramvault_catalog::{
@@ -244,6 +244,8 @@ pub struct LiveVault {
     export_loads: DiskWork<Option<ExportRun>>,
     /// The folders of downloads and exports that have not answered yet.
     folders: Arc<Reach>,
+    /// Events being looked for on the channel, since when.
+    missing_events: MissingEvents,
     /// The folders still being read: their jobs are not over.
     importing: std::cell::RefCell<std::collections::HashSet<gramvault_domain::JobId>>,
     /// Bootstrap message verified when the vault was opened: a later
@@ -477,6 +479,7 @@ impl LiveVault {
             export_checks: ExportChecks::default(),
             export_loads: DiskWork::default().waiting(false),
             folders: Arc::default(),
+            missing_events: MissingEvents::default(),
             importing: Default::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
             saved: Default::default(),
@@ -1359,6 +1362,7 @@ impl LiveVault {
         }
         Ok(UploadService::new(self.handle(), self.vault(), stager)
             .with_folders(self.folders.clone())
+            .with_missing_events(self.missing_events.clone())
             .with_held(self.held_uploads()))
     }
 

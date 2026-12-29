@@ -302,6 +302,9 @@ pub enum OperationChange {
         temporary_message_id: i64,
     },
     EventAmbiguous,
+    /// The frozen event is surely not on the channel, nor on its way: the
+    /// same bytes are sent again.
+    ResendEvent,
     EventConfirmed {
         chat_id: i64,
         message_id: i64,

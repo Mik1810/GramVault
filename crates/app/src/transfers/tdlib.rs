@@ -642,6 +642,73 @@ impl UploadTransport for TdDocuments<'_> {
         }
         Ok(None)
     }
+
+    async fn event_absent(
+        &self,
+        expected: &ExpectedDocument,
+        seq: u64,
+    ) -> Result<bool, RemoteError> {
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        let mut before = 0;
+        for _ in 0..10 {
+            let page = query(state.live, json!({"@type":"getChatHistory","chat_id":expected.chat.get(),"from_message_id":before,"offset":0,"limit":100,"only_local":false})).await?;
+            let items = page.payload()["messages"]
+                .as_array()
+                .filter(|items| items.len() <= 100)
+                .ok_or(RemoteError::Unavailable)?;
+            if page.payload()["@type"] != "messages" {
+                return Err(RemoteError::Unavailable);
+            }
+            let mut next = None;
+            for item in items {
+                let Some(id) = item["id"]
+                    .as_i64()
+                    .filter(|id| *id > 0 && (before == 0 || *id < before))
+                else {
+                    continue;
+                };
+                next = Some(next.map_or(id, |last: i64| last.min(id)));
+                let caption = item["content"]["caption"]["text"].as_str().unwrap_or("");
+                let number = match self.marker(expected.chat, caption) {
+                    Some(Marker::Event { seq, .. }) => Some(seq.get()),
+                    _ => None,
+                };
+                if let Some(absent) = about_event(item, &expected.caption, seq, number) {
+                    self.authority(state.live)?;
+                    return Ok(absent);
+                }
+            }
+            let Some(next) = next else {
+                // The start of the channel, unless nothing was read at all.
+                self.authority(state.live)?;
+                return Ok(before != 0);
+            };
+            before = next;
+            self.authority(state.live)?;
+        }
+        Ok(false)
+    }
+}
+
+/// What a message, read newest first, says about event `seq` sent under
+/// `caption`; `number` is that of the event it is, if it is one. Some(false):
+/// it is there, may still arrive, or its number is taken. Some(true): an
+/// earlier event, so all that is newer was looked at. None: look further.
+fn about_event(item: &Value, caption: &str, seq: u64, number: Option<u64>) -> Option<bool> {
+    let state = &item["sending_state"];
+    // A failed send is not tried again by TDLib on its own.
+    if state["@type"] == "messageSendingStateFailed" {
+        return None;
+    }
+    if item["content"]["caption"]["text"].as_str() == Some(caption) {
+        return Some(false);
+    }
+    // One still being sent is not on the channel: it says nothing of it.
+    if !state.is_null() {
+        return None;
+    }
+    number.map(|number| number < seq)
 }
 
 /// Outcome of bounding TDLib's own file cache.
@@ -2471,6 +2538,29 @@ mod tests {
             named_copy(dir.path(), "op", &staged, "a.jpg").unwrap(),
             first
         );
+    }
+
+    #[test]
+    fn an_event_is_called_absent_only_past_the_one_before_it() {
+        let message = |caption: &str, state: Value| {
+            json!({"@type":"message","id":91,"sending_state":state,
+                "content":{"@type":"messageDocument","caption":{"text":caption}}})
+        };
+        let sent = |caption| message(caption, Value::Null);
+        let waiting = json!({"@type":"messageSendingStatePending"});
+        let failed = json!({"@type":"messageSendingStateFailed"});
+        let about = |item: Value, number| about_event(&item, "mine", 5, number);
+        assert_eq!(about(sent("mine"), Some(5)), Some(false));
+        assert_eq!(
+            about(message("mine", waiting.clone()), Some(5)),
+            Some(false)
+        );
+        assert_eq!(about(message("mine", failed), Some(5)), None);
+        assert_eq!(about(sent("other"), Some(5)), Some(false), "number taken");
+        assert_eq!(about(sent("other"), Some(6)), Some(false));
+        assert_eq!(about(sent("earlier"), Some(4)), Some(true));
+        assert_eq!(about(message("earlier", waiting), Some(4)), None);
+        assert_eq!(about(sent("a file"), None), None);
     }
 
     #[test]

@@ -830,6 +830,27 @@ fn change_in(
                 [id.as_bytes()],
             )?;
         }
+        C::ResendEvent => {
+            let record = queries::vault(tx, vault)?;
+            if let Some(reason) = record.read_only {
+                return Err(DomainError::ReadOnly { reason }.into());
+            }
+            require(
+                matches!(op.state, S::EventSending | S::EventUnknown)
+                    && op.event.as_ref().is_some_and(|e| {
+                        matches!(e.state, OutboxState::Sending | OutboxState::Unknown)
+                            // With a message id Telegram has it: it sends it.
+                            && e.temporary_message_id.is_none()
+                            && record.head_seq.checked_add(1) == Some(e.seq)
+                            && e.previous_hash == record.head_hash
+                    }),
+            )?;
+            tx.execute(
+                "UPDATE outbox SET state='prepared' WHERE operation_id=?1",
+                [id.as_bytes()],
+            )?;
+            state = S::EventSending;
+        }
         C::EventConfirmed {
             chat_id,
             message_id,

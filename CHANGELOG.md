@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- A change interrupted before reaching Telegram no longer blocks the changes after it.
+
 ## [1.10.0] - 2026-12-29
 
 ### Added

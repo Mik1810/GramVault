@@ -7,7 +7,10 @@ use gramvault_app::{
     transfers::{ExpectedDocument, UploadTransport},
 };
 use gramvault_catalog::outbox::FailureCode;
-use gramvault_protocol::scalars::{ChatId, MessageId, RemoteLocator};
+use gramvault_protocol::{
+    caption::{ArchiveCaption, Caption, Marker},
+    scalars::{ChatId, MessageId, RemoteLocator},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -103,6 +106,27 @@ impl UploadTransport for Fake {
                     && &Sha256::digest(&entry.bytes)[..] == expected.sha256.as_bytes()
             })
             .map(|entry| entry.message.locator))
+    }
+
+    async fn event_absent(
+        &self,
+        expected: &ExpectedDocument,
+        seq: u64,
+    ) -> Result<bool, RemoteError> {
+        let state = self.state.lock().unwrap();
+        state.check_access()?;
+        for entry in state.stored.iter().rev() {
+            let caption = &entry.message.caption;
+            if *caption == expected.caption {
+                return Ok(false);
+            }
+            if let ArchiveCaption::Caption(Caption::Marker(Marker::Event { seq: number, .. })) =
+                Caption::for_archive(caption, caption.starts_with("GV2 "))
+            {
+                return Ok(number.get() < seq);
+            }
+        }
+        Ok(true)
     }
 }
 
