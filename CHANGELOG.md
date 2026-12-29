@@ -8,151 +8,75 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Added
 
-- **Archive check** in Settings, Maintenance. A quick check looks at the list of
-  files and at whether each one is still on Telegram, without downloading
-  anything; a full one also downloads every file and compares its content. Missing,
-  damaged and unchecked files are listed apart, each check shows its date, and one
-  that was stopped goes on with what is left. It can run by itself every week or
-  every month while GramVault is open; nothing is ever repaired or deleted (#124).
-- **Proxy for Telegram**, for networks that block it: MTProto, SOCKS5 or HTTP, from
-  a link or typed by hand. It is in Settings, Account, and also on the opening
-  screen and before the sign-in. GramVault tries it before saving it, keeps it
-  encrypted on this PC, and never goes back to a direct connection by itself.
-- **Import from Saved Messages**, off until you turn it on in Settings, Account:
-  before that GramVault does not read that chat, and turning it off cancels an import
-  in progress. **Upload**, **Saved Messages** then lists the files of
-  your Saved Messages, newest first, and brings the ones you choose into the open
-  folder, from a list or a grid with thumbnails. It runs in the background, as one row
-  in Transfers with its progress and the time left, can be paused, and goes on after
-  GramVault is closed. Names can be changed first; the originals stay on Telegram.
-  Files sent as documents are downloaded once and then copied by Telegram itself,
-  with nothing to upload; encrypted archives, photos, videos and audio are uploaded.
-- **Folder sizes**: the list shows how much each folder holds, subfolders
-  included, and the Details pane also says how many files. Trash and earlier
-  versions are not counted.
-- **Exports resume by themselves**: after closing GramVault, or when the drive was
-  disconnected, an export goes on from where it was.
+- **Archive check** in Settings, Maintenance. A quick check looks at the list of files and at whether each one is still on Telegram, without downloading anything; a full one also downloads every file and compares its content. Missing, damaged and unchecked files are listed apart, each check shows its date, and one that was stopped goes on with what is left. It can run by itself every week or every month while GramVault is open; nothing is ever repaired or deleted (#124).
+- **Proxy for Telegram**, for networks that block it: MTProto, SOCKS5 or HTTP, from a link or typed by hand. It is in Settings, Account, and also on the opening screen and before the sign-in. GramVault tries it before saving it, keeps it encrypted on this PC, and never goes back to a direct connection by itself.
+- **Import from Saved Messages**, off until you turn it on in Settings, Account: before that GramVault does not read that chat, and turning it off cancels an import in progress. **Upload**, **Saved Messages** then lists the files of your Saved Messages, newest first, and brings the ones you choose into the open folder, from a list or a grid with thumbnails. It runs in the background, as one row in Transfers with its progress and the time left, can be paused, and goes on after GramVault is closed. Names can be changed first; the originals stay on Telegram. Files sent as documents are downloaded once and then copied by Telegram itself, with nothing to upload; encrypted archives, photos, videos and audio are uploaded.
+- **Folder sizes**: the list shows how much each folder holds, subfolders included, and the Details pane also says how many files. Trash and earlier versions are not counted.
+- **Exports resume by themselves**: after closing GramVault, or when the drive was disconnected, an export goes on from where it was.
 
 ### Changed
 
-- **What a sync changes** is shown by folder, in a list or a grid with thumbnails made
-  from the files on this PC and not kept. Skipped files are in one line that opens.
-- **Two PCs wrote at the same time** has the same list and grid with thumbnails, by
-  folder. The changes that cannot be recovered are at the end, with the reason.
-- Adding a folder to sync, choosing where it goes in the archive and what it leaves
-  out are in clearer windows.
-- **Upload** is one button in the toolbar, with a menu for files, a folder or the
-  Saved Messages.
-- **Export** moved from the toolbar to Settings, Archive. The export is started,
-  followed and cancelled there.
+- **What a sync changes** is shown by folder, in a list or a grid with thumbnails made from the files on this PC and not kept. Skipped files are in one line that opens.
+- **Two PCs wrote at the same time** has the same list and grid with thumbnails, by folder. The changes that cannot be recovered are at the end, with the reason.
+- Adding a folder to sync, choosing where it goes in the archive and what it leaves out are in clearer windows.
+- **Upload** is one button in the toolbar, with a menu for files, a folder or the Saved Messages.
+- **Export** moved from the toolbar to Settings, Archive. The export is started, followed and cancelled there.
 
 ### Fixed
 
-- A file deleted from the channel while GramVault was closed is now found: the
-  check asks Telegram's servers instead of trusting what this PC remembers (#124).
-
-- An export says it is complete only when every file is there and matches its
-  fingerprint; otherwise the notice names the files that are missing or
-  different. Before, it always reported success (#122).
-- A notice about something that ended while Settings was open is shown when you
-  go back to the files, and one already closed does not come back.
-- If the connection drops while you open a file or export the archive, GramVault
-  keeps responding. The export resumes when the connection is back; opening a file
-  stops after two minutes with a clear message (#136).
-- GramVault keeps responding while a large file is written and checked at the end
-  of a download or an export. Before, it could stop answering for many seconds.
-- GramVault keeps responding when the folder of a download or an export is on a
-  network drive that does not answer, as when that computer is off. A queued
-  download, or an export already started, goes on when the folder is back.
-  Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
-- The same for synced folders and uploads from a network drive. A sync whose
-  folder is out of reach stops and says so, and the automatic one tries its
-  files again later; before, it called them changed and could skip them.
-- GramVault keeps responding while a folder with thousands of files is being
-  queued for upload; before, it stopped answering until all of them were. If it
-  is closed meanwhile, the rest is queued when the archive opens again.
-- Uploading many files no longer makes GramVault stop responding for several
-  seconds at a time.
-- A file whose upload was cancelled halfway can be uploaded again. Before, it stayed
-  on "Preparing the file" for ever; files already stuck this way start again.
-- **Cancel** and the other commands no longer wait up to ten seconds while large
-  files are uploaded.
-- With several files uploaded together, Transfers shows the progress of each one.
-  Before, it said "Checking on the channel" while they were still being sent.
-- During an export of many small files GramVault keeps responding, and queued
-  downloads no longer wait for the export to end.
+- A file deleted from the channel while GramVault was closed is now found: the check asks Telegram's servers instead of trusting what this PC remembers (#124).
+- An export says it is complete only when every file is there and matches its fingerprint; otherwise the notice names the files that are missing or different. Before, it always reported success (#122).
+- A notice about something that ended while Settings was open is shown when you go back to the files, and one already closed does not come back.
+- If the connection drops while you open a file or export the archive, GramVault keeps responding. The export resumes when the connection is back; opening a file stops after two minutes with a clear message (#136).
+- GramVault keeps responding while a large file is written and checked at the end of a download or an export. Before, it could stop answering for many seconds.
+- GramVault keeps responding when the folder of a download or an export is on a network drive that does not answer, as when that computer is off. A queued download, or an export already started, goes on when the folder is back. Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
+- The same for synced folders and uploads from a network drive. A sync whose folder is out of reach stops and says so, and the automatic one tries its files again later; before, it called them changed and could skip them.
+- GramVault keeps responding while a folder with thousands of files is being queued for upload; before, it stopped answering until all of them were. If it is closed meanwhile, the rest is queued when the archive opens again.
+- Uploading many files no longer makes GramVault stop responding for several seconds at a time.
+- A file whose upload was cancelled halfway can be uploaded again. Before, it stayed on "Preparing the file" for ever; files already stuck this way start again.
+- **Cancel** and the other commands no longer wait up to ten seconds while large files are uploaded.
+- With several files uploaded together, Transfers shows the progress of each one. Before, it said "Checking on the channel" while they were still being sent.
+- During an export of many small files GramVault keeps responding, and queued downloads no longer wait for the export to end.
 
 ## [1.9.0] - 2026-12-26
 
 ### Added
 
-- **Earlier versions of a file**: the clock icon in the Details pane, or Versions
-  in the right-click menu, lists them with date and size. Restore one without
-  uploading it again, or download a copy with its date in the name. Synced
-  folders on this PC do not upload the replaced content again.
-- **Cancel a running download** from Transfers, not only one that is waiting:
-  it stops at once and the part already downloaded is deleted.
-- **Grid view**: the new View button shows files as a list, or as small or
-  large icons, and sets the order. Point at an icon for its type, size, upload
-  date and state. The choice is kept for every folder.
-- **Photo, video and PDF previews** in the grid, for files uploaded from now
-  on; a PDF shows its first page. They stay on Telegram with the file, not on
-  this PC. In Settings, General, choose whether they fill the space or show the
-  whole picture, or turn them off. Encrypted archives keep their icons, and so
-  do videos uploaded from Linux.
-- **A new opening**: at launch, silk parts over the logo and then over the
-  window, without making you wait. Turn it off in Settings, General, Opening
-  animation to see only the logo and the loading.
+- **Earlier versions of a file**: the clock icon in the Details pane, or Versions in the right-click menu, lists them with date and size. Restore one without uploading it again, or download a copy with its date in the name. Synced folders on this PC do not upload the replaced content again.
+- **Cancel a running download** from Transfers, not only one that is waiting: it stops at once and the part already downloaded is deleted.
+- **Grid view**: the new View button shows files as a list, or as small or large icons, and sets the order. Point at an icon for its type, size, upload date and state. The choice is kept for every folder.
+- **Photo, video and PDF previews** in the grid, for files uploaded from now on; a PDF shows its first page. They stay on Telegram with the file, not on this PC. In Settings, General, choose whether they fill the space or show the whole picture, or turn them off. Encrypted archives keep their icons, and so do videos uploaded from Linux.
+- **A new opening**: at launch, silk parts over the logo and then over the window, without making you wait. Turn it off in Settings, General, Opening animation to see only the logo and the loading.
 
 ### Changed
 
-- The catalog on this PC moves to a new format when the archive opens: an
-  earlier GramVault can no longer open it.
+- The catalog on this PC moves to a new format when the archive opens: an earlier GramVault can no longer open it.
 - Opening another archive shows the logo and the loading instead of a card.
 
 ### Fixed
 
-- In File Explorer, a downloaded file follows a newer version of the same size,
-  and one that is only renamed is no longer downloaded or uploaded again.
-- "Free up space" in File Explorer now removes the file's content from this PC;
-  it stays in the archive. Files changed here are left alone.
-- "Always keep on this device" in File Explorer now downloads the files, one at
-  a time, instead of waiting for them to be opened.
-- On Linux the window no longer grows a little each time it opens, and no
-  window opens larger than its screen.
-- On Linux in VirtualBox or VMware with 3D acceleration, icons are no longer
-  missing and notices no longer turn black.
-- Downloading a file stored in parts, the bar no longer jumps to 100% and back
-  between two parts.
-- Uploading a file stored in parts, the bar counts the whole file instead of
-  starting again at each part, and stays while a part is checked.
-- Cancelling an upload while it is being sent no longer leaves its copy on this
-  PC, where large ones could make later uploads fail for lack of space.
-- Opening another archive during a download no longer leaves its progress
-  behind; the download goes on when its archive opens again.
-- **Watching on Linux**: playing a film again after its end no longer leaves a
-  temporary copy on the PC until you close it, and "Arriving from Telegram" no
-  longer stays over a film that is playing.
+- In File Explorer, a downloaded file follows a newer version of the same size, and one that is only renamed is no longer downloaded or uploaded again.
+- "Free up space" in File Explorer now removes the file's content from this PC; it stays in the archive. Files changed here are left alone.
+- "Always keep on this device" in File Explorer now downloads the files, one at a time, instead of waiting for them to be opened.
+- On Linux the window no longer grows a little each time it opens, and no window opens larger than its screen.
+- On Linux in VirtualBox or VMware with 3D acceleration, icons are no longer missing and notices no longer turn black.
+- Downloading a file stored in parts, the bar no longer jumps to 100% and back between two parts.
+- Uploading a file stored in parts, the bar counts the whole file instead of starting again at each part, and stays while a part is checked.
+- Cancelling an upload while it is being sent no longer leaves its copy on this PC, where large ones could make later uploads fail for lack of space.
+- Opening another archive during a download no longer leaves its progress behind; the download goes on when its archive opens again.
+- **Watching on Linux**: playing a film again after its end no longer leaves a temporary copy on the PC until you close it, and "Arriving from Telegram" no longer stays over a film that is playing.
 
 ## [1.8.0] - 2026-12-25
 
 ### Added
 
-- **Watch and listen without downloading first** (Windows, and Linux with the
-  .deb or the Flatpak; the AppImage only downloads): select a video or a
-  piece of music and press Watch or Listen in the Details pane. The film can fill
-  the window, and nothing is kept on the PC afterwards. Files stored in parts
-  and encrypted archives too.
+- **Watch and listen without downloading first** (Windows, and Linux with the .deb or the Flatpak; the AppImage only downloads): select a video or a piece of music and press Watch or Listen in the Details pane. The film can fill the window, and nothing is kept on the PC afterwards. Files stored in parts and encrypted archives too.
 
 ### Fixed
 
-- A checkpoint, automatic or asked for, no longer keeps the app waiting while
-  it is uploaded, and a slow connection gets longer to finish a large one.
-- Queued uploads and downloads keep moving while the window asks the app for
-  something often.
-- After a large upload, the periodic channel check no longer keeps the app
-  waiting while it reads the whole file back; the queue verifies it in the
-  background.
+- A checkpoint, automatic or asked for, no longer keeps the app waiting while it is uploaded, and a slow connection gets longer to finish a large one.
+- Queued uploads and downloads keep moving while the window asks the app for something often.
+- After a large upload, the periodic channel check no longer keeps the app waiting while it reads the whole file back; the queue verifies it in the background.
 
 ## [1.7.1] - 2026-12-23
 
@@ -207,9 +131,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 ### Added
 
 - **Delete superseded checkpoints**, a new switch in Settings, off by default. After each new checkpoint it deletes the older copies of the catalog from the Telegram channel and always keeps the two newest complete ones; if one of those is not whole, nothing is deleted.
-
 - **One GramVault at a time on Linux**: opening it again brings the open window forward. If it is still closing, the new one waits for it to finish instead of finding your session in use. `gramvault --quit` closes it cleanly, as on Windows.
-
 - **Text size** in Settings, General: Small, Standard, Large or Larger. It applies to the whole window at once and is kept on this PC.
 - **Select by dragging a rectangle**, as in File Explorer: drag from an empty spot of the list, or from a row outside its name and icon (the empty part of the Name column too), over the items to select; hold Ctrl to add them to the selection. The list scrolls by itself at its top and bottom edges. A click on an empty spot clears the selection.
 - **Right-click menu in the file list**: open, download, rename, delete and details on the selected items; new folder, upload, paste and refresh on an empty spot; restore and delete forever in the trash. The menu key and Shift+F10 open it from the keyboard.

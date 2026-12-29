@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 29 dicembre 2026 per la versione 1.10.0, preparata lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 29 dicembre 2026 per la versione 1.10.0, pubblicata su GitHub lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -34,7 +34,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Versione 1.10.0
 
-Importazione dai Messaggi salvati, controllo dell'archivio, proxy, dimensione delle cartelle e un'app che continua a rispondere quando la rete o un disco non rispondono.
+Importazione dai Messaggi salvati, controllo dell'archivio, proxy, dimensione delle cartelle e un'app che continua a rispondere quando la rete o un disco non rispondono. Pubblicata su GitHub il 29 dicembre; sul Microsoft Store va inviata quando la 1.9.0, certificata e in pubblicazione dallo stesso giorno, è uscita.
 
 - **#122**. Un'esportazione è completa, nell'avviso e nel manifest, solo se il controllo finale ritrova ogni file con la sua impronta; l'avviso nomina i file mancanti o diversi, che non vengono riscaricati né sovrascritti. Provato il 26 dicembre 2026 su Windows con un archivio Telegram di prova (20 file, 2,4 GB): copia intatta completa, copia con un file tolto e uno modificato durante l'esportazione incompleta. Un'esportazione non finita quando l'app si chiude non riprende dalla finestra. L'avviso resta anche se l'esportazione finisce mentre sono aperte le Impostazioni: la finestra, non la pagina dei file, ricorda quali avvisi sono già stati chiusi.
 - **#124** (27 dicembre). «Controllo dell'archivio» in Impostazioni, Manutenzione: elenco dei file, presenza su Telegram chiesta al server e, a richiesta, contenuto di ogni file. Mancanti, danneggiati e non controllati restano separati; gli esiti hanno una data e restano sul PC (schema 22); il controllo rapido può partire da solo ogni settimana o ogni mese. Non ripara e non cancella nulla. Provato il 27 dicembre 2026 su Windows con un archivio Telegram di prova (22 file, 2,4 GB): il rapido trova il solo file cancellato dal telefono con GramVault chiuso, il completo verifica gli altri 21; provati anche interruzione, ripresa dopo un riavvio, precedenza agli scaricamenti dell'utente, anche dello stesso file, e avvio automatico. Non provati su un canale vero: rete persa durante il controllo, file danneggiato e archivi oltre 2.000 documenti, coperti solo dai test. [Controllo dell'archivio](RECONCILE.md#controllo-dellarchivio).
