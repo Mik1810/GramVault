@@ -4,6 +4,8 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-29
+
 ### Added
 
 - **Archive check** in Settings, Maintenance. A quick check looks at the list of
