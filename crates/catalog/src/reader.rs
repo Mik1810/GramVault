@@ -47,6 +47,12 @@ impl CatalogReader {
         })
     }
 
+    /// The schema of the catalog as it is on the disk: a writer of a later
+    /// version would migrate it, and earlier versions could not open it any more.
+    pub fn schema_version(&self) -> Result<u32, CatalogError> {
+        migrations::validate_history(&self.connection)
+    }
+
     pub fn vault(&self, id: VaultId) -> Result<VaultRecord, CatalogError> {
         queries::vault(&self.connection, id)
     }

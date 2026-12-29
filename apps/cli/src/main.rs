@@ -218,7 +218,7 @@ fn asks_for_archive() -> bool {
     false
 }
 
-fn run_archive(arguments: Arguments) -> ExitCode {
+async fn run_archive(arguments: Arguments) -> ExitCode {
     let root = load_config(&arguments)
         .map_err(|error| error.to_string())
         .and_then(|config| match config.data_directory {
@@ -228,7 +228,7 @@ fn run_archive(arguments: Arguments) -> ExitCode {
             }
         });
     match (arguments.command, root) {
-        (Command::Archive(command), Ok(root)) => archive::run(command, &root),
+        (Command::Archive(command), Ok(root)) => archive::run(command, &root).await,
         (_, Err(error)) => archive::Failure::usage(error).report(),
         _ => unreachable!("only called for an archive command"),
     }
@@ -245,7 +245,7 @@ async fn main() -> ExitCode {
         Err(error) => error.exit(),
     };
     if matches!(arguments.command, Command::Archive(_)) {
-        return run_archive(arguments);
+        return run_archive(arguments).await;
     }
     match run(arguments).await {
         Ok(()) => ExitCode::SUCCESS,

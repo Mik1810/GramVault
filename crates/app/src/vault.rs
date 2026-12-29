@@ -55,6 +55,7 @@ mod left_out;
 mod notes;
 mod queued_download;
 mod saved;
+mod scripted;
 pub(crate) use queued_download::DownloadRunner;
 pub(crate) use saved::SavedImport;
 pub use saved::{AutoSaved, SavedChoice, SavedProgress};

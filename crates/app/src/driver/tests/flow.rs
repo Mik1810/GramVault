@@ -346,6 +346,48 @@ async fn a_file_goes_to_the_channel_and_comes_back() {
     assert_eq!(std::fs::read(saved).unwrap(), b"hello");
 }
 
+/// An archive visited for one reading, as the command line does, opens without
+/// being the saved one, and does not become it (#128).
+#[tokio::test]
+async fn a_visited_archive_is_read_and_not_saved() {
+    let node = Cell::new(None);
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        node.set(Some((vault, window.upload(vault, "a.txt", b"hello").await)));
+    })
+    .await;
+    let (vault, node) = node.get().unwrap();
+    let data = window.data();
+    let profile = data
+        .join("sessions")
+        .join(PROFILE.to_string())
+        .join("profile.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&profile).unwrap()).unwrap();
+    let chat = saved["selection"]["chat_id"].as_i64().unwrap();
+    saved["selection"] = Value::Null;
+    std::fs::write(&profile, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let mut live = window.telegram.again().sign_in(&data, PROFILE).await;
+    // As the command line does before it chooses an archive.
+    live.advance().await.unwrap();
+    live.drain_updates().unwrap();
+    assert!(
+        LiveVault::open(&mut live, &data).await.is_err(),
+        "nothing is selected"
+    );
+    live.visit_channel(chat, vault.as_uuid()).await.unwrap();
+    let archive = LiveVault::open(&mut live, &data).await.unwrap();
+    let destination = window.folder("visited");
+    archive
+        .download_file(&mut live, node, &destination)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(destination.join("a.txt")).unwrap(), b"hello");
+    assert_eq!(live.saved_selection(), None);
+    archive.close(&mut live).await.unwrap();
+    live.close().await.unwrap();
+}
+
 impl Window {
     /// As a realignment that left `action` out would.
     fn leave_out(&self, vault: VaultId, action: Action, source: Option<PathBuf>) -> OperationId {

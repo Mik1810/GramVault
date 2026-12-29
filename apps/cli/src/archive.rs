@@ -2,6 +2,8 @@
 //! no writer lock, so they work while the app is open. Each prints one JSON
 //! object on standard output and ends with a documented code; the shapes are
 //! a contract with scripts, described in `docs/CLI.md`.
+mod remote;
+
 use clap::Subcommand;
 use gramvault_app::{
     folders::{ExportError, verify_export},
@@ -21,7 +23,7 @@ use std::{
 /// Version of the output shapes.
 const SCHEMA: u32 = 1;
 
-pub const NAMES: [&str; 3] = ["archives", "list", "verify-export"];
+pub const NAMES: [&str; 5] = ["archives", "list", "verify-export", "download", "export"];
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -41,15 +43,42 @@ pub enum Command {
     },
     /// Check an exported folder against its manifest.
     VerifyExport { folder: PathBuf },
+    /// Download one file. Needs the app closed.
+    Download {
+        #[arg(long)]
+        archive: String,
+        /// The file, with `/` between names.
+        #[arg(long)]
+        path: String,
+        /// An existing folder of this PC.
+        #[arg(long)]
+        to: PathBuf,
+        /// TDLib's library, when it is not beside this program.
+        #[arg(long)]
+        tdjson: Option<PathBuf>,
+    },
+    /// Export a folder, or the whole archive, with its manifest. Needs the app
+    /// closed.
+    Export {
+        #[arg(long)]
+        archive: String,
+        /// The folder, with `/` between names.
+        #[arg(long, default_value = "/")]
+        path: String,
+        #[arg(long)]
+        to: PathBuf,
+        #[arg(long)]
+        tdjson: Option<PathBuf>,
+    },
 }
 
 /// Exit code 1: the check ran and found files that differ or are missing.
 const FOUND_PROBLEMS: u8 = 1;
 
 pub struct Failure {
-    exit: u8,
-    code: &'static str,
-    message: String,
+    pub(crate) exit: u8,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 impl Failure {
@@ -61,7 +90,7 @@ impl Failure {
         }
     }
 
-    fn not_found(code: &'static str, message: String) -> Self {
+    pub(crate) fn not_found(code: &'static str, message: String) -> Self {
         Self {
             exit: 3,
             code,
@@ -69,7 +98,7 @@ impl Failure {
         }
     }
 
-    fn unreadable(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn unreadable(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             exit: 4,
             code,
@@ -105,8 +134,20 @@ fn print(value: &Value) {
     let _ = writeln!(out);
 }
 
-pub fn run(command: Command, data_root: &Path) -> ExitCode {
+pub async fn run(command: Command, data_root: &Path) -> ExitCode {
     let outcome = match command {
+        Command::Download {
+            archive,
+            path,
+            to,
+            tdjson,
+        } => remote::download(data_root, &archive, &path, &to, tdjson).await,
+        Command::Export {
+            archive,
+            path,
+            to,
+            tdjson,
+        } => remote::export(data_root, &archive, &path, &to, tdjson).await,
         Command::Archives => archives(data_root),
         Command::List {
             archive,
@@ -232,31 +273,35 @@ fn pick(data_root: &Path, wanted: &str) -> Result<Archive, Failure> {
     }
 }
 
-fn list(
-    data_root: &Path,
-    wanted: &str,
-    path: &str,
-    recursive: bool,
-) -> Result<(Value, u8), Failure> {
-    let archive = pick(data_root, wanted)?;
-    let reader = CatalogReader::open(&archive.catalog)?;
-    let record = reader.vault(archive.vault)?;
-    let tree = reader.tree(archive.vault)?;
-    let mut children: HashMap<NodeId, Vec<&TreeEntry>> = HashMap::new();
-    for entry in &tree {
+/// What is at a path of an archive: its folder or file, and the path as the
+/// archive writes it. The folder is the archive's own at `/`.
+struct Place<'a> {
+    folder: NodeId,
+    file: Option<&'a TreeEntry>,
+    path: String,
+}
+
+type Children<'a> = HashMap<NodeId, Vec<&'a TreeEntry>>;
+
+fn children(tree: &[TreeEntry]) -> Children<'_> {
+    let mut children = Children::new();
+    for entry in tree {
         if let Some(parent) = entry.node.parent_id {
             children.entry(parent).or_default().push(entry);
         }
     }
+    children
+}
+
+/// Names are compared as the app does, which ignores case.
+fn find<'a>(children: &Children<'a>, root: NodeId, path: &str) -> Result<Place<'a>, Failure> {
     let missing = || {
         Failure::not_found(
             "path_not_found",
             format!("Nothing is at {path} in this archive."),
         )
     };
-
-    // Names are compared as the app does, which ignores case.
-    let mut folder = record.root_id;
+    let mut folder = root;
     let mut names = Vec::new();
     let mut file = None;
     for part in path.split('/').filter(|part| !part.is_empty()) {
@@ -276,7 +321,29 @@ fn list(
             NodeKind::File => file = Some(*entry),
         }
     }
-    let start = format!("/{}", names.join("/"));
+    Ok(Place {
+        folder,
+        file,
+        path: format!("/{}", names.join("/")),
+    })
+}
+
+fn list(
+    data_root: &Path,
+    wanted: &str,
+    path: &str,
+    recursive: bool,
+) -> Result<(Value, u8), Failure> {
+    let archive = pick(data_root, wanted)?;
+    let reader = CatalogReader::open(&archive.catalog)?;
+    let record = reader.vault(archive.vault)?;
+    let tree = reader.tree(archive.vault)?;
+    let children = children(&tree);
+    let Place {
+        folder,
+        file,
+        path: start,
+    } = find(&children, record.root_id, path)?;
 
     let mut entries = Vec::new();
     if let Some(entry) = file {

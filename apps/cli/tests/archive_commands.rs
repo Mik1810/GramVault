@@ -231,3 +231,70 @@ fn an_export_is_checked_against_its_manifest() {
     assert_eq!(value["ok"], false);
     assert_eq!(value["mismatched"], json!(["Foto/mare.jpg"]));
 }
+
+/// `download` and `export` refuse on this PC, before Telegram is contacted.
+#[tokio::test]
+async fn fetching_is_refused_before_any_session_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let (catalog, _) = archive(dir.path()).await;
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let out = out.to_str().unwrap().to_owned();
+    let library = dir.path().join("fake-tdjson");
+    fs::write(&library, b"not a library").unwrap();
+    let library = library.to_str().unwrap().to_owned();
+    let refused = |command: &str, path: &str, to: &str| {
+        let (code, value) = run(
+            dir.path(),
+            &[
+                command,
+                "--archive",
+                "Documenti",
+                "--path",
+                path,
+                "--to",
+                to,
+                "--tdjson",
+                &library,
+            ],
+        );
+        (code, value["error"]["code"].as_str().unwrap().to_owned())
+    };
+
+    assert_eq!(refused("download", "/Foto", &out), (3, "not_a_file".into()));
+    assert_eq!(
+        refused("export", "/note.txt", &out),
+        (3, "not_a_folder".into())
+    );
+    assert_eq!(
+        refused("download", "/assente", &out),
+        (3, "path_not_found".into())
+    );
+    assert_eq!(
+        refused("export", "/", "nowhere-at-all"),
+        (3, "path_not_found".into())
+    );
+
+    // Never signed in: no session is created by looking.
+    assert_eq!(
+        refused("download", "/note.txt", &out),
+        (5, "sign_in_needed".into())
+    );
+    assert!(!dir.path().join("sessions").exists());
+
+    // The app holds the session.
+    let session = dir
+        .path()
+        .join("sessions")
+        .join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&session).unwrap();
+    fs::write(
+        dir.path().join("telegram-api.env"),
+        format!("TELEGRAM_API_ID=1\nTELEGRAM_API_HASH={}\n", "0".repeat(32)),
+    )
+    .unwrap();
+    let app = WriterLock::acquire(&session).unwrap();
+    assert_eq!(refused("export", "/", &out), (6, "app_open".into()));
+    drop(app);
+    catalog.close().unwrap();
+}

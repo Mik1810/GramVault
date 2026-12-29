@@ -908,7 +908,8 @@ impl LiveSession {
         self.drain_updates()?;
         self.reset_bootstrap_authority();
         let authority = self.session().channel_authority()?;
-        if self.saved_selection() != Some(authority.selection) {
+        let chosen = Some(authority.selection);
+        if self.saved_selection() != chosen && self.visited_selection() != chosen {
             return Err(SessionError::NotAuthorized.into());
         }
         Ok(authority)
