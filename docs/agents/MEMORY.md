@@ -11,6 +11,9 @@ Facts and decisions that are not obvious from the code. One line each where poss
 - **Microsoft Store versions** (2026-12-23): the Store gets only `X.Y.0` releases; patches (1.7.1) stay on GitHub and reach Store users with the next minor.
 - **Encryption wording**: when encryption texts change, update the setup Welcome note, README and TELEGRAM_TERMS together.
 - **Release notes**: every release shows the CHANGELOG section of its version; editing published release text needs the user's OK each time.
+- **Saved Messages import** (2026-12-29): reading that chat is off by default; one switch in Settings, Account, with no confirmation. While it is off the driver refuses to read and the menu item is hidden; turning it off cancels the import, the file halfway included. Files are downloaded once for their fingerprint, then documents are copied by Telegram itself: the user declined removing the download. Originals are never touched. §3.3 (sponsored messages) reviewed and confirmed by the maintainer for this chat: `docs/TELEGRAM_TERMS.md`.
+- **Proxy** (2026-12-28): only for Telegram, not for update checks; never a fallback to a direct connection by itself; saved encrypted, kept after a logout. Details: `docs/TDLIB_ADAPTER.md#proxy`.
+- **Thumbnails**: never stored on the PC; they come from Telegram, or are made on the spot from local files.
 
 ## Secrets and accounts (no values here)
 
