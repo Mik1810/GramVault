@@ -1,4 +1,4 @@
-# Downloading and opening
+# Downloading, opening and watching
 
 ## Download
 

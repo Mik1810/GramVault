@@ -91,9 +91,20 @@ Your Telegram account on this PC. To open another archive or create a new one, u
 
 - **API credentials** shows the `api_id` in use. **Change API credentials** signs out and reopens the credentials page of the setup, after a confirmation.
 - **Proxy for Telegram** connects GramVault to Telegram through a proxy, for networks that block it. See [below](#proxy).
+- **Saved Messages**, off by default, lets you import files from your Saved Messages chat. See [below](#saved-messages).
 - **Sign out of Telegram**: **Sign out** ends the session on this PC, after a confirmation. Your archives and files stay in the channel; you sign in again on the next launch.
 
-### Proxy for Telegram {#proxy}
+### Saved Messages <Badge type="tip" text="1.10+" /> {#saved-messages}
+
+While it is off, GramVault does not read your Saved Messages, and **Upload** offers only files and folders from your PC. Turn it on to [import files from that chat](./uploading#saved-messages). It is a preference of this PC.
+
+Turning it off cancels an import in progress, the file on its way included. Files already imported stay in the archive.
+
+<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the Saved Messages switch">
+
+### Proxy for Telegram <Badge type="tip" text="1.10+" /> {#proxy}
+
+<img class="shot" src="/images/proxy.png" alt="Adding a proxy for Telegram">
 
 Click **Add** and paste its link: the ones Telegram uses (`https://t.me/proxy?…`, `tg://socks?…`), or `socks5://` and `http://` addresses, also with `user:password@`. To type the details yourself, choose **MTProto**, **SOCKS5** or **HTTP**.
 
@@ -109,6 +120,10 @@ Before you sign in, and when the opening takes long, **Use a proxy** opens the s
 
 Checks for the open archive.
 
+### Archive check <Badge type="tip" text="1.10+" /> {#archive-check}
+
+<img class="shot" src="/images/settings-maintenance.png" alt="Maintenance: the archive check, with its three rows">
+
 **Archive check** says how the archive is, in three rows with their last date:
 
 | Row | What it tells |
@@ -123,7 +138,7 @@ Open a row to see the files that are missing or damaged, and those not checked, 
 
 **Automatic check** runs a quick check every week or every month while GramVault is open; one that came due while it was closed starts later. It is off until you choose. You get a notice only if it finds a problem.
 
-<img class="shot" src="/images/settings-maintenance.png" alt="Maintenance, with the result of Try a restore">
+### Other tools
 
 | Tool | What it does |
 | --- | --- |

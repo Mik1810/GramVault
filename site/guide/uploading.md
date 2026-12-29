@@ -7,7 +7,7 @@
 - **Drag** files or whole folders from File Explorer, or the file manager of your Linux desktop, into the window. Drop them on a folder in the list or in the tree to upload them there; drop them on an empty area to upload into the folder you are in.
 - **Upload** in the toolbar opens a menu. **Files** opens the system file picker; you can pick several files.
 - **Folder**, in the same menu, uploads a folder with everything inside it, subfolders included.
-- **Saved Messages** brings in files you sent to yourself on Telegram: see [below](#saved-messages).
+- **Saved Messages** brings in files you sent to yourself on Telegram. It is there only after you turn it on: see [below](#saved-messages).
 
 GramVault adds the files to a queue and returns control right away: you can keep browsing while they upload. The progress bar shows the bytes sent, the speed and the estimated time.
 
@@ -25,19 +25,48 @@ A larger file is uploaded in parts of 1,900 MiB, which appear in the channel as 
 
 Because the parts are read from the original, **leave the file unchanged until the upload is done**: if it changes meanwhile, the upload stops before sending the changed part, with the reason "the file changed while it was being prepared or uploaded". Upload it again once it is ready.
 
-## Import from your Saved Messages {#saved-messages}
+## Import from your Saved Messages <Badge type="tip" text="1.10+" /> {#saved-messages}
 
-**Upload**, then **Saved Messages**, lists the files in your Saved Messages, from the newest; **Show older files** goes further back. Tick the ones you want, a whole month or everything with **Select all**, and click **Import**: they go into the folder that is open. The originals stay on Telegram. **Select all** first reads all your Saved Messages, which takes a while if there are many.
+Brings files from your **Saved Messages**, the chat with yourself on Telegram, into the archive. The originals stay on Telegram.
+
+### Turn it on
+
+It is off at first, and until you turn it on GramVault does not read that chat. Open **Settings**, **Account** and turn on **Saved Messages**. From then on **Upload** has a third item, **Saved Messages**; it is also in the menu you get by right-clicking an empty area of the list.
+
+<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the Saved Messages switch">
+
+### Choose the files
+
+**Upload**, then **Saved Messages**, lists the files in your Saved Messages, from the newest; **Show older files** goes further back. Tick the ones you want, a whole month or everything with **Select all**, and click **Import**: they go into the folder that is open. **Select all** first reads all your Saved Messages, which takes a while if there are many.
+
+<img class="shot" src="/images/import-saved.png" alt="Choosing files from the Saved Messages">
 
 The buttons at the top right switch between a list and a grid. Photos and videos show a small picture when Telegram has one; the others, such as many photos sent as files, show the icon of their type. Names can be changed in the list.
 
 - **Names:** a file keeps the name it was sent with. Photos, voice messages and other files without one get their kind and the date and time they were sent, such as `Photo 2026-12-29 10.30.15.jpg`; a song gets its artist and title. You can type another name before importing, or take it from the caption with **Use as name**. If the folder already has that name, a number is added.
-- **In the background:** files are downloaded and uploaded one after the other, the newest first. The window closes when the import starts and you can keep working; Transfers shows how far it is, with **Pause** and **Cancel**.
-- **Pause** stops the download, which later goes on from where it was; a file already being uploaded is finished. The pause stays after closing GramVault. An import that is not paused goes on by itself at the next launch.
-- **Cancel** stops what is left. Files already imported stay in the archive.
 - **Already imported** files are marked in the list, as long as they are in the archive and not in the trash.
 
-Telegram compresses photos when they are sent as photos: GramVault imports the largest version Telegram has, not the original. Messages that delete themselves are not listed. Each file is downloaded and then uploaded again, so it uses your connection twice.
+Telegram compresses photos when they are sent as photos: GramVault imports the largest version Telegram has, not the original. Messages that delete themselves are not listed.
+
+### While it runs
+
+The window closes when the import starts and you can keep working. Files come in one after the other, the newest first. [Transfers](./transfers#import) shows the whole import as one row, with how much is done and the time left.
+
+<img class="shot" src="/images/transfers-import.png" alt="Transfers: an import from the Saved Messages in one row, with Pause and Cancel">
+
+- **Pause** stops the file on its way, whether it is being downloaded or uploaded. **Resume** goes on from where it was. The pause stays after closing GramVault; an import that is not paused goes on by itself at the next launch.
+- **Cancel** stops what is left, the file on its way included. Files already imported stay in the archive.
+- **Turning the switch off** in Settings does the same as **Cancel**, and removes **Saved Messages** from **Upload**.
+
+### What it uses of your connection
+
+| File | What happens |
+| --- | --- |
+| Sent as a file, in an archive without encryption | Downloaded once, to record its fingerprint; then Telegram copies it into the channel by itself. Nothing is uploaded. |
+| Photos, videos, music and voice messages | Downloaded, then uploaded. |
+| Any file, in an [encrypted archive](./encryption) | Downloaded, encrypted on your PC, then uploaded. |
+
+If Telegram does not allow the copy, GramVault uploads the file as usual.
 
 ## Limits and checks
 
