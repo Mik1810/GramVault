@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Import new files by itself**, in Settings, Account, off by default: the files you send to your Saved Messages from then on go into the archive you turn it on for, while GramVault is open with that archive. Nothing is ever written in that chat.
+
 ### Changed
 
 - **Import from Saved Messages** puts the files in a folder of their own, **Saved Messages**, at the top of the archive and in blue. The first import makes it, or uses the one you already have; **Change** in the window chooses another folder, or makes a new one.

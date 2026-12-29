@@ -1027,6 +1027,14 @@ export const en = {
       hint: 'Telegram’s copies can always be deleted: the files stay on the channel.',
       free: 'Free up space',
     },
+    autoSaved: {
+      title: 'Import new files by itself',
+      hint: 'The files you send yourself from when you turn it on go into this archive, while it is open. Turn it on on one PC only, or they come in twice.',
+      into: 'New files go into the archive “{name}”, while it is open. Turn it on on one PC only, or they come in twice.',
+      other: 'New files go into the archive you turned it on for, while it is open.',
+      first: 'Turn on Saved Messages first.',
+      closed: 'It needs an archive that is open and connected.',
+    },
     readSaved: {
       title: 'Saved Messages',
       hint: 'Lets you import files from your Saved Messages chat. When off, GramVault does not read it.',

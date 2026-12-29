@@ -58,6 +58,17 @@ The window closes when the import starts and you can keep working. Files come in
 - **Cancel** stops what is left, the file on its way included. Files already imported stay in the archive.
 - **Turning the switch off** in Settings does the same as **Cancel**, and removes **Saved Messages** from **Upload**.
 
+### New files by themselves {#new-files}
+
+In **Settings**, **Account**, below **Saved Messages**, turn on **Import new files by itself**. From then on the files you send to your Saved Messages go into **Saved Messages** in the archive that is open at that moment, without you choosing them. It is off at first.
+
+- **One archive:** the new files go into the one you turned it on for, while GramVault is open with that archive. What arrives in the meantime comes in the next time you open it. To use another archive, open it, then turn the switch off and on again.
+- **Only new files:** those already in the chat, or sent while the switch is off, can be imported by hand. A file you delete from the archive does not come back, and one you delete from Telegram stays in the archive.
+- **One PC:** turn it on on one PC only. On two, each file comes in twice.
+- **Notices:** only when a file could not be imported. You can then import it by hand.
+
+GramVault never writes in that chat.
+
 ### What it uses of your connection
 
 | File | What happens |

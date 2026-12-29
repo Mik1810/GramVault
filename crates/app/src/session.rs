@@ -25,6 +25,8 @@ pub enum SessionEffect {
     /// A message reached the archive's channel from elsewhere: another PC
     /// of the same account. The driver reads the channel again (STORAGE-02).
     ChannelActivity,
+    /// A message came to the user's Saved Messages.
+    SavedActivity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,6 +479,12 @@ impl Session {
             && update["message"]["sending_state"].is_null()
         {
             return Ok(SessionEffect::ChannelActivity);
+        }
+        if update["@type"] == "updateNewMessage"
+            && self.account_id.is_some()
+            && update["message"]["chat_id"].as_i64() == self.account_id
+        {
+            return Ok(SessionEffect::SavedActivity);
         }
         let was_ready = self.auth.is_ready();
         let changed = match self.auth.observe(update) {

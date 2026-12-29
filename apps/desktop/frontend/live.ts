@@ -11,7 +11,8 @@ import { t } from './i18n';
 import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { onPreviews, previews } from './previews';
-import { onReadSaved, readSaved } from './readSaved';
+import { autoSaved, onReadSaved, readSaved, readSavedCommand } from './readSaved';
+import { batches, named, ownFolders, type NameWords, type SavedFile } from './savedFiles';
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
@@ -24,6 +25,8 @@ export type Snapshot = {
   check?: CheckState | null;
   /** Files of the Saved Messages being brought in, until all are. */
   saved?: SavedImport | null;
+  /** The newest of the files that came by themselves and have no name yet. */
+  saved_new?: number | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
   /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */
@@ -100,6 +103,11 @@ export function openVault(status: Status | null): string | null {
   return snapshot?.vault_open ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id ?? null : null;
 }
 
+/** What a file of the Saved Messages without a name is called. */
+export function savedWords(): NameWords {
+  return { document: t('saved.words.document'), photo: t('saved.words.photo'), video: t('saved.words.video'), audio: t('saved.words.audio'), voice: t('saved.words.voice') };
+}
+
 /** One poller for the whole window: the session belongs to the app, not to a view. */
 export function useLive(): Live {
   const [status, setStatus] = useState<Status | null>(null);
@@ -122,7 +130,7 @@ export function useLive(): Live {
     const { finished, through, gap } = readFinishedPoll(finishedThrough.current, view);
     if (finished.length > 0) {
       // Periodic reads (the Transfers page) must not push other results out.
-      const shown = finished.filter((item) => !['transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check', 'saved_status'].includes(item.command)
+      const shown = finished.filter((item) => !['transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check', 'saved_status', 'new_saved'].includes(item.command)
         // Settings shows how a check went; elsewhere only what an automatic one found.
         && !(item.ok && (['read_saved', 'saved_files', 'start_saved', 'pause_saved', 'start_check'].includes(item.command) || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
       if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 64));
@@ -231,9 +239,11 @@ export function useLive(): Live {
   // told at each session, before an archive opens, and at every change.
   const session = !!status?.running && !!status.snapshot;
   const savedOn = useSyncExternalStore(onReadSaved, readSaved);
+  const savedAuto = useSyncExternalStore(onReadSaved, autoSaved);
   useEffect(() => {
-    if (session) void send({ command: 'read_saved', on: savedOn });
-  }, [session, vaultOpen, savedOn, send]);
+    if (session) void send(readSavedCommand(savedOn, savedAuto));
+  }, [session, vaultOpen, savedOn, savedAuto, send]);
+  useNewSaved(status, lastOk.new_saved, send);
 
   const notices = useNotices(openVault(status), results);
 
@@ -241,6 +251,35 @@ export function useLive(): Live {
     status, results, notices, lastOk, catalogGeneration, resultsGap, notice, start, startPending, send, queueDownloads, queueVersion,
     downloadNotice, notify, dismissDownloadNotice, hover, onDrop,
   };
+}
+
+/** After this the new files that could not be named are tried again. */
+const NAME_AGAIN = 10 * 60_000;
+
+/** Names the files that came by themselves, for the driver to import them. */
+function useNewSaved(status: Status | null, found: Finished | undefined, send: Live['send']) {
+  const vault = openVault(status);
+  const newest = status?.snapshot?.connection === 'Ready' ? status.snapshot.saved_new ?? null : null;
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (!vault || newest === null) return;
+    let timer = window.setTimeout(() => setAgain((times) => times + 1), NAME_AGAIN);
+    void send({ command: 'new_saved', vault_id: vault }).then((sent) => {
+      if (sent) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setAgain((times) => times + 1), 5000);
+    });
+    return () => window.clearTimeout(timer);
+  }, [vault, newest, again, send]);
+  useEffect(() => {
+    if (!found) return;
+    const { vault_id, files } = found.result as { vault_id: string; files: SavedFile[] };
+    void (async () => {
+      for (const list of batches(named(files, savedWords()))) {
+        if (!await send({ command: 'start_saved', vault_id, own: ownFolders(t('commands.pickSaved')), auto: true, files: list })) return;
+      }
+    })();
+  }, [found, send]);
 }
 
 const DOWNLOAD_DIR = 'gramvault.downloadDir';
@@ -335,7 +374,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'read_saved', 'saved_files', 'saved_status', 'start_saved', 'pause_saved', 'cancel_saved']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'read_saved', 'saved_files', 'saved_status', 'new_saved', 'start_saved', 'pause_saved', 'cancel_saved']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

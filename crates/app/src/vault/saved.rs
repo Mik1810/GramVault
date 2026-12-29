@@ -6,6 +6,10 @@
 //! identifier, in `config/saved-messages.json`: closing the app neither loses
 //! nor repeats a file. The data folder is the account's and the archive's
 //! own, so the notes of another are never read.
+mod auto;
+
+pub use auto::AutoSaved;
+
 use super::{LiveVault, VaultError, notes::Notes};
 use crate::{
     folders::{derived, numbered},
@@ -76,6 +80,9 @@ struct Item {
     /// known here: there is nothing to upload.
     #[serde(default)]
     copied: bool,
+    /// Found by itself, not chosen by the user.
+    #[serde(default)]
+    auto: bool,
 }
 
 impl Item {
@@ -103,6 +110,9 @@ struct Noted {
     items: Vec<Item>,
     /// The messages imported so far, and the file each became.
     imported: BTreeMap<i64, NodeId>,
+    /// Set while the new files are imported by themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto: Option<auto::Auto>,
 }
 
 /// The file being downloaded.
@@ -153,6 +163,7 @@ pub(crate) struct SavedImport {
     stop_at: Option<Instant>,
     /// Cancelled since the user turned off the reading of the Saved Messages.
     refused: bool,
+    watch: auto::Watch,
 }
 
 /// What a step did.
@@ -177,7 +188,7 @@ impl SavedImport {
             return Err(VaultError::Io);
         }
         let noted = self.noted.clone();
-        let empty = noted.items.is_empty() && noted.imported.is_empty();
+        let empty = noted.items.is_empty() && noted.imported.is_empty() && noted.auto.is_none();
         let change = |all: &mut Vec<Noted>| *all = if empty { Vec::new() } else { vec![noted] };
         self.notes.change(change).map_err(|_| VaultError::Io)
     }
@@ -304,6 +315,22 @@ impl SavedImport {
         self.keep();
     }
 
+    /// What to tell the user at the end. Of the files that came by themselves
+    /// only a failure, and not of one deleted before it was imported.
+    fn report(&self) -> Option<Value> {
+        let items = &self.noted.items;
+        let done = |item: &&Item| item.state == State::Imported && !item.auto;
+        let imported = items.iter().filter(done).count();
+        let failed = items.iter().filter_map(|item| match &item.state {
+            State::Failed(reason) if item.auto && reason == "gone" => None,
+            State::Failed(reason) => Some(json!({ "name": item.name, "reason": reason })),
+            _ => None,
+        });
+        let failed: Vec<Value> = failed.collect();
+        let quiet = imported == 0 && failed.is_empty() && items.iter().any(|item| item.auto);
+        (!quiet).then(|| json!({ "imported": imported, "failed": failed }))
+    }
+
     /// Something on this PC went wrong: not again at once.
     pub(crate) fn rest(&mut self) {
         self.not_before = Some(Instant::now() + TRY_AGAIN * 6);
@@ -376,6 +403,7 @@ impl LiveVault {
             queued: 0,
             stop_at: None,
             refused: false,
+            watch: auto::Watch::default(),
         };
         // Queued just before the app was closed, and not noted.
         for item in &mut import.noted.items {
@@ -586,14 +614,15 @@ impl LiveVault {
         self.new_folder(root, names[0].clone()).await
     }
 
-    /// Adds the files chosen, from the newest. They are on the disk when this
-    /// returns.
+    /// Adds the files chosen, from the newest, or with `auto` those found that
+    /// have a name now. They are on the disk when this returns.
     pub(crate) async fn start_saved(
         &self,
         import: &mut SavedImport,
         choices: Vec<SavedChoice>,
         parent: Option<NodeId>,
         own: &[LogicalName],
+        auto: bool,
     ) -> Result<Value, VaultError> {
         if let Some(parent) = parent
             && !self.being_made(parent).await?
@@ -602,22 +631,41 @@ impl LiveVault {
             return Err(CatalogError::Domain(DomainError::MissingParent { parent }).into());
         }
         let mut choices = choices;
+        if auto {
+            // Turned off meanwhile, or imported by hand.
+            let found = import.noted.auto.as_ref();
+            choices.retain(|choice| found.is_some_and(|auto| auto.has(choice.message)));
+        }
         let mut known = HashSet::new();
         for choice in &choices {
             if self.has_saved(import, choice.message).await? {
                 known.insert(choice.message);
             }
         }
+        let before = import.noted.clone();
+        if let Some(auto) = &mut import.noted.auto {
+            choices
+                .iter()
+                .for_each(|choice| auto.forget(choice.message));
+        }
         choices.retain(|choice| !known.contains(&choice.message));
         if choices.is_empty() {
+            if import.noted.auto != before.auto {
+                import.keep();
+            }
             return Ok(json!({ "added": 0 }));
         }
         let parent = match (parent, own) {
             (Some(parent), _) => parent,
             (None, []) => self.seed.root_id,
-            (None, own) => self.own_folder(own).await?,
+            (None, own) => match self.own_folder(own).await {
+                Ok(folder) => folder,
+                Err(error) => {
+                    import.noted = before;
+                    return Err(error);
+                }
+            },
         };
-        let before = import.noted.clone();
         if !import.active() {
             import.noted.items.clear();
             import.noted.paused = false;
@@ -639,6 +687,7 @@ impl LiveVault {
                 size: choice.size,
                 state: State::Waiting,
                 copied: false,
+                auto,
             });
             added += 1;
         }
@@ -806,20 +855,10 @@ impl LiveVault {
         self.share_saved(import).await;
         if !import.active() {
             self.tidy_saved(import).await;
-            let failed = import
-                .noted
-                .items
-                .iter()
-                .filter_map(|item| match &item.state {
-                    State::Failed(reason) => Some(json!({ "name": item.name, "reason": reason })),
-                    _ => None,
-                });
-            let failed: Vec<Value> = failed.collect();
-            step.ended = Some(json!({
-                "vault_id": self.vault(),
-                "imported": import.noted.items.len() - failed.len(),
-                "failed": failed,
-            }));
+            step.ended = import.report().map(|mut report| {
+                report["vault_id"] = json!(self.vault());
+                report
+            });
         }
         Ok(step)
     }

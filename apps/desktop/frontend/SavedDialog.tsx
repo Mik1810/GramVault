@@ -8,7 +8,7 @@ import { FileArt, FileGroups, FilesWindow, drawnOf, useGroups } from './FilesWin
 import { NoticeToast } from './NoticeToast';
 import { dateFormat, useI18n } from './i18n';
 import { errorText, type UserError } from './i18n/errors';
-import { offline, openVault, type Live } from './live';
+import { offline, openVault, savedWords, type Live } from './live';
 import { batches, byMonth, captionStem, choosable, filmLength, isOwnFolder, ownFolders, suggestedName, validName, withPage, type SavedFile, type SavedItem, type SavedMonth, type SavedName, type SavedStatus } from './savedFiles';
 import { savedPicture } from './previews';
 import { useSavedPictures } from './usePictures';
@@ -165,7 +165,7 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
   const free = useMemo(() => choosable(files, items), [files, items]);
   const open = useMemo(() => new Set(free.map((file) => file.message)), [free]);
   const chosen = useMemo(() => free.filter((file) => picked.has(file.message)), [free, picked]);
-  const words = { document: t('saved.words.document'), photo: t('saved.words.photo'), video: t('saved.words.video'), audio: t('saved.words.audio'), voice: t('saved.words.voice') };
+  const words = savedWords();
   const nameOf = (file: SavedFile): SavedName => {
     const name = suggestedName(file, words);
     return { ...name, stem: names.get(file.message) ?? name.stem };

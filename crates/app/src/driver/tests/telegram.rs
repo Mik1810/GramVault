@@ -196,6 +196,17 @@ impl State {
                 Some(id) if self.saved.contains_key(&id) => self.saved_message(id),
                 _ => missing(),
             },
+            "getChatHistory" if request["chat_id"] == ACCOUNT => {
+                let from = request["from_message_id"].as_i64().unwrap();
+                let ids = self
+                    .saved
+                    .keys()
+                    .rev()
+                    .filter(|id| from == 0 || **id <= from);
+                // Fewer than asked for, and with the one it starts from.
+                let found: Vec<Value> = ids.take(2).map(|id| self.saved_message(*id)).collect();
+                json!({"@type":"messages","total_count":found.len(),"messages":found})
+            }
             "getChatHistory" => {
                 let from = request["from_message_id"].as_i64().unwrap();
                 let limit = request["limit"].as_u64().unwrap() as usize;
@@ -466,6 +477,9 @@ impl Telegram {
         let mut state = self.lock();
         let id = state.saved.keys().last().copied().unwrap_or(0) + (1 << 20);
         state.saved.insert(id, content);
+        let message = state.saved_message(id);
+        self.wire
+            .push(json!({"@type":"updateNewMessage","message":message}));
         id
     }
 

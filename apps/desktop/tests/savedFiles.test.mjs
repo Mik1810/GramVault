@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_AT_ONCE, batches, byMonth, captionStem, choosable, filmLength, isOwnFolder, ownFolders, stamp, suggestedName, validName, withPage } from '../frontend/savedFiles.ts';
+import { MAX_AT_ONCE, batches, byMonth, captionStem, choosable, filmLength, isOwnFolder, named, ownFolders, stamp, suggestedName, validName, withPage } from '../frontend/savedFiles.ts';
 import { groupBlocks, groupShape, groupTop } from '../frontend/fileGroups.ts';
 
 const words = { document: 'File', photo: 'Foto', video: 'Video', audio: 'Audio', voice: 'Vocale' };
@@ -105,4 +105,13 @@ test('the folder of the Saved Messages is known by its name at the top', () => {
   // Not one inside another folder, nor another name, nor before the top is known.
   assert.deepEqual([at('Messaggi salvati', 'photos'), at('Foto', 'top'), at('Messaggi salvati', null)], [false, false, false]);
   assert.equal(isOwnFolder({ name: 'Messaggi salvati', parentId: 'top' }, undefined), false);
+});
+
+test('what came by itself gets a name the archive takes', () => {
+  const files = [file({ message: 1, name: 'a.pdf' }), file({ message: 2, name: 'Fine.' }), file({ message: 3, kind: 'photo', extension: 'jpg' })];
+  assert.deepEqual(named(files, words), [
+    { message: 1, name: 'a.pdf', size: 5 },
+    { message: 2, name: `File ${stamp(date)}`, size: 5 },
+    { message: 3, name: `Foto ${stamp(date)}.jpg`, size: 5 },
+  ]);
 });

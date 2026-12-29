@@ -2316,7 +2316,8 @@ async fn an_upload_cut_short_by_the_closing_goes_on_without_doubles() {
 impl Window {
     /// The switch of the Settings.
     async fn read_saved(&self, on: bool) {
-        self.ask(Command::ReadSaved { on }).await.unwrap();
+        let auto = None;
+        self.ask(Command::ReadSaved { on, auto }).await.unwrap();
     }
 
     /// Files of the Saved Messages before a message, and where to go on.
@@ -2362,9 +2363,39 @@ impl Window {
             vault_id,
             parent,
             own: own.iter().map(name).collect(),
+            auto: false,
             files,
         })
         .await
+    }
+
+    /// The other switch of the Settings, turned on at `since` for an archive.
+    async fn auto_saved(&self, vault_id: VaultId, since: u64) {
+        let auto = Some(crate::vault::AutoSaved { vault_id, since });
+        let on = true;
+        self.ask(Command::ReadSaved { on, auto }).await.unwrap();
+    }
+
+    /// Names the files that came by themselves as the window does. How many
+    /// are imported.
+    async fn name_new(&self, vault_id: VaultId) -> usize {
+        let new = self.ask(Command::NewSaved { vault_id }).await.unwrap();
+        let files = new["files"].as_array().unwrap();
+        let files = files.iter().map(|file| crate::vault::SavedChoice {
+            message: file["message"].as_i64().unwrap(),
+            name: gramvault_domain::LogicalName::new(file["name"].as_str().unwrap()).unwrap(),
+            size: file["size"].as_u64().unwrap(),
+        });
+        let files: Vec<_> = files.collect();
+        let start = Command::StartSaved {
+            vault_id,
+            parent: None,
+            own: vec![gramvault_domain::LogicalName::new("Saved Messages").unwrap()],
+            auto: true,
+            files,
+        };
+        let added = self.ask(start).await.unwrap()["added"].as_u64().unwrap();
+        usize::try_from(added).unwrap()
     }
 
     /// The folder a file or folder of the archive is in.
@@ -2383,6 +2414,14 @@ impl Window {
         nodes
             .find(|entry| named(&entry.node))
             .and_then(|entry| entry.node.parent_id)
+    }
+
+    /// How many files found by themselves wait for a name; None when turned
+    /// off, or before the first look.
+    fn auto_noted(&self, vault: VaultId) -> Option<usize> {
+        let notes = std::fs::read(self.saved_folder(vault).0).ok()?;
+        let notes: Value = serde_json::from_slice(&notes).ok()?;
+        Some(notes[0]["auto"]["found"].as_array()?.len())
     }
 
     async fn saved_status(&self) -> Value {
@@ -2964,6 +3003,127 @@ async fn an_import_leaves_the_name_to_an_upload_still_in_the_queue() {
         window.all_uploaded(vault, 2).await;
         assert!(window.node(vault, "a (2).txt").is_some());
         assert_eq!(window.saved_status().await["items"][0]["state"], "imported");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn new_saved_messages_come_by_themselves_from_when_it_is_turned_on() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        window.telegram.save_file("old.txt", b"old..");
+        window.auto_saved(vault, 1).await;
+        window
+            .until("the first look", |window| {
+                window.telegram.asked("getChatHistory") > 0 && window.auto_noted(vault).is_some()
+            })
+            .await;
+        window.telegram.save_text();
+        for name in ["1.txt", "2.txt", "3.txt"] {
+            window.telegram.save_file(name, name.as_bytes());
+        }
+        window
+            .until("the new files", |window| {
+                window.auto_noted(vault) == Some(3)
+            })
+            .await;
+        assert!(window.state().saved_new.is_some());
+        assert_eq!(window.name_new(vault).await, 3);
+        assert_eq!(window.auto_noted(vault), Some(0));
+        window
+            .until("the third", |window| {
+                ["1.txt", "2.txt", "3.txt"]
+                    .iter()
+                    .all(|name| window.node(vault, name).is_some())
+            })
+            .await;
+        window.shown("the end", |now| now.saved.is_none()).await;
+        let folder = window.node(vault, "Saved Messages");
+        assert!(folder.is_some());
+        assert_eq!(window.parent(vault, "1.txt"), folder);
+        assert_eq!(window.node(vault, "old.txt"), None);
+        // Nothing went wrong: nothing is said. Nor does it come twice.
+        assert_eq!(window.background(SAVED_IMPORT), 0);
+        let node = window.node(vault, "1.txt");
+        let nodes = Vec::new();
+        window.ask(Command::Trash { node, nodes }).await.unwrap();
+        window.telegram.save_text();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(window.auto_noted(vault), Some(0));
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    // With the app closed, and the name still missing when it closes again.
+    window.telegram.save_file("4.txt", b"four.");
+    let (_, window) = reopened(window, async |window| {
+        window.auto_saved(vault, 1).await;
+        window.ask(Command::Start { chat_id: None }).await.unwrap();
+        window
+            .until("the fourth", |window| window.auto_noted(vault) == Some(1))
+            .await;
+    })
+    .await;
+    reopened(window, async |window| {
+        window.auto_saved(vault, 1).await;
+        window.ask(Command::Start { chat_id: None }).await.unwrap();
+        window
+            .shown("the fourth", |now| now.saved_new.is_some())
+            .await;
+        // Another archive, or turned off: what waits is let go.
+        window.auto_saved(VaultId::new_random(), 1).await;
+        window
+            .until("the end of it", |window| window.auto_noted(vault).is_none())
+            .await;
+        window.telegram.save_file("5.txt", b"five.");
+        window.auto_saved(vault, 2).await;
+        window
+            .until("a new start", |window| window.auto_noted(vault) == Some(0))
+            .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn of_new_saved_messages_only_a_failure_is_told() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.auto_saved(vault, 1).await;
+        window
+            .until("the first look", |window| {
+                window.auto_noted(vault).is_some()
+            })
+            .await;
+        // Deleted from the chat before it was downloaded.
+        window.telegram.hold_downloads(true);
+        let gone = window.telegram.save_file("gone.txt", b"gone.");
+        window
+            .until("the file", |window| window.auto_noted(vault) == Some(1))
+            .await;
+        // Ids are never used again.
+        window.telegram.save_text();
+        window.telegram.unsave(gone);
+        assert_eq!(window.name_new(vault).await, 1);
+        window.shown("the end", |now| now.saved.is_none()).await;
+        assert_eq!(window.background(SAVED_IMPORT), 0);
+
+        // Turned off, it is cancelled with the reading.
+        let last = window.telegram.save_file("last.txt", b"last.");
+        window
+            .until("the last", |window| window.auto_noted(vault) == Some(1))
+            .await;
+        assert_eq!(window.name_new(vault).await, 1);
+        window.saved_downloading().await;
+        window.read_saved(false).await;
+        window.shown("the end", |now| now.saved.is_none()).await;
+        window
+            .until("no notes", |window| window.auto_noted(vault).is_none())
+            .await;
+        let refused = window.ask(Command::NewSaved { vault_id: vault }).await;
+        assert!(refused.is_err());
+        assert_eq!(window.node(vault, "last.txt"), None);
+        assert_eq!(window.telegram.downloads(last), 1);
     })
     .await;
 }

@@ -105,6 +105,16 @@ export function validName({ stem, extension }: SavedName): boolean {
   return stem.trim() !== '' && clean(name) === name && !/[. ]$/.test(name) && bytes(name) <= MAX_BYTES;
 }
 
+/** The files that came by themselves with their names, as the import takes them. */
+export function named(files: readonly SavedFile[], words: NameWords): { message: number; name: string; size: number }[] {
+  return files.map((file) => {
+    const sent = suggestedName(file, words);
+    // Nobody is there to correct it.
+    const { stem, extension } = validName(sent) ? sent : suggestedName({ ...file, name: null, title: null }, words);
+    return { message: file.message, name: stem + extension, size: file.size };
+  });
+}
+
 /** `1:42`, or `1:02:03` for a long film. */
 export function filmLength(seconds: number): string {
   const two = (value: number) => String(value).padStart(2, '0');

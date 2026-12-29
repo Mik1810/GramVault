@@ -52,6 +52,7 @@ pub(super) async fn serve<I>(
         downloads,
         saved,
         read_saved,
+        auto_saved,
         work,
         shown,
         ..
@@ -191,8 +192,9 @@ pub(super) async fn serve<I>(
             });
             sink.finished(id, label, outcome);
         }
-        Command::ReadSaved { on } => {
+        Command::ReadSaved { on, auto } => {
             *read_saved = Some(on);
+            *auto_saved = auto.filter(|_| on);
             let mut outcome = Ok(Value::Null);
             if let (Some(open), Some(import)) = (vault.as_ref(), saved.as_mut())
                 && import.refused(!on)
@@ -257,6 +259,7 @@ pub(super) async fn serve<I>(
         | Command::StartSaved { .. }
         | Command::PauseSaved { .. }
         | Command::CancelSaved { .. }
+        | Command::NewSaved { .. }
         | Command::SavedStatus => {
             let changes = command.changes_catalog();
             let outcome = match (vault.as_ref(), saved.as_mut()) {
@@ -306,6 +309,7 @@ pub(super) async fn serve<I>(
             busy.checkpointing = checkpoints.asked_for();
             busy.check = checks.state(live);
             busy.saved = saved.as_ref().and_then(SavedImport::progress);
+            busy.saved_new = saved.as_ref().and_then(SavedImport::unnamed);
             sink.state(&busy);
             *shown = Some(busy);
             // Reads belong to the open vault: a vault change ends them.
@@ -392,7 +396,8 @@ async fn saved_command(
     // Said of another archive, open until a moment ago.
     if let Command::StartSaved { vault_id, .. }
     | Command::PauseSaved { vault_id, .. }
-    | Command::CancelSaved { vault_id } = &command
+    | Command::CancelSaved { vault_id }
+    | Command::NewSaved { vault_id } = &command
         && *vault_id != open.vault()
     {
         return Err(CommandError::VaultChanged.into());
@@ -400,15 +405,22 @@ async fn saved_command(
     let done = match command {
         Command::SavedFiles { before } => open.saved_files(live, import, before).await,
         Command::StartSaved {
-            parent, own, files, ..
-        } => open.start_saved(import, files, parent, &own).await,
+            parent,
+            own,
+            auto,
+            files,
+            ..
+        } => open.start_saved(import, files, parent, &own, auto).await,
         Command::PauseSaved { paused, .. } => {
             let done = open.pause_saved(live, import, paused).await;
             done.map(|()| Value::Null)
         }
         Command::CancelSaved { .. } => open.cancel_saved(live, import).await.map(|()| Value::Null),
-        _ => {
-            let mut view = import.view();
+        command => {
+            let mut view = match command {
+                Command::NewSaved { .. } => import.new_files(),
+                _ => import.view(),
+            };
             view["vault_id"] = json!(open.vault());
             Ok(view)
         }

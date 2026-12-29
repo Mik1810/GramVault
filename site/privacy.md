@@ -15,7 +15,7 @@ To sign in, GramVault sends Telegram your phone number, the code and, if you use
 
 ## What it reads on Telegram
 
-GramVault reads the channel of your archive. It does not read your **Saved Messages** unless you turn that on in Settings, Account: it is off at first. Once it is on, GramVault reads them only when you open **Upload**, **Saved Messages** to import files, and while it brings in the ones you chose. It shows their names, dates, sizes, captions and the small pictures Telegram has of them, which are not kept on your PC, and never changes or deletes a message.
+GramVault reads the channel of your archive. It does not read your **Saved Messages** unless you turn that on in Settings, Account: it is off at first. Once it is on, GramVault reads them only when you open **Upload**, **Saved Messages** to import files, and while it brings in the ones you chose. If you also turn on **Import new files by itself**, off at first too, it reads the messages that come from then on while the archive you turned it on for is open, looks for files in them and imports those. It shows their names, dates, sizes, captions and the small pictures Telegram has of them, which are not kept on your PC, and never changes or deletes a message.
 
 ## What stays on your PC
 
@@ -29,7 +29,7 @@ In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux
 | Archive key (encrypted archives) | Protected for your user by Windows or the Linux system keyring. Signing out from GramVault removes the local key. |
 | Catalog of the archive | Stored in a local database |
 | Downloaded files | Not kept here: they go straight to the folder you choose, and are yours |
-| Files being imported from your Saved Messages | A copy of each, not encrypted, until it is uploaded or the import is cancelled; the list of what you imported (message numbers and names, without captions) stays |
+| Files being imported from your Saved Messages | A copy of each, not encrypted, until it is uploaded or the import is cancelled; the list of what you imported (message numbers and names, without captions) stays. With **Import new files by itself**, also the number of the last message looked at, until you turn it off |
 | Technical log | Steps of the archive (counts, timings, states), without file names or contents |
 
 Another user, or the same files copied to another PC, cannot decrypt the session or the credentials. On Linux, without a system keyring GramVault saves nothing rather than saving it unprotected.

@@ -57,7 +57,7 @@ mod queued_download;
 mod saved;
 pub(crate) use queued_download::DownloadRunner;
 pub(crate) use saved::SavedImport;
-pub use saved::{SavedChoice, SavedProgress};
+pub use saved::{AutoSaved, SavedChoice, SavedProgress};
 mod transfer;
 pub(crate) mod watched;
 pub use transfer::MAX_DROPPED;

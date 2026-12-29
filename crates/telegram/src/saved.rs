@@ -91,6 +91,40 @@ pub fn message(account: i64, message: i64) -> Value {
     json!({"@type":"getMessage","chat_id":account,"message_id":message})
 }
 
+/// The messages before `before`, or the newest. Unlike a search, it cannot
+/// miss one that has just come.
+pub fn history(account: i64, before: Option<i64>) -> Value {
+    json!({"@type":"getChatHistory","chat_id":account,"from_message_id":before.unwrap_or(0),
+        "offset":0,"limit":PAGE,"only_local":false})
+}
+
+/// What an answer to `history` has after a message.
+#[derive(Debug)]
+pub struct Newer {
+    pub files: Vec<SavedFile>,
+    /// The newest message, with a file or not.
+    pub newest: Option<i64>,
+    /// Where to go on; None once that message is reached.
+    pub next: Option<i64>,
+}
+
+pub fn newer(answer: &Value, before: Option<i64>, after: i64) -> Newer {
+    let id = |message: &Value| message["id"].as_i64().unwrap_or(0);
+    let messages = answer["messages"].as_array().into_iter().flatten();
+    // One still being sent gets another id, and is told of again.
+    let sent = messages.filter(|message| message["sending_state"].is_null());
+    let sent: Vec<&Value> =
+        (sent.filter(|one| before.is_none_or(|before| id(one) < before))).collect();
+    let oldest = sent.iter().map(|message| id(message)).min();
+    Newer {
+        files: (sent.iter().filter(|message| id(message) > after))
+            .filter_map(|message| file_of(message))
+            .collect(),
+        newest: sent.iter().map(|message| id(message)).max(),
+        next: oldest.filter(|oldest| *oldest > after),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedKind {
@@ -338,6 +372,43 @@ mod tests {
             listing.answered(&json!({"messages":[],"next_from_message_id":5}));
         }
         assert_eq!(listing.next(), None);
+    }
+
+    #[test]
+    fn what_came_after_a_message_is_found_through_any_page() {
+        let of = |id: i64| {
+            let mut one =
+                message(json!({"@type":"messageDocument","document":{"document":file(id, 5)}}));
+            one["id"] = json!(id);
+            one
+        };
+        let mut text = message(json!({"@type":"messageText"}));
+        text["id"] = json!(95);
+        let mut sending = of(99);
+        sending["sending_state"] = json!({"@type":"messageSendingStatePending"});
+        let ids = |page: &Newer| {
+            page.files
+                .iter()
+                .map(|file| file.message)
+                .collect::<Vec<_>>()
+        };
+        let first = newer(&json!({"messages":[sending, text, of(90)]}), None, 50);
+        assert_eq!(
+            (ids(&first), first.newest, first.next),
+            (vec![90], Some(95), Some(90))
+        );
+        // The message it started from may come again.
+        let last = newer(
+            &json!({"messages":[of(90), of(70), of(50), of(40)]}),
+            first.next,
+            50,
+        );
+        assert_eq!((ids(&last), last.next), (vec![70], None));
+        let empty = newer(&json!({"messages":[]}), None, 0);
+        assert_eq!(
+            (empty.files.len(), empty.newest, empty.next),
+            (0, None, None)
+        );
     }
 
     #[test]
