@@ -13,6 +13,10 @@ In an [encrypted archive](./guide/encryption), GramVault encrypts these document
 
 To sign in, GramVault sends Telegram your phone number, the code and, if you use it, your two-step verification password, exactly as any Telegram app does. They go only to Telegram.
 
+## What it reads on Telegram
+
+GramVault reads the channel of your archive. It reads your **Saved Messages** only when you open **Upload**, **Saved Messages** to import files, and while it brings in the ones you chose; it shows their names, dates, sizes, captions and the small pictures Telegram has of them, which are not kept on your PC, and never changes or deletes a message.
+
 ## What stays on your PC
 
 In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux (with the Flatpak, `~/.var/app/io.github.Mik1810.GramVault/data/gramvault`), readable only by your user account:
@@ -25,6 +29,7 @@ In `%LOCALAPPDATA%\GramVault` on Windows and `~/.local/share/gramvault` on Linux
 | Archive key (encrypted archives) | Protected for your user by Windows or the Linux system keyring. Signing out from GramVault removes the local key. |
 | Catalog of the archive | Stored in a local database |
 | Downloaded files | Not kept here: they go straight to the folder you choose, and are yours |
+| Files being imported from your Saved Messages | A copy of each, not encrypted, until it is uploaded or the import is cancelled; the list of what you imported (message numbers and names, without captions) stays |
 | Technical log | Steps of the archive (counts, timings, states), without file names or contents |
 
 Another user, or the same files copied to another PC, cannot decrypt the session or the credentials. On Linux, without a system keyring GramVault saves nothing rather than saving it unprotected.

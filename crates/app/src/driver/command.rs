@@ -300,6 +300,37 @@ pub enum Command {
     CancelExport {
         export: Uuid,
     },
+    /// Files of the user's Saved Messages, newest first, from before the
+    /// message `before`. Reads only.
+    SavedFiles {
+        #[serde(default)]
+        before: Option<i64>,
+    },
+    /// Looks for the small pictures of the files in some of those messages, as
+    /// `OpenPictures` does: the window takes them from
+    /// [`DriverSink::saved_pictures`].
+    OpenSavedPictures {
+        messages: Vec<i64>,
+    },
+    /// Brings the chosen ones into the archive, below `parent` (the vault
+    /// root by default), beside the other commands. More can be added.
+    StartSaved {
+        vault_id: VaultId,
+        #[serde(default)]
+        parent: Option<NodeId>,
+        files: Vec<crate::vault::SavedChoice>,
+    },
+    /// Until the user goes on with it, also across a restart.
+    PauseSaved {
+        vault_id: VaultId,
+        paused: bool,
+    },
+    /// The files already in the archive stay.
+    CancelSaved {
+        vault_id: VaultId,
+    },
+    /// Every file of that import, for the window that shows them.
+    SavedStatus,
     CreateCheckpoint,
     /// Automatic checkpoints every `every` confirmed changes since the newest
     /// complete one; 0 turns them off. With `prune`, superseded checkpoints
@@ -488,6 +519,12 @@ impl Command {
             Self::ExportVault { .. } => "export_vault",
             Self::Exports => "exports",
             Self::CancelExport { .. } => "cancel_export",
+            Self::SavedFiles { .. } => "saved_files",
+            Self::OpenSavedPictures { .. } => "open_saved_pictures",
+            Self::StartSaved { .. } => "start_saved",
+            Self::PauseSaved { .. } => "pause_saved",
+            Self::CancelSaved { .. } => "cancel_saved",
+            Self::SavedStatus => "saved_status",
             Self::CreateCheckpoint => "create_checkpoint",
             Self::AutoCheckpoint { .. } => "auto_checkpoint",
             Self::CheckpointStatus => "checkpoint_status",
@@ -609,6 +646,11 @@ impl Command {
             {
                 Err(CommandError::NoSelection)
             }
+            Self::StartSaved { files, .. }
+                if files.is_empty() || files.len() > crate::vault::MAX_DROPPED =>
+            {
+                Err(CommandError::DroppedItems)
+            }
             Self::ImportPaths { paths, .. }
                 if paths.is_empty() || paths.len() > crate::vault::MAX_DROPPED =>
             {
@@ -641,6 +683,11 @@ impl Command {
             } if !path.is_absolute() => Err(CommandError::RelativePath),
             Self::OpenPictures { files, .. }
                 if files.is_empty() || files.len() > crate::previews::MAX_ASKED =>
+            {
+                Err(CommandError::NoSelection)
+            }
+            Self::OpenSavedPictures { messages }
+                if messages.is_empty() || messages.len() > crate::previews::MAX_ASKED =>
             {
                 Err(CommandError::NoSelection)
             }
@@ -677,6 +724,9 @@ impl Command {
                 | Self::CancelDownload { .. }
                 | Self::Exports
                 | Self::CancelExport { .. }
+                | Self::PauseSaved { .. }
+                | Self::CancelSaved { .. }
+                | Self::SavedStatus
                 | Self::CloseStream { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
@@ -719,6 +769,7 @@ impl Command {
                 | Self::DrainUploads
                 | Self::ImportFolder { .. }
                 | Self::ImportPaths { .. }
+                | Self::CancelSaved { .. }
                 | Self::UploadVersion { .. }
                 | Self::SyncStop { .. }
                 | Self::CreateFolder { .. }

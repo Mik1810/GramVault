@@ -1161,6 +1161,20 @@ impl Jobs {
         status
     }
 
+    /// Where on this PC the file `relative` of the preview shown is; None for
+    /// any other path, or once the preview is closed.
+    pub fn source(&self, vault: VaultId, preview: u64, relative: &str) -> Option<PathBuf> {
+        let job = self.lock();
+        let job = job.as_ref()?;
+        let Phase::Ready(plan) = &job.phase else {
+            return None;
+        };
+        (job.vault == vault && job.preview == preview)
+            .then(|| plan.items.iter().find(|item| item.relative == relative))
+            .flatten()
+            .map(|item| item.source.clone())
+    }
+
     /// Part of the changes of a preview, or of what was left out (`skipped`).
     pub fn page(&self, vault: VaultId, skipped: bool, offset: usize, limit: usize) -> Vec<Row> {
         let job = self.lock();

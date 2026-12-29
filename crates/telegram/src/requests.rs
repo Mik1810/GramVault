@@ -35,7 +35,12 @@ pub enum Error {
     #[error("request ID space exhausted")]
     IdExhausted,
     #[error("TDLib error {code} ({class:?}); description redacted")]
-    TdLib { code: i32, class: ErrorClass },
+    TdLib {
+        code: i32,
+        class: ErrorClass,
+        /// Seconds Telegram asks to wait before asking again.
+        wait: Option<u32>,
+    },
     #[error("native TDLib initialization or call failed")]
     Native,
     #[error("TDLib did not confirm close before the deadline")]
@@ -130,7 +135,11 @@ pub(crate) fn result(value: Value) -> Result<Response, Error> {
             400 | 404 | 406 => ErrorClass::Parameters,
             _ => ErrorClass::Other,
         };
-        return Err(Error::TdLib { code, class });
+        // Only a number is taken from the text.
+        let wait = (code == 429)
+            .then(|| message.rsplit(' ').next()?.parse().ok())
+            .flatten();
+        return Err(Error::TdLib { code, class, wait });
     }
     Ok(Response(value))
 }
@@ -161,9 +170,21 @@ mod tests {
         ] {
             let error =
                 result(json!({"@type":"error","code":code,"message":"secret"})).unwrap_err();
-            assert_eq!(error, Error::TdLib { code, class });
+            let wait = None;
+            assert_eq!(error, Error::TdLib { code, class, wait });
             assert!(!format!("{error:?} {error}").contains("secret"));
         }
+    }
+
+    #[test]
+    fn the_wait_telegram_asks_for_is_kept() {
+        let asked =
+            |message: &str| match result(json!({"@type":"error","code":429,"message":message})) {
+                Err(Error::TdLib { wait, .. }) => wait,
+                _ => panic!("an error"),
+            };
+        assert_eq!(asked("Too Many Requests: retry after 37"), Some(37));
+        assert_eq!(asked("Too Many Requests"), None);
     }
 
     #[test]
@@ -174,7 +195,8 @@ mod tests {
                 error,
                 Error::TdLib {
                     code: 400,
-                    class: ErrorClass::ApiCredentials
+                    class: ErrorClass::ApiCredentials,
+                    wait: None
                 }
             );
             assert!(error.to_string().contains("ApiCredentials"));
@@ -185,7 +207,8 @@ mod tests {
             other,
             Error::TdLib {
                 code: 400,
-                class: ErrorClass::Parameters
+                class: ErrorClass::Parameters,
+                wait: None
             }
         );
     }

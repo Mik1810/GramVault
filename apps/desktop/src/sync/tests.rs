@@ -84,6 +84,16 @@ fn one_sync_at_a_time_from_check_to_result() {
         ("ready", 1, 1, 1)
     );
     assert_eq!(jobs.page(archive.vault, false, 0, 10)[0].path, "a.txt");
+    // Only the files of this very preview can be looked at.
+    let source = |vault, preview, path| jobs.source(vault, preview, path);
+    assert_eq!(
+        source(archive.vault, preview, "a.txt"),
+        Some(root.join("Pictures").join("a.txt"))
+    );
+    assert_eq!(source(archive.vault, preview, "b.tmp"), None);
+    assert_eq!(source(archive.vault, preview, "../Pictures/a.txt"), None);
+    assert_eq!(source(archive.vault, first, "a.txt"), None);
+    assert_eq!(source(VaultId::new_random(), preview, "a.txt"), None);
     // Another archive sees nothing of it.
     assert!(jobs.confirm(VaultId::new_random(), preview).is_err());
 

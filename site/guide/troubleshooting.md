@@ -38,7 +38,7 @@ The keyring is locked: unlock it with its password when the system asks. If it a
 
 ### The Flatpak cannot see a file or a folder
 
-The Flatpak runs in a sandbox: it reaches your Downloads folder directly and any other file through the system's file picker, so pick files with **Upload files** or drag them into the window. For downloads in another folder, choose it in [Settings](./settings#downloads) with the picker.
+The Flatpak runs in a sandbox: it reaches your Downloads folder directly and any other file through the system's file picker, so pick files with **Upload**, **Files** or drag them into the window. For downloads in another folder, choose it in [Settings](./settings#downloads) with the picker.
 
 ### License or notices do not open
 

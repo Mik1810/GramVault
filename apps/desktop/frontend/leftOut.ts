@@ -20,8 +20,16 @@ export type LeftOutEntry = {
   state: 'ready' | 'changed' | 'blocked';
   reason: string | null;
   left_at: string;
+  /** What it is about is a folder. */
+  directory?: boolean;
+  /** Its file is on this PC, and a small picture can be made from it. */
+  local?: boolean;
+  /** The file in the archive whose picture Telegram may have. */
+  picture?: { node: string; version: string } | null;
 };
-export type LeftOutRow = { entry: LeftOutEntry; depth: number; blocked: string | null };
+export type LeftOutRow = { entry: LeftOutEntry; blocked: string | null };
+/** A folder to make again with what goes into it, the other changes, or those that cannot be made. */
+export type LeftOutGroup = { key: string; kind: 'folder' | 'others' | 'blocked'; folder: LeftOutEntry | null; path: string[]; files: LeftOutRow[] };
 
 /**
  * The rows in tree order: each folder followed by what goes into it. A change
@@ -34,11 +42,11 @@ export function leftOutRows(entries: readonly LeftOutEntry[]): LeftOutRow[] {
     if (entry.folder && byId.has(entry.folder)) children.set(entry.folder, [...(children.get(entry.folder) ?? []), entry]);
   }
   const rows: LeftOutRow[] = [];
-  const visit = (entry: LeftOutEntry, depth: number) => {
-    rows.push({ entry, depth, blocked: null });
-    for (const child of children.get(entry.operation) ?? []) visit(child, depth + 1);
+  const visit = (entry: LeftOutEntry) => {
+    rows.push({ entry, blocked: null });
+    children.get(entry.operation)?.forEach(visit);
   };
-  for (const entry of entries) if (!entry.folder || !byId.has(entry.folder)) visit(entry, 0);
+  for (const entry of entries) if (!entry.folder || !byId.has(entry.folder)) visit(entry);
   // Blocked: its own reason, or the first one up its folders and the creations it follows.
   for (const row of rows) {
     for (const id of [row.entry.operation, ...above(byId, row.entry.operation)]) {
@@ -47,6 +55,34 @@ export function leftOutRows(entries: readonly LeftOutEntry[]): LeftOutRow[] {
     }
   }
   return rows;
+}
+
+/** The rows as the window shows them, those that cannot be made again last. */
+export function leftOutGroups(rows: readonly LeftOutRow[]): LeftOutGroup[] {
+  const free = rows.filter((row) => !row.blocked);
+  const folders = new Map(free.filter(({ entry }) => entry.kind === 'folder').map(({ entry }) => [entry.operation, entry]));
+  const pathOf = (folder: LeftOutEntry): string[] => {
+    const path: string[] = [];
+    const seen = new Set<string>();
+    for (let at: LeftOutEntry | undefined = folder; at && !seen.has(at.operation); at = at.folder ? folders.get(at.folder) : undefined) {
+      seen.add(at.operation);
+      path.unshift(at.name ?? '');
+    }
+    return path;
+  };
+  const rest = free.filter(({ entry }) => entry.kind !== 'folder');
+  const inside = (folder: string) => rest.filter(({ entry }) => entry.folder === folder);
+  const groups: LeftOutGroup[] = [...folders.values()].map((folder) => ({ key: folder.operation, kind: 'folder', folder, path: pathOf(folder), files: inside(folder.operation) }));
+  const others = rest.filter(({ entry }) => !entry.folder || !folders.has(entry.folder));
+  const blocked = rows.filter((row) => row.blocked);
+  if (others.length) groups.push({ key: 'others', kind: 'others', folder: null, path: [], files: others });
+  if (blocked.length) groups.push({ key: 'blocked', kind: 'blocked', folder: null, path: [], files: blocked });
+  return groups;
+}
+
+/** Ticks or unticks several changes, each as `toggle` does. */
+export function toggleAll(rows: readonly LeftOutRow[], selected: ReadonlySet<string>, operations: readonly string[], on: boolean): Set<string> {
+  return operations.reduce((next, operation) => toggle(rows, next, operation, on), new Set(selected));
 }
 
 /** What a change needs first: its folders and the creations it follows, transitively. */

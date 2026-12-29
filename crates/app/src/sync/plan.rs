@@ -241,7 +241,7 @@ fn hidden(name: &str, metadata: &Metadata) -> bool {
 
 /// A cloud file whose content is not here (OneDrive and the like): reading it
 /// would download it.
-pub(super) fn online_only(metadata: &Metadata) -> bool {
+pub(crate) fn online_only(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         // Offline, recall on open, recall on data access.

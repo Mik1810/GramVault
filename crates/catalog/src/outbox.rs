@@ -12,6 +12,7 @@ use crate::{
 use gramvault_domain::{commands::Action, errors::ConflictReason, *};
 use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::path::PathBuf;
 pub use types::*;
 
 /// A data document of purged content, still to delete from the channel.
@@ -273,6 +274,8 @@ pub struct PendingClaim {
     pub created: Option<(NodeId, bool)>,
     pub edited: Option<NodeId>,
     pub place: Option<(NodeId, LogicalName)>,
+    /// The file on this PC an upload reads.
+    pub source: Option<PathBuf>,
 }
 
 /// The claims of every operation still waiting for the channel, read in one
@@ -299,6 +302,10 @@ pub(crate) fn pending_claims(
         let created = match &intention.command.action {
             Action::CreateFile { node_id, .. } => Some((*node_id, false)),
             Action::CreateDirectory { node_id, .. } => Some((*node_id, true)),
+            _ => None,
+        };
+        let source = match intention.data {
+            DataPlan::Upload { source } => Some(source),
             _ => None,
         };
         let (edited, place) = match intention.command.action {
@@ -337,6 +344,7 @@ pub(crate) fn pending_claims(
             created,
             edited,
             place,
+            source,
         });
     }
     Ok(claims)

@@ -652,6 +652,31 @@ pub async fn open_pictures(
     listed.ok_or_else(|| UserError::new(Code::TelegramSlow))
 }
 
+/// The small picture of a file in the Saved Messages listed by the last
+/// `open_saved_pictures`: a JPEG, or nothing.
+#[tauri::command]
+pub async fn take_saved_picture(
+    state: tauri::State<'_, LiveState>,
+    message: i64,
+) -> Result<tauri::ipc::Response, UserError> {
+    let picture = state.core.saved_pictures.clone().take(message).await;
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
+}
+
+/// Looks for the small pictures of the files in some Saved Messages.
+#[tauri::command]
+pub async fn open_saved_pictures(
+    state: tauri::State<'_, LiveState>,
+    messages: Vec<i64>,
+) -> Result<serde_json::Value, UserError> {
+    state
+        .core
+        .request(Command::OpenSavedPictures { messages })
+        .await?;
+    let listed = state.core.saved_pictures.clone().listed().await;
+    listed.ok_or_else(|| UserError::new(Code::TelegramSlow))
+}
+
 /// Whether uploaded photos and films carry a small picture (#121): the
 /// setting is the window's, which tells it when it opens.
 #[tauri::command]
@@ -1192,6 +1217,40 @@ pub fn sync_page(
     Ok(state
         .sync
         .page(sync_archive(&state)?.vault, skipped, offset, limit))
+}
+
+/// The small picture of a file in the preview, made from the file itself: a
+/// JPEG, or nothing.
+#[tauri::command]
+pub async fn sync_picture(
+    state: tauri::State<'_, LiveState>,
+    preview: u64,
+    path: String,
+) -> Result<tauri::ipc::Response, UserError> {
+    let vault = sync_archive(&state)?.vault;
+    let source = state.sync.source(vault, preview, &path);
+    let pictures = state.core.local_pictures.clone();
+    let picture = match (source, pictures) {
+        (Some(source), Some(pictures)) => pictures.picture(source).await,
+        _ => None,
+    };
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
+}
+
+/// The small picture of the file of a change left out, as listed last: made
+/// from the file on this PC, a JPEG, or nothing.
+#[tauri::command]
+pub async fn left_out_picture(
+    state: tauri::State<'_, LiveState>,
+    operation: gramvault_domain::OperationId,
+) -> Result<tauri::ipc::Response, UserError> {
+    let source = state.core.left_out_files.get(operation);
+    let pictures = state.core.local_pictures.clone();
+    let picture = match (source, pictures) {
+        (Some(source), Some(pictures)) => pictures.picture(source).await,
+        _ => None,
+    };
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
 }
 
 #[tauri::command]

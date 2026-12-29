@@ -21,6 +21,8 @@ pub struct Snapshot {
     pub checkpointing: bool,
     /// The archive check going on (#124).
     pub check: Option<CheckState>,
+    /// Files of the Saved Messages being brought in, until all are.
+    pub saved: Option<crate::vault::SavedProgress>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
     pub connection: String,
     /// The signed-in Telegram account, for the File Explorer folders (#52).
@@ -77,6 +79,7 @@ impl Snapshot {
             busy,
             checkpointing: false,
             check: None,
+            saved: None,
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
             pending_operations: work.operations,
@@ -102,6 +105,7 @@ impl Snapshot {
             busy: None,
             checkpointing: false,
             check: None,
+            saved: None,
             connection: "Unknown".into(),
             account_id: None,
             pending_operations: None,

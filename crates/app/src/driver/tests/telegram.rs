@@ -35,6 +35,10 @@ struct Message {
 }
 
 struct State {
+    /// The Saved Messages: the content of each, by id.
+    saved: BTreeMap<i64, Value>,
+    /// The next requests of this kind are refused, for these seconds.
+    flood: Option<(&'static str, u32)>,
     files_root: PathBuf,
     files: BTreeMap<i64, File>,
     messages: BTreeMap<i64, Message>,
@@ -85,6 +89,15 @@ impl State {
         value
     }
 
+    fn saved_message(&self, id: i64) -> Value {
+        let mut content = self.saved[&id].clone();
+        if let Some(file) = content["document"]["document"].as_i64() {
+            content["document"]["document"] = self.file(file);
+        }
+        json!({"@type":"message","id":id,"chat_id":ACCOUNT,"date":id >> 20,"can_be_saved":true,
+            "content":content})
+    }
+
     fn chat(&self) -> Value {
         let last = self.messages.keys().last().map(|id| self.message(*id));
         json!({"@type":"chat","id":CHAT,"title":"Test","last_message":last,
@@ -124,6 +137,10 @@ impl State {
         if self.fail == Some(kind.as_str()) {
             return vec![json!({"@type":"error","code":500,"message":"Internal"})];
         }
+        if let Some((_, seconds)) = self.flood.take_if(|(at, _)| *at == kind) {
+            let message = format!("Too Many Requests: retry after {seconds}");
+            return vec![json!({"@type":"error","code":429,"message":message})];
+        }
         let ok = || json!({"@type":"ok"});
         let missing = || json!({"@type":"error","code":404,"message":"Not Found"});
         let file = request["file_id"].as_i64().unwrap_or(0);
@@ -139,6 +156,20 @@ impl State {
             "getChatMember" => json!({"@type":"chatMember",
                 "member_id":{"@type":"messageSenderUser","user_id":ACCOUNT},
                 "status":{"@type":"chatMemberStatusCreator","is_member":true}}),
+            "createPrivateChat" if request["user_id"] == ACCOUNT => json!({"@type":"chat",
+                "id":ACCOUNT,"title":"Me","positions":[],
+                "type":{"@type":"chatTypePrivate","user_id":ACCOUNT}}),
+            "getChatHistory" if request["chat_id"] == ACCOUNT => {
+                let from = request["from_message_id"].as_i64().unwrap();
+                let ids = self.saved.keys().rev().filter(|id| **id < from);
+                // Fewer than asked for, as Telegram may do.
+                let found: Vec<Value> = ids.take(3).map(|id| self.saved_message(*id)).collect();
+                json!({"@type":"messages","total_count":self.saved.len(),"messages":found})
+            }
+            "getMessage" if request["chat_id"] == ACCOUNT => match request["message_id"].as_i64() {
+                Some(id) if self.saved.contains_key(&id) => self.saved_message(id),
+                _ => missing(),
+            },
             "getChatHistory" => {
                 let from = request["from_message_id"].as_i64().unwrap();
                 let limit = request["limit"].as_u64().unwrap() as usize;
@@ -269,6 +300,8 @@ impl Telegram {
         };
         let telegram = Self {
             state: Arc::new(Mutex::new(State {
+                saved: BTreeMap::new(),
+                flood: None,
                 files_root: PathBuf::new(),
                 files: BTreeMap::new(),
                 messages: BTreeMap::from([(1 << 20, created)]),
@@ -368,6 +401,45 @@ impl Telegram {
                 self.wire.push(update);
             }
         }
+    }
+
+    fn save(&self, content: Value) -> i64 {
+        let mut state = self.lock();
+        let id = state.saved.keys().last().copied().unwrap_or(0) + (1 << 20);
+        state.saved.insert(id, content);
+        id
+    }
+
+    /// A message with a file in the Saved Messages. Gives its id.
+    pub(super) fn save_file(&self, name: &str, bytes: &[u8]) -> i64 {
+        let file = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+        let whole = File {
+            bytes: bytes.to_vec(),
+            path: None,
+            wanted: false,
+        };
+        self.lock().files.insert(file, whole);
+        self.save(json!({"@type":"messageDocument",
+            "document":{"@type":"document","file_name":name,"document":file},
+            "caption":{"@type":"formattedText","text":""}}))
+    }
+
+    /// One without a file.
+    pub(super) fn save_text(&self) -> i64 {
+        self.save(json!({"@type":"messageText"}))
+    }
+
+    pub(super) fn saved(&self) -> usize {
+        self.lock().saved.len()
+    }
+
+    pub(super) fn unsave(&self, message: i64) {
+        self.lock().saved.remove(&message);
+    }
+
+    /// The next request of this kind is refused, for these seconds.
+    pub(super) fn flood(&self, kind: &'static str, seconds: u32) {
+        self.lock().flood = Some((kind, seconds));
     }
 
     /// The session ends from another device.

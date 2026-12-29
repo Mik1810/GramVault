@@ -184,6 +184,7 @@ fn what_is_already_queued_is_not_listed_again() {
     let pending_folder = NodeId::new_random();
     let folder_operation = OperationId::new_random();
     let claim = |operation, created, edited, name: &str| PendingClaim {
+        source: None,
         operation,
         created,
         edited,
@@ -203,6 +204,7 @@ fn what_is_already_queued_is_not_listed_again() {
             "Waiting",
         ),
         PendingClaim {
+            source: None,
             operation: OperationId::new_random(),
             created: None,
             edited: Some(edited),
@@ -265,6 +267,7 @@ fn a_target_still_on_its_way_takes_the_files() {
     let mut bed = Bed::new();
     let (node, operation) = (NodeId::new_random(), OperationId::new_random());
     bed.view.pending = vec![PendingClaim {
+        source: None,
         operation,
         created: Some((node, true)),
         edited: None,

@@ -100,6 +100,7 @@ enum Request {
     Reserve(VaultId, Timestamp, Reply<Option<OperationSnapshot>>),
     NodeContent(VaultId, NodeId, Reply<ContentRef>),
     VersionContent(VaultId, NodeId, VersionId, Reply<ContentRef>),
+    CurrentVersion(VaultId, NodeId, Reply<Option<VersionId>>),
     DownloadChange(VaultId, DownloadChange, Reply<usize>),
     Downloads(VaultId, bool, u16, Reply<Vec<DownloadJob>>),
     DownloadCount(VaultId, Reply<u64>),
@@ -295,6 +296,13 @@ impl CatalogHandle {
     ) -> Result<ContentRef, CatalogError> {
         self.call(|r| Request::VersionContent(vault, node, version, r))
             .await
+    }
+    pub async fn current_version(
+        &self,
+        vault: VaultId,
+        node: NodeId,
+    ) -> Result<Option<VersionId>, CatalogError> {
+        self.call(|r| Request::CurrentVersion(vault, node, r)).await
     }
     pub async fn blob_content(
         &self,
@@ -896,6 +904,9 @@ impl Catalog {
                         }
                         Request::VersionContent(v, n, version, r) => {
                             let _ = r.send(content::version_content(&conn, v, n, version));
+                        }
+                        Request::CurrentVersion(v, n, r) => {
+                            let _ = r.send(content::current_version(&conn, v, n));
                         }
                         Request::NodeContent(v, n, r) => {
                             let _ = r.send(content::node_content(&conn, v, n));

@@ -49,7 +49,8 @@ GramVault puts a real file system on top of that channel:
 | | |
 | --- | --- |
 | 📁 **Folders** | Nested folders, address bar, folder tree and columns for name, type, size and date |
-| ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload files and Upload folder |
+| ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload |
+| 📥 **Import from Telegram** | Bring the files of your Saved Messages into the archive, in the background; the originals stay where they are |
 | 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs, leaving out the subfolders and extensions you choose; nothing is ever deleted |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
 | 🎬 **Watch and listen** | Play films and music from the archive without downloading them first (Windows, and Linux with the .deb or the Flatpak) |
@@ -117,6 +118,7 @@ Downloaded files go to your Downloads folder, or the one you choose in Settings,
 GramVault has no servers of its own. It collects no statistics, sends no telemetry and receives no data: it talks to Telegram, from your PC. Only if you turn on the check for new versions, it also asks GitHub at each launch whether a newer version is out, and downloads it from GitHub when you choose to install it.
 
 - **What goes to Telegram:** your files and the documents that track the structure of the archive. If you turn on encryption when creating the archive, GramVault encrypts both before sending them to your private channel.
+- **What it reads on Telegram:** the archive's channel. Your Saved Messages are read only when you open **Upload**, **Saved Messages**, and to bring in the files you chose there.
 - **What stays on your PC:** the catalog, the Telegram session, your API credentials and the copies of downloaded files. Session and credentials are encrypted for your user account, by Windows or on Linux with the system keyring, so another user or another PC cannot read them.
 - **Your own sign-out:** "Sign out of Telegram" in Settings ends the session on this PC. Uninstalling GramVault deletes neither the data folder nor the files in the channel (a copy from the Microsoft Store, on a PC that never had the installer, keeps its data folder inside the app, and Windows deletes it with the app); to remove everything from the PC, also delete `%LOCALAPPDATA%\GramVault` (on Linux `~/.local/share/gramvault`; the Flatpak removes its own folder with `flatpak uninstall --delete-data io.github.Mik1810.GramVault`).
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.

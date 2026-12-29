@@ -13,7 +13,7 @@ use crate::recovery::{
 use crate::stream::{OpenStream, Player};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
-use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, checkpoint_json};
+use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, SavedImport, checkpoint_json};
 use gramvault_domain::{JobId, NodeId, Revision, VaultId, VersionId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
@@ -67,6 +67,14 @@ pub trait DriverSink<I> {
     fn pictures(&self) -> Option<crate::previews::Pictures> {
         None
     }
+    /// Where it takes those of the files in the Saved Messages, by message.
+    fn saved_pictures(&self) -> Option<crate::previews::Pictures<i64>> {
+        None
+    }
+    /// Where the files of the changes left out are told to the window.
+    fn left_out_files(&self) -> Option<crate::previews::LeftOutFiles> {
+        None
+    }
     /// STORAGE-03: a realignment is about to rebuild and replace the catalog
     /// of `vault` (Some), or is over (None). A window that keeps the catalog
     /// open lets it go meanwhile: Windows renames no open file.
@@ -84,6 +92,9 @@ pub const QUEUE_FAILED: &str = "queue_failed";
 
 /// Pause of the queue after the session revoked the write authority.
 const STOP_PAUSE: Duration = Duration::from_secs(2);
+
+/// Label of the end of an import from the Saved Messages.
+pub const SAVED_IMPORT: &str = "saved_import";
 
 /// Label of the automatic completion of pending operations.
 pub const BACKGROUND_DRAIN: &str = "background_drain";
@@ -130,6 +141,8 @@ struct Ongoing<I> {
     reads: Reads<I>,
     /// The queue of downloads.
     downloads: DownloadRunner,
+    /// What comes from the Saved Messages; None without an archive.
+    saved: Option<SavedImport>,
     work: Work,
     /// The state last published.
     shown: Option<Snapshot>,
@@ -177,6 +190,7 @@ pub async fn run<I>(
         },
         reads: Reads::default(),
         downloads: DownloadRunner::default(),
+        saved: None,
         work: Work::default(),
         shown: None,
     };
@@ -238,6 +252,8 @@ async fn drive<I>(
     // arrive as updates (STORAGE-02), and the read-only state last reported.
     let mut open_chat = None::<i64>;
     let mut known_read_only = Value::Null;
+    // More files of the Saved Messages may be had at once.
+    let mut saved_ready = false;
     loop {
         let Ongoing {
             vault,
@@ -247,6 +263,7 @@ async fn drive<I>(
             watching,
             reads,
             downloads,
+            saved,
             work,
             shown,
         } = &mut *ongoing;
@@ -310,6 +327,7 @@ async fn drive<I>(
         let mut snapshot = Snapshot::of(live, challenge, vault.as_ref(), None, *work, task);
         snapshot.checkpointing = checkpoints.asked_for();
         snapshot.check = checks.state(live);
+        snapshot.saved = saved.as_ref().and_then(SavedImport::progress);
         if shown.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             *shown = Some(snapshot);
@@ -325,10 +343,16 @@ async fn drive<I>(
         // With work queued the next step comes as soon as it is worth it.
         // File Explorer requests (#52) are picked up within REFRESH, then
         // followed as often as downloads.
-        let tick = if reads.ready() {
+        let tick = if reads.ready() || saved_ready {
             Duration::from_millis(1)
         } else if reads.busy() || !hydrating.is_empty() || queue_ready {
             READ_POLL
+        } else if saved.as_ref().is_some_and(SavedImport::working) {
+            if work.total().unwrap_or(0) > 0 {
+                step_wait.min(READ_POLL)
+            } else {
+                READ_POLL
+            }
         } else if let Some(pace) = checks.pace() {
             pace
         } else if work.total().unwrap_or(0) > 0 {
@@ -374,6 +398,28 @@ async fn drive<I>(
                     Ok(false) => {}
                     Err(error) => {
                         tracing::warn!(event = "download_queue_step_failed", error = %error)
+                    }
+                }
+            }
+            saved_ready = false;
+            if let (Some(open), Some(import)) = (vault.as_ref(), saved.as_mut())
+                && import.active()
+                && channel_check.due(open.vault(), Instant::now()) != Some(CheckKind::Startup)
+            {
+                match open.step_saved(live, import).await {
+                    Ok(step) => {
+                        saved_ready = step.changed && import.working();
+                        if step.changed {
+                            *work = Work::of(Some(open)).await;
+                            sink.catalog_changed();
+                        }
+                        if let Some(report) = step.ended {
+                            sink.background(SAVED_IMPORT, Ok(report));
+                        }
+                    }
+                    Err(error) => {
+                        import.rest();
+                        tracing::warn!(event = "saved_import_step_failed", error = %error);
                     }
                 }
             }
@@ -572,13 +618,17 @@ async fn drive<I>(
                             sink.background(QUEUE_FAILED, Ok(json!({ "failed": failed })));
                         }
                         if before > 0 && work.total() == Some(0) {
-                            sink.background(
-                                BACKGROUND_DRAIN,
-                                Ok(json!({
-                                    "all_confirmed": failed_in_batch == 0,
-                                    "failed": failed_in_batch,
-                                })),
-                            );
+                            // One file after the other: told once, at the end.
+                            let more = saved.as_ref().is_some_and(SavedImport::active);
+                            if !more {
+                                sink.background(
+                                    BACKGROUND_DRAIN,
+                                    Ok(json!({
+                                        "all_confirmed": failed_in_batch == 0,
+                                        "failed": failed_in_batch,
+                                    })),
+                                );
+                            }
                             failed_in_batch = 0;
                         }
                     }

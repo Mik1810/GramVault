@@ -1,0 +1,780 @@
+//! Files of the user's Saved Messages brought into the archive: downloaded
+//! one at a time into a folder of ours, then uploaded through the queue as
+//! any other file. The originals are never touched.
+//!
+//! What was chosen is on the disk before anything is downloaded, with every
+//! identifier, in `config/saved-messages.json`: closing the app neither loses
+//! nor repeats a file. The data folder is the account's and the archive's
+//! own, so the notes of another are never read.
+use super::{LiveVault, VaultError, notes::Notes};
+use crate::{
+    folders::{derived, numbered},
+    live_session::{LiveError, LiveSession},
+    remote::RemoteError,
+    session::Connection,
+    transfers::{MirrorStep, StagingError, UploadError, forget_stall, mirror_step, stop_mirror},
+};
+use gramvault_catalog::{
+    CatalogError,
+    outbox::{DataPlan, Intention, OperationState},
+};
+use gramvault_domain::{
+    BlobId, DomainError, JobId, LogicalName, NodeId, NodeKind, OperationId, VersionId,
+    commands::{Action, Command},
+};
+use gramvault_telegram::{
+    requests::{Error, ErrorClass, Request},
+    saved::{self, SavedFile},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+/// Files waiting to be uploaded, downloaded ahead of the one being sent: many
+/// small ones, or a single large one. Their copies are on this PC until then.
+const AHEAD_FILES: usize = 8;
+const AHEAD_BYTES: u64 = 64 * 1024 * 1024;
+/// How often a file that does not come is asked for, and the first wait.
+const TRIES: u32 = 5;
+const TRY_AGAIN: Duration = Duration::from_secs(5);
+
+/// A file chosen in the window, with the name it gets.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedChoice {
+    pub message: i64,
+    pub name: LogicalName,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Waiting,
+    /// In the queue of the uploads.
+    Queued,
+    Imported,
+    Failed(String),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Item {
+    /// Every identifier of the new file derives from it.
+    id: JobId,
+    message: i64,
+    parent: NodeId,
+    name: LogicalName,
+    size: u64,
+    state: State,
+}
+
+impl Item {
+    fn derive(&self, role: &[u8]) -> [u8; 16] {
+        derived(self.id, role, "")
+    }
+
+    fn operation(&self) -> Result<OperationId, CatalogError> {
+        Ok(OperationId::from_bytes(self.derive(b"op"))?)
+    }
+
+    fn node(&self) -> Result<NodeId, CatalogError> {
+        Ok(NodeId::from_bytes(self.derive(b"node"))?)
+    }
+
+    fn active(&self) -> bool {
+        matches!(self.state, State::Waiting | State::Queued)
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Noted {
+    paused: bool,
+    /// In the order they are imported.
+    items: Vec<Item>,
+    /// The messages imported so far, and the file each became.
+    imported: BTreeMap<i64, NodeId>,
+}
+
+/// The file being downloaded.
+struct Current {
+    item: JobId,
+    file: i32,
+    size: u64,
+    received: u64,
+}
+
+/// How the import is doing, for the state of the driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SavedProgress {
+    pub paused: bool,
+    pub done: u64,
+    pub total: u64,
+}
+
+pub(crate) struct SavedImport {
+    notes: Notes<Noted>,
+    noted: Noted,
+    folder: PathBuf,
+    current: Option<Current>,
+    /// TDLib knows the chat in this session.
+    known: bool,
+    tries: u32,
+    not_before: Option<Instant>,
+    /// The wait Telegram asked for: the user cannot shorten it.
+    flood: Option<Instant>,
+    /// The notes could not be read: they are not written over.
+    unread: bool,
+    losses: u64,
+}
+
+/// What a step did.
+#[derive(Default)]
+pub(crate) struct SavedStep {
+    /// The queue or the archive changed.
+    pub(crate) changed: bool,
+    /// All of it is over: what to tell the user.
+    pub(crate) ended: Option<Value>,
+}
+
+/// Why a file did not come.
+enum Refusal {
+    Gone,
+    /// To be asked again after a while, that Telegram may have said.
+    Later(Option<Duration>),
+}
+
+impl SavedImport {
+    fn save(&self) -> Result<(), VaultError> {
+        if self.unread {
+            return Err(VaultError::Io);
+        }
+        let noted = self.noted.clone();
+        let empty = noted.items.is_empty() && noted.imported.is_empty();
+        let change = |all: &mut Vec<Noted>| *all = if empty { Vec::new() } else { vec![noted] };
+        self.notes.change(change).map_err(|_| VaultError::Io)
+    }
+
+    /// Where a failed write only costs doing a step again.
+    fn keep(&self) {
+        if self.save().is_err() {
+            tracing::warn!(event = "saved_import_not_noted");
+        }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.noted.items.iter().any(Item::active)
+    }
+
+    /// Something to do at the next look, and not only to wait for the user.
+    pub(crate) fn working(&self) -> bool {
+        let mut items = self.noted.items.iter();
+        items.any(|item| item.state == State::Queued || item.active() && !self.noted.paused)
+    }
+
+    pub(crate) fn progress(&self) -> Option<SavedProgress> {
+        let items = &self.noted.items;
+        self.active().then(|| SavedProgress {
+            paused: self.noted.paused,
+            done: items.iter().filter(|item| !item.active()).count() as u64,
+            total: items.len() as u64,
+        })
+    }
+
+    /// Every file of it, for the window that shows them.
+    pub(crate) fn view(&self) -> Value {
+        let item = |item: &Item| {
+            let current = self.current.as_ref().filter(|now| now.item == item.id);
+            let (state, reason) = match &item.state {
+                State::Waiting if current.is_some() => ("downloading", None),
+                State::Waiting => ("waiting", None),
+                State::Queued => ("uploading", None),
+                State::Imported => ("imported", None),
+                State::Failed(reason) => ("failed", Some(reason)),
+            };
+            json!({
+                "message": item.message, "name": item.name, "size": item.size, "state": state,
+                "reason": reason, "received": current.map(|now| now.received),
+            })
+        };
+        let items: Vec<Value> = self.noted.items.iter().map(item).collect();
+        json!({ "active": self.active(), "paused": self.noted.paused, "items": items })
+    }
+
+    fn source(&self, item: &Item) -> PathBuf {
+        // Never the name the sender gave it.
+        self.folder.join(item.id.to_string())
+    }
+
+    fn settle(&mut self, at: usize, state: State) {
+        let _ = std::fs::remove_file(self.source(&self.noted.items[at]));
+        let item = &mut self.noted.items[at];
+        if state == State::Imported
+            && let Ok(node) = item.node()
+        {
+            self.noted.imported.insert(item.message, node);
+        }
+        item.state = state;
+    }
+
+    /// Room on this PC for one more, before those in the queue are sent.
+    fn room(&self, size: u64) -> bool {
+        let queued = (self.noted.items.iter()).filter(|item| item.state == State::Queued);
+        let (files, bytes) = queued.fold((0, 0_u64), |(files, bytes), item| {
+            (files + 1, bytes.saturating_add(item.size))
+        });
+        files == 0 || files < AHEAD_FILES && bytes.saturating_add(size) <= AHEAD_BYTES
+    }
+
+    /// Its queue is gone, as after a realignment, which lists what it left
+    /// out: importing it again too would make doubles. It may still need the
+    /// copies.
+    pub(crate) fn forget_queue(&mut self) {
+        for at in 0..self.noted.items.len() {
+            if self.noted.items[at].state == State::Queued {
+                self.noted.items[at].state = State::Failed("cancelled".into());
+            }
+        }
+        self.keep();
+    }
+
+    /// Something on this PC went wrong: not again at once.
+    pub(crate) fn rest(&mut self) {
+        self.not_before = Some(Instant::now() + TRY_AGAIN * 6);
+    }
+
+    /// Lets go of the file being downloaded: TDLib keeps what it has of it.
+    pub(crate) async fn stop(&mut self, live: &mut LiveSession) {
+        if let Some(current) = self.current.take() {
+            stop_mirror(live, current.file).await;
+        }
+    }
+}
+
+async fn ask(live: &mut LiveSession, request: Value) -> Result<Value, LiveError> {
+    let answer = live.perform(Request::new(request)?).await?;
+    Ok(answer.payload().clone())
+}
+
+fn refusal(error: &LiveError) -> Refusal {
+    match error {
+        LiveError::Telegram(Error::TdLib {
+            class: ErrorClass::Parameters,
+            ..
+        }) => Refusal::Gone,
+        LiveError::Telegram(Error::TdLib { wait, .. }) => {
+            Refusal::Later(wait.map(|seconds| Duration::from_secs(seconds.into())))
+        }
+        _ => Refusal::Later(None),
+    }
+}
+
+impl LiveVault {
+    pub(crate) async fn saved_import(&self, live: &LiveSession) -> SavedImport {
+        let notes = Notes::<Noted>::new(self.paths.config.join("saved-messages.json"));
+        let mut unread = false;
+        let mut noted = notes.all().map_or_else(
+            |error| {
+                unread = true;
+                tracing::warn!(event = "saved_import_not_read", error = %error);
+                Noted::default()
+            },
+            |mut all| all.pop().unwrap_or_default(),
+        );
+        // How the last one ended has been told.
+        if !noted.items.iter().any(Item::active) {
+            noted.items.clear();
+            noted.paused = false;
+        }
+        let mut import = SavedImport {
+            notes,
+            noted,
+            folder: self.paths.vault_root.join("saved-messages"),
+            current: None,
+            known: false,
+            tries: 0,
+            not_before: None,
+            flood: None,
+            unread,
+            losses: live.session().losses(),
+        };
+        // Queued just before the app was closed, and not noted.
+        for item in &mut import.noted.items {
+            if item.state == State::Waiting
+                && let Ok(operation) = item.operation()
+                && self
+                    .handle()
+                    .operation(self.vault(), operation)
+                    .await
+                    .is_ok()
+            {
+                item.state = State::Queued;
+            }
+        }
+        self.tidy_saved(&import).await;
+        import
+    }
+
+    /// Removes the copies nothing needs any more: left by a crash, cancelled,
+    /// or that could not be removed at the time.
+    async fn tidy_saved(&self, import: &SavedImport) {
+        let entries = std::fs::read_dir(&import.folder).into_iter().flatten();
+        let mut copies: HashSet<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        for item in import.noted.items.iter().filter(|item| item.active()) {
+            copies.remove(&import.source(item));
+        }
+        if copies.is_empty() {
+            return;
+        }
+        // An upload to send, or that a realignment left out, reads its copy.
+        let (Ok(claims), Ok(changes)) = (
+            self.handle().pending_claims(self.vault()).await,
+            self.changes().await,
+        ) else {
+            return;
+        };
+        let sources = claims.into_iter().map(|claim| claim.source);
+        let sources = sources.chain(changes.into_iter().map(|change| change.source));
+        for source in sources.flatten() {
+            copies.remove(&source);
+        }
+        for copy in copies {
+            if std::fs::remove_file(copy).is_err() {
+                tracing::warn!(event = "saved_import_copy_kept");
+            }
+        }
+    }
+
+    /// Whether the archive still has the file this message became.
+    async fn has_saved(&self, import: &SavedImport, message: i64) -> Result<bool, VaultError> {
+        let Some(node) = import.noted.imported.get(&message) else {
+            return Ok(false);
+        };
+        let node = self.handle().node(self.vault(), *node).await?;
+        Ok(node.is_some_and(|node| !node.trashed))
+    }
+
+    async fn know_chat(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+    ) -> Result<i64, LiveError> {
+        let account =
+            (live.session().account_id()).ok_or(crate::session::SessionError::NotAuthorized)?;
+        if !import.known {
+            ask(live, saved::open_chat(account)).await?;
+            import.known = true;
+        }
+        Ok(account)
+    }
+
+    /// The files among some messages before the message `before`, newest first,
+    /// and where the next ones start: there may be none in many messages. One
+    /// request to Telegram, so that the other commands do not wait.
+    pub(crate) async fn saved_files(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+        before: Option<i64>,
+    ) -> Result<Value, VaultError> {
+        let account = self.know_chat(live, import).await?;
+        let answer = ask(live, saved::page(account, before)).await?;
+        let messages = answer["messages"].as_array().cloned().unwrap_or_default();
+        let older = |message: &&Value| {
+            let id = message["id"].as_i64();
+            id.is_some_and(|id| before.is_none_or(|before| id < before))
+        };
+        let messages: Vec<&Value> = messages.iter().filter(older).collect();
+        // A short page is not the end: only one without older messages is.
+        let next = messages.iter().filter_map(|m| m["id"].as_i64()).min();
+        let mut files: Vec<Value> = Vec::new();
+        for file in (messages.iter()).filter_map(|message| saved::file_of(message)) {
+            let imported = self.has_saved(import, file.message).await?;
+            let mut file = serde_json::to_value(&file).map_err(|_| VaultError::Io)?;
+            file["imported"] = json!(imported);
+            files.push(file);
+        }
+        Ok(json!({ "vault_id": self.vault(), "files": files, "next": next }))
+    }
+
+    /// Adds the files chosen, from the newest. They are on the disk when this
+    /// returns.
+    pub(crate) async fn start_saved(
+        &self,
+        import: &mut SavedImport,
+        choices: Vec<SavedChoice>,
+        parent: Option<NodeId>,
+    ) -> Result<Value, VaultError> {
+        let parent = parent.unwrap_or(self.seed.root_id);
+        let folder = self.handle().node(self.vault(), parent).await?;
+        if folder.is_none_or(|node| node.trashed || node.kind != NodeKind::Directory) {
+            return Err(CatalogError::Domain(DomainError::MissingParent { parent }).into());
+        }
+        let mut choices = choices;
+        let mut known = HashSet::new();
+        for choice in &choices {
+            if self.has_saved(import, choice.message).await? {
+                known.insert(choice.message);
+            }
+        }
+        choices.retain(|choice| !known.contains(&choice.message));
+        let before = import.noted.clone();
+        if !import.active() {
+            import.noted.items.clear();
+            import.noted.paused = false;
+        }
+        choices.sort_by_key(|choice| std::cmp::Reverse(choice.message));
+        choices.dedup_by_key(|choice| choice.message);
+        let items = &mut import.noted.items;
+        let mut added = 0;
+        for choice in choices {
+            if (items.iter()).any(|item| item.message == choice.message && item.active()) {
+                continue;
+            }
+            items.retain(|item| item.message != choice.message);
+            items.push(Item {
+                id: JobId::new_random(),
+                message: choice.message,
+                parent,
+                name: choice.name,
+                size: choice.size,
+                state: State::Waiting,
+            });
+            added += 1;
+        }
+        if let Err(error) = import.save() {
+            import.noted = before;
+            return Err(error);
+        }
+        Ok(json!({ "added": added }))
+    }
+
+    /// What is being uploaded is finished; a download goes on later from
+    /// where it was.
+    pub(crate) async fn pause_saved(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+        paused: bool,
+    ) -> Result<(), VaultError> {
+        let before = std::mem::replace(&mut import.noted.paused, paused);
+        if let Err(error) = import.save() {
+            import.noted.paused = before;
+            return Err(error);
+        }
+        if paused {
+            import.stop(live).await;
+        } else {
+            (import.tries, import.not_before) = (0, None);
+        }
+        Ok(())
+    }
+
+    /// The files already in the archive stay.
+    pub(crate) async fn cancel_saved(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+    ) -> Result<(), VaultError> {
+        let before = import.noted.clone();
+        import
+            .noted
+            .items
+            .retain(|item| item.state != State::Waiting);
+        import.noted.paused = false;
+        if let Err(error) = import.save() {
+            import.noted = before;
+            return Err(error);
+        }
+        if let Some(current) = import.current.take() {
+            stop_mirror(live, current.file).await;
+            crate::transfers::release_tdlib_copy(live, current.file).await;
+        }
+        for item in import.noted.items.clone() {
+            // One Telegram may have by now is looked at until that is known.
+            if item.state == State::Queued
+                && let Ok(operation) = item.operation()
+            {
+                self.cancel_operation(live, operation).await?;
+            }
+        }
+        self.settle_saved(import).await?;
+        self.tidy_saved(import).await;
+        Ok(())
+    }
+
+    /// Looks at the uploads of it. Whether anything changed.
+    async fn settle_saved(&self, import: &mut SavedImport) -> Result<bool, VaultError> {
+        let mut changed = false;
+        let mut dropped = Vec::new();
+        for at in 0..import.noted.items.len() {
+            let item = &import.noted.items[at];
+            if item.state != State::Queued {
+                continue;
+            }
+            let id = item.id;
+            let state = match self
+                .handle()
+                .operation(self.vault(), item.operation()?)
+                .await
+            {
+                Ok(op) => match op.state {
+                    OperationState::Complete => State::Imported,
+                    OperationState::Failed => State::Failed(self.failure_reason(&op).await.into()),
+                    OperationState::Cancelled => {
+                        dropped.push(id);
+                        State::Failed("cancelled".into())
+                    }
+                    _ => continue,
+                },
+                // Not in the queue any more: in the archive, or to do again.
+                Err(CatalogError::NotFound) => {
+                    match self.handle().node(self.vault(), item.node()?).await? {
+                        Some(_) => State::Imported,
+                        None => State::Waiting,
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            };
+            import.settle(at, state);
+            changed = true;
+        }
+        if changed {
+            // The user cancelled it: there is nothing to tell.
+            (import.noted.items).retain(|item| !dropped.contains(&item.id));
+            import.keep();
+        }
+        Ok(changed)
+    }
+
+    /// One look at it: never waits for a download.
+    pub(crate) async fn step_saved(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+    ) -> Result<SavedStep, VaultError> {
+        if !import.active() {
+            return Ok(SavedStep::default());
+        }
+        let mut step = SavedStep {
+            changed: self.settle_saved(import).await?,
+            ended: None,
+        };
+        let losses = live.session().losses();
+        if std::mem::replace(&mut import.losses, losses) != losses
+            && let Some(current) = &import.current
+        {
+            forget_stall(current.file);
+        }
+        if !import.noted.paused
+            && live.session().connection() == Connection::Ready
+            && import.not_before.is_none_or(|at| Instant::now() >= at)
+            && import.flood.is_none_or(|at| Instant::now() >= at)
+        {
+            let before = live.leave_when_offline(true);
+            let fetched = self.fetch_saved(live, import).await;
+            live.leave_when_offline(before);
+            step.changed |= fetched?;
+        }
+        if !import.active() {
+            self.tidy_saved(import).await;
+            let failed = import
+                .noted
+                .items
+                .iter()
+                .filter_map(|item| match &item.state {
+                    State::Failed(reason) => Some(json!({ "name": item.name, "reason": reason })),
+                    _ => None,
+                });
+            let failed: Vec<Value> = failed.collect();
+            step.ended = Some(json!({
+                "vault_id": self.vault(),
+                "imported": import.noted.items.len() - failed.len(),
+                "failed": failed,
+            }));
+        }
+        Ok(step)
+    }
+
+    /// Goes on with the first file waiting. Whether the queue changed.
+    async fn fetch_saved(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+    ) -> Result<bool, VaultError> {
+        let waiting = |item: &Item| item.state == State::Waiting;
+        let Some(at) = import.noted.items.iter().position(waiting) else {
+            return Ok(false);
+        };
+        let item = import.noted.items[at].clone();
+        let source = import.source(&item);
+        if (import.current.as_ref()).is_none_or(|current| current.item != item.id) {
+            // Queued just before the app was closed.
+            match self
+                .handle()
+                .operation(self.vault(), item.operation()?)
+                .await
+            {
+                Ok(_) => {
+                    import.noted.items[at].state = State::Queued;
+                    import.keep();
+                    return Ok(true);
+                }
+                Err(CatalogError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if !import.room(item.size) {
+                return Ok(false);
+            }
+            // As it is now: it may have been deleted or replaced since.
+            let file = match self.saved_file(live, import, item.message).await {
+                Ok(file) => file,
+                Err(refusal) => return Ok(self.put_off(live, import, at, refusal)),
+            };
+            import.noted.items[at].size = file.size;
+            import.current = Some(Current {
+                item: item.id,
+                file: file.file,
+                size: file.size,
+                received: 0,
+            });
+            std::fs::create_dir_all(&import.folder).map_err(|_| VaultError::Io)?;
+            let _ = std::fs::remove_file(&source);
+        }
+        let Some(current) = &mut import.current else {
+            return Ok(false);
+        };
+        let file = current.file;
+        match mirror_step(live, file, current.size, &source).await {
+            Ok(MirrorStep::Running { downloaded }) => {
+                if downloaded > current.received {
+                    current.received = downloaded;
+                    import.tries = 0;
+                }
+                return Ok(false);
+            }
+            Ok(MirrorStep::Done) => {}
+            Err(RemoteError::InProgress) => return Ok(false),
+            Err(error) => {
+                import.current = None;
+                let refusal = match error {
+                    RemoteError::Missing | RemoteError::Denied => Refusal::Gone,
+                    _ => Refusal::Later(None),
+                };
+                return Ok(self.put_off(live, import, at, refusal));
+            }
+        }
+        import.current = None;
+        import.tries = 0;
+        match self.queue_saved(import, at).await {
+            Ok(()) => import.noted.items[at].state = State::Queued,
+            Err(reason) => import.settle(at, State::Failed(reason)),
+        }
+        import.keep();
+        Ok(true)
+    }
+
+    async fn saved_file(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+        message: i64,
+    ) -> Result<SavedFile, Refusal> {
+        let account =
+            (self.know_chat(live, import).await).map_err(|error| match refusal(&error) {
+                Refusal::Gone => Refusal::Later(None),
+                later => later,
+            })?;
+        let answer = ask(live, saved::message(account, message)).await;
+        let answer = answer.map_err(|error| refusal(&error))?;
+        saved::file_of(&answer).ok_or(Refusal::Gone)
+    }
+
+    /// Asked again later, or given up. Whether it was given up.
+    fn put_off(
+        &self,
+        live: &LiveSession,
+        import: &mut SavedImport,
+        at: usize,
+        refusal: Refusal,
+    ) -> bool {
+        let reason = match refusal {
+            // Nothing is known of it without a connection.
+            _ if live.session().connection() != Connection::Ready => return false,
+            Refusal::Gone => "gone",
+            Refusal::Later(Some(wait)) => {
+                import.flood = Some(Instant::now() + wait);
+                return false;
+            }
+            Refusal::Later(None) if import.tries + 1 < TRIES => {
+                import.not_before = Some(Instant::now() + TRY_AGAIN * 2_u32.pow(import.tries));
+                import.tries += 1;
+                return false;
+            }
+            Refusal::Later(None) => "unavailable",
+        };
+        (import.tries, import.not_before) = (0, None);
+        import.settle(at, State::Failed(reason.into()));
+        import.keep();
+        true
+    }
+
+    /// Queues the downloaded file, under the first free name.
+    async fn queue_saved(&self, import: &mut SavedImport, at: usize) -> Result<(), String> {
+        let item = import.noted.items[at].clone();
+        let source = import.source(&item);
+        // Those in the queue are not in the archive yet.
+        let claims = self.handle().pending_claims(self.vault()).await;
+        let claims = claims.map_err(|error| error.to_string())?;
+        let queued = |name: &LogicalName| {
+            let mut places = claims.iter().filter_map(|claim| claim.place.as_ref());
+            places.any(|(parent, other)| *parent == item.parent && other.key() == name.key())
+        };
+        let internal = |error: DomainError| error.to_string();
+        for n in 1..=1000 {
+            let name = if n == 1 {
+                item.name.clone()
+            } else {
+                LogicalName::new(numbered(item.name.as_str(), n)).map_err(internal)?
+            };
+            if queued(&name) {
+                continue;
+            }
+            let command = Command {
+                operation_id: item.operation().map_err(|error| error.to_string())?,
+                vault_id: self.vault(),
+                action: Action::CreateFile {
+                    node_id: item.node().map_err(|error| error.to_string())?,
+                    parent_id: item.parent,
+                    name: name.clone(),
+                    version_id: VersionId::from_bytes(item.derive(b"version")).map_err(internal)?,
+                    blob_id: BlobId::from_bytes(item.derive(b"blob")).map_err(internal)?,
+                },
+            };
+            match self.handle().validate(command.clone()).await {
+                Ok(_) => {}
+                Err(CatalogError::Domain(DomainError::NameConflict { .. })) => continue,
+                Err(CatalogError::Domain(error)) => {
+                    return Err(super::precondition_cause(&error).into());
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+            let uploads = self.uploads().map_err(|error| error.to_string())?;
+            let submitted = uploads.submit(Intention::new(command, DataPlan::Upload { source }));
+            return match submitted.await {
+                Ok(_) => {
+                    import.noted.items[at].name = name;
+                    Ok(())
+                }
+                Err(UploadError::Staging(StagingError::Budget | StagingError::Full)) => {
+                    Err("no_space".into())
+                }
+                Err(error) => Err(error.to_string()),
+            };
+        }
+        Err("name_taken".into())
+    }
+}

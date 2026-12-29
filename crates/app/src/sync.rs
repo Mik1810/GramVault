@@ -18,6 +18,7 @@ pub use auto::{
 pub use exclude::{Exclusions, InvalidExclusion, MAX_EXCLUSIONS};
 pub use run::{Left, Run};
 
+pub(crate) use plan::online_only;
 pub use plan::{
     Change, Item, NewFolder, Origin, ParentRef, Plan, ScanError, Seen, Skip, Skipped, build,
     path_in,

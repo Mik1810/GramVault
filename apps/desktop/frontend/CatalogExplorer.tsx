@@ -10,9 +10,10 @@ import { ForkNotice, queuedTotal } from './ForkNotice';
 import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
+import { SavedDialog } from './SavedDialog';
 import { VersionsDialog } from './VersionsDialog';
 import { downloadItem } from './EditBar';
-import { blocking, connectionLabel, downloadDir, editable, openCommand, type Live } from './live';
+import { blocking, connectionLabel, downloadDir, editable, offline, openCommand, type Live } from './live';
 import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import { mark, working, type SyncStatus } from './sync';
@@ -67,6 +68,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [renaming, setRenaming] = useState<string | null>(null);
   // The file whose versions are listed in a window (#115).
   const [versionsOf, setVersionsOf] = useState<{ id: string; name: string } | null>(null);
+  // The folder the files of the Saved Messages go into, while they are chosen.
+  const [savedInto, setSavedInto] = useState<Folder | null>(null);
   const [showTransfers, setShowTransfers] = useState(false);
   // STORAGE-03, phase 3: the window of the changes a realignment left out.
   // It opens by itself after a realignment that left some out, and from
@@ -84,9 +87,20 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   }, [realigned, openLeftOut]);
   const leftOutOpen = leftOut !== null;
   const sendCommand = live?.send;
+  const [leftOutSent, setLeftOutSent] = useState<number | null>(null);
   useEffect(() => {
-    if (leftOutOpen && sendCommand) void sendCommand({ command: 'left_out' });
+    if (!leftOutOpen || !sendCommand) return;
+    setLeftOutSent(null);
+    void sendCommand({ command: 'left_out' }, setLeftOutSent).then((sent) => { if (!sent) setLeftOut(null); });
   }, [leftOutOpen, sendCommand]);
+  // Not read: the window has nothing to show, and the notices say why.
+  const leftOutRefused = leftOutOpen ? live?.results.find((item) => item.id === leftOutSent && !item.ok) : undefined;
+  const notify = live?.notify;
+  useEffect(() => {
+    if (!leftOutRefused) return;
+    setLeftOut(null);
+    notify?.(t('leftOut.notRead', { error: errorText(leftOutRefused.error) }), leftOutRefused.error ?? undefined, true);
+  }, [leftOutRefused, notify, t]);
   const leftOutList = leftOut && leftOutRead && leftOutRead.id > leftOut.asked
     ? leftOutRead.result as { vault_id?: string; entries?: LeftOutEntry[] } | null : null;
   const leftOutEntries = leftOutList && leftOutList.vault_id === source.vault ? leftOutList.entries ?? [] : null;
@@ -340,7 +354,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
     ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} />;
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} fromSaved={() => setSavedInto(view.path.at(-1)!)} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -364,6 +378,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       { label: t('commands.newFolder'), disabled: busy || !folderView, run: () => editActions.current?.newFolder() },
       { label: t('commands.uploadFiles'), disabled: busy || !folderView, run: () => editActions.current?.upload(false) },
       { label: t('commands.uploadFolder'), disabled: busy || !folderView, run: () => editActions.current?.upload(true) },
+      { label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedInto(view!.path.at(-1)!) },
       { label: t('commands.paste'), keys: 'Ctrl+V', separator: true, disabled: busy || !folderView, run: pasteClipboard },
       { label: t('explorer.refresh'), separator: true, run: first },
     ];
@@ -386,14 +401,16 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       rebuild={realigning ? live.status?.rebuild ?? { phase: 'channel', done: 0, total: 0 } : null}
       realign={() => void live.send({ command: 'realign_vault', vault_id: source.vault, queued: queuedTotal(fork ?? {}) })} />
     : undefined);
-  const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} close={() => setLeftOut(null)}
+  const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} vault={offline(live) ? undefined : source.vault} close={() => setLeftOut(null)}
     apply={(operations) => { setLeftOut(null); void live.send({ command: 'apply_left_out', vault_id: source.vault, operations }); }} /> : null;
+  const savedDialog = savedInto && live && canEdit ? <SavedDialog live={live} folder={savedInto} close={() => setSavedInto(null)} /> : null;
   const versionsDialog = versionsOf && live && canEdit ? <VersionsDialog key={versionsOf.id} source={source} node={versionsOf.id} name={versionsOf.name}
     generation={generation} blocked={!!blocking(live)} close={() => setVersionsOf(null)}
     download={(version, label) => void (label === null
       ? startDownloads(live, [{ id: versionsOf.id, name: versionsOf.name, bytes: null }])
       : live.queueVersion?.(source.vault, versionsOf.id, version, label, downloadDir()))}
-    restored={(date) => live.notify?.(t('versions.restored', { name: versionsOf.name, date }))} /> : null;
+    restored={(date) => live.notify?.(t('versions.restored', { name: versionsOf.name, date }))}
+    failed={(what, error) => live.notify?.(t(what === 'restore' ? 'versions.notRestored' : 'versions.notRead', { name: versionsOf.name, error: errorText(error) }), error)} /> : null;
   return <><Explorer live notice={forkNotice} path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
@@ -413,7 +430,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     transfers={live && canEdit ? {
       open: () => { select(null); setShowTransfers(true); },
       active: showTransfers,
-      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + (live.status?.snapshot?.pending_downloads ?? 0),
+      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + (live.status?.snapshot?.pending_downloads ?? 0) + (live.status?.snapshot?.saved ? 1 : 0),
       view: <Transfers live={live} openLeftOut={openLeftOut} />,
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
@@ -426,7 +443,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} syncMark={syncMark} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
-    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}</>;
+    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}{savedDialog}</>;
 }
 
 /** The key fields `pastesFiles` reads. */

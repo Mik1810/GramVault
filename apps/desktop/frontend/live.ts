@@ -20,6 +20,8 @@ export type Snapshot = {
   checkpointing?: boolean;
   /** The archive check going on (#124). */
   check?: CheckState | null;
+  /** Files of the Saved Messages being brought in, until all are. */
+  saved?: { paused: boolean; done: number; total: number } | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
   /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */
@@ -75,9 +77,10 @@ export type Live = {
   queueDownloads?: (vault: string, nodes: string[], destination: string | null) => Promise<void>;
   /** Queues a version of a file (#115); `label` goes in its name. */
   queueVersion?: (vault: string, node: string, version: string, label: string, destination: string | null) => Promise<void>;
-  downloadNotice?: { message: string; failed: boolean };
-  /** Says something in the same place as the outcome of a queued download. */
-  notify?: (message: string) => void;
+  downloadNotice?: { message: string; failed: boolean; error?: UserError };
+  /** Says something in the same place as the outcome of a queued download;
+   * a failure (one with `error` is) stays until closed. */
+  notify?: (message: string, error?: UserError, failed?: boolean) => void;
   dismissDownloadNotice?: () => void;
   /** Where files from the system hover, in CSS pixels; null when none. */
   hover: { x: number; y: number } | null;
@@ -117,9 +120,9 @@ export function useLive(): Live {
     const { finished, through, gap } = readFinishedPoll(finishedThrough.current, view);
     if (finished.length > 0) {
       // Periodic reads (the Transfers page) must not push other results out.
-      const shown = finished.filter((item) => !['transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check'].includes(item.command)
+      const shown = finished.filter((item) => !['transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check', 'saved_status'].includes(item.command)
         // Settings shows how a check went; elsewhere only what an automatic one found.
-        && !(item.ok && (item.command === 'start_check' || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
+        && !(item.ok && (['saved_files', 'start_saved', 'pause_saved', 'start_check'].includes(item.command) || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
       if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 64));
       const ok = finished.filter((item) => item.ok);
       if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
@@ -198,8 +201,8 @@ export function useLive(): Live {
   const queueVersion = useCallback((vault: string, node: string, version: string, label: string, destination: string | null) =>
     queue([node], () => ({ command: 'download_version', vault_id: vault, node, version, label, destination })), [queue]);
   // A failure stays until it is closed, whatever is said after it.
-  const notify = useCallback((text: string) => setDownloadNotice((previous) => (previous?.failed
-    ? { message: `${previous.message} ${text}`, failed: true } : { message: text, failed: false })), []);
+  const notify = useCallback((text: string, error?: UserError, failed = !!error) => setDownloadNotice((previous) => (previous?.failed
+    ? { message: previous.message === text ? text : `${previous.message} ${text}`, failed: true, error: error ?? previous.error } : { message: text, failed, error })), []);
 
   useEffect(() => {
     if (!downloadNotice || downloadNotice.failed) return;
@@ -322,7 +325,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'saved_files', 'saved_status', 'start_saved', 'pause_saved', 'cancel_saved']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

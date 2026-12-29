@@ -16,6 +16,11 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   a link or typed by hand. It is in Settings, Account, and also on the opening
   screen and before the sign-in. GramVault tries it before saving it, keeps it
   encrypted on this PC, and never goes back to a direct connection by itself.
+- **Import from Saved Messages**: **Upload**, **Saved Messages** lists the files of
+  your Saved Messages, newest first, and brings the ones you choose into the open
+  folder, from a list or a grid with thumbnails. It runs in the background, with its
+  progress in Transfers, can be paused, and goes on after GramVault is closed. Names
+  can be changed first; the originals stay on Telegram.
 - **Folder sizes**: the list shows how much each folder holds, subfolders
   included, and the Details pane also says how many files. Trash and earlier
   versions are not counted.
@@ -24,6 +29,14 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Changed
 
+- **What a sync changes** is shown by folder, in a list or a grid with thumbnails made
+  from the files on this PC and not kept. Skipped files are in one line that opens.
+- **Two PCs wrote at the same time** has the same list and grid with thumbnails, by
+  folder. The changes that cannot be recovered are at the end, with the reason.
+- Adding a folder to sync, choosing where it goes in the archive and what it leaves
+  out are in clearer windows.
+- **Upload** is one button in the toolbar, with a menu for files, a folder or the
+  Saved Messages.
 - **Export** moved from the toolbar to Settings, Archive. The export is started,
   followed and cancelled there.
 

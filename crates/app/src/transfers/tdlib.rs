@@ -1626,7 +1626,7 @@ pub(crate) fn restore_holds(staging: &Path) {
 /// copied. Only a copy inside TDLib's own files directory is deleted, never
 /// a staged copy or a user file; a failure only leaves the copy to the cache
 /// limit. False when the copy may still be there.
-async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
+pub(crate) async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
     // TDLib does it by itself: no connection is needed.
     let before = live.leave_when_offline(false);
     let released = release_local_copy(live, file).await;

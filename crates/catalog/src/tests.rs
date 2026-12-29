@@ -117,6 +117,10 @@ fn file_node_current_version_and_blob_commit_atomically_and_survive_reopen() {
         .unwrap()
         .unwrap();
     assert_eq!(node.name.as_ref().unwrap().key().as_str(), "café.pdf");
+    let current = |node| content::current_version(&conn, f.seed.vault_id, node).unwrap();
+    assert_eq!(current(file.node_id), Some(file.version_id));
+    assert_eq!(current(f.seed.root_id), None, "a folder has none");
+    assert_eq!(current(NodeId::new_random()), None);
     let bytes: i64 = conn
         .query_row("SELECT size FROM blobs", [], |r| r.get(0))
         .unwrap();

@@ -4,12 +4,16 @@ use super::telegram::{CHAT, Telegram};
 use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
+    previews::LeftOutFiles,
     sync::{BlockResult, Run},
     transfers::{
         disk::hold,
         reach::silent::{silence, silence_at_next_look},
     },
 };
+use gramvault_catalog::outbox::{DataPlan, Intention};
+use gramvault_domain::{BlobId, LogicalName, OperationId, Revision, VersionId, commands::Action};
+use gramvault_protocol::scalars::Timestamp;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -32,6 +36,7 @@ struct Log {
     said: Rc<RefCell<Vec<Said>>>,
     telegram: Telegram,
     explorer: Hydrations,
+    left_out: LeftOutFiles,
 }
 
 impl Log {
@@ -43,6 +48,9 @@ impl Log {
 impl DriverSink<u32> for Log {
     fn mirror(&self) -> Option<Hydrations> {
         Some(self.explorer.clone())
+    }
+    fn left_out_files(&self) -> Option<LeftOutFiles> {
+        Some(self.left_out.clone())
     }
     fn state(&mut self, snapshot: &Snapshot) {
         self.say(Said::State(Box::new(snapshot.clone())));
@@ -275,6 +283,7 @@ async fn session_on(
         log: Log {
             said: Rc::default(),
             explorer: Hydrations::default(),
+            left_out: LeftOutFiles::default(),
             telegram: telegram.clone(),
         },
         root,
@@ -335,6 +344,107 @@ async fn a_file_goes_to_the_channel_and_comes_back() {
     assert_eq!(exit, Exit::Close);
     let saved = window.root.path().join("saved").join("a.txt");
     assert_eq!(std::fs::read(saved).unwrap(), b"hello");
+}
+
+impl Window {
+    /// As a realignment that left `action` out would.
+    fn leave_out(&self, vault: VaultId, action: Action, source: Option<PathBuf>) -> OperationId {
+        let operation_id = OperationId::new_random();
+        let intention = Intention::new(
+            gramvault_domain::commands::Command {
+                operation_id,
+                vault_id: vault,
+                action,
+            },
+            source.map_or(DataPlan::None, |source| DataPlan::Upload { source }),
+        );
+        let paths = gramvault_platform::paths::AppPaths::for_vault(
+            &self.data(),
+            super::telegram::ACCOUNT,
+            vault.as_uuid(),
+        )
+        .unwrap();
+        let catalog = rusqlite::Connection::open(paths.catalog.join("catalog.sqlite3")).unwrap();
+        catalog.busy_timeout(Duration::from_secs(10)).unwrap();
+        let now = Timestamp::from_system_time(std::time::SystemTime::now()).unwrap();
+        let id = operation_id.as_uuid();
+        let row = rusqlite::params![
+            vault.as_bytes(),
+            id.as_bytes(),
+            serde_json::to_string(&intention).unwrap(),
+            now.as_str()
+        ];
+        let insert = "INSERT INTO left_out(vault_id,operation_id,kind,payload_json,sent,left_at) VALUES(?1,?2,'test',?3,0,?4)";
+        catalog.execute(insert, row).unwrap();
+        operation_id
+    }
+}
+
+#[tokio::test]
+async fn changes_left_out_say_where_their_pictures_come_from() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let sea = window.upload(vault, "sea.jpg", b"sea").await;
+        let note = window.upload(vault, "note.txt", b"note").await;
+        let folder = Command::CreateFolder {
+            parent: None,
+            name: "Trip".into(),
+        };
+        window.ask(folder).await.unwrap();
+        window
+            .until("the folder", |window| window.node(vault, "Trip").is_some())
+            .await;
+        let root = window.node(vault, "Trip").unwrap();
+        let expected_revision = Revision::ONE;
+        let trash = |node_id| Action::Trash {
+            node_id,
+            expected_revision,
+        };
+        let create = |name: &str| Action::CreateFile {
+            node_id: NodeId::new_random(),
+            parent_id: root,
+            name: LogicalName::new(name).unwrap(),
+            version_id: VersionId::new_random(),
+            blob_id: BlobId::new_random(),
+        };
+        let here = window.root.path().join("sun.jpg");
+        std::fs::write(&here, b"sun").unwrap();
+        let text = window.root.path().join("note.txt");
+        let gone = window.root.path().join("gone.jpg");
+        let left = [
+            window.leave_out(vault, trash(sea), None),
+            window.leave_out(vault, trash(note), None),
+            window.leave_out(vault, trash(root), None),
+            window.leave_out(vault, create("sun.jpg"), Some(here.clone())),
+            window.leave_out(vault, create("text.txt"), Some(text)),
+            window.leave_out(vault, create("gone.jpg"), Some(gone)),
+        ];
+
+        let list = window.ask(Command::LeftOut).await.unwrap();
+        let of = |at: usize| {
+            let entries = list["entries"].as_array().unwrap();
+            let id = json!(left[at].as_uuid());
+            entries
+                .iter()
+                .find(|entry| entry["operation"] == id)
+                .unwrap()
+        };
+        assert_eq!(of(0)["picture"]["node"], json!(sea));
+        assert!(of(0)["picture"]["version"].is_string());
+        assert!(of(1)["picture"].is_null(), "a text has none");
+        assert!(of(2)["picture"].is_null() && of(2)["directory"] == true);
+        assert_eq!(of(0)["directory"], false);
+        let local: Vec<_> = (0..6).map(|at| of(at)["local"] == true).collect();
+        assert_eq!(local, [false, false, false, true, false, false]);
+        // The window learns which change has one, never where the file is.
+        let folder = window.root.path().file_name().unwrap().to_str().unwrap();
+        assert!(!list.to_string().contains(folder));
+        let files = &window.log.left_out;
+        assert_eq!(files.get(left[3]), Some(here));
+        assert_eq!(files.get(left[4]), None);
+        assert_eq!(files.get(left[5]), None);
+    })
+    .await;
 }
 
 const CONNECTING: &str = "connectionStateConnecting";
@@ -2086,7 +2196,8 @@ async fn a_folder_is_read_and_queued_beside_the_commands() {
 async fn an_upload_from_a_folder_that_does_not_answer_does_not_hold_the_commands() {
     session(async |window| {
         let vault = window.archive().await;
-        let source = folder_of(window, "share/big", 20);
+        // Enough that the reading is not over before the folder goes silent again.
+        let source = folder_of(window, "share/big", 200);
         let share = window.folder("share");
         let answered = async |import| {
             for _ in 0..3 {
@@ -2110,8 +2221,18 @@ async fn an_upload_from_a_folder_that_does_not_answer_does_not_hold_the_commands
         let silent = silence_at_next_look(&share);
         answered(import).await;
         drop(silent);
-        window.reply(import).await.unwrap();
-        window.all_uploaded(vault, 20).await;
+        let report = window.reply(import).await.unwrap();
+        assert_eq!(
+            (&report["folders"], &report["skipped"]),
+            (&json!(1), &json!([]))
+        );
+        // All of it is queued; sending so many would take too long here.
+        window
+            .until("the queue", |window| {
+                let queued = window.state().pending_operations.unwrap_or(0);
+                queued as usize + window.numbered(vault) >= 200
+            })
+            .await;
 
         // Not there at all.
         let gone = window.root.path().join("nowhere").join("big");
@@ -2149,6 +2270,323 @@ async fn an_upload_cut_short_by_the_closing_goes_on_without_doubles() {
         let node = window.node(vault, "big").unwrap();
         let name = "moved".to_owned();
         window.ask(Command::Rename { node, name }).await.unwrap();
+    })
+    .await;
+}
+
+impl Window {
+    /// Files of the Saved Messages before a message, and where to go on.
+    async fn saved_page(&self, before: Option<i64>) -> (Vec<Value>, Option<i64>) {
+        let (mut files, mut before) = (Vec::new(), before);
+        for _ in 0..5 {
+            let page = self.ask(Command::SavedFiles { before }).await.unwrap();
+            files.extend(page["files"].as_array().unwrap().clone());
+            before = page["next"].as_i64();
+            if before.is_none() {
+                break;
+            }
+        }
+        (files, before)
+    }
+
+    async fn start_saved(&self, vault_id: VaultId, files: &[(i64, &str)]) -> Value {
+        let file = |(message, name): &(i64, &str)| {
+            let name = gramvault_domain::LogicalName::new(*name).unwrap();
+            crate::vault::SavedChoice {
+                message: *message,
+                name,
+                size: 5,
+            }
+        };
+        let files = files.iter().map(file).collect();
+        let parent = None;
+        self.ask(Command::StartSaved {
+            vault_id,
+            parent,
+            files,
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn saved_status(&self) -> Value {
+        self.ask(Command::SavedStatus).await.unwrap()
+    }
+
+    /// The state of each file, in the order they are brought in.
+    async fn saved_states(&self) -> Vec<String> {
+        let status = self.saved_status().await;
+        let items = status["items"].as_array().unwrap().iter();
+        let state = |item: &Value| item["state"].as_str().unwrap().to_owned();
+        items.map(state).collect()
+    }
+
+    async fn saved_downloading(&self) {
+        while !(self.saved_states().await.iter()).any(|state| state == "downloading") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn saved_ended(&self) {
+        self.until("the end of the import", |window| {
+            window.background(SAVED_IMPORT) == 1
+        })
+        .await;
+    }
+
+    /// Its notes, and the folder of the copies.
+    fn saved_folder(&self, vault: VaultId) -> (std::path::PathBuf, std::path::PathBuf) {
+        let paths = gramvault_platform::paths::AppPaths::for_vault(
+            &self.data(),
+            super::telegram::ACCOUNT,
+            vault.as_uuid(),
+        );
+        let paths = paths.unwrap();
+        let notes = paths.config.join("saved-messages.json");
+        (notes, paths.vault_root.join("saved-messages"))
+    }
+
+    /// The copies kept on this PC on the way.
+    fn saved_copies(&self, vault: VaultId) -> usize {
+        std::fs::read_dir(self.saved_folder(vault).1).map_or(0, Iterator::count)
+    }
+}
+
+#[tokio::test]
+async fn saved_messages_are_listed_from_the_newest_through_short_pages() {
+    session(async |window| {
+        window.archive().await;
+        let first = window.telegram.save_file("old.txt", b"older");
+        for _ in 0..4 {
+            window.telegram.save_text();
+        }
+        let last = window.telegram.save_file("new.txt", b"newer");
+        let (files, next) = window.saved_page(None).await;
+        let of = |file: &Value| file["message"].as_i64().unwrap();
+        assert_eq!(files.iter().map(of).collect::<Vec<_>>(), [last, first]);
+        assert_eq!((&files[0]["name"], next), (&json!("new.txt"), None));
+        // A page ends even when nobody ever sent a file.
+        for _ in 0..20 {
+            window.telegram.save_text();
+        }
+        let (files, next) = window.saved_page(None).await;
+        assert!(files.is_empty());
+        assert_eq!(window.saved_page(next).await.0.len(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn saved_messages_are_brought_in_from_the_newest_and_stay_on_telegram() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"mine").await;
+        let old = window.telegram.save_file("a.txt", b"first");
+        let twin = window.telegram.save_file("a.txt", b"other");
+        window.telegram.hold_downloads(true);
+        let names = [(old, "a.txt"), (twin, "a.txt")];
+        assert_eq!(window.start_saved(vault, &names).await["added"], 2);
+        let status = window.saved_status().await;
+        assert_eq!(status["items"][0]["message"], twin, "the newest first");
+        // The commands go on, and choosing one twice does nothing.
+        window.ask(Command::Transfers).await.unwrap();
+        assert_eq!(window.start_saved(vault, &names).await["added"], 0);
+        let state = |snapshot: &Snapshot| snapshot.saved.map(|saved| (saved.done, saved.total));
+        window
+            .shown("the import", |now| state(now) == Some((0, 2)))
+            .await;
+        window.telegram.hold_downloads(false);
+        window.saved_ended().await;
+        window.all_uploaded(vault, 3).await;
+        assert!(window.node(vault, "a (2).txt").is_some());
+        assert!(window.node(vault, "a (3).txt").is_some());
+        window.shown("the end", |now| now.saved.is_none()).await;
+        assert_eq!(
+            (window.saved_copies(vault), window.telegram.saved()),
+            (0, 2)
+        );
+        assert_eq!(
+            window.background(BACKGROUND_DRAIN),
+            1,
+            "told once, at the end"
+        );
+
+        // Known the next time, as long as the archive has it.
+        let (files, _) = window.saved_page(None).await;
+        assert!(files.iter().all(|file| file["imported"] == true));
+        assert_eq!(window.start_saved(vault, &names).await["added"], 0);
+        let node = window.node(vault, "a (2).txt");
+        let nodes = Vec::new();
+        window.ask(Command::Trash { node, nodes }).await.unwrap();
+        window
+            .shown("the trash", |now| now.pending_operations == Some(0))
+            .await;
+        let (files, _) = window.saved_page(None).await;
+        assert_eq!(files[0]["imported"], false);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_paused_import_stays_paused_after_a_restart_and_then_goes_on() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        let two = window.telegram.save_file("2.txt", b"two..");
+        window.telegram.hold_downloads(true);
+        window
+            .start_saved(vault, &[(one, "1.txt"), (two, "2.txt")])
+            .await;
+        window.saved_downloading().await;
+        window
+            .ask(Command::PauseSaved {
+                vault_id: vault,
+                paused: true,
+            })
+            .await
+            .unwrap();
+        assert!(window.telegram.asked("cancelDownloadFile") > 0);
+        window.telegram.hold_downloads(false);
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert_eq!(window.saved_states().await, ["waiting", "waiting"]);
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    reopened(window, async |window| {
+        window.start(vault).await;
+        window
+            .shown("the pause", |now| {
+                now.saved.is_some_and(|saved| saved.paused)
+            })
+            .await;
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert_eq!(window.saved_states().await, ["waiting", "waiting"]);
+        window
+            .ask(Command::PauseSaved {
+                vault_id: vault,
+                paused: false,
+            })
+            .await
+            .unwrap();
+        window.saved_ended().await;
+        window.all_uploaded(vault, 2).await;
+        assert_eq!(window.saved_copies(vault), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_import_cut_short_while_uploading_goes_on_without_doubles() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        let two = window.telegram.save_file("2.txt", b"two..");
+        window.telegram.hold_sends(true);
+        window
+            .start_saved(vault, &[(one, "1.txt"), (two, "2.txt")])
+            .await;
+        window
+            .until("the queue", |window| {
+                window.state().pending_operations == Some(2)
+            })
+            .await;
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    // Closed right after the queue took them, before that was noted.
+    let notes = window.saved_folder(vault).0;
+    let text = std::fs::read_to_string(&notes).unwrap();
+    assert_eq!(text.matches("\"queued\"").count(), 2, "{text}");
+    std::fs::write(&notes, text.replace("\"queued\"", "\"waiting\"")).unwrap();
+    reopened(window, async |window| {
+        window.start(vault).await;
+        assert_eq!(window.saved_states().await, ["uploading", "uploading"]);
+        window.telegram.hold_sends(false);
+        window.saved_ended().await;
+        window.all_uploaded(vault, 2).await;
+        assert_eq!(window.saved_copies(vault), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelling_an_import_keeps_what_the_archive_has() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        window.start_saved(vault, &[(one, "1.txt")]).await;
+        window.saved_ended().await;
+        window.telegram.hold_downloads(true);
+        let two = window.telegram.save_file("2.txt", b"two..");
+        window.start_saved(vault, &[(two, "2.txt")]).await;
+        window.saved_downloading().await;
+        window
+            .ask(Command::CancelSaved { vault_id: vault })
+            .await
+            .unwrap();
+        window.shown("the end", |now| now.saved.is_none()).await;
+        window.telegram.hold_downloads(false);
+        tokio::time::sleep(READ_POLL * 3).await;
+        window.all_uploaded(vault, 1).await;
+        assert!(window.node(vault, "2.txt").is_none());
+        assert_eq!(
+            (window.saved_copies(vault), window.telegram.saved()),
+            (0, 2)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_gone_from_telegram_does_not_stop_the_others() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        let gone = window.telegram.save_file("2.txt", b"two..");
+        window.telegram.unsave(gone);
+        // The wait Telegram asks for is not a failure.
+        window.telegram.flood("getMessage", 1);
+        window
+            .start_saved(vault, &[(one, "1.txt"), (gone, "2.txt")])
+            .await;
+        window.saved_ended().await;
+        window.all_uploaded(vault, 1).await;
+        let status = window.saved_status().await;
+        let gone = &status["items"][0];
+        assert_eq!(
+            (&gone["state"], &gone["reason"]),
+            (&json!("failed"), &json!("gone"))
+        );
+        assert_eq!(status["items"][1]["state"], "imported");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_import_leaves_the_name_to_an_upload_still_in_the_queue() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.telegram.hold_sends(true);
+        let path = window.root.path().join("a.txt");
+        std::fs::write(&path, b"mine").unwrap();
+        let (paths, parent) = (vec![path], None);
+        (window.ask(Command::ImportPaths { paths, parent }).await).unwrap();
+        let one = window.telegram.save_file("a.txt", b"other");
+        window.start_saved(vault, &[(one, "a.txt")]).await;
+        window
+            .until("the queue", |window| {
+                window.state().pending_operations == Some(2)
+            })
+            .await;
+        window.telegram.hold_sends(false);
+        window.saved_ended().await;
+        window.all_uploaded(vault, 2).await;
+        assert!(window.node(vault, "a (2).txt").is_some());
+        assert_eq!(window.saved_status().await["items"][0]["state"], "imported");
     })
     .await;
 }

@@ -2,274 +2,65 @@
 // the open archive, when the user asks after seeing what changes, or by itself
 // for those set to automatic.
 import { invoke } from '@tauri-apps/api/core';
-import { AlertTriangle, ChevronDown, ChevronRight, FileText, FileType, Folder, FolderOpen, FolderSync, Loader2, PauseCircle, Plus, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, FileText, Folder, FolderSync, Loader2, PauseCircle, Plus } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { remaining } from './EditBar';
 import { size } from './Explorer';
-import { fileIcon } from './fileIcons';
 import { dateFormat, numberFormat, useI18n } from './i18n';
-import { ErrorMessage, toUserError, type UserError } from './i18n/errors';
+import { ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
+import { ExcludeDialog } from './ExcludeDialog';
+import { AddFolderDialog } from './AddFolderDialog';
 import { offline, type Live } from './live';
 import { More } from './Overflow';
-import { exclusionSummary, folderName, hasChanges, idle, needsRows, percent, reason, sampled, sentBytes, shownExtension, shownFolder, speed, visibleRows, working, type Exclusions, type Sample, type SyncFolder, type SyncRow, type SyncStatus } from './sync';
+import { SyncReview } from './SyncReview';
+import { exclusionSummary, folderName, idle, needsRows, percent, reason, sampled, sentBytes, shownFolder, speed, visibleRows, working, type Exclusions, type Sample, type SyncFolder, type SyncRow, type SyncStatus } from './sync';
 
 const count = numberFormat({ maximumFractionDigits: 0 });
 const day = dateFormat({ day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+/** A file left out: its name, its folder, and why. */
 const ROW = 32;
-/** A file left out takes two lines: its path, and why. */
-const SKIPPED_ROW = 44;
 const HEIGHT = 240;
 const BLOCK = 100;
 
-function Dialog({ title, close, children, actions }: { title: string; close: () => void; children: ReactNode; actions: ReactNode }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const element = dialog.current!;
-    const opener = document.activeElement;
-    element.showModal();
-    return () => {
-      element.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, []);
-  return <dialog ref={dialog} className="dialog-backdrop archive-dialog-shell" aria-label={title}
-    onCancel={(event) => { event.preventDefault(); close(); }}>
-    <div className="dialog sync-dialog">
-      <h2>{title}</h2>
-      {children}
-      <div className="dialog-actions">{actions}</div>
-    </div>
-  </dialog>;
-}
-
-/** The files of a preview or those left out: asked for in blocks, only the
- * rows in view are drawn. */
-function Rows({ skipped, total, label, failing }: { skipped: boolean; total: number; label: string; failing?: (failed: boolean) => void }) {
+/** The files left out: asked for in blocks, only the rows in view are drawn. */
+function Rows({ total, label }: { total: number; label: string }) {
   const { t } = useI18n();
   const [rows, setRows] = useState<SyncRow[]>([]);
   const [top, setTop] = useState(0);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<UserError | null>(null);
   const asking = useRef(false);
-  const height = skipped ? SKIPPED_ROW : ROW;
+  const height = ROW;
   useEffect(() => {
     if (done || error || asking.current || !needsRows(top, HEIGHT, height, rows.length, total)) return;
     asking.current = true;
-    void invoke<SyncRow[]>('sync_page', { skipped, offset: rows.length, limit: BLOCK }).then((more) => {
+    void invoke<SyncRow[]>('sync_page', { skipped: true, offset: rows.length, limit: BLOCK }).then((more) => {
       asking.current = false;
       if (more.length === 0) setDone(true);
       else setRows((current) => [...current, ...more]);
-    }, (reason) => { asking.current = false; setError(toUserError(reason)); failing?.(true); });
-  }, [top, rows.length, total, skipped, done, height, error, failing]);
+    }, (reason) => { asking.current = false; setError(toUserError(reason)); });
+  }, [top, rows.length, total, done, height, error]);
   const [first, last] = visibleRows(top, HEIGHT, height, rows.length);
   if (error) return <div>
     <ErrorMessage error={error} />
-    <button type="button" className="action" onClick={() => { setError(null); failing?.(false); }}>{t('common.reload')}</button>
+    <button type="button" className="action" onClick={() => setError(null)}>{t('common.reload')}</button>
   </div>;
   return <div className="sync-rows" tabIndex={0} aria-label={label} style={{ height: Math.min(HEIGHT, Math.max(1, total) * height + 8) }}
     onScroll={(event) => setTop(event.currentTarget.scrollTop)}>
     <ul style={{ paddingTop: first * height, paddingBottom: (rows.length - last) * height }}>
       {rows.slice(first, last).map((row) => {
-        const name = row.path.replaceAll('/', '\\');
-        return <li key={row.path} style={{ height }}>
-          {skipped ? <AlertTriangle aria-hidden="true" /> : <img src={fileIcon(folderName(row.path))} alt="" />}
-          {skipped ? <span className="sync-path sync-left" title={name}>
-            <span className="sync-path">{name}</span><span className="hint sync-path">{t(`sync.reasons.${reason(row.kind)}`)}</span>
-          </span> : <>
-            <span className="sync-path" title={name}>{name}</span>
-            <span className="hint">{t(`sync.changes.${row.kind === 'modified' || row.kind === 'trashed' || row.kind === 'renamed' || row.kind === 'moved' ? row.kind : 'new'}`)}</span>
-            <span className="hint sync-size">{row.size === null ? '' : size(String(row.size))}</span>
-          </>}
+        const own = folderName(row.path);
+        const folder = shownFolder(row.path.slice(0, Math.max(0, row.path.lastIndexOf('/'))));
+        return <li key={row.path} style={{ height }} title={shownFolder(row.path)}>
+          <AlertTriangle aria-hidden="true" />
+          <span className="sync-path">{own}</span>
+          <span className="hint sync-path sync-where">{folder}</span>
+          <span className="hint sync-why">{t(`sync.reasons.${reason(row.kind)}`)}</span>
         </li>;
       })}
     </ul>
     {rows.length < total && !done && <p className="hint sync-loading"><Loader2 className="spinning" aria-hidden="true" />{t('sync.loading')}</p>}
   </div>;
-}
-
-type ArchiveFolder = { id: string; name: string };
-type Source = { account: string; vault: string };
-
-/** A folder of the open archive, one level at a time. */
-function ArchivePicker({ vault, choose, close }: { vault: string; choose: (folder: { id: string; path: string[] }) => void; close: () => void }) {
-  const { t } = useI18n();
-  const [source, setSource] = useState<Source | null>(null);
-  const [path, setPath] = useState<ArchiveFolder[]>([]);
-  const [folders, setFolders] = useState<ArchiveFolder[] | null>(null);
-  const [error, setError] = useState<UserError | null>(null);
-  const fail = useCallback((reason: unknown) => setError(toUserError(reason)), []);
-
-  useEffect(() => {
-    void invoke<Source[]>('catalog_sources').then(async (sources) => {
-      const found = sources.find((item) => item.vault === vault);
-      if (!found) throw { code: 'catalog_missing' };
-      const view = await invoke<{ path: { id: string }[] }>('catalog_view', {
-        request: { folder: null, prefix: null, cursor: null, trash: false, sort: 'name', descending: false, source: found },
-      });
-      setSource(found);
-      setPath([{ id: view.path[0].id, name: t('sync.archive') }]);
-    }).catch(fail);
-  }, [vault, t, fail]);
-
-  const current = path.at(-1)?.id;
-  useEffect(() => {
-    if (!source || !current) return;
-    let live = true;
-    setFolders(null);
-    void (async () => {
-      const found: ArchiveFolder[] = [];
-      let cursor: string | null = null;
-      do {
-        const page: { entries: ArchiveFolder[]; next: string | null } = await invoke('catalog_folders', { request: { source, parent: current, cursor } });
-        found.push(...page.entries);
-        cursor = page.next;
-      } while (cursor && live);
-      if (live) setFolders(found);
-    })().catch(fail);
-    return () => { live = false; };
-  }, [source, current, fail]);
-
-  return <Dialog title={t('sync.pick.title')} close={close} actions={<>
-    <button className="action" onClick={close}>{t('common.cancel')}</button>
-    <button className="action primary" disabled={!current}
-      onClick={() => current && choose({ id: current, path: path.slice(1).map((folder) => folder.name) })}>{t('sync.pick.choose')}</button>
-  </>}>
-    <p className="sync-crumbs">{path.map((folder, index) => <button key={folder.id} type="button" className="link-button"
-      onClick={() => setPath(path.slice(0, index + 1))}>{folder.name}{index < path.length - 1 ? ' /' : ''}</button>)}</p>
-    <ul className="sync-folders">
-      {folders?.map((folder) => <li key={folder.id}><button type="button" onClick={() => setPath([...path, folder])}>
-        <Folder aria-hidden="true" /><span>{folder.name}</span><ChevronRight aria-hidden="true" /></button></li>)}
-      {folders?.length === 0 && <li className="hint">{t('sync.pick.empty')}</li>}
-      {folders === null && !error && <li className="hint"><Loader2 className="spinning" aria-hidden="true" />{t('sync.loading')}</li>}
-    </ul>
-    <ErrorMessage error={error} />
-  </Dialog>;
-}
-
-function AddDialog({ vault, close, added }: { vault: string; close: () => void; added: () => void }) {
-  const { t } = useI18n();
-  const [source, setSource] = useState('');
-  const [target, setTarget] = useState<{ id: string; path: string[] } | null>(null);
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState<UserError | null>(null);
-  const [adding, setAdding] = useState(false);
-  const archivePath = [t('sync.archive'), ...(target ? target.path : source ? [folderName(source)] : [])].join(' / ');
-
-  function browse() {
-    void invoke<string | null>('pick_folder', { title: t('sync.add.pickerTitle') }).then((picked) => {
-      if (picked) { setSource(picked); setError(null); }
-    }, (reason) => setError(toUserError(reason)));
-  }
-  function add() {
-    setAdding(true);
-    void invoke<string>('sync_add', { source, target: target?.id ?? null }).then(added, (reason) => {
-      setAdding(false);
-      setError(toUserError(reason));
-    });
-  }
-
-  if (picking) return <ArchivePicker vault={vault} close={() => setPicking(false)} choose={(folder) => { setTarget(folder); setPicking(false); }} />;
-  return <Dialog title={t('sync.add.title')} close={close} actions={<>
-    <button className="action" onClick={close}>{t('common.cancel')}</button>
-    <button className="action primary" disabled={!source || adding} onClick={add}>{t('sync.add.confirm')}</button>
-  </>}>
-    <label>{t('sync.add.source')}
-      <span className="sync-field"><input readOnly value={source} placeholder={t('sync.add.none')} />
-        <button type="button" className="action" onClick={browse}>{t('sync.add.browse')}</button></span>
-    </label>
-    <label>{t('sync.add.target')}
-      <span className="sync-field"><input readOnly value={archivePath} />
-        <button type="button" className="action" onClick={() => setPicking(true)}>{t('sync.add.change')}</button></span>
-    </label>
-    <p className="hint">{t('sync.add.excluded')}</p>
-    <ErrorMessage error={error} />
-  </Dialog>;
-}
-
-/** The folders and extensions left out of a synced folder; each change is
- * saved as it is made. */
-function ExcludeDialog({ folder, close, saved }: { folder: SyncFolder; close: () => void; saved: (exclude: Exclusions) => void }) {
-  const { t } = useI18n();
-  const [extension, setExtension] = useState('');
-  const [error, setError] = useState<UserError | null>(null);
-  const [busy, setBusy] = useState(false);
-  const { folders, extensions } = folder.exclude;
-
-  function change(work: () => Promise<Exclusions | null>, done?: () => void) {
-    setBusy(true);
-    setError(null);
-    void work()
-      .then(async (next) => {
-        if (!next) return;
-        saved(await invoke<Exclusions>('sync_set_excluded', { id: folder.id, ...next }));
-        done?.();
-      })
-      .catch((reason) => setError(toUserError(reason)))
-      .finally(() => setBusy(false));
-  }
-  const pick = () => change(async () => {
-    const picked = await invoke<string | null>('sync_pick_excluded', { id: folder.id, title: t('sync.exclude.pickerTitle') });
-    return picked === null ? null : { folders: [...folders, picked], extensions };
-  });
-
-  const entries = (values: string[], icon: ReactNode, shown: (value: string) => string, left: (value: string) => Exclusions) =>
-    values.length === 0 ? <p className="hint">{t('sync.exclude.none')}</p> : <ul className="sync-excluded">
-      {values.map((value) => <li key={value}>{icon}<span className="sync-path" title={shown(value)}>{shown(value)}</span>
-        <button type="button" className="icon-button" disabled={busy} aria-label={t('sync.exclude.remove', { name: shown(value) })}
-          onClick={() => change(async () => left(value))}><X aria-hidden="true" /></button></li>)}
-    </ul>;
-
-  // Closed only between saves: reopened during one, it would send the old list.
-  return <Dialog title={t('sync.exclude.title', { name: folderName(folder.source) })} close={() => { if (!busy) close(); }}
-    actions={<button className="action primary" disabled={busy} onClick={close}>{t('sync.exclude.done')}</button>}>
-    <p className="hint">{t('sync.exclude.note')}</p>
-    <h3>{t('sync.exclude.folders')}</h3>
-    {entries(folders, <Folder aria-hidden="true" />, shownFolder, (value) => ({ folders: folders.filter((item) => item !== value), extensions }))}
-    <div><button type="button" className="action" disabled={busy} onClick={pick}><FolderOpen aria-hidden="true" />{t('sync.exclude.choose')}</button></div>
-    <h3>{t('sync.exclude.extensions')}</h3>
-    {entries(extensions, <FileType aria-hidden="true" />, shownExtension, (value) => ({ folders, extensions: extensions.filter((item) => item !== value) }))}
-    <form className="sync-field" onSubmit={(event) => {
-      event.preventDefault();
-      // Cleared only if nothing else was typed while it was being saved.
-      if (extension.trim()) change(async () => ({ folders, extensions: [...extensions, extension] }),
-        () => setExtension((typed) => typed === extension ? '' : typed));
-    }}>
-      <input value={extension} onChange={(event) => setExtension(event.target.value)} aria-label={t('sync.exclude.extension')}
-        placeholder={t('sync.exclude.example')} />
-      <button className="action" disabled={busy || !extension.trim()}>{t('sync.exclude.add')}</button>
-    </form>
-    <ErrorMessage error={error} />
-  </Dialog>;
-}
-
-function Review({ name, status, confirm, close }: { name: string; status: SyncStatus; confirm: () => void; close: () => void }) {
-  const { t } = useI18n();
-  const changes = hasChanges(status);
-  const [unread, setUnread] = useState(false);
-  return <Dialog title={t('sync.review.title', { name })} close={close} actions={<>
-    <button className="action" onClick={close}>{changes ? t('common.cancel') : t('common.close')}</button>
-    {changes && <button className="action primary" disabled={unread} onClick={confirm}>
-      {status.new + status.modified > 0 ? t('sync.review.upload', { count: status.new + status.modified })
-        : status.files > 0 ? t('sync.review.relocate', { count: status.files })
-          : t('sync.review.create', { count: status.folders })}</button>}
-  </>}>
-    <p className="sync-summary">{changes
-      ? t('sync.review.summary', { new: count.format(status.new), modified: count.format(status.modified), size: size(String(status.bytes)) })
-      : t('sync.review.nothing')}</p>
-    {status.renamed + status.moved > 0 && <p className="hint">{t('sync.review.relocated', { count: status.renamed + status.moved })}</p>}
-    {/* 2. New folders are named beside the files. */}
-    {status.files > 0 && status.folders > 0 && <p className="hint">{t('sync.review.folders', { count: status.folders })}</p>}
-    {status.unchanged > 0 && <p className="hint">{t('sync.review.unchanged', { count: status.unchanged })}</p>}
-    {status.queued > 0 && <p className="hint">{t('sync.review.queued', { count: status.queued })}</p>}
-    {status.excluded > 0 && <p className="hint">{t('sync.review.excluded', { count: status.excluded })}</p>}
-    {status.held > 0 && <p className="hint">{t('sync.review.held', { count: status.held })}</p>}
-    {status.files > 0 && <Rows key={status.preview} skipped={false} total={status.files} label={t('sync.review.list')} failing={setUnread} />}
-    {status.skipped > 0 && <details className="sync-skipped">
-      <summary>{t('sync.skipped', { count: status.skipped })}</summary>
-      <Rows key={status.preview} skipped total={status.skipped} label={t('sync.skippedList')} />
-    </details>}
-    {status.modified > 0 && <p className="hint">{t('sync.review.modifiedNote')}</p>}
-  </Dialog>;
 }
 
 /** How far a running sync is: share and time left above the bar, the file
@@ -409,9 +200,10 @@ export function SyncSettings({ live, vault }: { live: Live; vault: string }) {
               : mine.phase === 'failed' ? <ErrorMessage error={mine.error as UserError | null} />
               // What "Stop" left is said before the pause it keeps.
               : waits && !(mine.phase === 'done' && mine.stopped) ? <span className="hint attention sync-state"><PauseCircle aria-hidden="true" />{t('sync.paused', { modified: count.format(folder.paused!.modified), total: count.format(folder.paused!.total) })}</span>
-              : mine.phase === 'done' ? <span className={mine.skipped > 0 ? 'hint attention' : 'hint'}>{mine.stopped
+              : mine.phase === 'done' ? <span className="hint">{mine.stopped
                 ? t('sync.interrupted', { uploaded: count.format(mine.uploaded) })
-                : t('sync.done', { uploaded: count.format(mine.uploaded), skipped: count.format(mine.skipped) })}</span>
+                : mine.uploaded > 0 || mine.skipped > 0 ? t('sync.done', { count: mine.uploaded }) : t('sync.doneNothing')}
+                {mine.skipped > 0 && <>, <span className="hint attention">{t('sync.doneSkipped', { count: mine.skipped })}</span></>}</span>
               : folder.error ? <ErrorMessage error={{ code: folder.error }} />
               : failed ? <span className="hint attention sync-state"><AlertTriangle aria-hidden="true" />{t('sync.failedFiles', { count: folder.failed_count })}</span>
               : <span className="hint">{folder.finished_at ? t('sync.last', { date: day.format(new Date(folder.finished_at)) }) : t('sync.never')}</span>}
@@ -428,10 +220,8 @@ export function SyncSettings({ live, vault }: { live: Live; vault: string }) {
         </div>
         {mine.phase === 'applying' && <Running status={mine} live={live} name={title} />}
         {failed && listing === folder.id && <ul className="hint sync-panel">{folder.failed.map((path) => <li key={path}>{path.replaceAll('/', '\\')}</li>)}</ul>}
-        {mine.phase === 'done' && mine.stopped && mine.skipped === 0 && <div className="sync-panel"><button className="action" onClick={dismiss}>{t('common.close')}</button></div>}
-        {mine.phase === 'done' && mine.skipped > 0 && <div className="sync-panel">
-          <Rows key={mine.preview} skipped total={mine.skipped} label={t('sync.skippedList')} />
-          <div><button className="action" onClick={dismiss}>{t('common.close')}</button></div>
+        {expanded && mine.phase === 'done' && mine.skipped > 0 && <div className="sync-panel">
+          <Rows key={mine.preview} total={mine.skipped} label={t('sync.skippedList')} />
         </div>}
         {expanded && <div className="sync-panel sync-line sync-setting">
           <div className="sync-grow">
@@ -453,7 +243,9 @@ export function SyncSettings({ live, vault }: { live: Live; vault: string }) {
     })}
     {folders === null && !error && <p className="hint"><FileText aria-hidden="true" />{t('sync.loading')}</p>}
     {excluded && <ExcludeDialog folder={excluded} close={() => setExcluding(null)} saved={(exclude) => excludedSaved(excluded.id, exclude)} />}
-    {adding && <AddDialog vault={vault} close={() => setAdding(false)} added={() => { setAdding(false); reload(); }} />}
-    {status.phase === 'ready' && !status.automatic && current && <Review name={name} status={status} confirm={confirm} close={dismiss} />}
+    {adding && <AddFolderDialog vault={vault} close={() => setAdding(false)} added={() => { setAdding(false); reload(); }} />}
+    {status.phase === 'ready' && !status.automatic && current && <SyncReview key={status.preview} name={name} target={current.target} status={status} confirm={confirm} close={dismiss}
+      failed={(error) => live.notify?.(t('sync.review.notRead', { name, error: errorText(error) }), error)}
+      skipped={<Rows total={status.skipped} label={t('sync.skippedList')} />} />}
   </>;
 }

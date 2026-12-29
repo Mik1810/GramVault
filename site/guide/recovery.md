@@ -28,7 +28,7 @@ If two PCs change the archive at the same moment, the change that reached Telegr
    <img class="shot" src="/images/realign-notice.png" alt="This copy is out of date, with the Realign button">
 
 2. Click **Realign**. If some of this PC's operations are still in progress, the button says how many it cancels, for example **Cancel 2 operations and realign**. GramVault rebuilds the catalog from the channel, with a progress bar.
-3. If changes made on this PC did not make it into the archive, **Two PCs wrote at the same time** lists them. Tick the ones to put back and click **Apply**; a name already taken gets a number. **Leave out** closes the list without putting anything back.
+3. If changes made on this PC did not make it into the archive, **Two PCs wrote at the same time** lists them. Tick the ones to put back and click **Recover**; a name already taken gets a number. Those that cannot be put back are at the end, with the reason. The list can also be a grid with thumbnails.
 
    <img class="shot" src="/images/left-out.png" alt="Two PCs wrote at the same time: the changes left out">
 

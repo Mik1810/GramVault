@@ -22,6 +22,7 @@ import { LanguagePicker } from './i18n/LanguagePicker';
 import { PasswordField } from './PasswordField';
 import { ProxyCard } from './ProxySettings';
 import { useFromStore } from './storeInstall';
+import { NoticeToast } from './NoticeToast';
 import { SyncSettings } from './SyncSettings';
 import { UpdatesCard } from './UpdateNotice';
 import {
@@ -727,8 +728,11 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
     </div>
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
-    {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && busy !== 'change_archive_password' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
-      <span>{live.notice ?? t('settings.running', { title: commandLabel(busy!) })}</span>
-    </div> : null}
+    <div className="toasts">
+      {live.downloadNotice && <NoticeToast {...live.downloadNotice} close={live.dismissDownloadNotice} />}
+      {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && busy !== 'change_archive_password' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ? <div className="toast" role="status" aria-live="polite">
+        <span>{live.notice ?? t('settings.running', { title: commandLabel(busy!) })}</span>
+      </div> : null}
+    </div>
   </div>;
 }

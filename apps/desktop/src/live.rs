@@ -423,8 +423,14 @@ pub struct LiveCore {
     pub player: gramvault_app::stream::Player,
     /// Small pictures of the files in the grid (#121).
     pub pictures: gramvault_app::previews::Pictures,
+    /// Those of the files in the Saved Messages, by message.
+    pub saved_pictures: gramvault_app::previews::Pictures<i64>,
+    /// The files on this PC of the changes left out (STORAGE-03).
+    pub left_out_files: gramvault_app::previews::LeftOutFiles,
     /// How this system makes them.
     make_picture: Option<gramvault_app::previews::Make>,
+    /// Those of the files a sync is about to upload.
+    pub local_pictures: Option<gramvault_app::previews::LocalPictures>,
     /// Whether uploads carry one: the setting of the window.
     pub previews: Arc<std::sync::atomic::AtomicBool>,
     /// Told when a realignment starts and ends (STORAGE-03).
@@ -442,6 +448,8 @@ struct ThreadSink<E> {
     mirror: gramvault_app::mirror::Hydrations,
     player: gramvault_app::stream::Player,
     pictures: gramvault_app::previews::Pictures,
+    saved_pictures: gramvault_app::previews::Pictures<i64>,
+    left_out_files: gramvault_app::previews::LeftOutFiles,
     replies: Arc<CommandReplies>,
     rebuilding: Option<RebuildingHook>,
 }
@@ -514,6 +522,14 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
         Some(self.pictures.clone())
     }
 
+    fn saved_pictures(&self) -> Option<gramvault_app::previews::Pictures<i64>> {
+        Some(self.saved_pictures.clone())
+    }
+
+    fn left_out_files(&self) -> Option<gramvault_app::previews::LeftOutFiles> {
+        Some(self.left_out_files.clone())
+    }
+
     fn rebuilding(&mut self, vault: Option<Uuid>) {
         if let Some(hook) = &self.rebuilding {
             hook(vault);
@@ -574,7 +590,10 @@ impl LiveCore {
             mirror: gramvault_app::mirror::Hydrations::default(),
             player: gramvault_app::stream::Player::default(),
             pictures: gramvault_app::previews::Pictures::default(),
+            saved_pictures: gramvault_app::previews::Pictures::default(),
+            left_out_files: gramvault_app::previews::LeftOutFiles::default(),
             make_picture: None,
+            local_pictures: None,
             previews: Arc::default(),
             rebuilding: None,
             proxy: ProxyLine::default(),
@@ -597,6 +616,7 @@ impl LiveCore {
         allow(dead_code)
     )]
     pub fn make_pictures(mut self, make: gramvault_app::previews::Make) -> Self {
+        self.local_pictures = Some(gramvault_app::previews::LocalPictures::new(make.clone()));
         self.make_picture = Some(make);
         self
     }
@@ -688,6 +708,8 @@ impl LiveCore {
             mirror: self.mirror.clone(),
             player: self.player.clone(),
             pictures: self.pictures.clone(),
+            saved_pictures: self.saved_pictures.clone(),
+            left_out_files: self.left_out_files.clone(),
             replies: replies.clone(),
             rebuilding: self.rebuilding.clone(),
         };

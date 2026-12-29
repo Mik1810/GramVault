@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Trash2, Upload, X, XCircle } from 'lucide-react';
+import { Download, ExternalLink, FolderPlus, PencilLine, RotateCcw, Trash2, X, XCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { Entry, Folder } from './demo';
 import { checkRows, type CheckEnd, type CheckStatus } from './archiveChecks';
@@ -7,12 +7,14 @@ import { startDownloads } from './downloads';
 import { exportStopped, readExport, type ExportResult } from './exportResult';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
+import { UploadMenu } from './UploadMenu';
 import { folderName } from './Explorer';
 import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, openVault, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 import { finished, line } from './progressText';
+import { NoticeToast } from './NoticeToast';
 import { useNotices, type Notices } from './notices';
 import { shownOutcome } from './toastScope';
 import { reasonText } from './LeftOutDialog';
@@ -32,7 +34,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'cancel_export', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'cancel_export', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done', 'saved_import']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -46,6 +48,11 @@ function skipReason(reason: string): string {
 export function failureReason(reason: string | null): string {
   if (!reason) return t('toast.unknownReason');
   return reason in en.failures ? t(`failures.${reason as keyof typeof en.failures}`) : reason;
+}
+
+/** Why a file of the Saved Messages was not imported, in the current language. */
+export function savedReason(reason: string | null): string {
+  return reason && reason in en.saved.reasons ? t(`saved.reasons.${reason as keyof typeof en.saved.reasons}`) : failureReason(reason);
 }
 
 /** The kind of a queued operation, in the current language. */
@@ -146,6 +153,11 @@ function outcome(item: Finished): string {
       const found = [list.problems.length ? t('settings.checks.listProblems', { count: list.problems.length }) : '',
         presence.bad.count ? t('settings.checks.missing', { count: presence.bad.count }) : ''].filter(Boolean).join(', ');
       return t('toast.archiveCheck', { found });
+    }
+    case 'saved_import': {
+      const { imported = 0, failed = [] } = item.result as { imported?: number; failed?: { name: string; reason: string }[] };
+      const refused = failed.map((entry) => itemReason(entry.name, savedReason(entry.reason))).join(' - ');
+      return [imported || !refused ? t('saved.done', { count: imported }) : '', refused ? t('saved.refused', { refused }) : ''].filter(Boolean).join(' ');
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
@@ -319,10 +331,7 @@ function Status({ live, quiet }: { live: Live; quiet?: boolean }) {
   return <div className="toasts">
     <UpdateNotice status={live.status} />
     <Failures live={live} notices={notices} />
-    {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
-      <span>{downloadNotice.message}</span>
-      <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={live.dismissDownloadNotice}><X aria-hidden="true" /></button>
-    </div>}
+    {downloadNotice && <NoticeToast {...downloadNotice} close={live.dismissDownloadNotice} />}
     <MainToast live={live} notices={notices} quiet={quiet} />
   </div>;
 }
@@ -336,7 +345,9 @@ export type EditActions = { newFolder: () => void; upload: (folders: boolean) =>
 /** What the right-click menu asks the trash bar to do (each asks first). */
 export type TrashActions = { purging: boolean; purge: (entries: Entry[]) => void; empty: () => void };
 
-export function EditBar({ live, folder, selected, many = [], rename, actions, quiet }: {
+export function EditBar({ live, folder, selected, many = [], rename, actions, quiet, fromSaved }: {
+  /** Opens the files of the Saved Messages. */
+  fromSaved?: () => void;
   /** An automatic sync queued what waits: it is marked elsewhere, not announced. */
   quiet?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
   // Commands act on the whole selection; rename and open need exactly one.
@@ -425,8 +436,7 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
   return <>
     <Commands label={t('commands.label')}>
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />{t('commands.newFolder')}</button>
-      <button className="command" disabled={!!busy} onClick={() => void upload(false)} title={t('commands.uploadFilesTip')}><Upload aria-hidden="true" />{t('commands.uploadFiles')}</button>
-      <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />{t('commands.uploadFolder')}</button>
+      <UploadMenu disabled={!!busy} files={() => void upload(false)} folder={() => void upload(true)} saved={fromSaved} />
       <span className="separator" />
       <button className="command" disabled={!!busy || !files.length} onClick={download}
         title={files.length > 1 ? t('commands.downloadMany', { count: files.length }) : undefined}><Download aria-hidden="true" />{t('commands.download')}</button>

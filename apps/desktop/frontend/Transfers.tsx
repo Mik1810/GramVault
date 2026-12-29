@@ -6,6 +6,7 @@ import type { Live, Transfer } from './live';
 import { dateFormat, numberFormat, t } from './i18n';
 import { errorText } from './i18n/errors';
 import { line } from './progressText';
+import { SavedProgress } from './SavedDialog';
 
 type Entry = {
   id: string; kind: string; name: string | null; to: string | null; stage: string;
@@ -222,7 +223,8 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
     <section>
       <h2>{t('transfers.active')}</h2>
       {opening && <p className="hint">{t('transfers.openingFile')}</p>}
-      {activeCount === 0 && !opening ? <p className="hint">{t('transfers.none')}</p>
+      <SavedProgress live={live} />
+      {activeCount === 0 && live.status?.snapshot?.saved ? null : activeCount === 0 && !opening ? <p className="hint">{t('transfers.none')}</p>
         : <ul>
           {listing.downloads.active.map((item) => <DownloadRow key={item.id} item={item} live={live} received={item.state === 'running' ? received : null} />)}
           {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}

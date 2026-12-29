@@ -50,6 +50,7 @@ pub(super) async fn serve<I>(
         watching,
         reads,
         downloads,
+        saved,
         work,
         shown,
         ..
@@ -168,6 +169,29 @@ pub(super) async fn serve<I>(
             };
             sink.finished(id, label, outcome);
         }
+        Command::LeftOut => {
+            let outcome = match vault.as_ref() {
+                Some(open) => open.left_out().await.map_err(UserError::from),
+                None => Err(UserError::from(CommandError::NoVault)),
+            };
+            let outcome = outcome.map(|(list, files)| {
+                if let Some(shown) = sink.left_out_files() {
+                    shown.set(files);
+                }
+                list
+            });
+            sink.finished(id, label, outcome);
+        }
+        Command::OpenSavedPictures { messages } => {
+            let outcome = match (live.session().account_id(), sink.saved_pictures()) {
+                (Some(account), Some(pictures)) => {
+                    pictures.open_saved(live, account, messages);
+                    Ok(Value::Null)
+                }
+                _ => Err(UserError::from(CommandError::NoVault)),
+            };
+            sink.finished(id, label, outcome);
+        }
         Command::CloseStream { token } => {
             if watching.player.is(&token) {
                 watching.close(live).await;
@@ -204,6 +228,29 @@ pub(super) async fn serve<I>(
             reads.begin(live, vault.as_ref(), read, sink).await;
             *work = Work::of(vault.as_ref()).await;
         }
+        Command::SavedFiles { .. }
+        | Command::StartSaved { .. }
+        | Command::PauseSaved { .. }
+        | Command::CancelSaved { .. }
+        | Command::SavedStatus => {
+            let changes = command.changes_catalog();
+            let outcome = match (vault.as_ref(), saved.as_mut()) {
+                (Some(open), Some(import)) => {
+                    // Reads only, but for what is noted here.
+                    let before = live.leave_when_offline(true);
+                    let outcome = saved_command(live, open, import, command).await;
+                    live.leave_when_offline(before);
+                    outcome
+                }
+                _ => Err(UserError::from(CommandError::NoVault)),
+            };
+            let changed = changes && outcome.is_ok();
+            *work = Work::of(vault.as_ref()).await;
+            sink.finished(id, label, outcome);
+            if changed {
+                sink.catalog_changed();
+            }
+        }
         Command::Exports => {
             let of = vault.as_ref().map(LiveVault::vault);
             let listing = json!({ "vault_id": of, "exports": reads.exports() });
@@ -233,6 +280,7 @@ pub(super) async fn serve<I>(
             );
             busy.checkpointing = checkpoints.asked_for();
             busy.check = checks.state(live);
+            busy.saved = saved.as_ref().and_then(SavedImport::progress);
             sink.state(&busy);
             *shown = Some(busy);
             // Reads belong to the open vault: a vault change ends them.
@@ -253,6 +301,9 @@ pub(super) async fn serve<I>(
                 live.set_download_frame(None);
                 live.end_upload_frames();
                 reads.end(sink).await;
+                if let Some(mut import) = saved.take() {
+                    import.stop(live).await;
+                }
             }
             let changes = command.changes_catalog();
             let realigning = match &command {
@@ -289,6 +340,11 @@ pub(super) async fn serve<I>(
                         open.forget_imports();
                     }
                     reads.resume_imports(live, open.noted_imports());
+                    let mut import = open.saved_import(live).await;
+                    if realigning.is_some() && outcome.is_ok() {
+                        import.forget_queue();
+                    }
+                    *saved = Some(import);
                 }
             }
             let changed = changes && outcome.is_ok();
@@ -300,6 +356,37 @@ pub(super) async fn serve<I>(
         }
     }
     None
+}
+
+async fn saved_command(
+    live: &mut LiveSession,
+    open: &LiveVault,
+    import: &mut SavedImport,
+    command: Command,
+) -> Result<Value, UserError> {
+    // Said of another archive, open until a moment ago.
+    if let Command::StartSaved { vault_id, .. }
+    | Command::PauseSaved { vault_id, .. }
+    | Command::CancelSaved { vault_id } = &command
+        && *vault_id != open.vault()
+    {
+        return Err(CommandError::VaultChanged.into());
+    }
+    let done = match command {
+        Command::SavedFiles { before } => open.saved_files(live, import, before).await,
+        Command::StartSaved { parent, files, .. } => open.start_saved(import, files, parent).await,
+        Command::PauseSaved { paused, .. } => {
+            let done = open.pause_saved(live, import, paused).await;
+            done.map(|()| Value::Null)
+        }
+        Command::CancelSaved { .. } => open.cancel_saved(live, import).await.map(|()| Value::Null),
+        _ => {
+            let mut view = import.view();
+            view["vault_id"] = json!(open.vault());
+            Ok(view)
+        }
+    };
+    done.map_err(UserError::from)
 }
 
 async fn execute(
@@ -469,7 +556,6 @@ async fn execute(
                     password,
                 } => open.change_password(live, confirm_vault_id, password).await,
                 Command::Transfers => open.transfers().await,
-                Command::LeftOut => open.left_out().await,
                 Command::ApplyLeftOut {
                     vault_id,
                     operations,
