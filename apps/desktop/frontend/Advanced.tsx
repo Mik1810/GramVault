@@ -1,13 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, Send, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { openingAnimation, setOpeningAnimation } from './opening';
 import { PICTURE_FITS, previews, setPreviews, type PreviewSetting } from './previews';
+import { onReadSaved, readSaved, setReadSaved } from './readSaved';
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChecksCard } from './ChecksCard';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
 import { ExportCard } from './ExportCard';
@@ -111,6 +112,21 @@ function PreviewsCard() {
         </button>
       )}
     </div>
+  </section>;
+}
+
+/** The import from the Saved Messages: turned off, it stops where it is. */
+function ReadSavedCard({ importing }: { importing: boolean }) {
+  const { t } = useI18n();
+  const on = useSyncExternalStore(onReadSaved, readSaved);
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="read-saved-title"><Send aria-hidden="true" />{t('settings.readSaved.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby="read-saved-title"
+        onClick={() => setReadSaved(!on)}><span /></button>
+    </div>
+    <p className="hint">{t(on && importing ? 'settings.readSaved.importing' : 'settings.readSaved.hint')}</p>
   </section>;
 }
 
@@ -680,6 +696,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           {confirmCredentials && <p className="hint">{t('settings.account.changeApiHint')}</p>}
         </section>
         <ProxyCard live={live} />
+        <ReadSavedCard importing={!!snapshot?.saved} />
         {/* Signing out stays last, apart from the rest. */}
         <section className="settings-card">
           <h2><LogOut aria-hidden="true" />{t('settings.account.logout')}</h2>

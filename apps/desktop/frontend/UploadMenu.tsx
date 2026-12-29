@@ -6,7 +6,7 @@ import { Menu } from './Overflow';
 /** What can be put in the open folder: files, a folder, or the Saved Messages. */
 export function UploadMenu({ disabled, files, folder, saved }: {
   disabled: boolean; files: () => void; folder: () => void;
-  /** Missing where the Saved Messages cannot be read. */
+  /** Missing unless the user lets the Saved Messages be read. */
   saved?: () => void;
 }) {
   const [open, setOpen] = useState(false);

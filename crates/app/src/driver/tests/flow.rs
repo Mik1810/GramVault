@@ -1469,6 +1469,7 @@ impl Window {
             vault.as_uuid(),
             "the archive of before"
         );
+        self.read_saved(true).await;
     }
 }
 
@@ -2313,8 +2314,14 @@ async fn an_upload_cut_short_by_the_closing_goes_on_without_doubles() {
 }
 
 impl Window {
+    /// The switch of the Settings.
+    async fn read_saved(&self, on: bool) {
+        self.ask(Command::ReadSaved { on }).await.unwrap();
+    }
+
     /// Files of the Saved Messages before a message, and where to go on.
     async fn saved_page(&self, before: Option<i64>) -> (Vec<Value>, Option<i64>) {
+        self.read_saved(true).await;
         let (mut files, mut before) = (Vec::new(), before);
         for _ in 0..5 {
             let page = self.ask(Command::SavedFiles { before }).await.unwrap();
@@ -2328,6 +2335,7 @@ impl Window {
     }
 
     async fn start_saved(&self, vault_id: VaultId, files: &[(i64, &str)]) -> Value {
+        self.read_saved(true).await;
         let file = |(message, name): &(i64, &str)| {
             let name = gramvault_domain::LogicalName::new(*name).unwrap();
             crate::vault::SavedChoice {
@@ -2686,6 +2694,106 @@ async fn cancelling_an_import_keeps_what_the_archive_has() {
             (window.saved_copies(vault), window.telegram.saved()),
             (0, 2)
         );
+    })
+    .await;
+}
+
+/// Nothing is read before the user lets it, nor after they change their mind.
+#[tokio::test]
+async fn the_saved_messages_are_read_only_when_the_user_lets_it() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        let refused = Err(UserError::from(CommandError::SavedMessagesOff));
+        let list = || Command::SavedFiles { before: None };
+        let pictures = || Command::OpenSavedPictures {
+            messages: vec![one],
+        };
+        let resume = || Command::PauseSaved {
+            vault_id: vault,
+            paused: false,
+        };
+        for told in [None, Some(false)] {
+            if let Some(on) = told {
+                window.read_saved(on).await;
+            }
+            for command in [list(), pictures(), resume()] {
+                assert_eq!(window.ask(command).await, refused, "{told:?}");
+            }
+        }
+        assert_eq!(window.telegram.asked("createPrivateChat"), 0);
+        assert_eq!(window.saved_page(None).await.0.len(), 1);
+        window.read_saved(false).await;
+        assert_eq!(window.ask(list()).await, refused);
+    })
+    .await;
+}
+
+/// Wherever each file is: one in the archive stays, one being uploaded and
+/// one being downloaded do not come.
+#[tokio::test]
+async fn turning_the_saved_messages_off_cancels_the_import() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        window.start_saved(vault, &[(one, "1.txt")]).await;
+        window.saved_ended().await;
+        window.telegram.hold_sends(true);
+        let two = window.telegram.save_file("2.txt", b"two..");
+        window.start_saved(vault, &[(two, "2.txt")]).await;
+        window
+            .until("the upload", |window| window.telegram.sending() == 1)
+            .await;
+        window.telegram.hold_downloads(true);
+        let three = window.telegram.save_file("3.txt", b"three");
+        window.start_saved(vault, &[(three, "3.txt")]).await;
+        window.saved_downloading().await;
+        window.read_saved(false).await;
+        window.shown("the end", |now| now.saved.is_none()).await;
+        window
+            .until("the stop", |window| window.telegram.sending() == 0)
+            .await;
+        window.telegram.hold_downloads(false);
+        window.telegram.hold_sends(false);
+        // Turned on again, it does not come back.
+        window.read_saved(true).await;
+        tokio::time::sleep(READ_POLL * 3).await;
+        window.all_uploaded(vault, 1).await;
+        assert!(window.node(vault, "1.txt").is_some());
+        assert!(window.node(vault, "2.txt").is_none());
+        assert!(window.node(vault, "3.txt").is_none());
+        assert_eq!(
+            (window.saved_copies(vault), window.telegram.saved()),
+            (0, 3)
+        );
+    })
+    .await;
+}
+
+/// An import left in an archive goes on only once the window has said that it
+/// may, and is cancelled when it may not.
+#[tokio::test]
+async fn an_import_left_behind_is_cancelled_when_the_reading_is_off() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        window.telegram.hold_downloads(true);
+        window.start_saved(vault, &[(one, "1.txt")]).await;
+        window.saved_downloading().await;
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    window.telegram.hold_downloads(false);
+    reopened(window, async |window| {
+        window.ask(Command::Start { chat_id: None }).await.unwrap();
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert_eq!(window.saved_states().await, ["waiting"]);
+        window.read_saved(false).await;
+        window.shown("the end", |now| now.saved.is_none()).await;
+        assert!(window.node(vault, "1.txt").is_none());
+        assert_eq!(window.saved_copies(vault), 0);
     })
     .await;
 }

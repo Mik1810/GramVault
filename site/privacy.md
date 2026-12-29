@@ -15,7 +15,7 @@ To sign in, GramVault sends Telegram your phone number, the code and, if you use
 
 ## What it reads on Telegram
 
-GramVault reads the channel of your archive. It reads your **Saved Messages** only when you open **Upload**, **Saved Messages** to import files, and while it brings in the ones you chose; it shows their names, dates, sizes, captions and the small pictures Telegram has of them, which are not kept on your PC, and never changes or deletes a message.
+GramVault reads the channel of your archive. It does not read your **Saved Messages** unless you turn that on in Settings, Account: it is off at first. Once it is on, GramVault reads them only when you open **Upload**, **Saved Messages** to import files, and while it brings in the ones you chose. It shows their names, dates, sizes, captions and the small pictures Telegram has of them, which are not kept on your PC, and never changes or deletes a message.
 
 ## What stays on your PC
 

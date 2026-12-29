@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { catalogDropFolder } from './catalogDrop';
 import { canAppendCatalogPage, sameCatalogList, type CatalogQuery, type SortKey } from './catalogPaging';
 import type { CatalogFile, Entry, Folder } from './demo';
@@ -11,6 +11,7 @@ import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
 import { transferCount } from './importProgress';
+import { onReadSaved, readSaved } from './readSaved';
 import { SavedDialog } from './SavedDialog';
 import { VersionsDialog } from './VersionsDialog';
 import { downloadItem } from './EditBar';
@@ -71,6 +72,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [versionsOf, setVersionsOf] = useState<{ id: string; name: string } | null>(null);
   // The folder the files of the Saved Messages go into, while they are chosen.
   const [savedInto, setSavedInto] = useState<Folder | null>(null);
+  const savedOn = useSyncExternalStore(onReadSaved, readSaved);
   const [showTransfers, setShowTransfers] = useState(false);
   // STORAGE-03, phase 3: the window of the changes a realignment left out.
   // It opens by itself after a realignment that left some out, and from
@@ -355,7 +357,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
     ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} listed={showTransfers} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={() => setSavedInto(view.path.at(-1)!)} />;
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={savedOn ? () => setSavedInto(view.path.at(-1)!) : undefined} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -379,7 +381,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       { label: t('commands.newFolder'), disabled: busy || !folderView, run: () => editActions.current?.newFolder() },
       { label: t('commands.uploadFiles'), disabled: busy || !folderView, run: () => editActions.current?.upload(false) },
       { label: t('commands.uploadFolder'), disabled: busy || !folderView, run: () => editActions.current?.upload(true) },
-      { label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedInto(view!.path.at(-1)!) },
+      ...(savedOn ? [{ label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedInto(view!.path.at(-1)!) }] : []),
       { label: t('commands.paste'), keys: 'Ctrl+V', separator: true, disabled: busy || !folderView, run: pasteClipboard },
       { label: t('explorer.refresh'), separator: true, run: first },
     ];

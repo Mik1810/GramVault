@@ -11,6 +11,7 @@ import { t } from './i18n';
 import { errorText, isUserError, toUserError, type UserError } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { onPreviews, previews } from './previews';
+import { onReadSaved, readSaved } from './readSaved';
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
@@ -123,7 +124,7 @@ export function useLive(): Live {
       // Periodic reads (the Transfers page) must not push other results out.
       const shown = finished.filter((item) => !['transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'check_status', 'stop_check', 'auto_check', 'saved_status'].includes(item.command)
         // Settings shows how a check went; elsewhere only what an automatic one found.
-        && !(item.ok && (['saved_files', 'start_saved', 'pause_saved', 'start_check'].includes(item.command) || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
+        && !(item.ok && (['read_saved', 'saved_files', 'start_saved', 'pause_saved', 'start_check'].includes(item.command) || (item.command === 'archive_check_done' && !worthTelling(item.result)))));
       if (shown.length > 0) setResults((previous) => [...shown.slice().reverse(), ...previous].slice(0, 64));
       const ok = finished.filter((item) => item.ok);
       if (ok.length > 0) setLastOk((previous) => Object.assign({}, previous, ...ok.map((item) => ({ [item.command]: item }))));
@@ -226,6 +227,14 @@ export function useLive(): Live {
     void send(autoCheckCommand());
   }, [vaultOpen, send]);
 
+  // The driver reads nothing of the Saved Messages until told that it may:
+  // told at each session, before an archive opens, and at every change.
+  const session = !!status?.running && !!status.snapshot;
+  const savedOn = useSyncExternalStore(onReadSaved, readSaved);
+  useEffect(() => {
+    if (session) void send({ command: 'read_saved', on: savedOn });
+  }, [session, vaultOpen, savedOn, send]);
+
   const notices = useNotices(openVault(status), results);
 
   return {
@@ -326,7 +335,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'saved_files', 'saved_status', 'start_saved', 'pause_saved', 'cancel_saved']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'read_saved', 'saved_files', 'saved_status', 'start_saved', 'pause_saved', 'cancel_saved']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

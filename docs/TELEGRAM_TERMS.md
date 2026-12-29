@@ -31,7 +31,7 @@ Decisione del maintainer per la v1, con le motivazioni.
 
 **Messaggi sponsorizzati (§3.3).** Rischio residuo accettato. GramVault legge solo il canale privato scelto dall'utente. Secondo la documentazione pubblicitaria di Telegram gli annunci compaiono nei canali pubblici con almeno 1.000 iscritti, quindi nel perimetro di GramVault non ci sono annunci da mostrare. Se Telegram chiedesse il supporto, il §4 concede 10 giorni per adeguarsi.
 
-> Nota del 29 dicembre 2026: con l'importazione dai Messaggi salvati GramVault legge anche quella chat, solo quando l'utente apre «Carica», «Messaggi salvati» e per i file che sceglie. È la chat dell'utente con se stesso, non un canale. La valutazione sopra è precedente: il maintainer deve confermarla prima della release che contiene la funzione.
+> Nota del 29 dicembre 2026: con l'importazione dai Messaggi salvati GramVault può leggere anche quella chat. La lettura è spenta finché l'utente non la attiva in Impostazioni, Account; poi avviene solo quando apre «Carica», «Messaggi salvati» e per i file che sceglie. Se la spegne, il programma rifiuta di leggerla e annulla l'importazione in corso. È la chat dell'utente con se stesso, non un canale. Il maintainer ha rivisto la valutazione sopra il 29 dicembre 2026 e la conferma anche per questa chat.
 
 **Trasparenza e marchio (§2.2–§2.4).** L'app e la guida dichiarano in modo visibile che GramVault usa l'API di Telegram, che non è un'app ufficiale e che non è affiliata a Telegram. Il nome non contiene «Telegram» e il logo di Telegram non compare nell'icona, nel pacchetto o nell'interfaccia.
 

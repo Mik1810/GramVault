@@ -72,6 +72,7 @@ codes! {
     ArchiveInUse = "archive_in_use",
     ArchiveTitleInvalid = "archive_title_invalid",
     NoSavedChannel = "no_saved_channel",
+    SavedMessagesOff = "saved_messages_off",
     ChannelNotArchive = "channel_not_archive",
     ChannelManyArchives = "channel_many_archives",
     ChannelNotEmpty = "channel_not_empty",
@@ -317,6 +318,7 @@ impl From<CommandError> for UserError {
             }
             E::NoDownloads => Code::NoDownloadsFolder,
             E::NoSavedChannel => Code::NoSavedChannel,
+            E::SavedMessagesOff => Code::SavedMessagesOff,
             E::NoVaultInChannel => Code::ChannelNotArchive,
             E::ManyVaults => Code::ChannelManyArchives,
             E::StillSyncing => Code::TelegramSyncing,

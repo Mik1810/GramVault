@@ -149,6 +149,8 @@ pub(crate) struct SavedImport {
     /// Its uploads that do not wait for the user.
     queued: usize,
     stop_at: Option<Instant>,
+    /// Cancelled since the user turned off the reading of the Saved Messages.
+    refused: bool,
 }
 
 /// What a step did.
@@ -305,6 +307,14 @@ impl SavedImport {
         self.not_before = Some(Instant::now() + TRY_AGAIN * 6);
     }
 
+    /// Whether it has to be cancelled, now that the user does not let the
+    /// Saved Messages be read, or does.
+    pub(crate) fn refused(&mut self, off: bool) -> bool {
+        self.refused &= off;
+        let waiting = |item: &Item| item.state == State::Waiting;
+        off && self.active() && (!self.refused || self.noted.items.iter().any(waiting))
+    }
+
     /// Lets go of the file being downloaded: TDLib keeps what it has of it.
     pub(crate) async fn stop(&mut self, live: &mut LiveSession) {
         if let Some(current) = self.current.take() {
@@ -362,6 +372,7 @@ impl LiveVault {
             moved: HashMap::new(),
             queued: 0,
             stop_at: None,
+            refused: false,
         };
         // Queued just before the app was closed, and not noted.
         for item in &mut import.noted.items {
@@ -628,6 +639,17 @@ impl LiveVault {
         self.share_saved(import).await;
         // With nothing left to send there may be no step to do it.
         self.clean_staging().await;
+        Ok(())
+    }
+
+    /// Cancels it because the Saved Messages are not to be read any more.
+    pub(crate) async fn refuse_saved(
+        &self,
+        live: &mut LiveSession,
+        import: &mut SavedImport,
+    ) -> Result<(), VaultError> {
+        self.cancel_saved(live, import).await?;
+        import.refused = true;
         Ok(())
     }
 

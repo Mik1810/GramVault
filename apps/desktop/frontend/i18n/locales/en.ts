@@ -1026,6 +1026,11 @@ export const en = {
       hint: 'Telegram’s copies can always be deleted: the files stay on the channel.',
       free: 'Free up space',
     },
+    readSaved: {
+      title: 'Saved Messages',
+      hint: 'Lets you import files from your Saved Messages chat. When off, GramVault does not read it.',
+      importing: 'Turning it off cancels the import in progress. Files already imported stay.',
+    },
     purge: {
       title: 'Permanent deletion from the trash',
       hint: 'Frees space on Telegram: files deleted from the trash are deleted from the channel too.',
@@ -1267,6 +1272,7 @@ export const en = {
     archive_newer: 'This channel holds an archive of a newer version of GramVault: update GramVault to open it.',
     archive_in_use: 'This archive is already open in another GramVault window.',
     archive_title_invalid: 'The archive name is empty or too long (at most {max} characters).',
+    saved_messages_off: 'Reading the Saved Messages is off: turn it on in Settings, Account.',
     no_saved_channel: 'No channel is saved: choose one.',
     channel_not_archive: 'This channel has other messages and no GramVault archive: choose an empty channel or create a new one.',
     channel_many_archives: 'This channel holds more than one archive and cannot be opened from the app.',

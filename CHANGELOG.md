@@ -18,7 +18,9 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   a link or typed by hand. It is in Settings, Account, and also on the opening
   screen and before the sign-in. GramVault tries it before saving it, keeps it
   encrypted on this PC, and never goes back to a direct connection by itself.
-- **Import from Saved Messages**: **Upload**, **Saved Messages** lists the files of
+- **Import from Saved Messages**, off until you turn it on in Settings, Account:
+  before that GramVault does not read that chat, and turning it off cancels an import
+  in progress. **Upload**, **Saved Messages** then lists the files of
   your Saved Messages, newest first, and brings the ones you choose into the open
   folder, from a list or a grid with thumbnails. It runs in the background, as one row
   in Transfers with its progress and the time left, can be paused, and goes on after

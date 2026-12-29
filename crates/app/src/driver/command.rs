@@ -300,6 +300,12 @@ pub enum Command {
     CancelExport {
         export: Uuid,
     },
+    /// Whether the user lets GramVault read their Saved Messages. Nothing of
+    /// them is read until told so; turning it off cancels the import. Set by
+    /// the window from Settings.
+    ReadSaved {
+        on: bool,
+    },
     /// Files of the user's Saved Messages, newest first, from before the
     /// message `before`. Reads only.
     SavedFiles {
@@ -444,6 +450,8 @@ pub enum CommandError {
     DroppedItems,
     #[error("system Downloads folder not found")]
     NoDownloads,
+    #[error("the user did not let the Saved Messages be read")]
+    SavedMessagesOff,
     #[error("no channel saved in the profile")]
     NoSavedChannel,
     #[error("channel has other messages and no vault bootstrap")]
@@ -519,6 +527,7 @@ impl Command {
             Self::ExportVault { .. } => "export_vault",
             Self::Exports => "exports",
             Self::CancelExport { .. } => "cancel_export",
+            Self::ReadSaved { .. } => "read_saved",
             Self::SavedFiles { .. } => "saved_files",
             Self::OpenSavedPictures { .. } => "open_saved_pictures",
             Self::StartSaved { .. } => "start_saved",
@@ -748,6 +757,7 @@ impl Command {
                 | Self::CancelDownload { .. }
                 | Self::Exports
                 | Self::CancelExport { .. }
+                | Self::ReadSaved { .. }
                 | Self::PauseSaved { .. }
                 | Self::CancelSaved { .. }
                 | Self::SavedStatus
@@ -768,6 +778,17 @@ impl Command {
                 | Self::CreateArchive { .. }
                 | Self::InitializeChannel { .. }
                 | Self::ListChannels { .. }
+        )
+    }
+
+    /// Commands that read the user's Saved Messages, or go on reading them.
+    pub(super) fn reads_saved(&self) -> bool {
+        matches!(
+            self,
+            Self::SavedFiles { .. }
+                | Self::OpenSavedPictures { .. }
+                | Self::StartSaved { .. }
+                | Self::PauseSaved { paused: false, .. }
         )
     }
 

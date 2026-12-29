@@ -51,6 +51,7 @@ pub(super) async fn serve<I>(
         reads,
         downloads,
         saved,
+        read_saved,
         work,
         shown,
         ..
@@ -64,6 +65,14 @@ pub(super) async fn serve<I>(
     // while the UI showed it as done.
     if command.needs_connection() && offline(live.session().connection()) {
         sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
+        return None;
+    }
+    if command.reads_saved() && *read_saved != Some(true) {
+        sink.finished(
+            id,
+            label,
+            Err(UserError::from(CommandError::SavedMessagesOff)),
+        );
         return None;
     }
     // Another archive or the end of the session: what goes on in this one is
@@ -180,6 +189,22 @@ pub(super) async fn serve<I>(
                 }
                 list
             });
+            sink.finished(id, label, outcome);
+        }
+        Command::ReadSaved { on } => {
+            *read_saved = Some(on);
+            let mut outcome = Ok(Value::Null);
+            if let (Some(open), Some(import)) = (vault.as_ref(), saved.as_mut())
+                && import.refused(!on)
+            {
+                let before = live.leave_when_offline(true);
+                let done = open.refuse_saved(live, import).await;
+                live.leave_when_offline(before);
+                // Tried again beside the other commands.
+                outcome = done.map(|()| Value::Null).map_err(UserError::from);
+                *work = Work::of(vault.as_ref()).await;
+                sink.catalog_changed();
+            }
             sink.finished(id, label, outcome);
         }
         Command::OpenSavedPictures { messages } => {

@@ -145,6 +145,8 @@ struct Ongoing<I> {
     downloads: DownloadRunner,
     /// What comes from the Saved Messages; None without an archive.
     saved: Option<SavedImport>,
+    /// Whether the user lets those be read; None until the window says it.
+    read_saved: Option<bool>,
     work: Work,
     /// The state last published.
     shown: Option<Snapshot>,
@@ -193,6 +195,7 @@ pub async fn run<I>(
         reads: Reads::default(),
         downloads: DownloadRunner::default(),
         saved: None,
+        read_saved: None,
         work: Work::default(),
         shown: None,
     };
@@ -267,6 +270,7 @@ async fn drive<I>(
             reads,
             downloads,
             saved,
+            read_saved,
             work,
             shown,
         } = &mut *ongoing;
@@ -405,11 +409,25 @@ async fn drive<I>(
                 }
             }
             saved_ready = false;
-            if let (Some(open), Some(import)) = (vault.as_ref(), saved.as_mut())
+            if let (Some(open), Some(import), Some(on)) =
+                (vault.as_ref(), saved.as_mut(), *read_saved)
                 && import.active()
                 && channel_check.due(open.vault(), Instant::now()) != Some(CheckKind::Startup)
             {
-                match open.step_saved(live, import).await {
+                // Left by an archive that was closed when it was turned off.
+                let refused = if import.refused(!on) {
+                    let refused = open.refuse_saved(live, import).await;
+                    *work = Work::of(Some(open)).await;
+                    sink.catalog_changed();
+                    refused
+                } else {
+                    Ok(())
+                };
+                let step = match refused {
+                    Ok(()) => open.step_saved(live, import).await,
+                    Err(error) => Err(error),
+                };
+                match step {
                     Ok(step) => {
                         saved_ready = step.changed && import.working();
                         if step.changed {
