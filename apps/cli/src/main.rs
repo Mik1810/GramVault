@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use uuid::Uuid;
+mod archive;
 mod auth;
 mod probe;
 
@@ -24,6 +25,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Archive(archive::Command),
     #[command(flatten)]
     Probe(probe::Command),
     /// Authenticate interactively or through a local headless input directory.
@@ -139,6 +142,8 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         }
+        // Handled before: they report in JSON and have their own codes.
+        Command::Archive(_) => unreachable!("run by main"),
         Command::Probe(command) => {
             let root = config
                 .data_directory
@@ -199,9 +204,50 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Whether the command line names one of the archive commands, after the
+/// options that come before it.
+fn asks_for_archive() -> bool {
+    let mut words = std::env::args().skip(1);
+    while let Some(word) = words.next() {
+        if word == "--data-dir" || word == "--config" {
+            words.next();
+        } else if !word.starts_with('-') {
+            return archive::NAMES.contains(&word.as_str());
+        }
+    }
+    false
+}
+
+fn run_archive(arguments: Arguments) -> ExitCode {
+    let root = load_config(&arguments)
+        .map_err(|error| error.to_string())
+        .and_then(|config| match config.data_directory {
+            Some(path) => Ok(path),
+            None => {
+                gramvault_platform::paths::default_data_root().map_err(|error| error.to_string())
+            }
+        });
+    match (arguments.command, root) {
+        (Command::Archive(command), Ok(root)) => archive::run(command, &root),
+        (_, Err(error)) => archive::Failure::usage(error).report(),
+        _ => unreachable!("only called for an archive command"),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Arguments::parse()).await {
+    let arguments = match Arguments::try_parse() {
+        Ok(arguments) => arguments,
+        // A script gets JSON also for a command line it got wrong.
+        Err(error) if error.use_stderr() && asks_for_archive() => {
+            return archive::Failure::usage(error.render().to_string()).report();
+        }
+        Err(error) => error.exit(),
+    };
+    if matches!(arguments.command, Command::Archive(_)) {
+        return run_archive(arguments);
+    }
+    match run(arguments).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("GramVault: {error}");
