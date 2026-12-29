@@ -24,6 +24,7 @@ fn measure_a_page_of_the_widest_folder() {
         trash: false,
         sort: Some(sort.into()),
         descending: false,
+        first: Vec::new(),
     };
     // The folder with the most entries among the root's children.
     let top = browser.view(request(None, "name", None)).unwrap();
@@ -132,6 +133,7 @@ fn missing_root_and_unlisted_sources_do_not_create_a_catalog() {
             trash: false,
             sort: None,
             descending: false,
+            first: Vec::new(),
         }),
         Err(CatalogError::NotFound)
     ));
@@ -243,11 +245,13 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         trash: false,
         sort: None,
         descending: false,
+        first: Vec::new(),
     };
     let folders = |parent, cursor| FolderRequest {
         source: source.clone(),
         parent,
         cursor,
+        first: Vec::new(),
     };
     let first = browser.view(request(None, None, None)).unwrap();
     assert_eq!(first.path[0].id, root);
@@ -330,11 +334,54 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
                 source: other_source,
                 parent: other_root,
                 cursor: None,
+                first: Vec::new(),
             })
             .unwrap()
             .entries
             .is_empty()
     );
+    // Named as the first, it is only there, in the list as in the sidebar,
+    // whatever the order and the page it would be in.
+    let named = || vec!["Messaggi salvati".into(), "ITEM-229".into()];
+    for descending in [false, true] {
+        let page = |cursor| ViewRequest {
+            descending,
+            first: named(),
+            ..request(None, None, cursor)
+        };
+        let start = browser.view(page(None)).unwrap();
+        let rest = browser.view(page(start.next)).unwrap();
+        let names: Vec<_> = start.entries.iter().chain(&rest.entries).collect();
+        assert_eq!(names[0].name, "Item-229");
+        let then = if descending { "Item-228" } else { "Documenti" };
+        assert_eq!(names[1].name, then);
+        assert_eq!(names.len(), 231);
+        assert_eq!(start.total, Some(231));
+        assert_eq!(names.iter().filter(|e| e.name == "Item-229").count(), 1);
+    }
+    let page = |parent, cursor| FolderRequest {
+        first: named(),
+        ..folders(parent, cursor)
+    };
+    let start = browser.folders(page(root, None)).unwrap();
+    let rest = browser.folders(page(root, start.next)).unwrap();
+    assert_eq!(start.entries[0].name, "Item-229");
+    assert_eq!(start.entries.len() + rest.entries.len(), 231);
+    assert_eq!(rest.entries.last().unwrap().name, "Item-228");
+    assert!(
+        browser
+            .folders(page(docs, None))
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    // Only what has nothing inside is empty.
+    assert_eq!(first.path[0].empty, Some(false));
+    assert_eq!(first.entries[0].empty, Some(false));
+    assert_eq!(first.entries[1].empty, Some(true));
+    assert_eq!(branch.entries[0].empty, Some(false));
+    assert_eq!(branch.entries[1].empty, Some(true));
+    let first = browser.view(request(None, None, None)).unwrap();
     let second = browser.view(request(None, None, first.next)).unwrap();
     assert_eq!(second.entries[0].name, "Item-199");
     assert!(second.next.is_none());
@@ -346,6 +393,8 @@ async fn existing_catalog_supports_navigation_search_paging_and_stale_cursors() 
         folder.path.iter().map(|entry| entry.id).collect::<Vec<_>>(),
         [root, docs]
     );
+    assert_eq!(folder.entries[0].empty, None);
+    assert_eq!(folder.path[1].empty, Some(false));
     assert_eq!(folder.entries[0].version_id, Some(version));
     assert_eq!(folder.entries[0].bytes.as_deref(), Some("9007199254740993"));
     assert_eq!(folder.entries[0].availability, Some("unknown"));

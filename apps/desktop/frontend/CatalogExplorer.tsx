@@ -19,6 +19,7 @@ import { blocking, connectionLabel, downloadDir, editable, offline, openCommand,
 import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import { mark, working, type SyncStatus } from './sync';
+import { OWN_FOLDERS } from './savedFiles';
 import type { FolderPage } from './sidebarPages';
 import { listedSizes, readSizes, sizesToRead, withSizes, type KnownSize, type SizesAnswer } from './folderSizes';
 import { insideStart } from './searchGroups';
@@ -110,7 +111,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [lastFolderPath, setLastFolderPath] = useState<Folder[]>([]);
   const { account, vault } = source;
   const readFolders = useCallback((parent: string, cursor: string | null) =>
-    invoke<FolderPage>('catalog_folders', { request: { source: { account, vault }, parent, cursor } }),
+    invoke<FolderPage>('catalog_folders', { request: { source: { account, vault }, parent, cursor, first: OWN_FOLDERS } }),
   [account, vault]);
   // Folders outside the current path that the user opened in the tree.
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -213,7 +214,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     const { folder, prefix: rawPrefix, cursor, trash, sort, descending } = request;
     const prefix = rawPrefix.trim();
     const timer = window.setTimeout(() => {
-      void invoke<WireView>('catalog_view', { request: { folder, prefix: prefix || null, cursor, trash, sort, descending, source } }).then((result) => {
+      void invoke<WireView>('catalog_view', { request: { folder, prefix: prefix || null, cursor, trash, sort, descending, source, first: OWN_FOLDERS } }).then((result) => {
         if (!active) return;
         const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
         const marked = result.entries.flatMap((entry) => entry.highlight ? [[entry.id, entry.highlight] as const] : []);

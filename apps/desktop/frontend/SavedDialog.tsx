@@ -1,5 +1,6 @@
-import { Check, CircleAlert, Folder, Loader2, Play, Send } from 'lucide-react';
+import { Check, CircleAlert, Loader2, Play, Send } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { FolderIcon } from './FolderIcon';
 import { ArchivePicker, type ArchiveFolder, type NewFolders } from './ArchivePicker';
 import { savedReason } from './EditBar';
 import { size } from './Explorer';
@@ -306,7 +307,7 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
     notice={failed && !failed.closed && <NoticeToast failed message={failed.message} error={failed.error} close={() => setFailed({ ...failed, closed: true })} />}
     submit={() => { if (chosen.length && !starting && !readingAll) void start(); }}>
       <div className="saved-into"><span className="hint">{t('saved.into')}</span>
-        <Folder className="folder-icon" data-saved={own || undefined} aria-hidden="true" /><b title={target?.map((folder) => folder.name).join(' / ')}>{into}</b>
+        <FolderIcon saved={own} /><b title={target?.map((folder) => folder.name).join(' / ')}>{into}</b>
         <button type="button" className="link" disabled={starting} onClick={() => setPicking(true)}>{t('saved.change')}</button></div>
       <div className="saved-all">
         <label><input type="checkbox" checked={every} disabled={!free.length} onChange={selectAll} />{t('saved.selectAll')}</label>

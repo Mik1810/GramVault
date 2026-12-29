@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, Folder, FolderSync } from 'lucide-react';
+import { ArrowDown, FolderSync } from 'lucide-react';
+import { FolderIcon } from './FolderIcon';
 import { useEffect, useState } from 'react';
 import { ArchivePicker, type ArchiveFolder } from './ArchivePicker';
 import { FilesWindow } from './FilesWindow';
@@ -44,11 +45,11 @@ export function AddFolderDialog({ vault, close, added }: { vault: string; close:
   return <FilesWindow small icon={<FolderSync aria-hidden="true" />} title={t('sync.add.title')} text={t('sync.add.excluded')} locked={adding} close={close} submit={add}
     notice={failed && <NoticeToast failed message={errorText(failed)} error={failed} close={() => setFailed(null)} />}>
     <div className="files-body add-folders">
-      <div className="add-folder" data-none={!source || undefined}><Folder aria-hidden="true" />
+      <div className="add-folder" data-none={!source || undefined}><FolderIcon />
         <div><span className="hint">{t('sync.add.source')}</span><span className="add-folder-path" title={source || undefined}>{source || t('sync.add.none')}</span></div>
         <button type="button" className="action" disabled={adding} onClick={browse}>{t(source ? 'sync.add.change' : 'sync.add.browse')}</button></div>
       <ArrowDown className="add-arrow" aria-hidden="true" />
-      <div className="add-folder" data-none={!source || undefined}><Folder aria-hidden="true" />
+      <div className="add-folder" data-none={!source || undefined}><FolderIcon />
         <div><span className="hint">{t('sync.add.target')}</span><span className="add-folder-path" title={source ? path : undefined}>{source ? path : t('sync.add.sameName')}</span></div>
         <button type="button" className="action" disabled={!source || adding} onClick={() => setPicking(true)}>{t('sync.add.change')}</button></div>
     </div>

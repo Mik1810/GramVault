@@ -10,6 +10,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Changed
 
+- **New folder icons:** a folder with something inside shows a sheet, an empty one does not. **Saved Messages** has a bookmark and is always the first folder of the archive, whatever the order.
 - **Import from Saved Messages** puts the files in a folder of their own, **Saved Messages**, at the top of the archive and in blue. The first import makes it, or uses the one you already have; **Change** in the window chooses another folder, or makes a new one.
 
 ### Fixed

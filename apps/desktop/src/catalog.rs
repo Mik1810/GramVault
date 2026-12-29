@@ -5,7 +5,9 @@ use gramvault_catalog::{
         children::ChildrenQuery, order::FileOrder, search::SearchQuery,
     },
 };
-use gramvault_domain::{Node, NodeId, NodeKind, OperationId, VaultId, VersionId, search_key};
+use gramvault_domain::{
+    LogicalName, Node, NodeId, NodeKind, OperationId, VaultId, VersionId, search_key,
+};
 use gramvault_platform::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,6 +40,10 @@ pub struct ViewRequest {
     pub sort: Option<String>,
     #[serde(default)]
     pub descending: bool,
+    /// Folders at the top of the archive listed before all the others, by
+    /// name, whatever the order. The same for every page.
+    #[serde(default)]
+    pub first: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +52,9 @@ pub struct FolderRequest {
     pub source: Source,
     pub parent: NodeId,
     pub cursor: Option<OperationId>,
+    /// As in [ViewRequest].
+    #[serde(default)]
+    pub first: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +84,8 @@ pub struct FolderSizes {
 /// The most folders one request may ask for, and the time after which it
 /// answers with those read so far: other reads wait meanwhile.
 const SIZES_AT_ONCE: usize = 200;
+/// Names a request can put before the others.
+const FIRST_FOLDERS: usize = 8;
 const SIZES_TIME: std::time::Duration = std::time::Duration::from_millis(40);
 
 #[derive(Debug, Serialize)]
@@ -93,6 +104,8 @@ pub struct Entry {
     /// In search results, the part of the name that matches the search, as
     /// UTF-16 offsets `[start, end)` for the window.
     pub highlight: Option<[usize; 2]>,
+    /// Folders only: nothing inside, not even a folder.
+    pub empty: Option<bool>,
 }
 
 /// The UTF-16 range of `name` where the folded search text first occurs.
@@ -122,6 +135,7 @@ impl Entry {
             availability: None,
             uploaded_at: None,
             highlight: None,
+            empty: None,
         }
     }
 
@@ -447,12 +461,17 @@ impl Browser {
         if path.snapshot != page.snapshot {
             return Err(CatalogError::StaleCursor);
         }
+        let mut items = page.items;
+        let first = put_first(open, request.parent, &request.first, &mut items)?;
+        let mut entries: Vec<Entry> = first
+            .into_iter()
+            .filter(|_| request.cursor.is_none())
+            .chain(items.into_iter().map(|item| item.node))
+            .map(Entry::node)
+            .collect();
+        mark_empty(open, [&mut entries])?;
         Ok(FolderPage {
-            entries: page
-                .items
-                .into_iter()
-                .map(|item| Entry::node(item.node))
-                .collect(),
+            entries,
             next: open.cursors.remember(page.next, 128),
         })
     }
@@ -502,7 +521,7 @@ impl Browser {
             Some("uploaded") => SortKey::Uploaded,
             Some(_) => return Err(CatalogError::InvalidOptions),
         };
-        let page = match prefix {
+        let mut page = match prefix {
             // An empty prefix matches every name: the whole trash, paged.
             _ if request.trash => open.reader.search(
                 SearchQuery {
@@ -534,6 +553,11 @@ impl Browser {
         // New files still uploading, each on the page and before the row
         // where the confirmed file will be: it never moves when confirmed.
         let listing = !request.trash && prefix.is_none();
+        let first = if listing {
+            put_first(open, folder, &request.first, &mut page.items)?
+        } else {
+            Vec::new()
+        };
         let uploading = if listing {
             let after = match request.cursor {
                 None => None,
@@ -583,20 +607,24 @@ impl Browser {
                 None
             };
         let folded = prefix.map(search_key::fold);
-        let entries = page
-            .items
+        let first = first
             .into_iter()
-            .map(|item| {
+            .filter(|_| request.cursor.is_none())
+            .map(Entry::node);
+        let mut entries: Vec<Entry> = first
+            .chain(page.items.into_iter().map(|item| {
                 let mut entry = Entry::item(item);
                 if let Some(text) = &folded {
                     entry.highlight = highlight(&entry.name, text);
                 }
                 entry
-            })
+            }))
             .collect();
+        let mut path: Vec<Entry> = path.nodes.into_iter().map(Entry::node).collect();
+        mark_empty(open, [&mut path, &mut entries])?;
         let uploading = uploading.map(|(placed, _)| placed).unwrap_or_default();
         Ok(View {
-            path: path.nodes.into_iter().map(Entry::node).collect(),
+            path,
             entries,
             next,
             total,
@@ -604,6 +632,48 @@ impl Browser {
             uploading,
         })
     }
+}
+
+/// Takes the folders called `names` out of a page of the top of the archive:
+/// they come before its first page, whichever page they would be in.
+fn put_first(
+    open: &OpenVault,
+    folder: NodeId,
+    names: &[String],
+    items: &mut Vec<NodeEntry>,
+) -> Result<Vec<Node>, CatalogError> {
+    if folder != open.root || names.is_empty() {
+        return Ok(Vec::new());
+    }
+    if names.len() > FIRST_FOLDERS {
+        return Err(CatalogError::InvalidOptions);
+    }
+    let names = names
+        .iter()
+        .map(|name| LogicalName::new(name.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let first = open
+        .reader
+        .folders_named(open.source.vault, folder, &names)?;
+    items.retain(|item| first.iter().all(|node| node.id != item.node.id));
+    Ok(first)
+}
+
+/// Says which of the folders listed have nothing inside.
+fn mark_empty<const N: usize>(
+    open: &OpenVault,
+    lists: [&mut Vec<Entry>; N],
+) -> Result<(), CatalogError> {
+    for list in lists {
+        let folders = list.iter().filter(|entry| entry.kind == "folder");
+        let empty = open
+            .reader
+            .empty_folders(open.source.vault, folders.map(|entry| entry.id))?;
+        for entry in list.iter_mut().filter(|entry| entry.kind == "folder") {
+            entry.empty = Some(empty.contains(&entry.id));
+        }
+    }
+    Ok(())
 }
 
 fn active_path(

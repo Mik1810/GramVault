@@ -36,7 +36,7 @@ export type SavedName = { stem: string; extension: string };
  * What the folder these files go into is called at the top of the archive, in
  * each language: its name is all that tells it, so every PC knows it.
  */
-const OWN_FOLDERS = ['Messaggi salvati', 'Saved Messages'];
+export const OWN_FOLDERS = ['Messaggi salvati', 'Saved Messages'];
 
 /** Those names, from the one to make it with. */
 export function ownFolders(name: string): string[] {

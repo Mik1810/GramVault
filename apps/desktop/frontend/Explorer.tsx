@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
-  File, Folder as FolderIcon, FolderOpen, FolderPlus, History, Home, Loader2, PanelRight, Play, RotateCw,
+  File, FolderOpen, FolderPlus, History, Home, Loader2, PanelRight, Play, RotateCw,
   Search, Settings, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -22,6 +22,7 @@ import { GRID_EDGE, gridCells, saveFileView, storedFileView, type FileView } fro
 import { pictureKind, type Picture } from './previews';
 import { usePictures } from './usePictures';
 import { ViewMenu } from './ViewMenu';
+import { FolderIcon } from './FolderIcon';
 import { isOwnFolder } from './savedFiles';
 import { isUploading } from './uploadRows';
 import { ContextMenu } from './ContextMenu';
@@ -46,7 +47,7 @@ const TopFolder = createContext<string | undefined>(undefined);
 /** Folders keep the Windows-style folder; files show the icon of their extension. */
 function EntryIcon({ entry }: { entry: Entry }) {
   const top = useContext(TopFolder);
-  if (entry.kind === 'folder') return <FolderIcon className="entry-icon folder-icon" data-saved={isOwnFolder(entry, top) || undefined} aria-hidden="true" />;
+  if (entry.kind === 'folder') return <FolderIcon className="entry-icon" saved={isOwnFolder(entry, top)} empty={entry.empty} />;
   return <img className="entry-icon file-type-icon" src={fileIcon(entry.name)} alt="" aria-hidden="true" draggable={false} />;
 }
 
@@ -992,7 +993,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
         <button className="icon-button" aria-label={t('explorer.refresh')} data-tip={t('explorer.refresh')} disabled={!reload} onClick={reload}><RotateCw aria-hidden="true" /></button>
         <nav className="breadcrumbs" aria-label={t('explorer.path')} ref={crumbBox}>
           {crumbsHidden > 0 && !trashView && !transfers?.active && <More label={t('explorer.parents')} className="crumb-more" items={(done) => path.slice(0, crumbsHidden).map((folder) =>
-            <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon className="folder-icon" data-saved={isOwnFolder(folder, root.id) || undefined} aria-hidden="true" />{folderName(folder)}</button>)} />}
+            <button key={folder.id} type="button" role="menuitem" onClick={() => { done(); navigate(folder.id); }}><FolderIcon saved={isOwnFolder(folder, root.id)} empty={folder.empty} />{folderName(folder)}</button>)} />}
           <div className="crumbs" ref={crumbList}>
             {transfers?.active ? <span><h1 aria-current="location">{t('explorer.transfers')}</h1></span> : trashView ? <span><h1 aria-current="location">{t('explorer.trash')}</h1></span> : path.map((folder, index) => <span key={folder.id}>
               {index > 0 && <ChevronRight aria-hidden="true" />}
