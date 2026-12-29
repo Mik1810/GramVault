@@ -4,8 +4,13 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- **Import from Saved Messages** puts the files in a folder of their own, **Saved Messages**, at the top of the archive and in blue. The first import makes it, or uses the one you already have; **Change** in the window chooses another folder, or makes a new one.
+
 ### Fixed
 
+- The list of the Saved Messages asks Telegram only for messages with files, so a chat full of texts and links no longer slows it down.
 - A change interrupted before reaching Telegram no longer blocks the changes after it.
 
 ## [1.10.0] - 2026-12-29

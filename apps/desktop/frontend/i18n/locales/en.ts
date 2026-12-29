@@ -669,7 +669,8 @@ export const en = {
     older: 'Show older files',
     notStarted: 'The import did not start.',
     partStarted: 'Only part of the import started.',
-    into: 'Into the folder {folder}',
+    into: 'Import into',
+    change: 'Change',
     startNone: 'Import',
     start: { one: 'Import 1 file', other: 'Import {count} files' },
     running: 'Import from Telegram',
@@ -1185,7 +1186,7 @@ export const en = {
       noExtensions: 'No types excluded',
       done: 'Done',
     },
-    pick: { title: 'Folder in the archive', choose: 'Choose “{name}”', empty: 'No folders inside', notRead: 'Folders not read. {error}' },
+    pick: { title: 'Folder in the archive', choose: 'Choose “{name}”', empty: 'No folders inside', notMade: 'Folder not created. Try again shortly.', notRead: 'Folders not read. {error}' },
     review: {
       title: '{name}: what changes',
       notRead: 'The changes in “{name}” were not read. {error}',

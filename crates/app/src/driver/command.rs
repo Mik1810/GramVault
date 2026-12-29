@@ -318,12 +318,16 @@ pub enum Command {
     OpenSavedPictures {
         messages: Vec<i64>,
     },
-    /// Brings the chosen ones into the archive, below `parent` (the vault
-    /// root by default), beside the other commands. More can be added.
+    /// Brings the chosen ones into the archive, below `parent`, beside the
+    /// other commands. More can be added. Without it they go into the folder
+    /// at the top with one of the names `own`, made with the first of them if
+    /// there is none, or at the top itself without names.
     StartSaved {
         vault_id: VaultId,
         #[serde(default)]
         parent: Option<NodeId>,
+        #[serde(default)]
+        own: Vec<gramvault_domain::LogicalName>,
         files: Vec<crate::vault::SavedChoice>,
     },
     /// Until the user goes on with it, also across a restart.

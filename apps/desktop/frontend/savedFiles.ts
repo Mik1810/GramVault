@@ -32,6 +32,22 @@ export type SavedStatus = { vault_id: string; active: boolean; paused: boolean; 
 export type NameWords = { document: string; photo: string; video: string; audio: string; voice: string };
 export type SavedName = { stem: string; extension: string };
 
+/**
+ * What the folder these files go into is called at the top of the archive, in
+ * each language: its name is all that tells it, so every PC knows it.
+ */
+const OWN_FOLDERS = ['Messaggi salvati', 'Saved Messages'];
+
+/** Those names, from the one to make it with. */
+export function ownFolders(name: string): string[] {
+  return [name, ...OWN_FOLDERS.filter((other) => other !== name)];
+}
+
+/** Whether `folder` is that folder; `top` is the top of the archive. */
+export function isOwnFolder(folder: { name: string; parentId: string | null }, top: string | undefined): boolean {
+  return top !== undefined && folder.parentId === top && OWN_FOLDERS.some((name) => name.toLowerCase() === folder.name.toLowerCase());
+}
+
 /** What the backend takes in one command. */
 export const MAX_AT_ONCE = 1000;
 const MAX_BYTES = 255;

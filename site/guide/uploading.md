@@ -37,7 +37,7 @@ It is off at first, and until you turn it on GramVault does not read that chat. 
 
 ### Choose the files
 
-**Upload**, then **Saved Messages**, lists the files in your Saved Messages, from the newest; **Show older files** goes further back. Tick the ones you want, a whole month or everything with **Select all**, and click **Import**: they go into the folder that is open. **Select all** first reads all your Saved Messages, which takes a while if there are many.
+**Upload**, then **Saved Messages**, lists the files in your Saved Messages, from the newest; **Show older files** goes further back. Tick the ones you want, a whole month or everything with **Select all**, and click **Import**: they go into **Saved Messages**, a blue folder at the top of the archive that the first import makes. **Change**, at the top of the window, chooses another folder or makes a new one. **Select all** first reads all your Saved Messages, which takes a while if there are many.
 
 <img class="shot" src="/images/import-saved.png" alt="Choosing files from the Saved Messages">
 

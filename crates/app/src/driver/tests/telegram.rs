@@ -169,12 +169,28 @@ impl State {
             "createPrivateChat" if request["user_id"] == ACCOUNT => json!({"@type":"chat",
                 "id":ACCOUNT,"title":"Me","positions":[],
                 "type":{"@type":"chatTypePrivate","user_id":ACCOUNT}}),
-            "getChatHistory" if request["chat_id"] == ACCOUNT => {
+            "searchChatMessages" if request["chat_id"] == ACCOUNT => {
                 let from = request["from_message_id"].as_i64().unwrap();
-                let ids = self.saved.keys().rev().filter(|id| **id < from);
+                let kinds: &[&str] = match request["filter"]["@type"].as_str().unwrap() {
+                    "searchMessagesFilterDocument" => &["messageDocument"],
+                    "searchMessagesFilterPhotoAndVideo" => &["messagePhoto", "messageVideo"],
+                    "searchMessagesFilterAudio" => &["messageAudio"],
+                    "searchMessagesFilterVoiceAndVideoNote" => {
+                        &["messageVoiceNote", "messageVideoNote"]
+                    }
+                    "searchMessagesFilterAnimation" => &["messageAnimation"],
+                    other => panic!("the scripted Telegram does not know {other}"),
+                };
+                let wanted = |content: &Value| kinds.iter().any(|kind| content["@type"] == *kind);
+                let ids = (self.saved.iter().rev())
+                    .filter(|(id, content)| (from == 0 || **id < from) && wanted(content))
+                    .map(|(id, _)| *id);
                 // Fewer than asked for, as Telegram may do.
-                let found: Vec<Value> = ids.take(3).map(|id| self.saved_message(*id)).collect();
-                json!({"@type":"messages","total_count":self.saved.len(),"messages":found})
+                let ids: Vec<i64> = ids.take(3).collect();
+                let next = ids.last().copied().unwrap_or(0);
+                let found: Vec<Value> = ids.iter().map(|id| self.saved_message(*id)).collect();
+                json!({"@type":"foundChatMessages","total_count":found.len(),"messages":found,
+                    "next_from_message_id":next})
             }
             "getMessage" if request["chat_id"] == ACCOUNT => match request["message_id"].as_i64() {
                 Some(id) if self.saved.contains_key(&id) => self.saved_message(id),

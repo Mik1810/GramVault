@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_AT_ONCE, batches, byMonth, captionStem, choosable, filmLength, stamp, suggestedName, validName, withPage } from '../frontend/savedFiles.ts';
+import { MAX_AT_ONCE, batches, byMonth, captionStem, choosable, filmLength, isOwnFolder, ownFolders, stamp, suggestedName, validName, withPage } from '../frontend/savedFiles.ts';
 import { groupBlocks, groupShape, groupTop } from '../frontend/fileGroups.ts';
 
 const words = { document: 'File', photo: 'Foto', video: 'Video', audio: 'Audio', voice: 'Vocale' };
@@ -95,4 +95,14 @@ test('rows and tiles grow with the text, and tiles share the width', () => {
   assert.ok(groupShape(false, 850, 20).line > 48);
   assert.equal(groupShape(true, 850, 13).columns, 5);
   assert.equal(groupShape(true, 100, 13).columns, 1);
+});
+
+test('the folder of the Saved Messages is known by its name at the top', () => {
+  assert.deepEqual(ownFolders('Saved Messages'), ['Saved Messages', 'Messaggi salvati']);
+  assert.deepEqual(ownFolders('Messaggi salvati'), ['Messaggi salvati', 'Saved Messages']);
+  const at = (name, parentId) => isOwnFolder({ name, parentId }, 'top');
+  assert.deepEqual([at('Messaggi salvati', 'top'), at('saved messages', 'top')], [true, true]);
+  // Not one inside another folder, nor another name, nor before the top is known.
+  assert.deepEqual([at('Messaggi salvati', 'photos'), at('Foto', 'top'), at('Messaggi salvati', null)], [false, false, false]);
+  assert.equal(isOwnFolder({ name: 'Messaggi salvati', parentId: 'top' }, undefined), false);
 });

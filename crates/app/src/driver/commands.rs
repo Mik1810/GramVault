@@ -399,7 +399,9 @@ async fn saved_command(
     }
     let done = match command {
         Command::SavedFiles { before } => open.saved_files(live, import, before).await,
-        Command::StartSaved { parent, files, .. } => open.start_saved(import, files, parent).await,
+        Command::StartSaved {
+            parent, own, files, ..
+        } => open.start_saved(import, files, parent, &own).await,
         Command::PauseSaved { paused, .. } => {
             let done = open.pause_saved(live, import, paused).await;
             done.map(|()| Value::Null)

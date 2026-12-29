@@ -654,7 +654,8 @@ export const it: Messages = {
     older: 'Mostra i meno recenti',
     notStarted: 'Importazione non partita.',
     partStarted: 'Importazione partita solo in parte.',
-    into: 'Nella cartella {folder}',
+    into: 'Importa in',
+    change: 'Cambia',
     startNone: 'Importa',
     start: { one: 'Importa 1 file', other: 'Importa {count} file' },
     running: 'Importazione da Telegram',
@@ -1163,7 +1164,7 @@ export const it: Messages = {
       noExtensions: 'Nessun tipo escluso',
       done: 'Fatto',
     },
-    pick: { title: 'Cartella nell’archivio', choose: 'Scegli «{name}»', empty: 'Nessuna sottocartella', notRead: 'Cartelle non lette. {error}' },
+    pick: { title: 'Cartella nell’archivio', choose: 'Scegli «{name}»', empty: 'Nessuna sottocartella', notMade: 'Cartella non creata. Riprova tra poco.', notRead: 'Cartelle non lette. {error}' },
     review: {
       title: '{name}: cosa cambia',
       notRead: 'Modifiche di «{name}» non lette. {error}',

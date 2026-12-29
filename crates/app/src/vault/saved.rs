@@ -24,7 +24,7 @@ use gramvault_domain::{
 };
 use gramvault_telegram::{
     requests::{Error, ErrorClass, Request},
-    saved::{self, SavedFile, SavedKind},
+    saved::{self, Listing, SavedFile, SavedKind},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -137,6 +137,8 @@ pub(crate) struct SavedImport {
     current: Option<Current>,
     /// TDLib knows the chat in this session.
     known: bool,
+    /// The list that the window is reading.
+    listing: Option<Listing>,
     tries: u32,
     not_before: Option<Instant>,
     /// The wait Telegram asked for: the user cannot shorten it.
@@ -364,6 +366,7 @@ impl LiveVault {
             folder: self.paths.vault_root.join("saved-messages"),
             current: None,
             known: false,
+            listing: None,
             tries: 0,
             not_before: None,
             flood: None,
@@ -498,9 +501,9 @@ impl LiveVault {
         Ok(account)
     }
 
-    /// The files among some messages before the message `before`, newest first,
-    /// and where the next ones start: there may be none in many messages. One
-    /// request to Telegram, so that the other commands do not wait.
+    /// Some files before the message `before`, newest first, and where the next
+    /// ones start: there may be none yet. One request to Telegram, so that the
+    /// other commands do not wait.
     pub(crate) async fn saved_files(
         &self,
         live: &mut LiveSession,
@@ -508,23 +511,79 @@ impl LiveVault {
         before: Option<i64>,
     ) -> Result<Value, VaultError> {
         let account = self.know_chat(live, import).await?;
-        let answer = ask(live, saved::page(account, before)).await?;
-        let messages = answer["messages"].as_array().cloned().unwrap_or_default();
-        let older = |message: &&Value| {
-            let id = message["id"].as_i64();
-            id.is_some_and(|id| before.is_none_or(|before| id < before))
+        let going = |listing: &Listing| before.is_some() && listing.next() == before;
+        let mut listing = (import.listing.take().filter(going)).unwrap_or(Listing::new(before));
+        let found = match listing.request(account) {
+            Some(request) => match ask(live, request).await {
+                Ok(answer) => listing.answered(&answer),
+                Err(error) => {
+                    import.listing = Some(listing);
+                    return Err(error.into());
+                }
+            },
+            None => Vec::new(),
         };
-        let messages: Vec<&Value> = messages.iter().filter(older).collect();
-        // A short page is not the end: only one without older messages is.
-        let next = messages.iter().filter_map(|m| m["id"].as_i64()).min();
+        let next = listing.next();
+        import.listing = next.map(|_| listing);
         let mut files: Vec<Value> = Vec::new();
-        for file in (messages.iter()).filter_map(|message| saved::file_of(message)) {
+        for file in found {
             let imported = self.has_saved(import, file.message).await?;
             let mut file = serde_json::to_value(&file).map_err(|_| VaultError::Io)?;
             file["imported"] = json!(imported);
             files.push(file);
         }
         Ok(json!({ "vault_id": self.vault(), "files": files, "next": next }))
+    }
+
+    async fn is_folder(&self, node: NodeId) -> Result<bool, VaultError> {
+        let node = self.handle().node(self.vault(), node).await?;
+        Ok(node.is_some_and(|node| !node.trashed && node.kind == NodeKind::Directory))
+    }
+
+    /// Whether a folder is still in the queue: the archive has it only once
+    /// it is on the channel.
+    async fn being_made(&self, node: NodeId) -> Result<bool, VaultError> {
+        let claims = self.handle().pending_claims(self.vault()).await?;
+        Ok((claims.iter()).any(|claim| claim.created == Some((node, true))))
+    }
+
+    /// The folder at the top of the archive with one of these names, one for
+    /// each language of the window: made with the first if there is none. Its
+    /// name is all that tells it, so that it is the same on every PC and one
+    /// made by the user is used.
+    async fn own_folder(&self, names: &[LogicalName]) -> Result<NodeId, VaultError> {
+        let root = self.seed.root_id;
+        let claims = self.handle().pending_claims(self.vault()).await?;
+        for name in names {
+            let queued = claims.iter().find_map(|claim| {
+                let (node, folder) = claim.created?;
+                let (parent, other) = claim.place.as_ref()?;
+                (folder && *parent == root && other.key() == name.key()).then_some(node)
+            });
+            if let Some(node) = queued {
+                return Ok(node);
+            }
+            let action = Action::CreateDirectory {
+                node_id: NodeId::new_random(),
+                parent_id: root,
+                name: name.clone(),
+            };
+            let command = Command {
+                operation_id: OperationId::new_random(),
+                vault_id: self.vault(),
+                action,
+            };
+            match self.handle().validate(command).await {
+                Err(CatalogError::Domain(DomainError::NameConflict { existing, .. })) => {
+                    if self.is_folder(existing).await? {
+                        return Ok(existing);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+                Ok(_) => {}
+            }
+        }
+        self.new_folder(root, names[0].clone()).await
     }
 
     /// Adds the files chosen, from the newest. They are on the disk when this
@@ -534,10 +593,12 @@ impl LiveVault {
         import: &mut SavedImport,
         choices: Vec<SavedChoice>,
         parent: Option<NodeId>,
+        own: &[LogicalName],
     ) -> Result<Value, VaultError> {
-        let parent = parent.unwrap_or(self.seed.root_id);
-        let folder = self.handle().node(self.vault(), parent).await?;
-        if folder.is_none_or(|node| node.trashed || node.kind != NodeKind::Directory) {
+        if let Some(parent) = parent
+            && !self.being_made(parent).await?
+            && !self.is_folder(parent).await?
+        {
             return Err(CatalogError::Domain(DomainError::MissingParent { parent }).into());
         }
         let mut choices = choices;
@@ -548,6 +609,14 @@ impl LiveVault {
             }
         }
         choices.retain(|choice| !known.contains(&choice.message));
+        if choices.is_empty() {
+            return Ok(json!({ "added": 0 }));
+        }
+        let parent = match (parent, own) {
+            (Some(parent), _) => parent,
+            (None, []) => self.seed.root_id,
+            (None, own) => self.own_folder(own).await?,
+        };
         let before = import.noted.clone();
         if !import.active() {
             import.noted.items.clear();
@@ -783,6 +852,10 @@ impl LiveVault {
                 Err(error) => return Err(error.into()),
             }
             if !import.room(item.size) {
+                return Ok(false);
+            }
+            // Its folder is still on its way to the channel.
+            if self.being_made(item.parent).await? {
                 return Ok(false);
             }
             // As it is now: it may have been deleted or replaced since.

@@ -2323,7 +2323,7 @@ impl Window {
     async fn saved_page(&self, before: Option<i64>) -> (Vec<Value>, Option<i64>) {
         self.read_saved(true).await;
         let (mut files, mut before) = (Vec::new(), before);
-        for _ in 0..5 {
+        for _ in 0..30 {
             let page = self.ask(Command::SavedFiles { before }).await.unwrap();
             files.extend(page["files"].as_array().unwrap().clone());
             before = page["next"].as_i64();
@@ -2335,6 +2335,18 @@ impl Window {
     }
 
     async fn start_saved(&self, vault_id: VaultId, files: &[(i64, &str)]) -> Value {
+        self.start_saved_in(vault_id, files, None, &[])
+            .await
+            .unwrap()
+    }
+
+    async fn start_saved_in(
+        &self,
+        vault_id: VaultId,
+        files: &[(i64, &str)],
+        parent: Option<NodeId>,
+        own: &[&str],
+    ) -> Result<Value, UserError> {
         self.read_saved(true).await;
         let file = |(message, name): &(i64, &str)| {
             let name = gramvault_domain::LogicalName::new(*name).unwrap();
@@ -2345,14 +2357,32 @@ impl Window {
             }
         };
         let files = files.iter().map(file).collect();
-        let parent = None;
+        let name = |name: &&str| gramvault_domain::LogicalName::new(*name).unwrap();
         self.ask(Command::StartSaved {
             vault_id,
             parent,
+            own: own.iter().map(name).collect(),
             files,
         })
         .await
-        .unwrap()
+    }
+
+    /// The folder a file or folder of the archive is in.
+    fn parent(&self, vault: VaultId, name: &str) -> Option<NodeId> {
+        let paths = gramvault_platform::paths::AppPaths::for_vault(
+            &self.data(),
+            super::telegram::ACCOUNT,
+            vault.as_uuid(),
+        );
+        let catalog = paths.unwrap().catalog.join("catalog.sqlite3");
+        let reader = gramvault_catalog::CatalogReader::open(&catalog).unwrap();
+        let mut nodes = reader.tree(vault).unwrap().into_iter();
+        let named = |node: &gramvault_domain::Node| {
+            (node.name.as_ref()).is_some_and(|found| found.as_str() == name)
+        };
+        nodes
+            .find(|entry| named(&entry.node))
+            .and_then(|entry| entry.node.parent_id)
     }
 
     async fn saved_status(&self) -> Value {
@@ -2411,13 +2441,37 @@ async fn saved_messages_are_listed_from_the_newest_through_short_pages() {
         let of = |file: &Value| file["message"].as_i64().unwrap();
         assert_eq!(files.iter().map(of).collect::<Vec<_>>(), [last, first]);
         assert_eq!((&files[0]["name"], next), (&json!("new.txt"), None));
-        // A page ends even when nobody ever sent a file.
+        // Texts cost nothing, however many: one look for each kind of file, and
+        // one more where there were some.
         for _ in 0..20 {
             window.telegram.save_text();
         }
-        let (files, next) = window.saved_page(None).await;
-        assert!(files.is_empty());
-        assert_eq!(window.saved_page(next).await.0.len(), 2);
+        let before = window.telegram.asked("searchChatMessages");
+        assert_eq!(window.saved_page(None).await.0.len(), 2);
+        assert_eq!(window.telegram.asked("searchChatMessages") - before, 6);
+        assert_eq!(window.saved_page(Some(last)).await.0.len(), 1);
+        // After an error the list goes on from where it was.
+        for at in 0..8 {
+            window.telegram.save_file(&format!("{at}.txt"), b"more.");
+        }
+        let page = async |before| window.ask(Command::SavedFiles { before }).await;
+        let (mut found, mut before, mut refused) = (Vec::new(), None, 0);
+        loop {
+            if found.len() == 3 && refused == 0 {
+                window.telegram.flood("searchChatMessages", 1);
+                assert!(page(before).await.is_err());
+                refused += 1;
+                continue;
+            }
+            let read = page(before).await.unwrap();
+            found.extend(read["files"].as_array().unwrap().iter().map(of));
+            before = read["next"].as_i64();
+            if before.is_none() {
+                break;
+            }
+        }
+        assert_eq!((found.len(), refused), (10, 1));
+        assert!(found.is_sorted_by(|a, b| a > b));
     })
     .await;
 }
@@ -2474,6 +2528,72 @@ async fn saved_messages_are_brought_in_from_the_newest_and_stay_on_telegram() {
             .await;
         let (files, _) = window.saved_page(None).await;
         assert_eq!(files[0]["imported"], false);
+    })
+    .await;
+}
+
+/// Its folder is made once, also when more files are chosen before it is on
+/// the channel, and the one of the user is used.
+#[tokio::test]
+async fn saved_messages_go_into_their_own_folder() {
+    const OWN: [&str; 2] = ["Messaggi salvati", "Saved Messages"];
+    session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        let two = window.telegram.save_file("2.txt", b"two..");
+        let three = window.telegram.save_file("3.txt", b"three");
+        let four = window.telegram.save_file("4.txt", b"four.");
+        window.telegram.hold_sends(true);
+        for file in [(one, "1.txt"), (two, "2.txt")] {
+            let added = window.start_saved_in(vault, &[file], None, &OWN).await;
+            assert_eq!(added.unwrap()["added"], 1);
+        }
+        // Until the folder is there nothing goes wrong.
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert_eq!(window.saved_states().await, ["waiting", "waiting"]);
+        window.telegram.hold_sends(false);
+        window.saved_ended().await;
+        window.shown("the end", |now| now.saved.is_none()).await;
+        let folder = window.node(vault, OWN[0]);
+        assert!(folder.is_some());
+        assert_eq!(window.parent(vault, "1.txt"), folder);
+        assert_eq!(window.parent(vault, "2.txt"), folder);
+
+        // The same in the other language, as on another PC.
+        let names = [OWN[1], OWN[0]];
+        let file = [(three, "3.txt")];
+        let added = window.start_saved_in(vault, &file, None, &names).await;
+        assert_eq!(added.unwrap()["added"], 1);
+        window
+            .until("the third", |window| window.node(vault, "3.txt").is_some())
+            .await;
+        assert_eq!(window.parent(vault, "3.txt"), folder);
+        assert_eq!(window.node(vault, OWN[1]), None);
+
+        // Into folders just made, one inside the other, that the archive does
+        // not have yet.
+        window.telegram.hold_sends(true);
+        let mut made = None;
+        for name in ["Mine", "Inner"] {
+            let (parent, name) = (made, name.to_owned());
+            let folder = window.ask(Command::CreateFolder { parent, name }).await;
+            made = serde_json::from_value(folder.unwrap()["node"].clone()).unwrap();
+        }
+        let file = [(four, "4.txt")];
+        let added = window.start_saved_in(vault, &file, made, &[]).await;
+        assert_eq!(added.unwrap()["added"], 1);
+        window.telegram.hold_sends(false);
+        window
+            .until("the fourth", |window| window.node(vault, "4.txt").is_some())
+            .await;
+        assert_eq!(window.parent(vault, "4.txt"), made);
+        assert_eq!(window.parent(vault, "Inner"), window.node(vault, "Mine"));
+
+        // No folder, no import.
+        let nowhere = Some(NodeId::new_random());
+        let file = [(one, "1.txt")];
+        let refused = window.start_saved_in(vault, &file, nowhere, &[]).await;
+        assert!(refused.is_err());
     })
     .await;
 }

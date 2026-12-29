@@ -1,15 +1,15 @@
-import { Check, CircleAlert, Loader2, Play, Send } from 'lucide-react';
+import { Check, CircleAlert, Folder, Loader2, Play, Send } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Folder } from './demo';
+import { ArchivePicker, type ArchiveFolder, type NewFolders } from './ArchivePicker';
 import { savedReason } from './EditBar';
-import { folderName, size } from './Explorer';
+import { size } from './Explorer';
 import { groupTop } from './fileGroups';
 import { FileArt, FileGroups, FilesWindow, drawnOf, useGroups } from './FilesWindow';
 import { NoticeToast } from './NoticeToast';
 import { dateFormat, useI18n } from './i18n';
 import { errorText, type UserError } from './i18n/errors';
 import { offline, openVault, type Live } from './live';
-import { batches, byMonth, captionStem, choosable, filmLength, suggestedName, validName, withPage, type SavedFile, type SavedItem, type SavedMonth, type SavedName, type SavedStatus } from './savedFiles';
+import { batches, byMonth, captionStem, choosable, filmLength, isOwnFolder, ownFolders, suggestedName, validName, withPage, type SavedFile, type SavedItem, type SavedMonth, type SavedName, type SavedStatus } from './savedFiles';
 import { savedPicture } from './previews';
 import { useSavedPictures } from './usePictures';
 
@@ -33,12 +33,41 @@ function FileState({ file, item }: { file: SavedFile; item: SavedItem | undefine
   return <span className="hint">{percent ? t('saved.downloading', { percent }) : t(`saved.states.${item.state}`)}</span>;
 }
 
+/** Makes folders in the archive, one at a time, and remembers them. */
+function useNewFolders(live: Live): NewFolders {
+  const [made, setMade] = useState<NewFolders['made']>([]);
+  const [asked, setAsked] = useState<number | null>(null);
+  const waiting = useRef<{ parentId: string; name: string; done: (folder: ArchiveFolder) => void; failed: (error?: UserError) => void } | null>(null);
+  const answer = live.lastOk.create_folder;
+  const refused = live.results.find((item) => item.id === asked && !item.ok);
+  useEffect(() => {
+    const now = waiting.current;
+    if (asked === null || !now) return;
+    if (answer?.id === asked) {
+      const { node } = answer.result as { node: string };
+      setMade((known) => [...known, { id: node, name: now.name, parentId: now.parentId }]);
+      now.done({ id: node, name: now.name });
+    } else if (refused) now.failed(refused.error ?? undefined);
+    else return;
+    waiting.current = null;
+    setAsked(null);
+  }, [answer, refused, asked]);
+  return {
+    made,
+    create: (parentId, name) => new Promise((done, failed) => {
+      waiting.current = { parentId, name, done, failed };
+      void live.send({ command: 'create_folder', parent: parentId, name }, setAsked).then((sent) => { if (!sent) { waiting.current = null; failed(); } });
+    }),
+  };
+}
+
 /**
- * The files of the Saved Messages, newest first, to bring into `folder`. It
+ * The files of the Saved Messages, newest first, to bring into a folder of
+ * their own, made by the first import, or into one the user chooses. It
  * closes once the import has started, as Transfers shows how it goes, and when
  * it cannot go on: the notices at the bottom right say why.
  */
-export function SavedDialog({ live, folder, close }: { live: Live; folder: Folder; close: () => void }) {
+export function SavedDialog({ live, close }: { live: Live; close: () => void }) {
   const { t } = useI18n();
   const vault = openVault(live.status);
   const [files, setFiles] = useState<SavedFile[]>([]);
@@ -56,6 +85,10 @@ export function SavedDialog({ live, folder, close }: { live: Live; folder: Folde
   const [grid, setGrid] = useState(false);
   // Everything is wanted, also what is not read yet.
   const [whole, setWhole] = useState(false);
+  // The folders from the top of the archive; null for the folder of their own.
+  const [target, setTarget] = useState<ArchiveFolder[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const making = useNewFolders(live);
   const wanted = useRef(whole);
   wanted.current = whole;
   const round = useRef({ pages: 0, files: 0 });
@@ -167,7 +200,7 @@ export function SavedDialog({ live, folder, close }: { live: Live; folder: Folde
         const { stem, extension } = nameOf(file);
         return { message: file.message, name: stem.trim() + extension, size: file.size };
       });
-      if (!await live.send({ command: 'start_saved', vault_id: vault, parent: folder.id, files: list }, (id) => ids.push(id))) { all = false; break; }
+      if (!await live.send({ command: 'start_saved', vault_id: vault, ...(target ? { parent: target.at(-1)!.id } : { own: ownFolders(t('commands.pickSaved')) }), files: list }, (id) => ids.push(id))) { all = false; break; }
     }
     if (!all) { notStarted(ids.length > 0); return; }
     setStarted({ ids, all });
@@ -267,9 +300,14 @@ export function SavedDialog({ live, folder, close }: { live: Live; folder: Folde
     </li>;
   };
 
-  return <FilesWindow icon={<Send aria-hidden="true" />} title={t('saved.title')} text={t('saved.text')} grid={grid} setGrid={setGrid} close={close}
+  const into = target ? target.at(-1)!.name : t('commands.pickSaved');
+  const own = !target || (target.length === 2 && isOwnFolder({ name: into, parentId: target[0].id }, target[0].id));
+  return <><FilesWindow icon={<Send aria-hidden="true" />} title={t('saved.title')} text={t('saved.text')} grid={grid} setGrid={setGrid} close={close}
     notice={failed && !failed.closed && <NoticeToast failed message={failed.message} error={failed.error} close={() => setFailed({ ...failed, closed: true })} />}
     submit={() => { if (chosen.length && !starting && !readingAll) void start(); }}>
+      <div className="saved-into"><span className="hint">{t('saved.into')}</span>
+        <Folder className="folder-icon" data-saved={own || undefined} aria-hidden="true" /><b title={target?.map((folder) => folder.name).join(' / ')}>{into}</b>
+        <button type="button" className="link" disabled={starting} onClick={() => setPicking(true)}>{t('saved.change')}</button></div>
       <div className="saved-all">
         <label><input type="checkbox" checked={every} disabled={!free.length} onChange={selectAll} />{t('saved.selectAll')}</label>
         <span className="hint" role="status">{readingAll && <Loader2 className="spinning" aria-hidden="true" />}
@@ -292,10 +330,12 @@ export function SavedDialog({ live, folder, close }: { live: Live; folder: Folde
       </FileGroups>
       <div className="files-foot">
         <div className="files-actions">
-          <span className="hint">{t('saved.into', { folder: folderName(folder) })}</span>
           <button type="button" className="action" onClick={close}>{t('common.close')}</button>
           <button className="action primary" disabled={!chosen.length || starting || readingAll || offline(live)}>{chosen.length ? t('saved.start', { count: chosen.length }) : t('saved.startNone')}</button>
         </div>
       </div>
-  </FilesWindow>;
+  </FilesWindow>
+    {picking && vault && <ArchivePicker vault={vault} start={target ?? []} making={making} close={() => setPicking(false)}
+      choose={(path) => { setTarget(path); setPicking(false); }} />}
+  </>;
 }
