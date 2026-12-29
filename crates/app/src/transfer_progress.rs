@@ -181,6 +181,27 @@ impl Transfers {
         self.last
     }
 
+    /// Bytes sent and size of the document TDLib is uploading for `operation`,
+    /// whose staged copies are named after it; None when none is moving. Its
+    /// small picture, sent before it, is the smaller of the two. A file in
+    /// parts counts whole.
+    pub fn uploading(&self, operation: OperationId) -> Option<(u64, u64)> {
+        let name = operation.to_string();
+        let moving = self
+            .files
+            .values()
+            .filter(|file| file.direction == Direction::Upload)
+            .filter(|file| file.path.as_ref().is_some_and(|path| path.contains(&name)))
+            .map(|file| (file.done.min(file.total), file.total))
+            .max_by_key(|(done, total)| (*total, *done))?;
+        Some(match self.sending.get(&operation) {
+            Some(Sending { frame, reached }) => {
+                ((frame.before + reached).min(frame.whole), frame.whole)
+            }
+            None => moving,
+        })
+    }
+
     /// Reads one TDLib update; anything but `updateFile` is ignored.
     pub fn observe(&mut self, update: &Value) {
         if update["@type"] != "updateFile" {
@@ -388,6 +409,45 @@ mod tests {
         json!({"@type":"updateFile","file":{"id":id,"size":size,"expected_size":size,
             "local":{"is_downloading_active":false,"downloaded_size":size},
             "remote":{"is_uploading_active":active,"uploaded_size":done}}})
+    }
+
+    #[test]
+    fn each_operation_knows_its_own_upload() {
+        let ids = [(); 3].map(|()| OperationId::new_random());
+        let mut transfers = Transfers::default();
+        let sent = |id: i64, name: String, done: u64, size: u64, active: bool| {
+            let mut update = upload(id, done, size, active);
+            update["file"]["local"]["path"] = json!(format!("C:\\staging\\{name}"));
+            update
+        };
+        transfers.observe(&sent(1, format!("{}.named\\a.zip", ids[0]), 5, 100, true));
+        transfers.observe(&sent(2, format!("{}.jpg", ids[1]), 9, 9, true));
+        transfers.observe(&sent(3, format!("{}.ready", ids[1]), 0, 300, true));
+        assert_eq!(
+            ids.map(|id| transfers.uploading(id)),
+            [Some((5, 100)), Some((0, 300)), None]
+        );
+        transfers.observe(&sent(
+            1,
+            format!("{}.named\\a.zip", ids[0]),
+            100,
+            100,
+            false,
+        ));
+        assert_eq!(transfers.uploading(ids[0]), None);
+        // The second part of a file in parts.
+        let staged = format!("{}.p001.ready", ids[2]);
+        let frame = UploadFrame {
+            before: 500,
+            part: 400,
+            stored_part: 400,
+            whole: 900,
+            staged: staged.clone(),
+        };
+        transfers.set_upload_frame(ids[2], frame);
+        assert_eq!(transfers.uploading(ids[2]), None);
+        transfers.observe(&sent(4, staged, 100, 400, true));
+        assert_eq!(transfers.uploading(ids[2]), Some((600, 900)));
     }
 
     #[test]

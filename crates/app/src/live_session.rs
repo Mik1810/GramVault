@@ -19,8 +19,9 @@ use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +62,8 @@ pub struct LiveSession {
     kept: BTreeMap<RemoteLocator, i32>,
     /// See `leave_when_offline`.
     leaves_offline: bool,
+    /// See `hurry`.
+    hurry: Arc<watch::Sender<bool>>,
     pub(crate) checked: Option<Checked>,
     pictures: crate::previews::PictureMaker,
     pictures_read: bool,
@@ -136,6 +139,7 @@ impl LiveSession {
             fetching: BTreeMap::new(),
             kept: BTreeMap::new(),
             leaves_offline: false,
+            hurry: Arc::new(watch::Sender::new(false)),
             checked: None,
             pictures: Default::default(),
             pictures_read: false,
@@ -461,6 +465,17 @@ impl LiveSession {
                 return Ok(true);
             }
         }
+    }
+
+    /// While it is true, a wait for something that can also be looked at later
+    /// ends at once: the user waits for the session.
+    pub(crate) fn hurry(&self) -> Arc<watch::Sender<bool>> {
+        self.hurry.clone()
+    }
+
+    /// Bytes sent and size of the file of `operation` being uploaded.
+    pub(crate) fn uploading(&self, operation: gramvault_domain::OperationId) -> Option<(u64, u64)> {
+        self.transfers.uploading(operation)
     }
 
     /// While on, a request ends with an error as soon as there is no

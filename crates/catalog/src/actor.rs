@@ -94,6 +94,7 @@ enum Request {
     Pending(VaultId, Option<OperationId>, u16, Reply<PendingPage>),
     PendingClaims(VaultId, Reply<Vec<crate::outbox::PendingClaim>>),
     RecentClosed(VaultId, u16, Reply<Vec<crate::outbox::OperationSummary>>),
+    BlockingSends(VaultId, Reply<Vec<OperationId>>),
     Unlock(VaultId, Arc<ArchiveKey>, Reply<()>),
     Apply(VaultId, ConfirmedEvent, Reply<ApplyOutcome>),
     ResumeReplay(VaultId, Reply<Option<ApplyOutcome>>),
@@ -279,6 +280,10 @@ impl CatalogHandle {
         limit: u16,
     ) -> Result<Vec<crate::outbox::OperationSummary>, CatalogError> {
         self.call(|r| Request::RecentClosed(vault, limit, r)).await
+    }
+    /// Cancelled uploads that keep another one of the same content waiting.
+    pub async fn blocking_sends(&self, vault: VaultId) -> Result<Vec<OperationId>, CatalogError> {
+        self.call(|r| Request::BlockingSends(vault, r)).await
     }
     pub async fn node_content(
         &self,
@@ -886,6 +891,9 @@ impl Catalog {
                         }
                         Request::RecentClosed(v, l, r) => {
                             let _ = r.send(outbox::recent_closed(&conn, v, l));
+                        }
+                        Request::BlockingSends(v, r) => {
+                            let _ = r.send(outbox::blocking_sends(&conn, v));
                         }
                         Request::Unlock(v, key, r) => {
                             let _ = r.send(

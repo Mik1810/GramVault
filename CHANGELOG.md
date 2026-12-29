@@ -18,9 +18,11 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   encrypted on this PC, and never goes back to a direct connection by itself.
 - **Import from Saved Messages**: **Upload**, **Saved Messages** lists the files of
   your Saved Messages, newest first, and brings the ones you choose into the open
-  folder, from a list or a grid with thumbnails. It runs in the background, with its
-  progress in Transfers, can be paused, and goes on after GramVault is closed. Names
-  can be changed first; the originals stay on Telegram.
+  folder, from a list or a grid with thumbnails. It runs in the background, as one row
+  in Transfers with its progress and the time left, can be paused, and goes on after
+  GramVault is closed. Names can be changed first; the originals stay on Telegram.
+  Files sent as documents are downloaded once and then copied by Telegram itself,
+  with nothing to upload; encrypted archives, photos, videos and audio are uploaded.
 - **Folder sizes**: the list shows how much each folder holds, subfolders
   included, and the Details pane also says how many files. Trash and earlier
   versions are not counted.
@@ -67,6 +69,12 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
   is closed meanwhile, the rest is queued when the archive opens again.
 - Uploading many files no longer makes GramVault stop responding for several
   seconds at a time.
+- A file whose upload was cancelled halfway can be uploaded again. Before, it stayed
+  on "Preparing the file" for ever; files already stuck this way start again.
+- **Cancel** and the other commands no longer wait up to ten seconds while large
+  files are uploaded.
+- With several files uploaded together, Transfers shows the progress of each one.
+  Before, it said "Checking on the channel" while they were still being sent.
 - During an export of many small files GramVault keeps responding, and queued
   downloads no longer wait for the export to end.
 

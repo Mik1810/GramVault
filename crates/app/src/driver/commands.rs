@@ -555,7 +555,7 @@ async fn execute(
                     confirm_vault_id,
                     password,
                 } => open.change_password(live, confirm_vault_id, password).await,
-                Command::Transfers => open.transfers().await,
+                Command::Transfers => open.transfers(live).await,
                 Command::ApplyLeftOut {
                     vault_id,
                     operations,

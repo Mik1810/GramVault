@@ -24,12 +24,12 @@ use gramvault_domain::{
 };
 use gramvault_telegram::{
     requests::{Error, ErrorClass, Request},
-    saved::{self, SavedFile},
+    saved::{self, SavedFile, SavedKind},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -41,6 +41,8 @@ const AHEAD_BYTES: u64 = 64 * 1024 * 1024;
 /// How often a file that does not come is asked for, and the first wait.
 const TRIES: u32 = 5;
 const TRY_AGAIN: Duration = Duration::from_secs(5);
+/// How often what is still being sent in a pause is asked to stop.
+const STOP_AGAIN: Duration = Duration::from_secs(2);
 
 /// A file chosen in the window, with the name it gets.
 #[derive(Debug, Clone, Deserialize)]
@@ -70,6 +72,10 @@ struct Item {
     name: LogicalName,
     size: u64,
     state: State,
+    /// Telegram copies it to the channel by itself, once its content is
+    /// known here: there is nothing to upload.
+    #[serde(default)]
+    copied: bool,
 }
 
 impl Item {
@@ -108,11 +114,20 @@ struct Current {
 }
 
 /// How the import is doing, for the state of the driver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SavedProgress {
     pub paused: bool,
     pub done: u64,
     pub total: u64,
+    /// Bytes gone through, and those of all files. A file to upload counts
+    /// half when it is on this PC and half when it is on the channel, so that
+    /// they never go back.
+    pub moved: u64,
+    pub bytes: u64,
+    /// Its uploads among the pending operations.
+    pub queued: u64,
+    /// The name of the file, when it is only one.
+    pub name: Option<LogicalName>,
 }
 
 pub(crate) struct SavedImport {
@@ -129,6 +144,11 @@ pub(crate) struct SavedImport {
     /// The notes could not be read: they are not written over.
     unread: bool,
     losses: u64,
+    /// Bytes downloaded or uploaded so far of each file, the most seen.
+    moved: HashMap<JobId, (u64, u64)>,
+    /// Its uploads that do not wait for the user.
+    queued: usize,
+    stop_at: Option<Instant>,
 }
 
 /// What a step did.
@@ -171,8 +191,10 @@ impl SavedImport {
 
     /// Something to do at the next look, and not only to wait for the user.
     pub(crate) fn working(&self) -> bool {
-        let mut items = self.noted.items.iter();
-        items.any(|item| item.state == State::Queued || item.active() && !self.noted.paused)
+        match self.noted.paused {
+            true => self.queued > 0,
+            false => self.active(),
+        }
     }
 
     pub(crate) fn progress(&self) -> Option<SavedProgress> {
@@ -181,7 +203,44 @@ impl SavedImport {
             paused: self.noted.paused,
             done: items.iter().filter(|item| !item.active()).count() as u64,
             total: items.len() as u64,
+            moved: items.iter().map(|item| self.moved_of(item)).sum::<u64>() / 2,
+            bytes: items.iter().map(|item| item.size).sum(),
+            queued: self.queued as u64,
+            name: match items.as_slice() {
+                [only] => Some(only.name.clone()),
+                _ => None,
+            },
         })
+    }
+
+    /// Bytes downloaded and uploaded of a file: twice its size at the end.
+    fn moved_of(&self, item: &Item) -> u64 {
+        let (down, up) = self.moved.get(&item.id).copied().unwrap_or_default();
+        match item.state {
+            State::Waiting if item.copied => down.min(item.size) * 2,
+            State::Queued if item.copied => item.size * 2,
+            State::Waiting => down.min(item.size),
+            State::Queued => item.size + up.min(item.size),
+            State::Imported | State::Failed(_) => item.size * 2,
+        }
+    }
+
+    fn measure(&mut self, live: &LiveSession) {
+        if let Some(current) = &self.current {
+            let (down, _) = self.moved.entry(current.item).or_default();
+            *down = current.received.max(*down);
+        }
+        for item in &self.noted.items {
+            if item.state == State::Queued
+                && let Ok(operation) = item.operation()
+                && let Some((sent, total)) = live.uploading(operation)
+            {
+                // An encrypted copy is a little larger than its file.
+                let sent = u128::from(sent) * u128::from(item.size) / u128::from(total.max(1));
+                let (_, up) = self.moved.entry(item.id).or_default();
+                *up = u64::try_from(sent).unwrap_or(0).max(*up);
+            }
+        }
     }
 
     /// Every file of it, for the window that shows them.
@@ -300,6 +359,9 @@ impl LiveVault {
             flood: None,
             unread,
             losses: live.session().losses(),
+            moved: HashMap::new(),
+            queued: 0,
+            stop_at: None,
         };
         // Queued just before the app was closed, and not noted.
         for item in &mut import.noted.items {
@@ -315,7 +377,61 @@ impl LiveVault {
             }
         }
         self.tidy_saved(&import).await;
+        self.share_saved(&mut import).await;
         import
+    }
+
+    /// Tells the queue which uploads are of the import, and whether they are
+    /// paused.
+    async fn share_saved(&self, import: &mut SavedImport) {
+        let items = import.noted.items.iter();
+        let queued = items.filter(|item| item.state == State::Queued);
+        let operations: HashMap<_, _> = queued
+            .filter_map(|item| Some((item.operation().ok()?, item.message)))
+            .collect();
+        import.queued = 0;
+        for id in operations.keys() {
+            let op = self.handle().operation(self.vault(), *id).await;
+            let waits = import.noted.paused && op.is_ok_and(|op| op.can_be_held());
+            import.queued += usize::from(!waits);
+        }
+        *self.saved.borrow_mut() = super::SavedQueue {
+            operations,
+            paused: import.noted.paused,
+        };
+    }
+
+    /// Stops the uploads going on in a pause. One that cannot be asked about
+    /// now, as without a connection, is asked again.
+    async fn hold_saved(&self, live: &mut LiveSession, import: &mut SavedImport) {
+        import.stop_at = Some(Instant::now() + STOP_AGAIN);
+        if live.session().connection() != Connection::Ready
+            || live.drain_updates().is_err()
+            || live.session().destination().is_err()
+        {
+            return;
+        }
+        let Ok(uploads) = self.uploads() else {
+            return;
+        };
+        for item in import.noted.items.clone() {
+            if item.state != State::Queued {
+                continue;
+            }
+            let Ok(operation) = item.operation() else {
+                continue;
+            };
+            let Ok(docs) = self.documents(live).await else {
+                return;
+            };
+            let stopped = uploads.hold(operation, &docs).await;
+            drop(docs);
+            match stopped {
+                Some(true) => live.end_upload_frame(operation),
+                Some(false) => {}
+                None => return,
+            }
+        }
     }
 
     /// Removes the copies nothing needs any more: left by a crash, cancelled,
@@ -442,6 +558,7 @@ impl LiveVault {
                 name: choice.name,
                 size: choice.size,
                 state: State::Waiting,
+                copied: false,
             });
             added += 1;
         }
@@ -452,8 +569,8 @@ impl LiveVault {
         Ok(json!({ "added": added }))
     }
 
-    /// What is being uploaded is finished; a download goes on later from
-    /// where it was.
+    /// Stops what is being downloaded and uploaded: both go on later from
+    /// where they were. A file that has just arrived is still confirmed.
     pub(crate) async fn pause_saved(
         &self,
         live: &mut LiveSession,
@@ -466,10 +583,15 @@ impl LiveVault {
             return Err(error);
         }
         if paused {
+            import.measure(live);
             import.stop(live).await;
+            // Held first, so that nothing starts again.
+            self.share_saved(import).await;
+            self.hold_saved(live, import).await;
         } else {
             (import.tries, import.not_before) = (0, None);
         }
+        self.share_saved(import).await;
         Ok(())
     }
 
@@ -503,6 +625,9 @@ impl LiveVault {
         }
         self.settle_saved(import).await?;
         self.tidy_saved(import).await;
+        self.share_saved(import).await;
+        // With nothing left to send there may be no step to do it.
+        self.clean_staging().await;
         Ok(())
     }
 
@@ -563,6 +688,13 @@ impl LiveVault {
             changed: self.settle_saved(import).await?,
             ended: None,
         };
+        import.measure(live);
+        if import.noted.paused
+            && import.queued > 0
+            && import.stop_at.is_none_or(|at| Instant::now() >= at)
+        {
+            self.hold_saved(live, import).await;
+        }
         let losses = live.session().losses();
         if std::mem::replace(&mut import.losses, losses) != losses
             && let Some(current) = &import.current
@@ -577,8 +709,10 @@ impl LiveVault {
             let before = live.leave_when_offline(true);
             let fetched = self.fetch_saved(live, import).await;
             live.leave_when_offline(before);
+            import.measure(live);
             step.changed |= fetched?;
         }
+        self.share_saved(import).await;
         if !import.active() {
             self.tidy_saved(import).await;
             let failed = import
@@ -635,6 +769,9 @@ impl LiveVault {
                 Err(refusal) => return Ok(self.put_off(live, import, at, refusal)),
             };
             import.noted.items[at].size = file.size;
+            import.noted.items[at].copied = file.kind == SavedKind::Document
+                && file.size <= super::PART_BYTES
+                && !self.encrypted();
             import.current = Some(Current {
                 item: item.id,
                 file: file.file,

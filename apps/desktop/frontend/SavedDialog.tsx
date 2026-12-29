@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Loader2, Pause, Play, Send } from 'lucide-react';
+import { Check, CircleAlert, Loader2, Play, Send } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Folder } from './demo';
 import { savedReason } from './EditBar';
@@ -21,30 +21,6 @@ const REFRESH_MS = 1000;
 // something to show, but not a whole chat of texts.
 const ENOUGH_FILES = 30;
 const PAGES = 10;
-
-/** How many files are in, and the buttons to pause and cancel. */
-export function SavedProgress({ live }: { live: Live }) {
-  const { t } = useI18n();
-  const saved = live.status?.snapshot?.saved;
-  if (!saved) return null;
-  const { done, total, paused } = saved;
-  const waiting = !paused && offline(live);
-  const percent = total > 0 ? Math.floor((done / total) * 100) : 0;
-  return <div className="saved-progress">
-    <div className="saved-progress-text">
-      <span>{t(paused ? 'saved.paused' : waiting ? 'saved.offline' : 'saved.running')}</span>
-      <span className="hint">{t('saved.count', { done, total })}</span>
-    </div>
-    <div className="saved-progress-actions">
-      <button type="button" className="action" onClick={() => void live.send({ command: 'pause_saved', vault_id: openVault(live.status), paused: !paused })}>
-        {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}{t(paused ? 'saved.resume' : 'saved.pause')}</button>
-      <button type="button" className="action" title={t('saved.cancelTip')} onClick={() => void live.send({ command: 'cancel_saved', vault_id: openVault(live.status) })}>{t('saved.cancel')}</button>
-    </div>
-    <div className="progress-track" role="progressbar" aria-label={t('saved.title')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-      <div className="progress-fill" style={{ width: `${percent}%` }} />
-    </div>
-  </div>;
-}
 
 function FileState({ file, item }: { file: SavedFile; item: SavedItem | undefined }) {
   const { t } = useI18n();

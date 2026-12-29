@@ -595,6 +595,12 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
             self.holding.remove(&id);
             return Ok(());
         }
+        // Until the user resumes it.
+        if self.upload.holds(&op) {
+            self.queue.forget(id);
+            self.holding.remove(&id);
+            return Ok(());
+        }
         let key = JobKey::of(&op);
         let now = self.clock.now_ms();
         // A copy already staged needs no room: it goes on even while

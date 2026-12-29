@@ -249,6 +249,15 @@ pub struct LiveVault {
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
+    /// The uploads of the import from the Saved Messages.
+    saved: std::cell::RefCell<SavedQueue>,
+}
+
+#[derive(Default)]
+struct SavedQueue {
+    /// By the message each is a file of.
+    operations: std::collections::HashMap<gramvault_domain::OperationId, i64>,
+    paused: bool,
 }
 
 /// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
@@ -470,6 +479,7 @@ impl LiveVault {
             folders: Arc::default(),
             importing: Default::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
+            saved: Default::default(),
         };
         vault.noted_imports();
         // Import jobs finished by an earlier run but never closed.
@@ -919,7 +929,8 @@ impl LiveVault {
         &self,
         live: &'a mut LiveSession,
     ) -> Result<TdDocuments<'a>, VaultError> {
-        let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+        let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?
+            .with_originals(self.saved.borrow().operations.clone());
         Ok(match &self.archive_key {
             Some(key) => documents.with_archive_key(key.clone()),
             None => documents,
@@ -1263,7 +1274,8 @@ impl LiveVault {
 
     /// The Transfers page: unfinished operations, oldest first, and the
     /// latest closed ones, newest first. Read-only.
-    pub async fn transfers(&self) -> Result<Value, VaultError> {
+    pub async fn transfers(&self, live: &LiveSession) -> Result<Value, VaultError> {
+        use gramvault_catalog::outbox::OperationState as S;
         let mut active = Vec::new();
         for item in self
             .handle()
@@ -1276,7 +1288,19 @@ impl LiveVault {
                 .operation(self.vault(), item.operation_id)
                 .await
             {
-                active.push(self.transfer_entry(&op).await);
+                let mut entry = self.transfer_entry(&op).await;
+                let ours = &self.saved.borrow().operations;
+                entry["saved"] = json!(ours.contains_key(&item.operation_id));
+                // The catalog knows only that Telegram has not confirmed it.
+                if matches!(op.state, S::DataSending | S::DataUnknown)
+                    && let Some((done, total)) = live.uploading(item.operation_id)
+                {
+                    entry["stage"] = json!("uploading");
+                    // An encrypted copy is a little larger than its file.
+                    let size = entry["bytes_total"].as_u64().unwrap_or(total);
+                    entry["bytes_done"] = json!(done.min(size));
+                }
+                active.push(entry);
             }
         }
         let mut recent = Vec::new();
@@ -1334,7 +1358,17 @@ impl LiveVault {
             stager = stager.with_archive_key(key.clone());
         }
         Ok(UploadService::new(self.handle(), self.vault(), stager)
-            .with_folders(self.folders.clone()))
+            .with_folders(self.folders.clone())
+            .with_held(self.held_uploads()))
+    }
+
+    /// The uploads the user paused.
+    fn held_uploads(&self) -> std::collections::HashSet<gramvault_domain::OperationId> {
+        let saved = self.saved.borrow();
+        match saved.paused {
+            true => saved.operations.keys().copied().collect(),
+            false => Default::default(),
+        }
     }
 
     /// Queues one block of a synced folder (#96) and reports how the run's
@@ -1388,13 +1422,16 @@ impl LiveVault {
         Ok(Some(queue))
     }
 
-    /// Intentions recorded locally and not yet confirmed on the channel.
+    /// Intentions recorded locally and not yet confirmed on the channel, but
+    /// for the uploads that wait for the user to resume them.
     pub async fn pending_operations(&self) -> Result<u64, VaultError> {
-        Ok(self
-            .handle()
-            .recovery_counts(self.vault())
-            .await?
-            .pending_operations)
+        let counts = self.handle().recovery_counts(self.vault()).await?;
+        let mut waiting = 0;
+        for id in self.held_uploads() {
+            let op = self.handle().operation(self.vault(), id).await;
+            waiting += u64::from(op.is_ok_and(|op| op.can_be_held()));
+        }
+        Ok(counts.pending_operations.saturating_sub(waiting))
     }
 
     /// The local check of the catalog (FEAT-02). Reads only; the channel is
@@ -1545,11 +1582,7 @@ impl LiveVault {
             };
             self.end_upload_bars(live).await;
             self.clean_staging().await;
-            let pending = self
-                .handle()
-                .recovery_counts(self.vault())
-                .await?
-                .pending_operations;
+            let pending = self.pending_operations().await?;
             let states = self.pending_states().await;
             self.trace(
                 live,

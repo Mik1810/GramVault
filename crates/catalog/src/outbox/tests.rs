@@ -1357,6 +1357,15 @@ fn cancelling_a_file_in_parts_resolves_only_the_part_in_flight() {
             stored: None,
         },
     );
+    assert!(
+        super::change(
+            f.conn(),
+            &Keys::default(),
+            Fixture::update(&op, C::SendStopped)
+        )
+        .is_err(),
+        "not cancelled"
+    );
     op = f.step(&op, C::Cancel);
     assert_eq!(op.transfer.as_ref().unwrap().phase, TransferState::Unknown);
     assert!(
@@ -1437,4 +1446,53 @@ fn the_reader_lists_new_files_still_uploading_into_a_folder() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A paused send goes back to be sent, with the parts already confirmed.
+#[test]
+fn a_held_send_is_sent_again_from_the_part_in_flight() {
+    use OperationChange as C;
+    let mut f = Fixture::new();
+    let op = f.upload();
+    let op = f.step(&op, C::BeginPreparation);
+    let mut op = f.step(&op, prepared(&f, &[10, 10]));
+    let refused = |f: &mut Fixture, op: &OperationSnapshot| {
+        let update = Fixture::update(op, C::SendHeld);
+        super::change(f.conn(), &Keys::default(), update).is_err()
+    };
+    assert!(op.can_be_held() && refused(&mut f, &op), "nothing is sent");
+    op = f.step(&op, C::BeginDataSend);
+    let begin = |index| C::BeginPartSend {
+        index,
+        stored: None,
+    };
+    op = f.step(&op, begin(1));
+    let chat_id = f.seed.chat_id;
+    op = f.step(
+        &op,
+        C::PartConfirmed {
+            index: 1,
+            chat_id,
+            message_id: 601,
+        },
+    );
+    op = f.step(&op, begin(2));
+    assert!(op.sends_data() && !op.can_be_held());
+    let attempts = op.attempts;
+    op = f.step(&op, C::SendHeld);
+    assert!(op.can_be_held() && op.attempts <= attempts);
+    let phases: Vec<_> = op.parts.iter().map(|part| part.phase).collect();
+    assert_eq!(phases, [PartState::Complete, PartState::Pending]);
+    assert_eq!(op.next_step(), NextStep::DispatchPreparedData);
+    op = f.step(&op, C::BeginDataSend);
+    op = f.step(&op, begin(2));
+    op = f.step(
+        &op,
+        C::PartConfirmed {
+            index: 2,
+            chat_id,
+            message_id: 602,
+        },
+    );
+    assert_eq!(op.state, OperationState::ReadyToCommit);
 }

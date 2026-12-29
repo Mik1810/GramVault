@@ -28,6 +28,7 @@ use uuid::Uuid;
 mod checking;
 mod command;
 mod commands;
+mod inbox;
 mod publishing;
 mod reads;
 mod schedule;
@@ -36,6 +37,7 @@ mod snapshot;
 pub use checking::*;
 pub use command::*;
 pub use commands::*;
+use inbox::Inbox;
 use publishing::*;
 use reads::*;
 pub use schedule::*;
@@ -154,14 +156,14 @@ struct Ongoing<I> {
 async fn next_command<T>(
     due: &mut Option<tokio::time::Instant>,
     tick: Duration,
-    commands: &mut mpsc::Receiver<T>,
+    commands: &mut Inbox<'_, T>,
 ) -> Option<Option<T>> {
     let now = tokio::time::Instant::now();
     let deadline = due.map_or(now + tick, |at| at.min(now + tick));
     *due = Some(deadline);
     // Checked first: a command already waiting would win over the timeout.
     if now < deadline
-        && let Ok(next) = tokio::time::timeout_at(deadline, commands.recv()).await
+        && let Ok(next) = tokio::time::timeout_at(deadline, commands.next()).await
     {
         return Some(next);
     }
@@ -228,6 +230,7 @@ async fn drive<I>(
     sink: &mut dyn DriverSink<I>,
     ongoing: &mut Ongoing<I>,
 ) -> Result<Exit, LiveError> {
+    let mut commands = Inbox::new(commands);
     let mut background = Background::default();
     // First housekeeping shortly after start, then every TRIM_EVERY.
     let mut tidied = None::<Instant>;
@@ -360,7 +363,7 @@ async fn drive<I>(
         } else {
             REFRESH
         };
-        let next = next_command(&mut work_due, tick, commands);
+        let next = next_command(&mut work_due, tick, &mut commands);
         let next = match live.wait_for_input(next).await {
             // Ended from another device: the state is shown, then it is over.
             Err(_) if live.closed() => continue,
@@ -596,7 +599,16 @@ async fn drive<I>(
                 // stays usable while a large upload runs in TDLib.
                 let before = work.total().unwrap_or(0);
                 watched.extend(open.queued_ids().await);
-                match open.step(live).await {
+                // The step may wait for Telegram to confirm what it sent: not
+                // while the user waits for something.
+                let hurry = live.hurry();
+                let wanted = |(_, command): &(I, Command)| !command.can_wait();
+                let step = commands.during(open.step(live), wanted, || {
+                    hurry.send_replace(true);
+                });
+                let step = step.await;
+                hurry.send_replace(false);
+                match step {
                     // Lost at that moment: not a failure, the queue goes on
                     // when the connection is back.
                     Err(crate::vault::VaultError::NoConnection) => step_wait = STOP_PAUSE,

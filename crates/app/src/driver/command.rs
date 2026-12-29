@@ -710,6 +710,30 @@ impl Command {
         }
     }
 
+    /// Commands sent by the window or by a synced folder on their own: nobody
+    /// waits for their answer, so they do not cut short the wait for a
+    /// confirmation from Telegram.
+    pub(super) fn can_wait(&self) -> bool {
+        matches!(
+            self,
+            Self::VaultStatus
+                | Self::Transfers
+                | Self::LeftOut
+                | Self::Exports
+                | Self::SavedStatus
+                | Self::CheckStatus
+                | Self::CheckpointStatus
+                | Self::StorageSpace
+                | Self::CacheUsage
+                | Self::AutoCheckpoint { .. }
+                | Self::AutoCheck { .. }
+                | Self::OpenPictures { .. }
+                | Self::OpenSavedPictures { .. }
+                | Self::SyncStep { .. }
+                | Self::UploadVersion { .. }
+        )
+    }
+
     /// Commands that talk to Telegram. Status, close and logout stay available
     /// offline; logout is completed by TDLib when the network returns.
     pub fn needs_connection(&self) -> bool {

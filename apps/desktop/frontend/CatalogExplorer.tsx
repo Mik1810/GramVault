@@ -10,6 +10,7 @@ import { ForkNotice, queuedTotal } from './ForkNotice';
 import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
+import { transferCount } from './importProgress';
 import { SavedDialog } from './SavedDialog';
 import { VersionsDialog } from './VersionsDialog';
 import { downloadItem } from './EditBar';
@@ -353,8 +354,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const dropTarget = hover && dropFolder ? folderAt(hover.x, hover.y) ?? dropFolder : null;
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
-    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} fromSaved={() => setSavedInto(view.path.at(-1)!)} />;
+    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} listed={showTransfers} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={() => setSavedInto(view.path.at(-1)!)} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -430,7 +431,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     transfers={live && canEdit ? {
       open: () => { select(null); setShowTransfers(true); },
       active: showTransfers,
-      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + (live.status?.snapshot?.pending_downloads ?? 0) + (live.status?.snapshot?.saved ? 1 : 0),
+      count: transferCount(live.status?.snapshot),
       view: <Transfers live={live} openLeftOut={openLeftOut} />,
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}

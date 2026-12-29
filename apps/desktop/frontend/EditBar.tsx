@@ -254,14 +254,18 @@ function Failures({ live, notices }: { live: Live; notices: Notices }) {
   </div>;
 }
 
-/** Offline notice, pending work and the last outcome, as a small toast. */
-function MainToast({ live, notices, quiet }: { live: Live; notices: Notices; quiet?: boolean }) {
+/**
+ * Offline notice, pending work and the last outcome, as a small toast. In
+ * Transfers the progress is already `listed` in the page.
+ */
+function MainToast({ live, notices, quiet, listed }: { live: Live; notices: Notices; quiet?: boolean; listed?: boolean }) {
   // Only edits and transfers are shown: reading the channel list, the cache
   // usage or the status is too short to deserve a notice.
   const running = live.status?.snapshot?.busy ?? null;
   const busy = running && (edits.has(running) || transfers.has(running)) ? running : null;
-  const task = live.status?.snapshot?.task ?? null;
-  const pending = live.status?.snapshot?.pending_operations ?? 0;
+  const now = live.status?.snapshot?.task ?? null;
+  const task = listed && now === 'download_file' ? null : now;
+  const pending = listed ? 0 : live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   // Only outcomes of the archive open now (UI-04): a notice of the previous
   // archive leaves when another one opens.
@@ -273,7 +277,7 @@ function MainToast({ live, notices, quiet }: { live: Live; notices: Notices; qui
   const message = offline(live) ? t('toast.offline')
     : queueFailed ? t('toast.queueStuck', { error: errorText(last?.error) })
     : busy ? t('toast.running', { title: commandLabel(busy) })
-      : live.notice ?? (!quiet && (pending > 0 || jobs > 0) ? t('toast.pending', { count: pending + jobs })
+      : live.notice ?? (!quiet && !listed && (pending > 0 || jobs > 0) ? t('toast.pending', { count: pending + jobs })
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
   // A success notice leaves by itself after 5 s, fading out downwards.
@@ -324,7 +328,7 @@ function MainToast({ live, notices, quiet }: { live: Live; notices: Notices; qui
 }
 
 /** Notices stacked at the bottom right: new versions on top, failures, progress below. */
-function Status({ live, quiet }: { live: Live; quiet?: boolean }) {
+function Status({ live, quiet, listed }: { live: Live; quiet?: boolean; listed?: boolean }) {
   const downloadNotice = live.downloadNotice;
   const own = useNotices(openVault(live.status), live.results);
   const notices = live.notices ?? own;
@@ -332,7 +336,7 @@ function Status({ live, quiet }: { live: Live; quiet?: boolean }) {
     <UpdateNotice status={live.status} />
     <Failures live={live} notices={notices} />
     {downloadNotice && <NoticeToast {...downloadNotice} close={live.dismissDownloadNotice} />}
-    <MainToast live={live} notices={notices} quiet={quiet} />
+    <MainToast live={live} notices={notices} quiet={quiet} listed={listed} />
   </div>;
 }
 /**
@@ -345,11 +349,11 @@ export type EditActions = { newFolder: () => void; upload: (folders: boolean) =>
 /** What the right-click menu asks the trash bar to do (each asks first). */
 export type TrashActions = { purging: boolean; purge: (entries: Entry[]) => void; empty: () => void };
 
-export function EditBar({ live, folder, selected, many = [], rename, actions, quiet, fromSaved }: {
+export function EditBar({ live, folder, selected, many = [], rename, actions, quiet, listed, fromSaved }: {
   /** Opens the files of the Saved Messages. */
   fromSaved?: () => void;
   /** An automatic sync queued what waits: it is marked elsewhere, not announced. */
-  quiet?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
+  quiet?: boolean; listed?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
   // Commands act on the whole selection; rename and open need exactly one.
   const targets = many.length ? many : selected ? [selected] : [];
   const single = targets.length === 1 ? targets[0] : undefined;
@@ -456,12 +460,12 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
         <button type="button" className="action" onClick={() => setKind(null)}>{t('common.cancel')}</button>
       </div>
     </form>}
-    <Status live={live} quiet={quiet} />
+    <Status live={live} quiet={quiet} listed={listed} />
   </>;
 }
 
 /** Trash view: restores the selected entry to its original folder and name. */
-export function TrashBar({ live, selected, many = [], empty, actions, quiet }: { quiet?: boolean; live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
+export function TrashBar({ live, selected, many = [], empty, actions, quiet, listed }: { quiet?: boolean; listed?: boolean; live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
   const busy = blocking(live);
   const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
@@ -533,6 +537,6 @@ export function TrashBar({ live, selected, many = [], empty, actions, quiet }: {
         </button>
       </>}
     </Commands>
-    <Status live={live} quiet={quiet} />
+    <Status live={live} quiet={quiet} listed={listed} />
   </>;
 }

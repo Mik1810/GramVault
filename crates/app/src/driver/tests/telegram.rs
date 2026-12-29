@@ -20,6 +20,15 @@ const GROUP: i64 = 1;
 /// keeps some state by file id for the whole process.
 static NEXT_FILE: AtomicI64 = AtomicI64::new(1);
 
+/// What Telegram does of a file sent from a message that has it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Copies {
+    Sent,
+    Refused,
+    /// Accepted, and then not sent.
+    Failed,
+}
+
 struct File {
     bytes: Vec<u8>,
     /// The copy on this PC, once whole.
@@ -44,6 +53,7 @@ struct State {
     messages: BTreeMap<i64, Message>,
     hold_downloads: bool,
     hold_sends: bool,
+    copies: Copies,
     /// At the next request of this kind the connection goes through these.
     at: Option<(&'static str, &'static [&'static str])>,
     /// Requests of this kind get no answer.
@@ -203,6 +213,7 @@ impl State {
             }
             "getFile" if self.files.contains_key(&file) => self.file(file),
             "downloadFile" if self.files.contains_key(&file) => {
+                self.log.push(format!("download {file}"));
                 let wanted = self.files.get_mut(&file).unwrap();
                 wanted.wanted = true;
                 // The copy it was sent from may have been moved away since.
@@ -250,16 +261,25 @@ impl State {
 
     fn send(&mut self, request: &Value) -> Vec<Value> {
         let content = &request["input_message_content"];
-        let path = PathBuf::from(content["document"]["document"]["path"].as_str().unwrap());
-        let file = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-        self.files.insert(
-            file,
-            File {
+        let input = &content["document"]["document"];
+        let copied = input["id"].as_i64();
+        if copied.is_some() && self.copies == Copies::Refused {
+            return vec![json!({"@type":"error","code":400,"message":"Wrong file identifier"})];
+        }
+        let file = copied.unwrap_or_else(|| {
+            let path = PathBuf::from(input["path"].as_str().unwrap());
+            let file = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+            let whole = File {
                 bytes: std::fs::read(&path).unwrap(),
                 path: Some(path),
                 wanted: false,
-            },
-        );
+            };
+            self.files.insert(file, whole);
+            file
+        });
+        if copied.is_some() {
+            self.log.push("copy".into());
+        }
         let sending = self.messages.keys().last().copied().unwrap_or(0) + 1;
         self.messages.insert(
             sending,
@@ -274,7 +294,12 @@ impl State {
             pending.clone(),
             json!({"@type":"updateNewMessage","message":pending}),
         ];
-        if !self.hold_sends {
+        if copied.is_some() && self.copies == Copies::Failed {
+            said.push(
+                json!({"@type":"updateMessageSendFailed","old_message_id":sending,
+                "message":pending}),
+            );
+        } else if !self.hold_sends {
             said.push(self.confirm(sending));
         }
         said
@@ -307,6 +332,7 @@ impl Telegram {
                 messages: BTreeMap::from([(1 << 20, created)]),
                 hold_downloads: false,
                 hold_sends: false,
+                copies: Copies::Sent,
                 at: None,
                 mute: None,
                 fail: None,
@@ -401,6 +427,23 @@ impl Telegram {
                 self.wire.push(update);
             }
         }
+    }
+
+    /// How many times the file of a saved message was downloaded.
+    pub(super) fn downloads(&self, message: i64) -> usize {
+        let file = self.lock().saved[&message]["document"]["document"].clone();
+        self.asked(&format!("download {file}"))
+    }
+
+    pub(super) fn copies(&self, copies: Copies) {
+        self.lock().copies = copies;
+    }
+
+    /// How many messages are on their way.
+    pub(super) fn sending(&self) -> usize {
+        let state = self.lock();
+        let sending = state.messages.values().filter(|message| message.sending);
+        sending.count()
     }
 
     fn save(&self, content: Value) -> i64 {

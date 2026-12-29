@@ -1,6 +1,6 @@
 //! The whole driver over a scripted Telegram: what is answered, how many
 //! times and in what order (#123).
-use super::telegram::{CHAT, Telegram};
+use super::telegram::{CHAT, Copies, Telegram};
 use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
@@ -532,6 +532,44 @@ async fn an_edit_is_shown_answered_and_then_the_views_reload() {
         assert!(matches!(window.log.said.borrow()[end + 1], Said::Changed));
     })
     .await;
+}
+
+/// A confirmation that is late, as behind large files, does not hold what the
+/// user asks for; what was sent is confirmed later and never sent twice.
+#[tokio::test]
+async fn a_late_confirmation_does_not_hold_the_commands() {
+    let (_, window) = session(async |window| {
+        window.archive().await;
+        window.telegram.hold_sends(true);
+        let before = window.telegram.asked("sendMessage");
+        let (parent, name) = (None, "First".to_owned());
+        window
+            .ask(Command::CreateFolder { parent, name })
+            .await
+            .unwrap();
+        window
+            .until("the event sent", |window| {
+                window.telegram.asked("sendMessage") > before
+            })
+            .await;
+        let asked = Instant::now();
+        let (parent, name) = (None, "Second".to_owned());
+        window
+            .ask(Command::CreateFolder { parent, name })
+            .await
+            .unwrap();
+        // The wait alone would last ten seconds.
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        window.telegram.hold_sends(false);
+        window
+            .shown("both confirmed", |state| {
+                state.pending_operations == Some(0)
+            })
+            .await;
+        assert_eq!(window.telegram.asked("sendMessage"), before + 2);
+    })
+    .await;
+    drop(window);
 }
 
 /// Without a connection a download waits aside: the window is told, and the
@@ -2391,7 +2429,12 @@ async fn saved_messages_are_brought_in_from_the_newest_and_stay_on_telegram() {
         // The commands go on, and choosing one twice does nothing.
         window.ask(Command::Transfers).await.unwrap();
         assert_eq!(window.start_saved(vault, &names).await["added"], 0);
-        let state = |snapshot: &Snapshot| snapshot.saved.map(|saved| (saved.done, saved.total));
+        let state = |snapshot: &Snapshot| {
+            snapshot
+                .saved
+                .as_ref()
+                .map(|saved| (saved.done, saved.total))
+        };
         window
             .shown("the import", |now| state(now) == Some((0, 2)))
             .await;
@@ -2458,7 +2501,7 @@ async fn a_paused_import_stays_paused_after_a_restart_and_then_goes_on() {
         window.start(vault).await;
         window
             .shown("the pause", |now| {
-                now.saved.is_some_and(|saved| saved.paused)
+                now.saved.as_ref().is_some_and(|saved| saved.paused)
             })
             .await;
         tokio::time::sleep(READ_POLL * 3).await;
@@ -2473,6 +2516,112 @@ async fn a_paused_import_stays_paused_after_a_restart_and_then_goes_on() {
         window.saved_ended().await;
         window.all_uploaded(vault, 2).await;
         assert_eq!(window.saved_copies(vault), 0);
+    })
+    .await;
+}
+
+/// The pause stops what Telegram is sending, also after a restart.
+#[tokio::test]
+async fn a_pause_stops_the_uploads_of_an_import() {
+    let mut told = None;
+    let pause = |vault_id, paused| Command::PauseSaved { vault_id, paused };
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        let two = window.telegram.save_file("2.txt", b"two..");
+        window.telegram.hold_sends(true);
+        let files = [(one, "1.txt"), (two, "2.txt")];
+        window.start_saved(vault, &files).await;
+        window
+            .shown("the uploads", |now| now.pending_operations == Some(2))
+            .await;
+        window
+            .until("the sends", |window| window.telegram.sending() == 2)
+            .await;
+        window.ask(pause(vault, true)).await.unwrap();
+        window
+            .until("the stop", |window| window.telegram.sending() == 0)
+            .await;
+        window
+            .shown("nothing to do", |now| {
+                let saved = now.saved.as_ref();
+                now.pending_operations == Some(0)
+                    && saved.is_some_and(|saved| saved.paused && saved.queued == 0)
+            })
+            .await;
+        // The other uploads go on.
+        window.telegram.hold_sends(false);
+        window.upload(vault, "mine.txt", b"mine").await;
+        assert_eq!(window.numbered(vault), 1);
+        let list = window.ask(Command::Transfers).await.unwrap();
+        let active = list["active"].as_array().unwrap();
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().all(|entry| entry["saved"] == true));
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    reopened(window, async |window| {
+        window.start(vault).await;
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert_eq!(window.saved_states().await, ["uploading", "uploading"]);
+        assert_eq!(window.state().pending_operations, Some(0));
+        window.ask(pause(vault, false)).await.unwrap();
+        window.saved_ended().await;
+        window.all_uploaded(vault, 3).await;
+        assert_eq!(window.saved_copies(vault), 0);
+    })
+    .await;
+}
+
+/// Telegram has the file already: it is read once, to know its content, and
+/// never uploaded.
+#[tokio::test]
+async fn a_document_is_copied_and_uploaded_only_if_telegram_cannot() {
+    for (copies, copied) in [(Copies::Sent, 1), (Copies::Refused, 0), (Copies::Failed, 1)] {
+        session(async |window| {
+            let vault = window.archive().await;
+            let one = window.telegram.save_file("1.txt", b"one..");
+            window.telegram.copies(copies);
+            let sent = window.telegram.asked("sendMessage");
+            window.start_saved(vault, &[(one, "1.txt")]).await;
+            window.saved_ended().await;
+            window.all_uploaded(vault, 1).await;
+            assert_eq!(window.telegram.asked("copy"), copied);
+            // The document, when it had to be uploaded, and the event.
+            let sent = window.telegram.asked("sendMessage") - sent;
+            assert_eq!(sent, if copies == Copies::Sent { 2 } else { 3 });
+            assert_eq!(window.telegram.sending(), 0);
+            assert_eq!(window.telegram.saved(), 1);
+        })
+        .await;
+    }
+}
+
+/// Confirmed after a restart: it is the same document, so it is not read back.
+#[tokio::test]
+async fn a_copy_confirmed_later_is_not_downloaded_again() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        window.telegram.hold_sends(true);
+        window.start_saved(vault, &[(one, "1.txt")]).await;
+        window
+            .until("the copy", |window| window.telegram.sending() == 1)
+            .await;
+        told = Some((vault, one));
+    })
+    .await;
+    let (vault, one) = told.unwrap();
+    let read = window.telegram.downloads(one);
+    window.telegram.hold_sends(false);
+    reopened(window, async |window| {
+        window.start(vault).await;
+        window.saved_ended().await;
+        window.all_uploaded(vault, 1).await;
+        assert_eq!(window.telegram.downloads(one), read);
+        assert_eq!(window.telegram.asked("copy"), 1);
     })
     .await;
 }

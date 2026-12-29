@@ -894,6 +894,7 @@ async fn frequent_commands_do_not_starve_the_periodic_work() {
     for n in 0..100 {
         sender.try_send(n).unwrap();
     }
+    let mut commands = super::Inbox::new(&mut commands);
     let tick = Duration::from_millis(30);
     let mut due = None;
     let mut served = 0;

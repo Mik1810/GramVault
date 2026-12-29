@@ -1,3 +1,4 @@
+import type { SavedImport } from './importProgress';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
@@ -21,7 +22,7 @@ export type Snapshot = {
   /** The archive check going on (#124). */
   check?: CheckState | null;
   /** Files of the Saved Messages being brought in, until all are. */
-  saved?: { paused: boolean; done: number; total: number } | null;
+  saved?: SavedImport | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;
   pending_downloads?: number | null;
   /** The open copy lost a fork and must realign (STORAGE-03): its queued operations by kind. */

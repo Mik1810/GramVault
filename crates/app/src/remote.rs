@@ -153,7 +153,7 @@ pub trait RemoteBackend: Send + Sync {
     /// True when a pending request was removed before publication, false when
     /// nothing is being sent any more: it arrived, failed or is gone. An error
     /// leaves it unknown. The caption tells the document: a temporary id is
-    /// given again to others after a restart.
+    /// given again to others after a restart, and is 0 when never heard of.
     fn cancel(
         &self,
         chat: ChatId,
