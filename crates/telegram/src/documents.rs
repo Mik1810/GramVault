@@ -18,6 +18,14 @@ pub fn send_document(chat_id: i64, path: &str, caption: &str) -> Value {
     })
 }
 
+/// As [`send_document`], for a file Telegram already has: no byte is uploaded.
+pub fn copy_document(chat_id: i64, file: i32, caption: &str) -> Value {
+    let mut request = send_document(chat_id, "", caption);
+    request["input_message_content"]["document"]["document"] =
+        json!({"@type":"inputFileId","id":file});
+    request
+}
+
 /// Adds a small JPEG to a request of [`send_document`], shown by Telegram and
 /// read back for the grid (#121): at most 320 px and 200 KB.
 pub fn with_thumbnail(mut request: Value, path: &str, width: u32, height: u32) -> Value {

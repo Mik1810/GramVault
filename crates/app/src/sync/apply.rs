@@ -7,11 +7,11 @@ use super::{
 };
 use crate::{
     operations::OperationService,
-    transfers::{CancelService, StagingError, UploadError, UploadService, is_link},
+    transfers::{CancelService, StagingError, UploadError, UploadService, is_link, reach::Found},
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
-    outbox::{DataPlan, Intention, OperationState, PendingClaim},
+    outbox::{DataPlan, FailureCode, Intention, OperationState, PendingClaim},
 };
 use gramvault_domain::{
     BlobId, DomainError, Hash256, LogicalName, NodeId, NodeKind, OperationId, VaultId, VersionId,
@@ -91,12 +91,23 @@ pub struct Watched {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
+    /// The synced folder, looked at before its files are.
+    #[serde(default)]
+    pub source: Option<PathBuf>,
     pub entries: Vec<Entry>,
     pub watch: Vec<Watched>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    Yes,
+    /// It does not answer: nothing is decided about its files.
+    NotYet,
+    Away,
+}
+
 impl Block {
-    /// The files of this PC the block reads.
+    /// What the block reads on this PC.
     pub fn sources(&self) -> impl Iterator<Item = &Path> {
         self.entries
             .iter()
@@ -106,6 +117,19 @@ impl Block {
                     Some(source.as_path())
                 }
             })
+            .chain(self.source.as_deref())
+    }
+
+    /// Whether its files can be looked at now, without waiting for them.
+    async fn reach(&self, upload: &UploadService) -> Reached {
+        let Some(source) = &self.source else {
+            return Reached::Yes;
+        };
+        match upload.look(source).await {
+            None => Reached::NotYet,
+            Some(Found::Away) => Reached::Away,
+            Some(Found::Folder | Found::Other) => Reached::Yes,
+        }
     }
 }
 
@@ -123,6 +147,10 @@ pub struct BlockResult {
     /// For each upload queued, its file as it was taken.
     #[serde(default)]
     pub attempted: Vec<(OperationId, Fingerprint)>,
+    /// The synced folder is not there now: what is not said above stays for
+    /// another sync.
+    #[serde(default)]
+    pub away: bool,
 }
 
 async fn state(
@@ -195,6 +223,7 @@ async fn chain_holds(
 /// Whether the file on this PC can still be read for upload. Its content may
 /// have changed since the preview: the newest is what a sync uploads.
 fn source_holds(source: &Path) -> Result<(), &'static str> {
+    crate::transfers::reach::touch(source);
     let metadata = std::fs::symlink_metadata(source).map_err(|_| "changed_on_pc")?;
     if is_link(&metadata) || !metadata.is_file() {
         return Err("changed_on_pc");
@@ -404,13 +433,27 @@ pub async fn apply(
         return Err(DomainError::ReadOnly { reason }.into());
     }
     let mut result = BlockResult::default();
+    let mut reached = None;
     for watched in &block.watch {
         match state(catalog, vault, watched.operation).await? {
             Some(state) if ended(state) => {
                 if state == OperationState::Failed {
-                    let transfer = catalog.operation(vault, watched.operation).await?.transfer;
-                    let staged =
-                        transfer.and_then(|transfer| Some((transfer.size?, transfer.sha256?)));
+                    let failed = catalog.operation(vault, watched.operation).await?;
+                    // Not the file's fault when its folder is not there.
+                    if matches!(
+                        failed.failure,
+                        Some(FailureCode::SourceUnreadable | FailureCode::SourceChanged)
+                    ) {
+                        if reached.is_none() {
+                            reached = Some(block.reach(upload).await);
+                        }
+                        if reached != Some(Reached::Yes) {
+                            continue;
+                        }
+                    }
+                    let staged = failed
+                        .transfer
+                        .and_then(|transfer| Some((transfer.size?, transfer.sha256?)));
                     result.failed.push((watched.operation, staged));
                 }
                 result
@@ -421,7 +464,12 @@ pub async fn apply(
             Some(_) => {}
         }
     }
-    if block.entries.is_empty() {
+    let reads = |entry: &Entry| !matches!(entry.content, Content::Folder);
+    if reached.is_none() && block.entries.iter().any(reads) {
+        reached = Some(block.reach(upload).await);
+    }
+    result.away = reached == Some(Reached::Away);
+    if block.entries.is_empty() || reached.is_some_and(|reached| reached != Reached::Yes) {
         return Ok(result);
     }
     let mut queue = Queue::new(&catalog.pending_claims(vault).await?);
@@ -431,6 +479,14 @@ pub async fn apply(
             _ => None,
         };
         let reason = queue_entry(catalog, upload, vault, entry, &mut queue).await?;
+        // The folder may have gone since it was looked at.
+        if matches!(reason, Some("changed_on_pc" | "in_use" | "unreadable")) {
+            let reached = block.reach(upload).await;
+            if reached != Reached::Yes {
+                result.away = reached == Reached::Away;
+                break;
+            }
+        }
         if reason.is_none()
             && let Some(taken) = taken
         {

@@ -38,7 +38,7 @@ The keyring is locked: unlock it with its password when the system asks. If it a
 
 ### The Flatpak cannot see a file or a folder
 
-The Flatpak runs in a sandbox: it reaches your Downloads folder directly and any other file through the system's file picker, so pick files with **Upload files** or drag them into the window. For downloads in another folder, choose it in [Settings](./settings#downloads) with the picker.
+The Flatpak runs in a sandbox: it reaches your Downloads folder directly and any other file through the system's file picker, so pick files with **Upload**, **Files** or drag them into the window. For downloads in another folder, choose it in [Settings](./settings#downloads) with the picker.
 
 ### License or notices do not open
 
@@ -49,6 +49,10 @@ They are text files: the system opens them with its text editor. A minimal syste
 ### "GramVault is already open"
 
 Another GramVault window is running on this PC, and only one can use the Telegram session. Close it, or look for it in the taskbar, and try again.
+
+### GramVault does not connect to Telegram
+
+If other sites work, your network may block Telegram. On the opening screen, click **It is taking longer than usual**, which appears after a few seconds, then **Use a proxy**; the phone number page has it too. You can also add one later in [Settings, Account](./settings#proxy).
 
 ### Telegram does not accept the API credentials
 

@@ -1,6 +1,9 @@
 use gramvault_app::{
     committer::SendOutcome,
-    remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
+    remote::{
+        Document, DocumentPositions, DocumentSource, RemoteBackend, RemoteError, RemoteMessage,
+        RemoteUpdate,
+    },
     transfers::{ExpectedDocument, UploadTransport},
 };
 use gramvault_catalog::outbox::FailureCode;
@@ -40,6 +43,33 @@ impl Fake {
 
     pub fn history_requests(&self) -> u64 {
         self.state.lock().unwrap().history_requests
+    }
+
+    /// The next `answers` questions about positions are answered, then the
+    /// network is gone for `failures` of them.
+    pub fn lose_network_after(&self, answers: u64, failures: u64) {
+        let mut state = self.state.lock().unwrap();
+        (state.answers_left, state.failures_left) = (answers, failures);
+    }
+
+    pub fn downloads(&self) -> u64 {
+        self.state.lock().unwrap().downloads
+    }
+
+    pub fn position_requests(&self) -> u64 {
+        self.state.lock().unwrap().position_requests
+    }
+
+    /// Other bytes of the same size in the place of a document.
+    pub fn alter(&self, locator: RemoteLocator) {
+        self.write(|state| {
+            let stored = state
+                .stored
+                .iter_mut()
+                .find(|entry| entry.message.locator == locator)
+                .unwrap();
+            stored.bytes[0] ^= 1;
+        });
     }
 
     /// A sent document is found, but its bytes are still being read back.
@@ -114,6 +144,14 @@ struct State {
     inclusive: bool,
     #[serde(default)]
     history_requests: u64,
+    #[serde(default)]
+    position_requests: u64,
+    #[serde(default)]
+    downloads: u64,
+    #[serde(default)]
+    answers_left: u64,
+    #[serde(default)]
+    failures_left: u64,
     requests: i64,
     last_message: i64,
     pending: Vec<Pending>,
@@ -166,7 +204,12 @@ pub struct Fake {
     path: PathBuf,
     clock: Clock,
     state: Mutex<State>,
+    /// Changes left before the process ends; zero or less never ends it.
+    changes_left: AtomicI64,
 }
+
+/// Exit code of a process ended by [`Fake::die_after`].
+pub const CRASHED: i32 = 91;
 
 impl Fake {
     pub fn open(path: PathBuf, clock: Clock) -> Self {
@@ -179,7 +222,15 @@ impl Fake {
             path,
             clock,
             state: Mutex::new(state),
+            changes_left: AtomicI64::new(0),
         }
+    }
+
+    /// Ends the process at once when the channel has kept its `changes`-th
+    /// next change, before anybody hears of it (#125). Nothing is dropped or
+    /// closed, as in a crash.
+    pub fn die_after(&self, changes: i64) {
+        self.changes_left.store(changes, Ordering::SeqCst);
     }
 
     fn write<T>(&self, mutation: impl FnOnce(&mut State) -> T) -> T {
@@ -190,6 +241,9 @@ impl Fake {
         serde_json::to_writer(file.as_file(), &next).unwrap();
         file.as_file().sync_all().unwrap();
         file.persist(&self.path).unwrap();
+        if self.changes_left.fetch_sub(1, Ordering::SeqCst) == 1 {
+            std::process::exit(CRASHED);
+        }
         *current = next;
         result
     }
@@ -357,13 +411,49 @@ impl RemoteBackend for Fake {
             .collect())
     }
 
+    async fn document_positions(
+        &self,
+        chat: ChatId,
+        newest: Option<MessageId>,
+        limit: u16,
+    ) -> Result<DocumentPositions, RemoteError> {
+        let mut state = self.state.lock().unwrap();
+        state.position_requests += 1;
+        state.check_access()?;
+        if state.answers_left > 0 {
+            state.answers_left -= 1;
+        } else if state.failures_left > 0 {
+            state.failures_left -= 1;
+            return Err(RemoteError::Unavailable);
+        }
+        let mut all: Vec<MessageId> = state
+            .stored
+            .iter()
+            .map(|entry| entry.message.locator)
+            .filter(|locator| locator.chat_id == chat)
+            .map(|locator| locator.message_id)
+            .collect();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        let total = all.len() as u64;
+        all.retain(|id| newest.is_none_or(|newest| *id <= newest));
+        // Spread over what is left, as the server does.
+        let (count, limit) = (all.len(), usize::from(limit));
+        let messages = if count <= limit {
+            all
+        } else {
+            (0..limit).map(|i| all[i * count / limit]).collect()
+        };
+        Ok(DocumentPositions { total, messages })
+    }
+
     async fn download_document(
         &self,
         locator: RemoteLocator,
         staging: PathBuf,
         max_bytes: u64,
     ) -> Result<(), RemoteError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.downloads += 1;
         let stored = state.message(locator)?;
         if stored.message.size > max_bytes {
             return Err(RemoteError::Budget);

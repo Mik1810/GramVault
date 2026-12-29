@@ -36,7 +36,7 @@ Il controllo locale del catalogo, che non contatta il canale, è descritto in [C
 
 ## Nell'app desktop
 
-Il driver (`ChannelCheck` in `crates/app/src/driver.rs`) esegue il controllo del canale:
+Il driver (`ChannelCheck` in `crates/app/src/driver/schedule.rs`) esegue il controllo del canale:
 
 - **all'apertura di ogni archivio** (`startup_check`), con la connessione pronta, il permesso di scrittura valido e nessun download in corso. L'esito compare sempre in un avviso.
 - **dopo ogni riconnessione** (`reconnect_check`): una caduta in «Rete assente» o «Connessione in corso» dopo il primo controllo lo rende di nuovo dovuto. I controlli sono distanziati di almeno 5 minuti, così un Wi-Fi instabile non li ripete di continuo. L'esito compare solo se c'è qualcosa da sapere: accesso perso, sola lettura, copie mancanti o inaccessibili, invii incerti, eventi non applicabili, o modifiche arrivate dal canale e applicate. Un controllo in ordine resta silenzioso.
@@ -48,3 +48,13 @@ Le letture `channel_recheck` mostrano un avviso solo per novità: modifiche appl
 Ogni passaggio controlla fino a 20 copie remote e scrive una riga `channel_check` nel `vault-trace.jsonl` dell'archivio, con il motivo (`startup_check`, `reconnect_check`, `channel_recheck`, `command`, `cli`), la durata e i conteggi, senza nomi né contenuti.
 
 Il resoconto nella finestra (`CheckReport.tsx`) traduce il report in righe leggibili: accesso, scrittura o motivo della sola lettura, ultima modifica confermata, copie per stato, file verificati per contenuto (SHA-256) sul totale, modifiche in coda, invii incerti e risolti, eventi non applicabili e dati orfani. Compare in Impostazioni → Manutenzione → «Controlla il canale» e, quando un controllo automatico trova problemi, nell'avviso sotto «Resoconto». `updateDeleteMessages` permanenti e la sospensione con `StopJobs` sono collegati dal 30 novembre ([adattatore TDLib](TDLIB_ADAPTER.md#rete-e-permesso-di-scrittura)).
+
+## Controllo dell'archivio
+
+Aggiunto con la #124 (`crates/app/src/recovery/checks.rs`, `crates/catalog/src/checks.rs`, migrazione 0022). Legge soltanto: non invia, non cancella e non ripara nulla su Telegram.
+
+- **Elenco**: il controllo del catalogo.
+- **Presenza**: `getMessage` risponde dalla memoria locale di TDLib, quindi non vede un documento cancellato mentre GramVault era chiuso (provato il 27 dicembre 2026). Si usa `getChatSparseMessagePositions`, che chiede sempre al server. L'elenco è completo fino al limite richiesto, oltre è un campione: chi non compare viene chiesto per nome prima di essere dato per mancante. Si parte dai più recenti, perché ogni risposta nomina documenti più vecchi, ancora da controllare. Senza risposta il file resta «non controllato», mai «mancante».
+- **Contenuto**: un documento alla volta, scaricato da capo, confrontato per dimensione e SHA-256 e poi cancellato. Una differenza si rilegge una seconda volta prima di dire «danneggiato»; un documento di dimensione diversa da quella attesa lo è già dal controllo rapido. Una copia che non si riesce a leggere resta da controllare. Lascia la precedenza ai trasferimenti dell'utente. Interrotto, riprende con «Controlla» dai file non ancora verificati.
+
+Un file conta una volta sola con tutte le sue versioni, cestino compreso. Gli esiti restano su questo PC: dopo una ricostruzione si riparte da «Mai controllato». Il controllo automatico è quello rapido, ogni 7 o 30 giorni con GramVault aperto, spento finché non lo si sceglie; se non riesce ritenta dopo 15 minuti. Fermato a mano, il controllo automatico non riparte per 24 ore o fino al prossimo avvio. Una cancellazione fatta da un altro dispositivo mentre GramVault è aperto si segna appena il canale la conferma.

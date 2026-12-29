@@ -43,6 +43,7 @@ export default defineConfig({
           text: 'Introduction',
           items: [
             { text: 'What is GramVault?', link: '/guide/' },
+            { text: 'What’s new in 1.10', link: '/guide/whats-new' },
             { text: 'Getting started', link: '/guide/getting-started' },
           ],
         },
@@ -52,7 +53,7 @@ export default defineConfig({
             { text: 'Files and folders', link: '/guide/files' },
             { text: 'Uploading', link: '/guide/uploading' },
             { text: 'Sync a folder', link: '/guide/sync' },
-            { text: 'Downloading and opening', link: '/guide/downloading' },
+            { text: 'Downloading, opening and watching', link: '/guide/downloading' },
             { text: 'Trash', link: '/guide/trash' },
             { text: 'Transfers', link: '/guide/transfers' },
             { text: 'Archives in File Explorer', link: '/guide/file-explorer' },

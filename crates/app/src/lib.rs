@@ -16,6 +16,7 @@ pub mod operations;
 pub mod previews;
 pub mod probe;
 pub mod profile;
+pub mod proxy;
 pub mod rebuild_progress;
 pub mod recovery;
 pub mod remote;

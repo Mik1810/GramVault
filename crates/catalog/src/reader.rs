@@ -192,6 +192,21 @@ impl CatalogReader {
         Ok(uploads)
     }
 
+    /// The size of each folder with everything below it, in the same order,
+    /// for as many as `time` allows; one that is no longer an active folder
+    /// is left out.
+    pub fn folder_sizes(
+        &self,
+        vault: VaultId,
+        folders: &[NodeId],
+        time: Duration,
+    ) -> Result<queries::folder_size::FolderSizes, CatalogError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let sizes = queries::folder_size::sizes(&transaction, vault, folders, time)?;
+        transaction.commit()?;
+        Ok(sizes)
+    }
+
     /// How many active entries a folder holds, for the status bar while the
     /// list is still paged. ix_nodes_children holds only active entries, so
     /// the count never reads the table (left to itself SQLite picked an index

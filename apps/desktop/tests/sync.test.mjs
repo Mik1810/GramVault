@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exclusionSummary, folderName, hasChanges, idle, mark, needsRows, percent, reason, sampled, sentBytes, speed, visibleRows, working } from '../frontend/sync.ts';
+import { byFolder, change, exclusionSummary, folderName, hasChanges, idle, mark, needsRows, percent, reason, sampled, sentBytes, speed, visibleRows, working } from '../frontend/sync.ts';
 
 test('the window polls only while the check or the upload runs', () => {
   assert.deepEqual(['idle', 'scanning', 'ready', 'applying', 'done', 'failed'].filter(working), ['scanning', 'applying']);
@@ -69,4 +69,11 @@ test('what is left out reads on one line', () => {
   assert.equal(exclusionSummary({ folders: [], extensions: [] }), '');
   assert.equal(exclusionSummary({ folders: ['Raw', 'Backup/old'], extensions: ['iso', 'tmp'] }), 'Raw, Backup\\old - .iso, .tmp');
   assert.equal(exclusionSummary({ folders: [], extensions: ['iso'] }), '.iso');
+});
+
+test('the files of a preview are under their folder, those of the synced one first met', () => {
+  const rows = ['Mare/a.jpg', 'elenco.txt', 'Mare/Sub/b.jpg', 'Mare/c.jpg'].map((path) => ({ path, kind: 'new', size: 1 }));
+  assert.deepEqual(byFolder(rows).map(({ key, files }) => [key, files.map((file) => file.path)]),
+    [['Mare', ['Mare/a.jpg', 'Mare/c.jpg']], ['', ['elenco.txt']], ['Mare/Sub', ['Mare/Sub/b.jpg']]]);
+  assert.deepEqual(['new', 'moved', 'other'].map(change), ['new', 'moved', 'new']);
 });

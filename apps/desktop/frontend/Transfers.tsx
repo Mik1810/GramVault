@@ -1,8 +1,9 @@
-import { ArrowRightLeft, CheckCircle2, ChevronRight, Clock3, Download, FilePlus2, FolderPlus, GitMerge, Loader2, PencilLine, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
+import { ArrowRightLeft, CheckCircle2, ChevronRight, Clock3, Download, FilePlus2, FolderPlus, GitMerge, Loader2, Pause, PencilLine, Play, RotateCcw, Trash2, Upload, XCircle } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { DownloadJob } from './downloads';
 import { failureReason, operationKind, remaining } from './EditBar';
-import type { Live, Transfer } from './live';
+import { importPercent, type SavedImport } from './importProgress';
+import { offline, openVault, type Live, type Transfer } from './live';
 import { dateFormat, numberFormat, t } from './i18n';
 import { errorText } from './i18n/errors';
 import { line } from './progressText';
@@ -13,6 +14,8 @@ type Entry = {
   reason: string | null; at: string;
   /** A file in parts: how many, and the one being sent. */
   parts?: number | null; part?: number | null;
+  /** Part of the import from the Saved Messages, which has one row for all. */
+  saved?: boolean;
 };
 type Listing = {
   vault_id: string; active: Entry[]; recent: Entry[];
@@ -83,7 +86,7 @@ function Row({ entry, live, sent }: { entry: Entry; live: Live; sent: Transfer |
   const StateIcon = done ? CheckCircle2 : failed ? XCircle : Loader2;
   const stage = sent ? 'uploading' : entry.stage;
   let detail = stageLabel(stage);
-  if (sent && percent !== null) {
+  if (stage === 'uploading' && percent !== null) {
     const eta = left === null ? '' : remaining(left);
     const part = entry.parts && entry.part ? t('transfers.part', { part: entry.part, parts: entry.parts }) : '';
     detail = line(detail, [part, t('transfers.sizeOf', { done: size(bytesDone ?? 0), total: size(total) })], eta);
@@ -151,6 +154,35 @@ function DownloadRow({ item, live, received }: {
   </li>;
 }
 
+/** The import from the Saved Messages: one row, however many files it has. */
+function ImportRow({ live, saved }: { live: Live; saved: SavedImport }) {
+  const { paused, name, done, total } = saved;
+  const waiting = !paused && offline(live);
+  const vault_id = openVault(live.status);
+  const left = useTimeLeft(paused || waiting ? null : 'import', paused || waiting ? null : { direction: 'upload', done: saved.moved, total: saved.bytes } as Transfer);
+  const percent = importPercent(saved);
+  const amount = t('transfers.sizeOf', { done: size(saved.moved), total: size(saved.bytes) });
+  const label = t('saved.running');
+  return <div className="import-row" data-paused={paused || undefined}>
+    <span className="transfer-kind" title={label} aria-label={label} role="img"><Upload aria-hidden="true" /></span>
+    <div className="transfer-main">
+      <div className="transfer-title">
+        <span className="transfer-name" title={name ?? undefined}>{name ?? label}</span>
+        <span className="transfer-meta">{name ? size(saved.bytes) : t('saved.count', { done, total })}</span>
+      </div>
+      <div className="progress-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+        <div className="progress-fill" style={{ width: `${percent}%` }} />
+      </div>
+      <div className="transfer-detail">{waiting ? t('saved.offline') : line(paused ? t('saved.paused') : '', [amount], left === null ? '' : remaining(left))}</div>
+    </div>
+    <div className="import-buttons">
+      <button type="button" className="action" onClick={() => void live.send({ command: 'pause_saved', vault_id, paused: !paused })}>
+        {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}{t(paused ? 'saved.resume' : 'saved.pause')}</button>
+      <button type="button" className="action" title={t('saved.cancelTip')} onClick={() => void live.send({ command: 'cancel_saved', vault_id })}>{t('saved.cancel')}</button>
+    </div>
+  </div>;
+}
+
 /** A week after the realignment the list goes (see `left_out`). */
 const LEFT_OUT_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 const day = dateFormat({ day: '2-digit', month: '2-digit' });
@@ -210,9 +242,12 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
     : candidates.find((entry) => entry.bytes_total === upload?.total);
   const sentBy = (entry: Entry) => (owner && entry.id === owner.id ? upload : null);
   const received = task === 'download_file' && live.status?.transfer?.direction === 'download' ? live.status.transfer : null;
-  // Opening a file or an export also runs in the background, without a row.
-  const otherTask = task && task !== 'download_file' ? task : null;
-  const activeCount = listing.active.length + listing.downloads.active.length;
+  // Opening a file also runs in the background, without a row. An export is
+  // followed where it is started, in Settings.
+  const opening = task === 'open_file';
+  const saved = snapshot?.saved;
+  const active = listing.active.filter((entry) => !entry.saved);
+  const activeCount = active.length + listing.downloads.active.length;
   const recent = [
     ...listing.recent.map((entry) => ({ at: entry.at, row: <Row key={entry.id} entry={entry} live={live} sent={null} /> })),
     ...listing.downloads.recent.map((item) => ({ at: item.at, row: <DownloadRow key={item.id} item={item} live={live} /> })),
@@ -220,11 +255,12 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
   return <div className="transfers">
     <section>
       <h2>{t('transfers.active')}</h2>
-      {otherTask && <p className="hint">{otherTask === 'export_vault' ? t('transfers.exporting') : t('transfers.openingFile')}</p>}
-      {activeCount === 0 && !otherTask ? <p className="hint">{t('transfers.none')}</p>
+      {opening && <p className="hint">{t('transfers.openingFile')}</p>}
+      {saved && <ImportRow live={live} saved={saved} />}
+      {activeCount === 0 && saved ? null : activeCount === 0 && !opening ? <p className="hint">{t('transfers.none')}</p>
         : <ul>
           {listing.downloads.active.map((item) => <DownloadRow key={item.id} item={item} live={live} received={item.state === 'running' ? received : null} />)}
-          {listing.active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
+          {active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
         </ul>}
     </section>
     {openLeftOut && leftOutEntries.length > 0 && <section>

@@ -8,18 +8,17 @@
 use crate::{
     bootstrap::{BootstrapError, UnlockCredential},
     cache::{CacheError, DownloadArea},
-    folders::{
-        ExportError, ImportError, ImportService, export_folder, resume_export, verify_export,
-    },
+    folders::{ExportChecks, ExportError, ExportRun, ImportError, ImportService},
     live_session::{LiveError, LiveSession},
     recovery::{
-        CheckpointJob, CheckpointOptions, CheckpointReport, CheckpointStep, Reconciler,
-        RecoveryError, create_checkpoint, restore_with_progress,
+        ArchiveCheck, CheckScope, CheckStep, CheckpointJob, CheckpointOptions, CheckpointReport,
+        CheckpointStep, Reconciler, RecoveryError, create_checkpoint, restore_with_progress,
     },
+    remote::RemoteBackend,
     session::{Connection, SessionError},
     transfers::{
-        DownloadService, Limits, RetryPolicy, Scheduler, Stager, StagingError, SystemClock,
-        TdDocuments, UploadService,
+        Attempts, DownloadService, Folders, Limits, RetryPolicy, Scheduler, Stager, StagingError,
+        Step, SystemClock, TdDocuments, UploadService, disk::DiskWork, reach::Reach,
     },
 };
 use gramvault_catalog::{
@@ -48,9 +47,17 @@ mod copies;
 pub(crate) use copies::CopyCheck;
 mod edit;
 pub use edit::Batch;
+mod exports;
+pub(crate) use exports::ExportJob;
+mod imports;
+pub(crate) use imports::ImportJob;
 mod left_out;
+mod notes;
 mod queued_download;
+mod saved;
 pub(crate) use queued_download::DownloadRunner;
+pub(crate) use saved::SavedImport;
+pub use saved::{SavedChoice, SavedProgress};
 mod transfer;
 pub(crate) mod watched;
 pub use transfer::MAX_DROPPED;
@@ -71,10 +78,15 @@ const STAGING_BUDGET: u64 = 2 * UPLOAD_LIMIT;
 /// operations ending or staging given back): a large file on a slow line may
 /// take far longer in total and must not be cut off.
 const DRAIN_LIMIT: Duration = Duration::from_secs(900);
+/// After this long a step of the queue starts nothing more: the commands wait
+/// for it to end.
+const ROUND: Duration = Duration::from_millis(250);
+/// Before the next step, when there was more to do.
+const ROUND_PAUSE: Duration = Duration::from_millis(20);
 /// How long one block of a sync may hold the driver (#96).
 const SYNC_STEP: Duration = Duration::from_millis(500);
 /// Upper bound for waiting for the connection and re-verifying authority.
-const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const REAUTHORIZE_LIMIT: Duration = Duration::from_secs(120);
 
 /// Whether a drain round moved forward: fewer operations pending, or staged
 /// space given back. Each side is (pending, released).
@@ -135,6 +147,9 @@ pub enum VaultError {
     KeyStorage,
     #[error("the complete archive history could not be verified")]
     RecoveryIncomplete,
+    /// Whoever does not wait for the connection asks again later.
+    #[error("there is no connection to Telegram")]
+    NoConnection,
     /// STORAGE-03: realigning a copy that did not lose a fork.
     #[error("this copy of the archive is not behind the channel")]
     NotBehind,
@@ -192,15 +207,6 @@ fn restores_version(op: &gramvault_catalog::outbox::OperationSnapshot) -> bool {
         )
 }
 
-/// Outcome of one export pass.
-#[derive(Debug)]
-pub enum ExportStep {
-    /// Files are still downloading: resume this export folder later.
-    Running(PathBuf),
-    /// Finished and verified against the manifest.
-    Done(Value),
-}
-
 /// Outcome of one background step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport {
@@ -210,6 +216,12 @@ pub struct StepReport {
     pub completed: u64,
     /// When the next step is worth running.
     pub wait: Duration,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The upload limit and the size of a part, for small files in parts.
+    pub(crate) static PARTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
 }
 
 pub struct LiveVault {
@@ -223,9 +235,29 @@ pub struct LiveVault {
     /// Queue steps, downloads and opens return while TDLib still fetches
     /// (see `in_background`); recovery and export always wait.
     background: Cell<bool>,
+    /// What goes on in background with the files downloaded and exported.
+    disk: DiskWork<Step>,
+    attempts: Attempts,
+    rebuilt_in: Folders,
+    export_checks: ExportChecks,
+    /// The folders of exports to go on with, being looked at.
+    export_loads: DiskWork<Option<ExportRun>>,
+    /// The folders of downloads and exports that have not answered yet.
+    folders: Arc<Reach>,
+    /// The folders still being read: their jobs are not over.
+    importing: std::cell::RefCell<std::collections::HashSet<gramvault_domain::JobId>>,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
+    /// The uploads of the import from the Saved Messages.
+    saved: std::cell::RefCell<SavedQueue>,
+}
+
+#[derive(Default)]
+struct SavedQueue {
+    /// By the message each is a file of.
+    operations: std::collections::HashMap<gramvault_domain::OperationId, i64>,
+    paused: bool,
 }
 
 /// Opens (or creates) a catalog in `catalog_dir` under the writer lock of
@@ -439,8 +471,17 @@ impl LiveVault {
             data_root: data_root.to_owned(),
             reauthorized: Cell::new(0),
             background: Cell::new(false),
+            disk: DiskWork::default(),
+            attempts: Attempts::default(),
+            rebuilt_in: Folders::default(),
+            export_checks: ExportChecks::default(),
+            export_loads: DiskWork::default().waiting(false),
+            folders: Arc::default(),
+            importing: Default::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
+            saved: Default::default(),
         };
+        vault.noted_imports();
         // Import jobs finished by an earlier run but never closed.
         vault.settle_imports().await?;
         // The open-copies folder of earlier versions is no longer used.
@@ -620,6 +661,7 @@ impl LiveVault {
             Ok(found) => found,
             Err(error) => return Err((Some(Box::new(self)), error)),
         };
+        self.end_disk_work(live).await;
         let LiveVault {
             catalog,
             paths,
@@ -704,7 +746,25 @@ impl LiveVault {
         }
     }
 
+    /// Stops what goes on with the files being downloaded or exported. What
+    /// is left of them is not a file under its name.
+    async fn end_disk_work(&self, live: &mut LiveSession) {
+        let mut ended = std::pin::pin!(async {
+            self.disk.end_all().await;
+            self.export_checks.end_all().await;
+        });
+        // Nothing depends on them, and a folder of the network can take long.
+        self.export_loads.drop_all();
+        if live.wait_for_input(&mut ended).await.is_err() {
+            // TDLib is gone: the rest does not need it.
+            ended.await;
+        }
+        // What TDLib has of them stays, for whoever asks again.
+        live.forget_kept();
+    }
+
     pub async fn close(self, live: &mut LiveSession) -> Result<(), VaultError> {
+        self.end_disk_work(live).await;
         close_catalog(live, self.catalog).await
     }
 
@@ -717,17 +777,24 @@ impl LiveVault {
         self.background.set(true);
     }
 
-    /// Like `documents`, without waiting for downloads in background mode.
+    /// Like `documents`, for downloads and queue steps. In background mode it
+    /// waits neither for downloads nor for the connection: without one it is
+    /// `NoConnection` at once, and the caller looks again later.
     async fn queue_documents<'a>(
         &self,
         live: &'a mut LiveSession,
     ) -> Result<TdDocuments<'a>, VaultError> {
-        let docs = self.documents(live).await?;
-        Ok(if self.background.get() {
-            docs.without_waiting()
-        } else {
-            docs
-        })
+        if !self.background.get() {
+            return self.documents(live).await;
+        }
+        self.authorize_now(live).await?;
+        Ok(self.authorized_documents(live)?.without_waiting())
+    }
+
+    /// `queue_documents` for the downloads, which say when the copy TDLib has
+    /// of a document can go.
+    async fn reading<'a>(&self, live: &'a mut LiveSession) -> Result<TdDocuments<'a>, VaultError> {
+        Ok(self.queue_documents(live).await?.keeping_copies())
     }
 
     pub(crate) fn vault(&self) -> VaultId {
@@ -777,17 +844,32 @@ impl LiveVault {
         &self,
         live: &'a mut LiveSession,
     ) -> Result<TdDocuments<'a>, VaultError> {
+        self.authorize(live, true).await?;
+        self.authorized_documents(live)
+    }
+
+    /// The verification of `documents`. Without `wait` a missing connection
+    /// is `NoConnection` at once.
+    async fn authorize(&self, live: &mut LiveSession, wait: bool) -> Result<(), VaultError> {
         let deadline = Instant::now() + REAUTHORIZE_LIMIT;
         loop {
             live.drain_updates()?;
             if live.session().destination().is_ok() {
-                break;
+                return Ok(());
+            }
+            let connected = live.session().connection() == Connection::Ready;
+            if !connected && !wait {
+                return Err(VaultError::NoConnection);
             }
             if Instant::now() > deadline {
                 self.trace(live, "reauthorize_timeout", json!({}));
-                return Err(SessionError::NotAuthorized.into());
+                return Err(if connected {
+                    SessionError::NotAuthorized.into()
+                } else {
+                    VaultError::NoConnection
+                });
             }
-            if live.session().connection() != Connection::Ready {
+            if !connected {
                 live.wait_for_input(tokio::time::sleep(Duration::from_millis(500)))
                     .await?;
                 continue;
@@ -824,7 +906,31 @@ impl LiveVault {
                 json!({ "targeted": targeted, "ms": started.elapsed().as_millis() as u64 }),
             );
         }
-        let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?;
+    }
+
+    /// `authorize` without ever waiting for the connection.
+    async fn authorize_now(&self, live: &mut LiveSession) -> Result<(), VaultError> {
+        let losses = live.session().losses();
+        let before = live.leave_when_offline(true);
+        let result = self.authorize(live, false).await;
+        live.leave_when_offline(before);
+        // Lost in the middle of it, even if back already: not a refusal.
+        result.map_err(|error| {
+            let session = live.session();
+            if session.connection() == Connection::Ready && session.losses() == losses {
+                error
+            } else {
+                VaultError::NoConnection
+            }
+        })
+    }
+
+    fn authorized_documents<'a>(
+        &self,
+        live: &'a mut LiveSession,
+    ) -> Result<TdDocuments<'a>, VaultError> {
+        let documents = TdDocuments::for_seed(live, &self.seed, &self.paths.staging)?
+            .with_originals(self.saved.borrow().operations.clone());
         Ok(match &self.archive_key {
             Some(key) => documents.with_archive_key(key.clone()),
             None => documents,
@@ -834,7 +940,7 @@ impl LiveVault {
     /// Gets the write authority back after a revocation (a connection change
     /// clears it), so the next edit does not have to wait for it.
     pub async fn reauthorize(&self, live: &mut LiveSession) -> Result<(), VaultError> {
-        self.documents(live).await.map(|_| ())
+        self.authorize_now(live).await
     }
 
     /// One JSON line per event in the vault log directory: counters, states
@@ -1106,11 +1212,10 @@ impl LiveVault {
         }
         match (&op.intention.command.action, &op.intention.data) {
             (Action::CreateFile { parent_id, .. }, DataPlan::Upload { source }) => {
-                if !source.exists() {
+                if !self.source_there(source).await {
                     return Err(VaultError::SourceMissing);
                 }
-                self.import_paths(std::slice::from_ref(source), Some(*parent_id))
-                    .await
+                self.import_again(source, *parent_id).await
             }
             (
                 Action::AddFileVersion {
@@ -1131,7 +1236,7 @@ impl LiveVault {
                 {
                     return Err(VaultError::ArchiveFileChanged);
                 }
-                if !source.exists() {
+                if !self.source_there(source).await {
                     return Err(VaultError::SourceMissing);
                 }
                 self.upload_version(*node_id, source).await
@@ -1169,7 +1274,8 @@ impl LiveVault {
 
     /// The Transfers page: unfinished operations, oldest first, and the
     /// latest closed ones, newest first. Read-only.
-    pub async fn transfers(&self) -> Result<Value, VaultError> {
+    pub async fn transfers(&self, live: &LiveSession) -> Result<Value, VaultError> {
+        use gramvault_catalog::outbox::OperationState as S;
         let mut active = Vec::new();
         for item in self
             .handle()
@@ -1182,7 +1288,19 @@ impl LiveVault {
                 .operation(self.vault(), item.operation_id)
                 .await
             {
-                active.push(self.transfer_entry(&op).await);
+                let mut entry = self.transfer_entry(&op).await;
+                let ours = &self.saved.borrow().operations;
+                entry["saved"] = json!(ours.contains_key(&item.operation_id));
+                // The catalog knows only that Telegram has not confirmed it.
+                if matches!(op.state, S::DataSending | S::DataUnknown)
+                    && let Some((done, total)) = live.uploading(item.operation_id)
+                {
+                    entry["stage"] = json!("uploading");
+                    // An encrypted copy is a little larger than its file.
+                    let size = entry["bytes_total"].as_u64().unwrap_or(total);
+                    entry["bytes_done"] = json!(done.min(size));
+                }
+                active.push(entry);
             }
         }
         let mut recent = Vec::new();
@@ -1230,12 +1348,27 @@ impl LiveVault {
     }
 
     fn uploads(&self) -> Result<UploadService, VaultError> {
-        let mut stager = Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, UPLOAD_LIMIT)?
-            .with_part_size(PART_BYTES);
+        #[cfg(not(test))]
+        let (limit, part) = (UPLOAD_LIMIT, PART_BYTES);
+        #[cfg(test)]
+        let (limit, part) = PARTS.get().unwrap_or((UPLOAD_LIMIT, PART_BYTES));
+        let mut stager =
+            Stager::new(self.paths.staging.clone(), STAGING_BUDGET, 0, limit)?.with_part_size(part);
         if let Some(key) = &self.archive_key {
             stager = stager.with_archive_key(key.clone());
         }
-        Ok(UploadService::new(self.handle(), self.vault(), stager))
+        Ok(UploadService::new(self.handle(), self.vault(), stager)
+            .with_folders(self.folders.clone())
+            .with_held(self.held_uploads()))
+    }
+
+    /// The uploads the user paused.
+    fn held_uploads(&self) -> std::collections::HashSet<gramvault_domain::OperationId> {
+        let saved = self.saved.borrow();
+        match saved.paused {
+            true => saved.operations.keys().copied().collect(),
+            false => Default::default(),
+        }
     }
 
     /// Queues one block of a synced folder (#96) and reports how the run's
@@ -1289,13 +1422,16 @@ impl LiveVault {
         Ok(Some(queue))
     }
 
-    /// Intentions recorded locally and not yet confirmed on the channel.
+    /// Intentions recorded locally and not yet confirmed on the channel, but
+    /// for the uploads that wait for the user to resume them.
     pub async fn pending_operations(&self) -> Result<u64, VaultError> {
-        Ok(self
-            .handle()
-            .recovery_counts(self.vault())
-            .await?
-            .pending_operations)
+        let counts = self.handle().recovery_counts(self.vault()).await?;
+        let mut waiting = 0;
+        for id in self.held_uploads() {
+            let op = self.handle().operation(self.vault(), id).await;
+            waiting += u64::from(op.is_ok_and(|op| op.can_be_held()));
+        }
+        Ok(counts.pending_operations.saturating_sub(waiting))
     }
 
     /// The local check of the catalog (FEAT-02). Reads only; the channel is
@@ -1446,11 +1582,7 @@ impl LiveVault {
             };
             self.end_upload_bars(live).await;
             self.clean_staging().await;
-            let pending = self
-                .handle()
-                .recovery_counts(self.vault())
-                .await?
-                .pending_operations;
+            let pending = self.pending_operations().await?;
             let states = self.pending_states().await;
             self.trace(
                 live,
@@ -1533,7 +1665,7 @@ impl LiveVault {
             runner.advance(job).await?;
         }
         let round_started = Instant::now();
-        let (next, stats) = {
+        let (next, stats, cut) = {
             let docs = self.queue_documents(live).await?;
             self.mark("step_authorized");
             self.uploads()?.settle_closed(&docs).await;
@@ -1547,9 +1679,9 @@ impl LiveVault {
             );
             scheduler.rebuild().await?;
             self.mark("step_round_start");
-            scheduler.run_until_idle(now_ms()).await?;
+            let cut = scheduler.run_for(now_ms(), ROUND).await?;
             self.mark("step_round_done");
-            (scheduler.next_wake(), scheduler.stats())
+            (scheduler.next_wake(), scheduler.stats(), cut)
         };
         let deletions = self.delete_purged(live).await?;
         let pending = self.pending_operations().await?
@@ -1569,68 +1701,15 @@ impl LiveVault {
             }),
         );
         let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));
+        let wait = match cut {
+            true => ROUND_PAUSE,
+            false => Duration::from_millis(wait as u64),
+        };
         Ok(StepReport {
             pending,
             completed: stats.completed,
-            wait: Duration::from_millis(wait as u64),
+            wait,
         })
-    }
-
-    /// Exports the whole vault into a new folder inside `destination` and
-    /// verifies every written file against the manifest hashes.
-    pub async fn export(
-        &self,
-        live: &mut LiveSession,
-        destination: &Path,
-    ) -> Result<Value, VaultError> {
-        match self.export_step(live, destination, None).await? {
-            ExportStep::Done(report) => Ok(report),
-            ExportStep::Running(_) => Err(VaultError::Pending),
-        }
-    }
-
-    /// One pass of an export. Without `resume` it creates the export folder
-    /// inside `destination`; with it, it continues that folder. In background
-    /// mode a file still downloading in TDLib ends the pass with `Running`
-    /// and the folder to resume; the caller asks again later.
-    pub async fn export_step(
-        &self,
-        live: &mut LiveSession,
-        destination: &Path,
-        resume: Option<&Path>,
-    ) -> Result<ExportStep, VaultError> {
-        let downloads = self.downloads()?;
-        let report = {
-            let docs = self.queue_documents(live).await?;
-            match resume {
-                Some(root) => resume_export(&downloads, root, &docs, None).await?,
-                None => {
-                    export_folder(
-                        &downloads,
-                        &self.handle(),
-                        self.vault(),
-                        None,
-                        destination,
-                        &docs,
-                        None,
-                    )
-                    .await?
-                }
-            }
-        };
-        if report.summary.pending > 0 {
-            return Ok(ExportStep::Running(report.root));
-        }
-        let verify = verify_export(&report.root)?;
-        Ok(ExportStep::Done(json!({
-            "complete": report.complete,
-            "ok": report.summary.ok,
-            "failed": report.summary.failed,
-            "renamed": report.summary.renamed,
-            "verified": verify.verified,
-            "mismatched": verify.mismatched.len(),
-            "incomplete": verify.incomplete.len(),
-        })))
     }
 
     /// Closes the deletions of purged content and, when the user chose so,
@@ -1662,7 +1741,10 @@ impl LiveVault {
             }
             return Ok(queue.len() as u64);
         }
-        let docs = self.documents(live).await?;
+        let docs = match self.queue_documents(live).await {
+            Err(VaultError::NoConnection) => return Ok(queue.len() as u64),
+            docs => docs?,
+        };
         for item in &queue {
             let (Some(chat_id), Some(message_id)) = (
                 ChatId::new(item.chat_id),
@@ -1714,7 +1796,13 @@ impl LiveVault {
 
     fn downloads(&self) -> Result<DownloadService, VaultError> {
         let area = DownloadArea::open(&self.paths.cache)?;
-        let downloads = DownloadService::new(self.handle(), self.vault(), area);
+        let wait = !self.background.get();
+        let downloads = DownloadService::new(self.handle(), self.vault(), area).with_works(
+            self.disk.clone().waiting(wait),
+            self.attempts.clone(),
+            self.export_checks.clone().waiting(wait),
+            self.rebuilt_in.clone(),
+        );
         Ok(match &self.archive_key {
             Some(key) => downloads.with_archive_key(key.clone()),
             None => downloads,
@@ -2000,6 +2088,91 @@ impl LiveVault {
             .await?
             .copies_unknown;
         Ok((checked, unknown))
+    }
+
+    /// An archive check (#124) and the folder for what it compares.
+    pub(crate) fn begin_archive_check(
+        &self,
+        scope: CheckScope,
+    ) -> Result<(ArchiveCheck, PathBuf), VaultError> {
+        let chat = ChatId::new(self.seed.chat_id).ok_or(VaultError::Io)?;
+        let work = work_dir(&self.paths, "check")?;
+        Ok((
+            ArchiveCheck::new(self.handle(), self.vault(), chat, scope),
+            work,
+        ))
+    }
+
+    pub(crate) async fn step_archive_check(
+        &self,
+        live: &mut LiveSession,
+        job: &mut ArchiveCheck,
+        work: &Path,
+    ) -> Result<CheckStep, VaultError> {
+        let docs = self.documents(live).await?.without_waiting();
+        Ok(job.step(&docs, work).await?)
+    }
+
+    /// Stops the download of a check. What is here of it stays when it only
+    /// makes room for the user's own transfers.
+    pub(crate) async fn stop_check_download(&self, live: &mut LiveSession, pause: bool) {
+        crate::transfers::abandon_check(live, &self.paths.staging, pause).await;
+    }
+
+    /// What the archive checks know, for the window.
+    pub async fn check_status(&self) -> Result<Value, VaultError> {
+        let status = self.handle().check_status(self.vault()).await?;
+        let mut value = serde_json::to_value(&status).map_err(|_| VaultError::Io)?;
+        if let Some(run) = &status.catalog {
+            value["catalog"]["detail"] =
+                serde_json::from_str(&run.detail).unwrap_or_else(|_| json!({}));
+        }
+        value["vault_id"] = json!(self.vault().as_uuid());
+        Ok(value)
+    }
+
+    /// When the last quick check ended, in Unix seconds.
+    pub(crate) async fn last_presence_check(&self) -> Result<Option<i64>, VaultError> {
+        Ok(self
+            .handle()
+            .check_run(self.vault(), gramvault_catalog::checks::CheckKind::Presence)
+            .await?
+            .and_then(|run| run.finished_unix))
+    }
+
+    /// Looks into one document said to be deleted by another device: true
+    /// when it is one of this archive and the channel no longer has it. An
+    /// error is no answer: ask again.
+    pub(crate) async fn note_deleted(
+        &self,
+        live: &mut LiveSession,
+        (chat, message): (i64, i64),
+    ) -> Result<bool, VaultError> {
+        let (true, Some(gone)) = (chat == self.seed.chat_id, locator(chat, message)) else {
+            return Ok(false);
+        };
+        let known = (self.handle())
+            .stored_documents(self.vault(), message - 1..message, None, false, 1)
+            .await?;
+        if known.is_empty() {
+            return Ok(false);
+        }
+        let docs = self.documents(live).await?;
+        let found = docs
+            .document_positions(gone.chat_id, Some(gone.message_id), 50)
+            .await
+            .map_err(RecoveryError::from)?;
+        if found.total == 0 {
+            return Err(RecoveryError::Unavailable.into());
+        }
+        if found.messages.first() == Some(&gone.message_id) {
+            return Ok(false);
+        }
+        Ok(
+            Reconciler::new(self.handle(), gone.chat_id, self.uploads()?)
+                .apply_deletion(gone, true, false)
+                .await?,
+        )
     }
 
     async fn reconcile_report(

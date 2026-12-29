@@ -1,7 +1,10 @@
 use crate::bridge::{CommandId, Submit};
-use crate::catalog::{Browser, FolderPage, FolderRequest, Source, View, ViewRequest};
-use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus};
+use crate::catalog::{
+    Browser, FolderPage, FolderRequest, FolderSizes, SizesRequest, Source, View, ViewRequest,
+};
+use crate::live::{ApiInfo, Inbox, InboxView, LiveCore, LiveStatus, ProxyInfo};
 use gramvault_app::driver::Command;
+use gramvault_app::proxy::{Proxy, SavedProxy};
 use gramvault_app::user_error::{Code, UserError};
 use gramvault_catalog::CatalogError;
 use serde::Serialize;
@@ -76,6 +79,14 @@ pub async fn catalog_folders(
     request: FolderRequest,
 ) -> Result<FolderPage, UserError> {
     read(&state, move |browser| browser.folders(request)).await
+}
+
+#[tauri::command]
+pub async fn catalog_folder_sizes(
+    state: tauri::State<'_, CatalogState>,
+    request: SizesRequest,
+) -> Result<FolderSizes, UserError> {
+    read(&state, move |browser| browser.folder_sizes(request)).await
 }
 
 /// The Telegram session of this window. The UI polls it: no event
@@ -459,6 +470,51 @@ pub async fn save_api_credentials(
     state.core.save_credentials(&api_id, &api_hash)
 }
 
+/// The saved proxy, without its secrets. Async, as every read of what the
+/// system protects: it may wait for the keyring.
+#[tauri::command]
+pub async fn proxy_info(
+    state: tauri::State<'_, LiveState>,
+) -> Result<Option<ProxyInfo>, UserError> {
+    Ok(state.core.saved_proxy()?.as_ref().map(ProxyInfo::from))
+}
+
+/// The saved proxy as it was entered, for the form that changes it.
+#[tauri::command]
+pub async fn proxy_edit(state: tauri::State<'_, LiveState>) -> Result<Option<Proxy>, UserError> {
+    Ok(state.core.saved_proxy()?.map(|saved| saved.proxy))
+}
+
+/// Whether a proxy reaches Telegram; nothing is saved.
+#[tauri::command]
+pub async fn proxy_test(state: tauri::State<'_, LiveState>, proxy: Proxy) -> Result<(), UserError> {
+    state.core.test_proxy(&proxy).await
+}
+
+/// Saves a proxy and uses it from now on.
+#[tauri::command]
+pub async fn proxy_save(state: tauri::State<'_, LiveState>, proxy: Proxy) -> Result<(), UserError> {
+    let saved = SavedProxy {
+        enabled: true,
+        proxy,
+    };
+    state.core.set_proxy(Some(saved)).await
+}
+
+/// Turns the saved proxy on or off; it stays saved.
+#[tauri::command]
+pub async fn proxy_enable(
+    state: tauri::State<'_, LiveState>,
+    enabled: bool,
+) -> Result<(), UserError> {
+    state.core.enable_proxy(enabled).await
+}
+
+#[tauri::command]
+pub async fn proxy_remove(state: tauri::State<'_, LiveState>) -> Result<(), UserError> {
+    state.core.set_proxy(None).await
+}
+
 #[tauri::command]
 pub fn live_poll(state: tauri::State<'_, LiveState>, after: Option<u64>) -> LiveView {
     LiveView {
@@ -593,6 +649,31 @@ pub async fn open_pictures(
         .request(Command::OpenPictures { vault_id, files })
         .await?;
     let listed = state.core.pictures.clone().listed().await;
+    listed.ok_or_else(|| UserError::new(Code::TelegramSlow))
+}
+
+/// The small picture of a file in the Saved Messages listed by the last
+/// `open_saved_pictures`: a JPEG, or nothing.
+#[tauri::command]
+pub async fn take_saved_picture(
+    state: tauri::State<'_, LiveState>,
+    message: i64,
+) -> Result<tauri::ipc::Response, UserError> {
+    let picture = state.core.saved_pictures.clone().take(message).await;
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
+}
+
+/// Looks for the small pictures of the files in some Saved Messages.
+#[tauri::command]
+pub async fn open_saved_pictures(
+    state: tauri::State<'_, LiveState>,
+    messages: Vec<i64>,
+) -> Result<serde_json::Value, UserError> {
+    state
+        .core
+        .request(Command::OpenSavedPictures { messages })
+        .await?;
+    let listed = state.core.saved_pictures.clone().listed().await;
     listed.ok_or_else(|| UserError::new(Code::TelegramSlow))
 }
 
@@ -1138,6 +1219,40 @@ pub fn sync_page(
         .page(sync_archive(&state)?.vault, skipped, offset, limit))
 }
 
+/// The small picture of a file in the preview, made from the file itself: a
+/// JPEG, or nothing.
+#[tauri::command]
+pub async fn sync_picture(
+    state: tauri::State<'_, LiveState>,
+    preview: u64,
+    path: String,
+) -> Result<tauri::ipc::Response, UserError> {
+    let vault = sync_archive(&state)?.vault;
+    let source = state.sync.source(vault, preview, &path);
+    let pictures = state.core.local_pictures.clone();
+    let picture = match (source, pictures) {
+        (Some(source), Some(pictures)) => pictures.picture(source).await,
+        _ => None,
+    };
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
+}
+
+/// The small picture of the file of a change left out, as listed last: made
+/// from the file on this PC, a JPEG, or nothing.
+#[tauri::command]
+pub async fn left_out_picture(
+    state: tauri::State<'_, LiveState>,
+    operation: gramvault_domain::OperationId,
+) -> Result<tauri::ipc::Response, UserError> {
+    let source = state.core.left_out_files.get(operation);
+    let pictures = state.core.local_pictures.clone();
+    let picture = match (source, pictures) {
+        (Some(source), Some(pictures)) => pictures.picture(source).await,
+        _ => None,
+    };
+    Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
+}
+
 #[tauri::command]
 pub fn sync_dismiss(state: tauri::State<'_, LiveState>, preview: u64) {
     state.sync.dismiss(preview);
@@ -1153,7 +1268,7 @@ pub async fn sync_open(
     blocking(move || {
         let folder = crate::sync::folder(&archive, id)?;
         if !folder.source.is_dir() {
-            return Err(UserError::new(Code::SourceMissing));
+            return Err(UserError::new(Code::SyncFolderAway));
         }
         gramvault_platform::open::open_folder(&folder.source).map_err(|error| {
             UserError::new(Code::OpenFailed)

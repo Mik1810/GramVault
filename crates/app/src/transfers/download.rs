@@ -3,8 +3,14 @@
 //! size and SHA-256 match the catalog; GramVault keeps no other copy.
 use crate::{
     cache::{self, CacheError, Conflict, DownloadArea, ExportOutcome},
+    folders::ExportChecks,
     remote::{RemoteBackend, RemoteError},
     transfer_progress::Frame,
+    transfers::{
+        StagingError,
+        disk::{DiskWork, Look, Stop},
+        reach::{self, Found},
+    },
 };
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
@@ -18,11 +24,12 @@ use gramvault_protocol::{
     scalars::{RemoteLocator, Timestamp},
 };
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     future::Future,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::SystemTime,
 };
 
@@ -42,6 +49,12 @@ pub trait DownloadTransport {
     fn download_frame(&self, _frame: Option<Frame>) -> impl Future<Output = ()> + Send {
         async {}
     }
+
+    /// The bytes of this document were checked and are where they belong, or
+    /// are of no use: a copy kept for an interrupted work can go.
+    fn downloaded(&self, _locator: RemoteLocator) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 impl<T: RemoteBackend> DownloadTransport for T {
@@ -56,6 +69,10 @@ impl<T: RemoteBackend> DownloadTransport for T {
 
     fn download_frame(&self, frame: Option<Frame>) -> impl Future<Output = ()> + Send {
         RemoteBackend::download_frame(self, frame)
+    }
+
+    fn downloaded(&self, locator: RemoteLocator) -> impl Future<Output = ()> + Send {
+        self.release_document(locator)
     }
 }
 
@@ -90,12 +107,61 @@ fn placed(error: CacheError) -> DownloadError {
     }
 }
 
+/// How a work on the file being rebuilt ended. With a large file it goes on
+/// beside the other commands, and the next call takes it from here (#137).
+pub(crate) enum Step {
+    Appended(Appended),
+    /// Read again whole. `copy` is the document it came from, if one.
+    Verified {
+        copy: Option<RemoteLocator>,
+        result: Result<fs::Metadata, CacheError>,
+    },
+}
+
+/// A document added to the file being rebuilt, as its `index`-th part.
+pub(crate) struct Appended {
+    index: usize,
+    locator: RemoteLocator,
+    result: Result<bool, StagingError>,
+}
+
+/// What is known of a file being rebuilt between two calls, until it ends.
+#[derive(Default)]
+pub(crate) struct Attempt {
+    /// Copies whose bytes were not the expected ones.
+    refused: Vec<RemoteLocator>,
+    /// A work that ended when nobody was looking failed on the disk, and was
+    /// started again: the part it is at, and the reading of the whole.
+    part_redone: bool,
+    reading_redone: bool,
+}
+
+/// By the file being rebuilt.
+pub(crate) type Attempts = Arc<Mutex<HashMap<PathBuf, Attempt>>>;
+
+/// The folders files were rebuilt in, by the path they were asked with.
+pub(crate) type Folders = Arc<Mutex<HashMap<PathBuf, PathBuf>>>;
+
+/// What a downloaded document must be, and where its bytes go.
+struct Expected {
+    index: usize,
+    locator: RemoteLocator,
+    offset: u64,
+    size: u64,
+    sha256: Hash256,
+    stored: Option<(u64, Hash256)>,
+}
+
 #[derive(Clone)]
 pub struct DownloadService {
     catalog: CatalogHandle,
     vault: VaultId,
     area: DownloadArea,
     key: Option<Arc<ArchiveKey>>,
+    disk: DiskWork<Step>,
+    attempts: Attempts,
+    checks: ExportChecks,
+    folders: Folders,
 }
 
 impl DownloadService {
@@ -105,12 +171,36 @@ impl DownloadService {
             vault,
             area,
             key: None,
+            disk: DiskWork::default(),
+            attempts: Attempts::default(),
+            checks: ExportChecks::default(),
+            folders: Folders::default(),
         }
     }
 
     pub fn with_archive_key(mut self, key: Arc<ArchiveKey>) -> Self {
         self.key = Some(key);
         self
+    }
+
+    /// The works on the disk that go on between two calls. Without them, or
+    /// when they are waited for, a call ends with its file.
+    pub(crate) fn with_works(
+        mut self,
+        disk: DiskWork<Step>,
+        attempts: Attempts,
+        checks: ExportChecks,
+        folders: Folders,
+    ) -> Self {
+        self.disk = disk;
+        self.attempts = attempts;
+        self.checks = checks;
+        self.folders = folders;
+        self
+    }
+
+    pub(crate) fn checks(&self) -> &ExportChecks {
+        &self.checks
     }
 
     pub fn area(&self) -> &DownloadArea {
@@ -157,20 +247,22 @@ impl DownloadService {
     ) -> Result<ExportOutcome, DownloadError> {
         let name = cache::validated_name(name)?.to_owned();
         let io_dir = cache::usable_dir(destination)?;
+        (self.folders.lock().unwrap_or_else(PoisonError::into_inner))
+            .insert(destination.to_owned(), io_dir.clone());
         self.check_key(content).await?;
         let _flight = self.area.flight(content.blob_id).await;
         if conflict == Conflict::Skip && fs::symlink_metadata(io_dir.join(&name)).is_ok() {
             return Ok(ExportOutcome::Skipped(destination.join(&name)));
         }
-        // A stable name: the parts already appended survive while TDLib
-        // still downloads the next one, or the connection comes back.
-        let rebuilt = format!(".gramvault-{}.part", content.blob_id);
-        if rebuilt.eq_ignore_ascii_case(&name) {
+        let assembly = assembly(&io_dir, content.blob_id);
+        if assembly
+            .file_name()
+            .is_some_and(|rebuilt| rebuilt.eq_ignore_ascii_case(&name))
+        {
             return Err(CacheError::InvalidName.into());
         }
-        let assembly = io_dir.join(rebuilt);
-        match self.fill(content, None, &assembly, transport).await {
-            Ok(()) => {}
+        let verified = match self.rebuild(content, None, &assembly, transport).await {
+            Ok(verified) => verified,
             Err(error @ (DownloadError::InProgress | DownloadError::Offline)) => {
                 return Err(error);
             }
@@ -180,15 +272,63 @@ impl DownloadService {
                 discard(assembly).await;
                 return Err(error);
             }
-        }
+        };
         let dir = destination.to_owned();
-        let expected = (content.size, content.sha256);
         tokio::task::spawn_blocking(move || {
-            cache::place(&assembly, &dir, &name, conflict, expected, false)
+            cache::place(&assembly, &dir, &name, conflict, &verified, false)
         })
         .await
         .map_err(|_| CacheError::Worker)?
         .map_err(placed)
+    }
+
+    /// The file `blob` is rebuilt in, in `destination`, and whether the folder
+    /// is there. While it is away the path is the one of the last use: another
+    /// download of the same file could be going on elsewhere.
+    async fn rebuilt_in(&self, blob: BlobId, destination: &Path) -> Option<(PathBuf, bool)> {
+        let here = reach::answer(destination).await == Some(Found::Folder);
+        let io_dir = match here {
+            true => cache::usable_dir(destination).ok(),
+            false => None,
+        };
+        let known = || {
+            let folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            folders.get(destination).cloned()
+        };
+        let here = io_dir.is_some();
+        Some((assembly(&io_dir.or_else(known)?, blob), here))
+    }
+
+    /// Nobody waits any more for `blob` in `destination`: a work on it stops
+    /// by itself, and only whole parts stay.
+    pub(crate) async fn give_up(&self, blob: BlobId, destination: &Path) {
+        if let Some((rebuilt, _)) = self.rebuilt_in(blob, destination).await {
+            self.disk.give_up(&rebuilt);
+        }
+    }
+
+    /// `blob` is not to be written in `destination` any more, nor asked again:
+    /// not even the whole parts stay. Not waited for.
+    pub(crate) async fn abandon(&self, blob: BlobId, destination: &Path) {
+        let Some((assembly, here)) = self.rebuilt_in(blob, destination).await else {
+            return;
+        };
+        self.attempts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&assembly);
+        if !self.disk.abandon(&assembly, assembly.clone()) {
+            match here {
+                // At once: the same file could be started again right away.
+                true => drop(fs::remove_file(assembly)),
+                false => self.disk.discard(assembly),
+            }
+        }
+    }
+
+    fn attempt<R>(&self, assembly: &Path, change: impl FnOnce(&mut Attempt) -> R) -> R {
+        let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        change(attempts.entry(assembly.to_owned()).or_default())
     }
 
     /// One job of the "Download" queue, rebuilt in its destination under a
@@ -207,17 +347,19 @@ impl DownloadService {
         self.check_key(&content).await?;
         let _flight = self.area.flight(content.blob_id).await;
         let assembly = queued_assembly(job, &dir).ok_or(CacheError::InvalidName)?;
-        let result = match self.fill(&content, Some(job), &assembly, transport).await {
-            Ok(()) => {
+        let rebuilt = self
+            .rebuild(&content, Some(job), &assembly, transport)
+            .await;
+        let result = match rebuilt {
+            Ok(verified) => {
                 let destination = job.destination.clone();
-                let expected = (content.size, content.sha256);
                 tokio::task::spawn_blocking(move || {
                     cache::place(
                         &assembly,
                         &destination,
                         &name,
                         Conflict::Skip,
-                        expected,
+                        &verified,
                         true,
                     )
                 })
@@ -249,18 +391,163 @@ impl DownloadService {
         Ok(())
     }
 
-    /// Writes the whole content into `assembly`, verified part by part.
+    /// Writes the whole content into `assembly` and reads it again.
+    async fn rebuild(
+        &self,
+        content: &ContentRef,
+        job: Option<&DownloadJob>,
+        assembly: &Path,
+        transport: &impl DownloadTransport,
+    ) -> Result<fs::Metadata, DownloadError> {
+        let rebuilt = self.go_on(content, job, assembly, transport).await;
+        if !matches!(
+            rebuilt,
+            Err(DownloadError::InProgress | DownloadError::Offline)
+        ) {
+            let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+            attempts.remove(assembly);
+        }
+        rebuilt
+    }
+
+    async fn go_on(
+        &self,
+        content: &ContentRef,
+        job: Option<&DownloadJob>,
+        assembly: &Path,
+        transport: &impl DownloadTransport,
+    ) -> Result<fs::Metadata, DownloadError> {
+        let mut earlier = self.ended(assembly).await?;
+        // A drive that was away and is back: nobody saw it, and the copy of
+        // the document is still there. Once for the part it was at, and once
+        // for the reading of the whole.
+        let again = self.attempt(assembly, |all| match &earlier {
+            Some(Step::Appended(appended)) => {
+                let failed =
+                    matches!(&appended.result, Err(error) if *error != StagingError::SourceChanged);
+                let before = std::mem::replace(&mut all.part_redone, failed);
+                failed && !before
+            }
+            Some(Step::Verified { result, .. }) => {
+                matches!(result, Err(CacheError::Io))
+                    && !std::mem::replace(&mut all.reading_redone, true)
+            }
+            None => false,
+        });
+        if again {
+            earlier = None;
+        }
+        let (copy, result) = match earlier {
+            Some(Step::Verified { copy, result }) => (copy, result),
+            earlier => {
+                let earlier = match earlier {
+                    Some(Step::Appended(appended)) => Some(appended),
+                    _ => None,
+                };
+                let copy = self
+                    .fill(content, job, assembly, transport, earlier)
+                    .await?;
+                let (path, expected) = (assembly.to_owned(), (content.size, content.sha256));
+                // The parts are worth keeping whatever happens meanwhile.
+                let leftover = content.parts.is_empty().then(|| assembly.to_owned());
+                self.disk.start(assembly, leftover, move |stop| {
+                    let result = cache::verify(&path, expected, stop);
+                    Step::Verified { copy, result }
+                });
+                match self.ended(assembly).await? {
+                    Some(Step::Verified { copy, result }) => (copy, result),
+                    _ => return Err(CacheError::Worker.into()),
+                }
+            }
+        };
+        if let Some(copy) = copy {
+            release(copy, assembly, transport).await;
+        }
+        result.map_err(placed)
+    }
+
+    /// What the work on `assembly` gave, if there was one; `InProgress` while
+    /// it goes on.
+    async fn ended(&self, assembly: &Path) -> Result<Option<Step>, DownloadError> {
+        match self.disk.look(assembly).await {
+            Look::Nothing => Ok(None),
+            Look::Done(step) => Ok(Some(step)),
+            Look::Working => Err(DownloadError::InProgress),
+            Look::Lost => Err(CacheError::Worker.into()),
+        }
+    }
+
+    /// Checks the document in `partial` and adds it to `assembly`.
+    async fn append(
+        &self,
+        partial: PathBuf,
+        assembly: &Path,
+        expected: Expected,
+    ) -> Result<Appended, DownloadError> {
+        let (to, key) = (assembly.to_owned(), self.key.clone());
+        // Of the first bytes nothing is worth keeping.
+        let leftover = (expected.offset == 0).then(|| assembly.to_owned());
+        self.disk.start(assembly, leftover, move |stop| {
+            let sealed = key.as_deref().zip(expected.stored);
+            let (offset, size) = (expected.offset, expected.size);
+            let result = append_part(&partial, &to, offset, size, expected.sha256, sealed, stop);
+            let _ = fs::remove_file(partial);
+            Step::Appended(Appended {
+                index: expected.index,
+                locator: expected.locator,
+                result,
+            })
+        });
+        match self.ended(assembly).await? {
+            Some(Step::Appended(appended)) => Ok(appended),
+            _ => Err(CacheError::Worker.into()),
+        }
+    }
+
+    /// Whether the document added is the expected one. If not, its copy goes.
+    async fn settle(
+        &self,
+        appended: &Appended,
+        assembly: &Path,
+        transport: &impl DownloadTransport,
+    ) -> Result<(), DownloadError> {
+        let error = match appended.result {
+            Ok(true) => {
+                self.mark(appended.locator, RemoteAvailability::Available)
+                    .await;
+                return Ok(());
+            }
+            Ok(false) | Err(StagingError::SourceChanged) => {
+                self.attempt(assembly, |all| all.refused.push(appended.locator));
+                DownloadError::Corrupt
+            }
+            Err(_) => CacheError::Io.into(),
+        };
+        release(appended.locator, assembly, transport).await;
+        Err(error)
+    }
+
+    /// Writes the whole content into `assembly`, verified part by part, going
+    /// on from what was `earlier` added. Gives the document it came from, when
+    /// it is one, whose copy is still to be released.
     async fn fill(
         &self,
         content: &ContentRef,
         job: Option<&DownloadJob>,
         assembly: &Path,
         transport: &impl DownloadTransport,
-    ) -> Result<(), DownloadError> {
+        earlier: Option<Appended>,
+    ) -> Result<Option<RemoteLocator>, DownloadError> {
         if content.parts.is_empty() {
-            return self.fill_whole(content, assembly, transport).await;
+            return self
+                .fill_whole(content, assembly, transport, earlier)
+                .await
+                .map(Some);
         }
-        let result = self.fill_parts(content, job, assembly, transport).await;
+        let result = self
+            .fill_parts(content, job, assembly, transport, earlier)
+            .await
+            .map(|()| None);
         // While TDLib still downloads, the frame stays for the next call.
         if !matches!(result, Err(DownloadError::InProgress)) {
             transport.download_frame(None).await;
@@ -275,9 +562,22 @@ impl DownloadService {
         content: &ContentRef,
         assembly: &Path,
         transport: &impl DownloadTransport,
-    ) -> Result<(), DownloadError> {
+        earlier: Option<Appended>,
+    ) -> Result<RemoteLocator, DownloadError> {
         let mut failure = DownloadError::NoCopy;
+        if let Some(appended) = earlier {
+            match self.settle(&appended, assembly, transport).await {
+                Ok(()) => return Ok(appended.locator),
+                Err(DownloadError::Corrupt) => {}
+                Err(error) => return Err(error),
+            }
+        }
         for copy in &content.copies {
+            // By its message: the order of the copies can change meanwhile.
+            if self.attempt(assembly, |all| all.refused.contains(&copy.locator)) {
+                failure = DownloadError::Corrupt;
+                continue;
+            }
             if matches!(
                 copy.availability,
                 RemoteAvailability::Missing | RemoteAvailability::Inaccessible
@@ -291,25 +591,20 @@ impl DownloadService {
                 .await
             {
                 Ok(()) => {
-                    let (from, to) = (partial.clone(), assembly.to_owned());
-                    let (size, hash, stored) = (content.size, content.sha256, content.stored);
-                    let key = self.key.clone();
-                    let appended = tokio::task::spawn_blocking(move || {
-                        append_part(&from, &to, 0, size, hash, key.as_deref().zip(stored))
-                    })
-                    .await
-                    .map_err(|_| CacheError::Worker)?;
-                    discard(partial).await;
-                    match appended {
-                        Ok(true) => {
-                            self.mark(copy.locator, RemoteAvailability::Available).await;
-                            return Ok(());
-                        }
+                    let expected = Expected {
+                        index: 0,
+                        locator: copy.locator,
+                        offset: 0,
+                        size: content.size,
+                        sha256: content.sha256,
+                        stored: content.stored,
+                    };
+                    let appended = self.append(partial, assembly, expected).await?;
+                    match self.settle(&appended, assembly, transport).await {
+                        Ok(()) => return Ok(copy.locator),
                         // This copy's bytes differ; another copy may still be valid.
-                        Ok(false) | Err(crate::transfers::StagingError::SourceChanged) => {
-                            failure = DownloadError::Corrupt;
-                        }
-                        Err(_) => return Err(CacheError::Io.into()),
+                        Err(DownloadError::Corrupt) => failure = DownloadError::Corrupt,
+                        Err(error) => return Err(error),
                     }
                 }
                 Err(RemoteError::InProgress) => {
@@ -349,24 +644,31 @@ impl DownloadService {
         job: Option<&DownloadJob>,
         assembly: &Path,
         transport: &impl DownloadTransport,
+        earlier: Option<Appended>,
     ) -> Result<(), DownloadError> {
-        let committed = job.map_or(content.parts.len(), |job| job.parts_done);
-        let sizes: Vec<u64> = content
-            .parts
-            .iter()
-            .take(committed)
-            .map(|p| p.size)
-            .collect();
-        let path = assembly.to_owned();
-        let done = tokio::task::spawn_blocking(move || assembled(&path, &sizes))
-            .await
-            .map_err(|_| CacheError::Worker)?
-            .map_err(CacheError::from)?;
-        if let Some(job) = job
-            && done != committed
-        {
-            self.save_parts(job, done).await?;
-        }
+        let done = match earlier {
+            Some(appended) => self.added(&appended, job, assembly, transport).await?,
+            None => {
+                let committed = job.map_or(content.parts.len(), |job| job.parts_done);
+                let sizes: Vec<u64> = content
+                    .parts
+                    .iter()
+                    .take(committed)
+                    .map(|p| p.size)
+                    .collect();
+                let path = assembly.to_owned();
+                let done = tokio::task::spawn_blocking(move || assembled(&path, &sizes))
+                    .await
+                    .map_err(|_| CacheError::Worker)?
+                    .map_err(CacheError::from)?;
+                if let Some(job) = job
+                    && done != committed
+                {
+                    self.save_parts(job, done).await?;
+                }
+                done
+            }
+        };
         // A part known to be missing or refused: nothing is downloaded.
         for part in &content.parts[done..] {
             match part.availability {
@@ -392,28 +694,16 @@ impl DownloadService {
                 .await
             {
                 Ok(()) => {
-                    let (from, to, size, hash) =
-                        (partial.clone(), assembly.to_owned(), part.size, part.sha256);
-                    let stored = part.stored;
-                    let key = self.key.clone();
-                    let appended = tokio::task::spawn_blocking(move || {
-                        append_part(&from, &to, offset, size, hash, key.as_deref().zip(stored))
-                    })
-                    .await
-                    .map_err(|_| CacheError::Worker)?;
-                    discard(partial).await;
-                    match appended {
-                        Ok(true) => {
-                            if let Some(job) = job {
-                                self.save_parts(job, index + 1).await?;
-                            }
-                            self.mark(part.locator, RemoteAvailability::Available).await;
-                        }
-                        Ok(false) | Err(crate::transfers::StagingError::SourceChanged) => {
-                            return Err(DownloadError::Corrupt);
-                        }
-                        Err(_) => return Err(CacheError::Io.into()),
-                    }
+                    let expected = Expected {
+                        index,
+                        locator: part.locator,
+                        offset,
+                        size: part.size,
+                        sha256: part.sha256,
+                        stored: part.stored,
+                    };
+                    let appended = self.append(partial, assembly, expected).await?;
+                    self.added(&appended, job, assembly, transport).await?;
                 }
                 Err(RemoteError::InProgress) => {
                     discard(partial).await;
@@ -439,6 +729,23 @@ impl DownloadService {
             }
         }
         Ok(())
+    }
+
+    /// A part added is recorded, and its copy goes. How many there are now.
+    async fn added(
+        &self,
+        appended: &Appended,
+        job: Option<&DownloadJob>,
+        assembly: &Path,
+        transport: &impl DownloadTransport,
+    ) -> Result<usize, DownloadError> {
+        self.settle(appended, assembly, transport).await?;
+        let done = appended.index + 1;
+        if let Some(job) = job {
+            self.save_parts(job, done).await?;
+        }
+        transport.downloaded(appended.locator).await;
+        Ok(done)
     }
 
     async fn save_parts(&self, job: &DownloadJob, count: usize) -> Result<(), DownloadError> {
@@ -474,15 +781,13 @@ impl DownloadService {
 
 pub(crate) fn queued_directory(path: &Path) -> Result<PathBuf, DownloadError> {
     fn directory_error(error: io::Error) -> DownloadError {
-        match error.kind() {
-            io::ErrorKind::NotFound
-            | io::ErrorKind::NotConnected
-            | io::ErrorKind::NetworkUnreachable
-            | io::ErrorKind::HostUnreachable => DownloadError::DestinationUnavailable,
-            _ => CacheError::InvalidDestination.into(),
+        match reach::away(&error) {
+            true => DownloadError::DestinationUnavailable,
+            false => CacheError::InvalidDestination.into(),
         }
     }
 
+    reach::touch(path);
     let metadata = path.symlink_metadata().map_err(directory_error)?;
     if !path.is_absolute() || !metadata.is_dir() || crate::transfers::is_link(&metadata) {
         return Err(CacheError::InvalidDestination.into());
@@ -490,8 +795,74 @@ pub(crate) fn queued_directory(path: &Path) -> Result<PathBuf, DownloadError> {
     path.canonicalize().map_err(directory_error)
 }
 
+/// Deletes what there is of files rebuilt outside the queue, each in its
+/// folder, that nobody wants any more.
+pub(crate) fn discard_assemblies(files: Vec<(BlobId, PathBuf)>) {
+    let mut last: Option<(PathBuf, Option<PathBuf>)> = None;
+    for (blob, folder) in files {
+        if last.as_ref().is_none_or(|(of, _)| *of != folder) {
+            let io_dir = cache::usable_dir(&folder).ok();
+            last = Some((folder, io_dir));
+        }
+        if let Some((_, Some(io_dir))) = &last {
+            let _ = fs::remove_file(assembly(io_dir, blob));
+        }
+    }
+}
+
+/// Where a content is rebuilt outside the queue. A stable name: the parts
+/// already appended survive while TDLib still downloads the next one, or the
+/// connection comes back.
+fn assembly(io_dir: &Path, blob: BlobId) -> PathBuf {
+    io_dir.join(assembly_name(blob))
+}
+
+pub(crate) fn assembly_name(blob: BlobId) -> String {
+    format!(".gramvault-{blob}.part")
+}
+
+/// The copy of a document whose work is over goes, unless the folder went away
+/// meanwhile, as with a USB drive: it is started again once it is back.
+async fn release(copy: RemoteLocator, assembly: &Path, transport: &impl DownloadTransport) {
+    if assembly.parent().is_some_and(Path::is_dir) {
+        transport.downloaded(copy).await;
+    }
+}
+
+/// Stops the work on the file of a job that nobody waits for any more, then
+/// deletes it. Not waited for: a network folder can take long.
+pub(crate) fn abandon_queued_assembly(
+    disk: &DiskWork<Step>,
+    attempts: &Attempts,
+    job: DownloadJob,
+) {
+    let name = queued_assembly_name(&job);
+    attempts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|about, _| about.file_name().is_none_or(|found| found != name.as_str()));
+    let working = disk.named(&name);
+    if !working.is_some_and(|about| disk.abandon(&about, about.clone())) {
+        drop(tokio::task::spawn_blocking(move || {
+            discard_queued_assembly(&job);
+        }));
+    }
+}
+
+/// The folder of a job is away: what a work on its file gives says nothing any
+/// more, and it is done again once the folder is back.
+pub(crate) fn give_up_queued_assembly(disk: &DiskWork<Step>, job: &DownloadJob) {
+    if let Some(about) = disk.named(&queued_assembly_name(job)) {
+        disk.give_up(&about);
+    }
+}
+
+fn queued_assembly_name(job: &DownloadJob) -> String {
+    format!(".gramvault-{}.part", job.id)
+}
+
 fn queued_assembly(job: &DownloadJob, directory: &Path) -> Option<PathBuf> {
-    let name = format!(".gramvault-{}.part", job.id);
+    let name = queued_assembly_name(job);
     let target = job.target.as_ref()?;
     // Keep this path distinct from the user-selected output, including on Windows.
     (!target.as_str().eq_ignore_ascii_case(&name)).then(|| directory.join(name))
@@ -571,7 +942,7 @@ fn open_assembly(path: &Path, create: bool) -> io::Result<File> {
 
 /// Appends one downloaded part at `offset` of the file being rebuilt,
 /// hashing it on the way. False, with the file cut back to `offset`, when
-/// the part's bytes are not the expected ones.
+/// the part's bytes are not the expected ones, or `stop` was set.
 pub(crate) fn append_part(
     part: &Path,
     assembly: &Path,
@@ -579,16 +950,17 @@ pub(crate) fn append_part(
     size: u64,
     sha256: Hash256,
     sealed: Option<(&ArchiveKey, (u64, Hash256))>,
-) -> Result<bool, crate::transfers::StagingError> {
-    use crate::transfers::{StagingError, stream};
+    stop: &Stop,
+) -> Result<bool, StagingError> {
+    use crate::transfers::stream_until;
     use std::io::{BufReader, Seek, SeekFrom};
-    let (mut input, metadata) = crate::transfers::open_regular(part)?;
+    let (mut input, metadata) = crate::transfers::open_staged(part)?;
     let expected = sealed.map_or(size, |(_, (bytes, _))| bytes);
     if metadata.len() != expected {
         return Ok(false);
     }
     if let Some((_, (bytes, hash))) = sealed {
-        if stream(&mut input, &mut std::io::sink(), bytes)? != hash {
+        if stream_until(&mut input, &mut std::io::sink(), bytes, stop)? != hash {
             return Ok(false);
         }
         input.rewind()?;
@@ -600,8 +972,8 @@ pub(crate) fn append_part(
         Some((key, _)) => key
             .open_stream(BufReader::new(input))
             .map_err(|_| StagingError::SourceChanged)
-            .and_then(|mut reader| stream(&mut reader, &mut output, size)),
-        None => stream(&mut input, &mut output, size),
+            .and_then(|mut reader| stream_until(&mut reader, &mut output, size, stop)),
+        None => stream_until(&mut input, &mut output, size, stop),
     };
     match hash {
         Ok(hash) if hash == sha256 => {
@@ -642,21 +1014,238 @@ mod tests {
     fn complete_assembly_with_the_wrong_hash_is_not_published() {
         let directory = tempfile::tempdir().unwrap();
         let from = directory.path().join(".gramvault-job.part");
-        let to = directory.path().join("final");
         fs::write(&from, b"bad").unwrap();
-        let placed = cache::place(
-            &from,
-            directory.path(),
-            "final",
-            Conflict::Skip,
-            (3, Hash256::from_bytes([0; 32])),
-            true,
-        );
+        let expected = (3, Hash256::from_bytes([0; 32]));
+        let verified = cache::verify(&from, expected, &Stop::default());
         assert!(matches!(
-            placed.map_err(super::placed),
+            verified.map_err(super::placed),
             Err(DownloadError::Corrupt)
         ));
-        assert!(!to.exists());
         assert!(!from.exists(), "bytes that differ are not kept");
+    }
+
+    /// A disk that cannot read what it wrote is not tried for ever.
+    #[tokio::test]
+    async fn a_reading_that_always_fails_ends_after_a_second_one() {
+        use crate::transfers::disk::hold;
+        use gramvault_catalog::content::RemoteCopy;
+        use gramvault_protocol::scalars::{ChatId, MessageId};
+        use sha2::{Digest, Sha256};
+
+        struct Sound(Mutex<usize>);
+        impl DownloadTransport for Sound {
+            async fn download(
+                &self,
+                _: RemoteLocator,
+                _: u64,
+                staging: PathBuf,
+            ) -> Result<(), RemoteError> {
+                *self.0.lock().unwrap() += 1;
+                fs::write(staging, b"hello").unwrap();
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let catalog = gramvault_catalog::Catalog::open_with_guard(
+            gramvault_catalog::CatalogOptions::new(
+                root.join("catalog.sqlite3"),
+                root.join("backups"),
+            ),
+            gramvault_platform::lock::WriterLock::acquire(&root).unwrap(),
+        )
+        .unwrap();
+        let area = DownloadArea::open(&root.join("area")).unwrap();
+        let service = DownloadService::new(catalog.handle(), VaultId::new_random(), area)
+            .with_works(
+                DiskWork::default().waiting(false),
+                Attempts::default(),
+                ExportChecks::default(),
+                Folders::default(),
+            );
+        let content = ContentRef {
+            blob_id: BlobId::new_random(),
+            size: 5,
+            sha256: Hash256::from_bytes(Sha256::digest(b"hello").into()),
+            stored: None,
+            copies: vec![RemoteCopy {
+                locator: RemoteLocator {
+                    chat_id: ChatId::new(-100).unwrap(),
+                    message_id: MessageId::new(1).unwrap(),
+                },
+                availability: RemoteAvailability::Unknown,
+            }],
+            parts: vec![],
+        };
+        let (drive, away) = (root.join("drive"), root.join("away"));
+        fs::create_dir(&drive).unwrap();
+        let assembly = drive.join("rebuilt");
+        let transport = Sound(Mutex::default());
+        let result = loop {
+            // The writing succeeds at once; every reading finds no drive.
+            hold::after(1);
+            let result = service.rebuild(&content, None, &assembly, &transport).await;
+            if !matches!(result, Err(DownloadError::InProgress)) {
+                break result;
+            }
+            fs::rename(&drive, &away).unwrap();
+            hold::set(false);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            fs::rename(&away, &drive).unwrap();
+            assert!(*transport.0.lock().unwrap() <= 2, "tried again and again");
+        };
+        hold::set(false);
+        assert!(matches!(result, Err(DownloadError::Cache(CacheError::Io))));
+        catalog.close().unwrap();
+    }
+
+    /// A folder that does not answer is not looked at, and the same file being
+    /// rebuilt in another one is left alone.
+    #[tokio::test]
+    async fn giving_up_in_a_silent_folder_leaves_the_others_alone() {
+        use crate::transfers::reach::silent::silence;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let catalog = gramvault_catalog::Catalog::open_with_guard(
+            gramvault_catalog::CatalogOptions::new(
+                root.join("catalog.sqlite3"),
+                root.join("backups"),
+            ),
+            gramvault_platform::lock::WriterLock::acquire(&root).unwrap(),
+        )
+        .unwrap();
+        let (disk, folders) = (DiskWork::default().waiting(false), Folders::default());
+        let area = DownloadArea::open(&root.join("area")).unwrap();
+        let service = DownloadService::new(catalog.handle(), VaultId::new_random(), area)
+            .with_works(
+                disk.clone(),
+                Attempts::default(),
+                ExportChecks::default(),
+                folders.clone(),
+            );
+        let blob = BlobId::new_random();
+        let (away, here) = (root.join("away"), root.join("here"));
+        for folder in [&away, &here] {
+            fs::create_dir(folder).unwrap();
+            fs::write(assembly(folder, blob), b"half").unwrap();
+        }
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        disk.start(&assembly(&here, blob), None, move |stop| {
+            let _ = held.recv();
+            assert!(!stop.is_set());
+            Step::Verified {
+                copy: None,
+                result: Err(CacheError::Io),
+            }
+        });
+        let silent = silence(&away);
+        // Nothing is known of it: nothing is done.
+        service.give_up(blob, &away).await;
+        service.abandon(blob, &away).await;
+        assert!(assembly(&away, blob).exists());
+        (folders.lock().unwrap()).insert(away.clone(), away.clone());
+        service.give_up(blob, &away).await;
+        service.abandon(blob, &away).await;
+        // Whoever asks for the same file again finds it gone.
+        while matches!(disk.look(&assembly(&away, blob)).await, Look::Working) {}
+        assert!(!assembly(&away, blob).exists());
+        drop(silent);
+        release.send(()).unwrap();
+        let ended = loop {
+            match disk.look(&assembly(&here, blob)).await {
+                Look::Working => tokio::time::sleep(std::time::Duration::from_millis(1)).await,
+                ended => break ended,
+            }
+        };
+        assert!(matches!(ended, Look::Done(_)), "stopped with the other");
+        assert!(assembly(&here, blob).exists());
+        catalog.close().unwrap();
+    }
+
+    /// Copies are tried in turn between two calls, each once.
+    #[tokio::test]
+    async fn damaged_copies_are_not_asked_again_and_a_sound_one_is_found() {
+        use crate::transfers::disk::hold;
+        use gramvault_catalog::content::RemoteCopy;
+        use gramvault_protocol::scalars::{ChatId, MessageId};
+        use sha2::{Digest, Sha256};
+
+        struct Copies(Vec<&'static [u8]>, Mutex<Vec<i64>>);
+        impl DownloadTransport for Copies {
+            async fn download(
+                &self,
+                locator: RemoteLocator,
+                _: u64,
+                staging: PathBuf,
+            ) -> Result<(), RemoteError> {
+                let id = locator.message_id.get();
+                self.1.lock().unwrap().push(id);
+                fs::write(staging, self.0[id as usize - 1]).unwrap();
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let catalog = gramvault_catalog::Catalog::open_with_guard(
+            gramvault_catalog::CatalogOptions::new(
+                root.join("catalog.sqlite3"),
+                root.join("backups"),
+            ),
+            gramvault_platform::lock::WriterLock::acquire(&root).unwrap(),
+        )
+        .unwrap();
+        let area = DownloadArea::open(&root.join("area")).unwrap();
+        for (copies, sound) in [
+            (vec![&b"HELLO"[..], b"hELLO"], false),
+            (vec![b"HELLO", b"hELLO", b"hello"], true),
+        ] {
+            let content = ContentRef {
+                blob_id: BlobId::new_random(),
+                size: 5,
+                sha256: Hash256::from_bytes(Sha256::digest(b"hello").into()),
+                stored: None,
+                copies: (1..=copies.len() as i64)
+                    .map(|id| RemoteCopy {
+                        locator: RemoteLocator {
+                            chat_id: ChatId::new(-100).unwrap(),
+                            message_id: MessageId::new(id).unwrap(),
+                        },
+                        availability: RemoteAvailability::Unknown,
+                    })
+                    .collect(),
+                parts: vec![],
+            };
+            let transport = Copies(copies, Mutex::default());
+            let service =
+                DownloadService::new(catalog.handle(), VaultId::new_random(), area.clone())
+                    .with_works(
+                        DiskWork::default().waiting(false),
+                        Attempts::default(),
+                        ExportChecks::default(),
+                        Folders::default(),
+                    );
+            let assembly = root.join("rebuilt");
+            let result = loop {
+                // Every work outlasts the call that started it.
+                hold::set(true);
+                let result = service.rebuild(&content, None, &assembly, &transport).await;
+                hold::set(false);
+                match result {
+                    Err(DownloadError::InProgress) => {
+                        assert!(transport.1.lock().unwrap().len() <= 3, "asked again");
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    }
+                    result => break result,
+                }
+            };
+            assert_eq!(result.is_ok(), sound, "{result:?}");
+            let asked: Vec<i64> = (1..=transport.0.len() as i64).collect();
+            assert_eq!(*transport.1.lock().unwrap(), asked);
+            assert!(service.attempts.lock().unwrap().is_empty());
+        }
+        catalog.close().unwrap();
     }
 }

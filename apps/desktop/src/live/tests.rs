@@ -29,6 +29,8 @@ async fn download_batch_replies_wait_for_the_driver_and_survive_inbox_polls() {
         status: Arc::new(Mutex::new(LiveStatus::default())),
         mirror: gramvault_app::mirror::Hydrations::default(),
         pictures: Default::default(),
+        saved_pictures: Default::default(),
+        left_out_files: Default::default(),
         player: gramvault_app::stream::Player::default(),
         replies: replies.clone(),
         rebuilding: None,
@@ -224,6 +226,38 @@ fn without_credentials_the_setup_is_asked_for_and_nothing_runs() {
     assert!(core.save_credentials("abc", "").unwrap_err().code == Code::ApiIdInvalid);
     assert!(core.save_credentials("12345", "xyz").unwrap_err().code == Code::ApiHashInvalid);
     assert!(!at.data.join(PROTECTED_FILE).exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_proxy_is_saved_without_a_session_and_shown_without_its_key() {
+    let at = layout();
+    let core = LiveCore::new(Some(at.data.clone()), Some(at.exe.clone()));
+    assert_eq!(core.saved_proxy().unwrap(), None);
+    let mut proxy = Proxy {
+        server: "proxy.example.org".into(),
+        port: 443,
+        kind: ProxyKind::Mtproto {
+            secret: "000102030405060708090a0b0c0d0e0f".into(),
+        },
+    };
+    core.test_proxy(&proxy).await.unwrap();
+    let saved = SavedProxy {
+        enabled: true,
+        proxy: proxy.clone(),
+    };
+    core.set_proxy(Some(saved.clone())).await.unwrap();
+    let read = core.saved_proxy().unwrap().unwrap();
+    assert_eq!(read, saved);
+    assert_eq!(
+        serde_json::to_value(ProxyInfo::from(&read)).unwrap(),
+        serde_json::json!({"enabled":true,"kind":"mtproto","server":"proxy.example.org","port":443})
+    );
+    proxy.port = 0;
+    let refused = core.test_proxy(&proxy).await.unwrap_err();
+    assert_eq!(refused.code, Code::ProxyInvalid);
+    core.set_proxy(None).await.unwrap();
+    assert_eq!(core.saved_proxy().unwrap(), None);
 }
 
 #[test]

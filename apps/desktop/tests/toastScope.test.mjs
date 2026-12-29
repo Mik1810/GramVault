@@ -38,3 +38,12 @@ test('the same archive keeps its scope and other commands are ignored', () => {
   assert.equal(nextScope(scope, A, [{ id: 9, command: 'x', result: null }]), scope);
   assert.equal(shownOutcome([{ id: 9, command: 'list_channels', result: null }], shown, scope), undefined);
 });
+
+test('an outcome that ended while no page showed the notices is shown afterwards', () => {
+  // The window keeps the scope: a page opened later must not start a new one.
+  const opened = nextScope(null, A, [{ id: 1, command: 'create_folder', result: null }]);
+  const results = [{ id: 2, command: 'create_folder', result: null }, { id: 1, command: 'create_folder', result: null }];
+  assert.equal(shownOutcome(results, shown, nextScope(opened, A, results))?.id, 2);
+  // What the page did before: a scope of its own, for which all is old.
+  assert.equal(shownOutcome(results, shown, nextScope(null, A, results)), undefined);
+});

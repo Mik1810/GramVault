@@ -1089,3 +1089,122 @@ fn the_order_of_a_file_outside_sqlite_matches_the_listing() {
         }
     }
 }
+
+#[test]
+fn a_folder_size_counts_the_current_files_at_any_depth() {
+    let mut f = fresh();
+    let root = f.seed.root_id;
+    let vault = f.seed.vault_id;
+    let photos = add(&mut f, root, "Photos");
+    let summer = add(&mut f, photos, "Summer");
+    let deep = add(&mut f, summer, "Deep");
+    let empty = add(&mut f, root, "Empty");
+    let put = |f: &mut Fixture, parent, name: &str, size| {
+        let mut file = crate::tests::metadata(&f.seed, name);
+        file.parent_id = parent;
+        file.size = size;
+        transactions::file(&mut f.conn, &file).unwrap();
+        file.node_id
+    };
+    put(&mut f, root, "outside", 1_000);
+    put(&mut f, photos, "a", 1);
+    let trashed = put(&mut f, summer, "b", 20);
+    put(&mut f, deep, "c", 300);
+    put(&mut f, deep, "zero", 0);
+    let sizes = |f: &Fixture, folders: &[NodeId]| {
+        folder_size::sizes(&f.conn, vault, folders, Duration::MAX)
+            .unwrap()
+            .sizes
+            .into_iter()
+            .map(|size| (size.node_id, size.files, size.bytes))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sizes(&f, &[empty, photos, summer, root]),
+        [
+            (empty, 0, 0),
+            (photos, 4, 321),
+            (summer, 3, 320),
+            (root, 5, 1_321)
+        ]
+    );
+    // Out of time: one folder is read all the same, the others are not.
+    let short = folder_size::sizes(&f.conn, vault, &[summer, root], Duration::ZERO).unwrap();
+    assert_eq!((short.read, short.sizes.len()), (1, 1));
+    assert_eq!(short.sizes[0].node_id, summer);
+    let trash = |f: &Fixture, node: NodeId| {
+        f.conn
+            .execute(
+                "UPDATE nodes SET deleted_at='2026-11-06T00:00:00Z' WHERE node_id=?1",
+                [node.as_bytes()],
+            )
+            .unwrap();
+    };
+    trash(&f, trashed);
+    assert_eq!(sizes(&f, &[photos]), [(photos, 3, 301)]);
+    // A trashed folder takes everything below it away, and has no size.
+    trash(&f, deep);
+    assert_eq!(
+        sizes(&f, &[photos, deep, summer]),
+        [(photos, 1, 1), (summer, 0, 0)]
+    );
+    // Not a folder of this archive, or a file: left out.
+    assert_eq!(sizes(&f, &[NodeId::new_random(), trashed]), []);
+}
+
+#[test]
+fn a_folder_size_follows_the_current_version_and_reads_only_indexes() {
+    let mut f = fresh();
+    let vault = f.seed.vault_id;
+    let root = f.seed.root_id;
+    let folder = add(&mut f, root, "Docs");
+    let mut file = crate::tests::metadata(&f.seed, "report");
+    file.parent_id = folder;
+    file.size = 10;
+    transactions::file(&mut f.conn, &file).unwrap();
+    // A second version, larger: only that one counts.
+    let (blob, version) = (BlobId::new_random(), VersionId::new_random());
+    f.conn
+        .execute(
+            "INSERT INTO blobs(vault_id,blob_id,sha256,size) VALUES(?1,?2,?3,70)",
+            params![vault.as_bytes(), blob.as_bytes(), [9u8; 32]],
+        )
+        .unwrap();
+    f.conn
+        .execute(
+            "INSERT INTO versions(vault_id,version_id,node_id,blob_id,created_at) VALUES(?1,?2,?3,?4,'2026-11-07T00:00:00Z')",
+            params![vault.as_bytes(), version.as_bytes(), file.node_id.as_bytes(), blob.as_bytes()],
+        )
+        .unwrap();
+    f.conn
+        .execute(
+            "UPDATE nodes SET current_version_id=?1 WHERE node_id=?2",
+            params![version.as_bytes(), file.node_id.as_bytes()],
+        )
+        .unwrap();
+    let size = folder_size::sizes(&f.conn, vault, &[folder], Duration::MAX)
+        .unwrap()
+        .sizes[0];
+    assert_eq!((size.files, size.bytes), (1, 70));
+
+    let mut stmt = f
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", folder_size::SQL))
+        .unwrap();
+    let plan = stmt
+        .query_map(params![vault.as_bytes(), folder.as_bytes()], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .join("\n");
+    assert!(
+        plan.contains("SEARCH n USING INDEX ix_nodes_children_dirs (vault_id=? AND parent_id=?)"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("SEARCH n USING INDEX ix_nodes_children_size (vault_id=? AND parent_id=?)"),
+        "{plan}"
+    );
+}

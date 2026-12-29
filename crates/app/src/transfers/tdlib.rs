@@ -1,16 +1,19 @@
 use super::leases;
 use super::{
     ExpectedDocument, UploadTransport,
-    staging::{is_link, verify_download},
+    staging::{is_link, same_content, verify_download},
 };
 use crate::{
     committer::SendOutcome,
-    live_session::{LiveError, LiveSession},
-    remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteMessage, RemoteUpdate},
+    live_session::{Checked, LiveError, LiveSession},
+    remote::{
+        Document, DocumentPositions, DocumentSource, RemoteBackend, RemoteError, RemoteMessage,
+        RemoteUpdate, VerifyRequest,
+    },
     session::{Destination, SessionError},
 };
 use gramvault_catalog::{VaultRecord, VaultSeed, outbox::FailureCode};
-use gramvault_domain::VaultId;
+use gramvault_domain::{OperationId, VaultId};
 use gramvault_protocol::{
     caption::{ArchiveCaption, Caption, Marker},
     checkpoint::ValidatedCheckpointRoot,
@@ -22,10 +25,11 @@ use gramvault_protocol::{
 use gramvault_telegram::{
     documents,
     requests::{Error, ErrorClass, Request, Response},
+    saved::{self, SavedKind},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -46,10 +50,36 @@ pub struct TdDocuments<'a> {
     /// False in the channel checks the driver starts: only the read back of a
     /// sent document is not waited for.
     wait_to_verify: bool,
+    /// TDLib's copy of a downloaded document stays until `release_document`,
+    /// so that a work on it that is interrupted downloads nothing again.
+    keep_copies: bool,
     /// An encrypted archive (#90): `GV2` captions only, and control
     /// documents sent only once opened with `key`, so without it none is.
     encrypted: bool,
     key: Option<Arc<ArchiveKey>>,
+    /// The uploads whose file is already in a message of the Saved Messages.
+    originals: HashMap<OperationId, i64>,
+}
+
+/// How a request to send ended.
+enum Delivered {
+    Outcome(SendOutcome),
+    /// Telegram did not take it as it was: nothing was sent.
+    Refused,
+    /// Taken, and then not sent: the message left, by its temporary id.
+    Failed(i64),
+}
+
+/// A file of the Saved Messages.
+struct Original {
+    file: i32,
+    unique_id: String,
+}
+
+/// What Telegram calls the file: the same in every message that has it.
+fn unique_id(file: &Value) -> Option<&str> {
+    let id = file["remote"]["unique_id"].as_str();
+    id.filter(|id| !id.is_empty())
 }
 
 struct State<'a> {
@@ -96,6 +126,15 @@ impl<'a> TdDocuments<'a> {
         self
     }
 
+    /// Files that Telegram copies from the Saved Messages by itself, instead
+    /// of having them uploaded. What is encrypted is another file.
+    pub fn with_originals(mut self, originals: HashMap<OperationId, i64>) -> Self {
+        if !self.encrypted {
+            self.originals = originals;
+        }
+        self
+    }
+
     fn for_identity(
         live: &'a mut LiveSession,
         account_id: i64,
@@ -127,8 +166,10 @@ impl<'a> TdDocuments<'a> {
             }),
             wait: true,
             wait_to_verify: true,
+            keep_copies: false,
             encrypted,
             key: None,
+            originals: HashMap::new(),
         })
     }
 
@@ -138,6 +179,13 @@ impl<'a> TdDocuments<'a> {
     /// Events and other small documents are still waited for.
     pub fn without_waiting_to_verify(mut self) -> Self {
         self.wait_to_verify = false;
+        self
+    }
+
+    /// Whoever downloads says when TDLib's copy can go, with
+    /// `release_document`.
+    pub fn keeping_copies(mut self) -> Self {
+        self.keep_copies = true;
         self
     }
 
@@ -364,6 +412,18 @@ impl<'a> TdDocuments<'a> {
         };
         let plain = documents::send_document(document.chat.get(), path, &document.caption);
         let mut state = self.state.lock().await;
+        if let Some((operation, false)) = sent
+            && let Some(outcome) = self
+                .copy_original(
+                    &mut state,
+                    operation.into(),
+                    (document.chat, &document.caption),
+                    size,
+                )
+                .await
+        {
+            return outcome;
+        }
         let pictured = sent.and_then(|(_, part)| {
             let named = document.name.is_some().then(|| PathBuf::from(path));
             to_picture(self.encrypted, part, named, document.whole)
@@ -379,9 +439,7 @@ impl<'a> TdDocuments<'a> {
             with_picture = true;
         }
         crate::debug_marks::mark("send_locked", &document.caption);
-        let mut early = None;
-        let mut conflict = false;
-        let result = loop {
+        loop {
             // A connection change revokes it, also while a picture is made.
             // Nothing was sent: a file is tried again once it is verified.
             if self.authority(state.live).is_err() {
@@ -390,99 +448,106 @@ impl<'a> TdDocuments<'a> {
                     None => FailureCode::Permissions,
                 });
             }
-            let Ok(request) = Request::new(content) else {
-                return rejected(FailureCode::InvalidData);
-            };
-            let result = state
-                .live
-                .perform_observing(request, |update| {
-                    if update["@type"] != "updateMessageSendSucceeded" {
-                        return;
-                    }
-                    let Some(old) = update["old_message_id"].as_i64().filter(|id| *id != 0) else {
-                        return;
+            // A small document (an event) is usually confirmed within a
+            // second: wait for it here instead of looking again at the next
+            // queue step.
+            let wait = size <= CONFIRM_WAIT_BYTES;
+            match deliver(
+                &mut state,
+                content,
+                (document.chat, &document.caption),
+                size,
+                wait,
+            )
+            .await
+            {
+                Delivered::Outcome(outcome) => return outcome,
+                Delivered::Failed(temporary_message_id) => {
+                    return SendOutcome::Pending {
+                        temporary_message_id,
                     };
-                    if let Some(Message::Final { id, .. }) =
-                        parse_message(&update["message"], document.chat, &document.caption, size)
-                    {
-                        if early.is_some_and(|receipt| receipt != (old, id)) {
-                            conflict = true;
-                        }
-                        early = Some((old, id));
-                    }
-                })
-                .await;
-            // Refused, so not sent: the picture must not be the reason.
-            let refused = matches!(
-                &result,
-                Err(LiveError::Telegram(Error::TdLib {
-                    class: ErrorClass::Parameters,
-                    ..
-                }))
-            );
-            if !(refused && with_picture && early.is_none()) {
-                break result;
-            }
-            with_picture = false;
-            content = plain.clone();
-        };
-        crate::debug_marks::mark("send_answered", result.is_ok());
-        if conflict {
-            return SendOutcome::Ambiguous;
-        }
-        let chat_id = document.chat;
-        let confirmed = |message_id| {
-            SendOutcome::Confirmed(RemoteLocator {
-                chat_id,
-                message_id,
-            })
-        };
-        match result {
-            Ok(response) => {
-                match parse_message(response.payload(), chat_id, &document.caption, size) {
-                    Some(Message::Final { id, .. })
-                        if early.is_none_or(|(_, final_id)| id == final_id) =>
-                    {
-                        confirmed(id)
-                    }
-                    Some(Message::Pending { id, file }) => match early {
-                        Some((old, final_id)) if old == id => confirmed(final_id),
-                        Some(_) => SendOutcome::Ambiguous,
-                        None => {
-                            // A small document (an event) is usually confirmed
-                            // within a second: wait for it here instead of
-                            // looking again at the next queue step.
-                            if size <= CONFIRM_WAIT_BYTES
-                                && let Some(final_id) =
-                                    await_send(state.live, chat_id, &document.caption, size, id)
-                                        .await
-                            {
-                                return confirmed(final_id);
-                            }
-                            if state.pending_files.len() >= 128 {
-                                state.pending_files.pop_first();
-                            }
-                            state.pending_files.insert(id, file);
-                            SendOutcome::Pending {
-                                temporary_message_id: id,
-                            }
-                        }
-                    },
-                    _ => SendOutcome::Ambiguous,
                 }
+                // The picture must not be the reason.
+                Delivered::Refused if with_picture => {
+                    with_picture = false;
+                    content = plain.clone();
+                }
+                Delivered::Refused => return rejected(FailureCode::InvalidData),
             }
-            Err(_) if early.is_some() => confirmed(early.unwrap().1),
-            Err(LiveError::Telegram(Error::TdLib {
-                class: ErrorClass::Permission | ErrorClass::Authentication,
-                ..
-            })) => rejected(FailureCode::Permissions),
-            Err(LiveError::Telegram(Error::TdLib {
-                class: ErrorClass::Parameters,
-                ..
-            })) => rejected(FailureCode::InvalidData),
-            Err(LiveError::Telegram(Error::Backpressure)) => rejected(FailureCode::Network),
-            Err(_) => SendOutcome::Ambiguous,
         }
+    }
+
+    /// The file of the Saved Messages that this upload is of, when Telegram
+    /// can still give it as a document.
+    async fn original(
+        &self,
+        live: &mut LiveSession,
+        operation: OperationId,
+        size: u64,
+    ) -> Option<Original> {
+        let message = *self.originals.get(&operation)?;
+        let account = self.destination.selection().account_id;
+        // Unknown to TDLib until it is asked for, after a restart.
+        query(live, saved::open_chat(account)).await.ok()?;
+        let answer = query(live, saved::message(account, message)).await.ok()?;
+        let file = saved::file_of(answer.payload())?;
+        let document = &answer.payload()["content"]["document"]["document"];
+        (file.kind == SavedKind::Document && file.size == size).then_some(())?;
+        Some(Original {
+            file: file.file,
+            unique_id: unique_id(document)?.to_owned(),
+        })
+    }
+
+    /// Sends the file from where Telegram has it. None when that is not
+    /// possible, and nothing was sent: it is uploaded.
+    async fn copy_original(
+        &self,
+        state: &mut State<'_>,
+        operation: OperationId,
+        (chat, caption): (ChatId, &str),
+        size: u64,
+    ) -> Option<SendOutcome> {
+        let original = self.original(state.live, operation, size).await?;
+        self.authority(state.live).ok()?;
+        let request = documents::copy_document(chat.get(), original.file, caption);
+        // No byte is on its way: it is confirmed at once, whatever its size.
+        match deliver(state, request, (chat, caption), size, true).await {
+            Delivered::Outcome(outcome) => {
+                crate::debug_marks::mark("original_copied", operation);
+                Some(outcome)
+            }
+            Delivered::Refused => {
+                tracing::warn!(event = "original_not_copied");
+                None
+            }
+            Delivered::Failed(message) => {
+                tracing::warn!(event = "original_not_copied");
+                state.live.expect_deletion(&[message]);
+                let request = json!({"@type":"deleteMessages","chat_id":chat.get(),
+                    "message_ids":[message],"revoke":false});
+                // Only known to this PC: left there, it is just not removed.
+                let _ = query(state.live, request).await;
+                None
+            }
+        }
+    }
+
+    /// Whether the document sent is the one of the Saved Messages itself: the
+    /// upload was checked against its bytes, so they are not read again.
+    async fn is_original(
+        &self,
+        live: &mut LiveSession,
+        expected: &ExpectedDocument,
+        sent: &Value,
+    ) -> bool {
+        let Some(Marker::Data { operation_id, .. }) = self.marker(expected.chat, &expected.caption)
+        else {
+            return false;
+        };
+        let original = self.original(live, operation_id.into(), expected.bytes);
+        let original = original.await;
+        original.is_some_and(|original| Some(original.unique_id.as_str()) == unique_id(sent))
     }
 
     /// A file-upload counter is deliberately separate from message confirmation.
@@ -552,13 +617,16 @@ impl UploadTransport for TdDocuments<'_> {
                 if let Some(Message::Final { id, file }) =
                     parse_message(item, expected.chat, &expected.caption, expected.bytes)
                 {
-                    let wait = waits_to_verify(self.wait, self.wait_to_verify, expected.bytes);
-                    let left_to_queue = !wait && !self.wait_to_verify;
-                    let back = ReadBack {
-                        wait,
-                        left_to_queue,
-                    };
-                    verify_remote(state.live, file, &expected, &self.staging, back).await?;
+                    let sent = &item["content"]["document"]["document"];
+                    if !self.is_original(state.live, &expected, sent).await {
+                        let wait = waits_to_verify(self.wait, self.wait_to_verify, expected.bytes);
+                        let left_to_queue = !wait && !self.wait_to_verify;
+                        let back = ReadBack {
+                            wait,
+                            left_to_queue,
+                        };
+                        verify_remote(state.live, file, &expected, &self.staging, back).await?;
+                    }
                     self.authority(state.live)?;
                     return Ok(Some(RemoteLocator {
                         chat_id: expected.chat,
@@ -665,6 +733,65 @@ fn remote_message(value: &Value, chat: ChatId) -> Option<RemoteMessage> {
 }
 
 impl TdDocuments<'_> {
+    /// One attempt of `download_document`.
+    async fn copy_document(
+        &self,
+        state: &mut State<'_>,
+        locator: RemoteLocator,
+        staging: PathBuf,
+        max_bytes: u64,
+    ) -> Result<(), RemoteError> {
+        self.ours(locator.chat_id)?;
+        self.authority(state.live)?;
+        let data = self.message(state.live, locator).await?;
+        // Lost and back during the request: nothing more is asked before the
+        // channel is verified again.
+        self.authority(state.live)?;
+        let file = &data["content"]["document"]["document"];
+        if data["@type"] != "message"
+            || data["id"].as_i64() != Some(locator.message_id.get())
+            || data["chat_id"].as_i64() != Some(locator.chat_id.get())
+            || data["content"]["@type"] != "messageDocument"
+            || file["@type"] != "file"
+        {
+            return Err(RemoteError::Missing);
+        }
+        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
+        if size > max_bytes {
+            return Err(RemoteError::Budget);
+        }
+        let file_id = file["id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 0)
+            .ok_or(RemoteError::Unavailable)?;
+        let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
+        let result = async {
+            let source = download_cached(state.live, file_id, size, 0, self.wait).await?;
+            self.authority(state.live)?;
+            let copy = tokio::task::spawn_blocking(move || link_or_copy(&source, &staging));
+            state
+                .live
+                .wait_for_input(copy)
+                .await
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)?
+                .map_err(|_| RemoteError::Unavailable)
+        }
+        .await;
+        settle_hold(held, &self.staging, &result);
+        // After an error too, TDLib may be going on with it.
+        let going = result.is_err().then_some(file_id);
+        state.live.set_fetching(locator, going);
+        if result.is_ok() && self.keep_copies {
+            state.live.set_kept(locator, file_id);
+        } else if result.is_ok() {
+            // The bytes now live in GramVault's cache: drop TDLib's copy.
+            release_tdlib_copy(state.live, file_id).await;
+        }
+        result
+    }
+
     fn ours(&self, chat: ChatId) -> Result<(), RemoteError> {
         if chat.get() == self.destination.selection().chat_id {
             Ok(())
@@ -938,51 +1065,159 @@ impl RemoteBackend for TdDocuments<'_> {
         staging: PathBuf,
         max_bytes: u64,
     ) -> Result<(), RemoteError> {
+        let mut state = self.state.lock().await;
+        let result = self
+            .copy_document(&mut state, locator, staging, max_bytes)
+            .await;
+        // A connection lost or changed meanwhile says nothing of this copy.
+        // Whoever does not wait asks again, once the channel is verified anew.
+        if !self.wait
+            && matches!(result, Err(RemoteError::Unavailable | RemoteError::Denied))
+            && (state.live.session())
+                .validate_destination(self.destination)
+                .is_err()
+        {
+            return Err(RemoteError::InProgress);
+        }
+        result
+    }
+
+    async fn release_document(&self, locator: RemoteLocator) {
+        let mut state = self.state.lock().await;
+        if let Some(file) = state.live.take_kept(locator) {
+            release_tdlib_copy(state.live, file).await;
+        }
+    }
+
+    /// By media type, which TDLib always asks the server; a message it has in
+    /// its own database, or a text search, would not tell of a deletion or of
+    /// a new document (tried on a real channel, #124).
+    async fn document_positions(
+        &self,
+        chat: ChatId,
+        newest: Option<MessageId>,
+        limit: u16,
+    ) -> Result<DocumentPositions, RemoteError> {
+        self.ours(chat)?;
+        let mut state = self.state.lock().await;
+        self.authority(state.live)?;
+        // The message named is left out: ask from the one after it.
+        let from = newest
+            .and_then(|id| id.get().checked_add(1 << 20))
+            .map_or(NEWEST_MESSAGE, |id| id.min(NEWEST_MESSAGE));
+        let found = query(
+            state.live,
+            json!({"@type":"getChatSparseMessagePositions","chat_id":chat.get(),"filter":{"@type":"searchMessagesFilterDocument"},"from_message_id":from,"limit":limit.clamp(50, 2000),"saved_messages_topic_id":0}),
+        )
+        .await?;
+        positions(found.payload()).ok_or(RemoteError::Unavailable)
+    }
+
+    /// Compares TDLib's own file, so a large document is on the disk once.
+    async fn verify_document(
+        &self,
+        request: VerifyRequest,
+        _work: &Path,
+    ) -> Result<bool, RemoteError> {
+        let locator = request.locator;
         self.ours(locator.chat_id)?;
         let mut state = self.state.lock().await;
         self.authority(state.live)?;
         let data = self.message(state.live, locator).await?;
         let file = &data["content"]["document"]["document"];
-        if data["@type"] != "message"
-            || data["id"].as_i64() != Some(locator.message_id.get())
+        if data["id"].as_i64() != Some(locator.message_id.get())
             || data["chat_id"].as_i64() != Some(locator.chat_id.get())
-            || data["content"]["@type"] != "messageDocument"
-            || file["@type"] != "file"
         {
             return Err(RemoteError::Missing);
         }
-        let size = file["size"].as_u64().ok_or(RemoteError::Missing)?;
-        if size > max_bytes {
-            return Err(RemoteError::Budget);
+        // Something else in its place, or cut short.
+        if data["content"]["@type"] != "messageDocument"
+            || file["size"].as_u64() != Some(request.size)
+        {
+            abandon_check(state.live, &self.staging, false).await;
+            return Ok(false);
         }
         let file_id = file["id"]
             .as_i64()
             .and_then(|id| i32::try_from(id).ok())
             .filter(|id| *id > 0)
             .ok_or(RemoteError::Unavailable)?;
-        let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
-        let result = async {
-            let source = download_cached(state.live, file_id, size, 0, self.wait).await?;
-            self.authority(state.live)?;
-            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &staging));
-            state
-                .live
-                .wait_for_input(copy)
-                .await
-                .map_err(|_| RemoteError::Unavailable)?
-                .map_err(|_| RemoteError::Unavailable)?
-                .map_err(|_| RemoteError::Unavailable)
+        let begun = (state.live.checked.as_mut())
+            .filter(|checked| checked.document == locator && checked.file == file_id);
+        let comparing = match begun {
+            Some(checked) => {
+                if (checked.comparing.as_ref()).is_some_and(|going| !going.is_finished()) {
+                    return Err(RemoteError::InProgress);
+                }
+                checked.comparing.take()
+            }
+            None => {
+                // The one before, if it was not given up.
+                abandon_check(state.live, &self.staging, false).await;
+                if leases::taken(file) {
+                    return Err(RemoteError::InProgress);
+                }
+                // What is here already says nothing of the channel, unless the
+                // user is downloading it: then it is theirs.
+                if state.live.is_fetching(locator) || !release_tdlib_copy(state.live, file_id).await
+                {
+                    return Err(RemoteError::Unavailable);
+                }
+                state.live.checked = Some(Checked {
+                    document: locator,
+                    file: file_id,
+                    comparing: None,
+                });
+                None
+            }
+        };
+        let name = file["remote"]["unique_id"].as_str().map(str::to_owned);
+        state.live.set_download_aside(name);
+        let small = request.size <= SMALL_CHECKED;
+        let comparing = match comparing {
+            Some(done) => done,
+            None => {
+                let held = hold_upload_copy(state.live, file_id, &self.staging).await?;
+                let mut looks = if small { 10 } else { 1 };
+                let path = loop {
+                    looks -= 1;
+                    match download_cached(state.live, file_id, request.size, 0, false).await {
+                        Err(RemoteError::InProgress) if looks > 0 => {
+                            let pause = tokio::time::sleep(BATCH_CHECK);
+                            if state.live.wait_for_input(pause).await.is_err() {
+                                break Err(RemoteError::Unavailable);
+                            }
+                        }
+                        other => break other,
+                    }
+                };
+                settle_hold(held, &self.staging, &path);
+                let path = path?;
+                let (size, hash) = (request.size, request.sha256);
+                tokio::task::spawn_blocking(move || same_content(&path, size, hash))
+            }
+        };
+        // Gigabytes take a while: the commands do not wait for them.
+        if !small && !comparing.is_finished() {
+            if let Some(checked) = state.live.checked.as_mut() {
+                checked.comparing = Some(comparing);
+            }
+            return Err(RemoteError::InProgress);
         }
-        .await;
-        settle_hold(held, &self.staging, &result);
-        // After an error too, TDLib may be going on with it.
-        let going = result.is_err().then_some(file_id);
-        state.live.set_fetching(locator, going);
-        // The verified bytes now live in GramVault's cache: drop TDLib's copy.
-        if result.is_ok() {
-            release_tdlib_copy(state.live, file_id).await;
-        }
-        result
+        let result = state
+            .live
+            .wait_for_input(comparing)
+            .await
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?
+            .map_err(|_| RemoteError::Unavailable)?;
+        abandon_check(state.live, &self.staging, false).await;
+        Ok(result)
+    }
+
+    async fn abandon_verify(&self) {
+        let mut state = self.state.lock().await;
+        abandon_check(state.live, &self.staging, false).await;
     }
 
     async fn download_documents(
@@ -1075,14 +1310,16 @@ impl RemoteBackend for TdDocuments<'_> {
         self.ours(chat)?;
         let mut state = self.state.lock().await;
         self.authority(state.live)?;
-        let request = Request::new(
-            json!({"@type":"getMessage","chat_id":chat.get(),"message_id":temporary_message_id}),
-        )
-        .map_err(|_| RemoteError::Unavailable)?;
-        let found = match state.live.perform(request).await {
-            Ok(message) => Some(message),
-            Err(LiveError::Telegram(Error::TdLib { code: 404, .. })) => None,
-            Err(_) => return Err(RemoteError::Unavailable),
+        let found = if temporary_message_id == 0 {
+            None
+        } else {
+            let request = Request::new(json!({"@type":"getMessage","chat_id":chat.get(),"message_id":temporary_message_id}))
+                .map_err(|_| RemoteError::Unavailable)?;
+            match state.live.perform(request).await {
+                Ok(message) => Some(message),
+                Err(LiveError::Telegram(Error::TdLib { code: 404, .. })) => None,
+                Err(_) => return Err(RemoteError::Unavailable),
+            }
         };
         let temporary_message_id = match found
             .as_ref()
@@ -1230,6 +1467,17 @@ fn stage_picture(
         .open(&target)?;
     std::io::Write::write_all(&mut file, jpeg)?;
     Ok(target)
+}
+
+/// A second name for a file of TDLib, which never changes one it has whole:
+/// no byte is copied, and either name can be deleted. A copy where the disk
+/// knows no such names.
+fn link_or_copy(source: &Path, target: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_file() && !is_link(&metadata) && fs::hard_link(source, target).is_ok() {
+        return Ok(());
+    }
+    copy_new(source, target)
 }
 
 fn copy_new(source: &Path, target: &Path) -> std::io::Result<()> {
@@ -1434,7 +1682,15 @@ pub(crate) fn restore_holds(staging: &Path) {
 /// copied. Only a copy inside TDLib's own files directory is deleted, never
 /// a staged copy or a user file; a failure only leaves the copy to the cache
 /// limit. False when the copy may still be there.
-async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
+pub(crate) async fn release_tdlib_copy(live: &mut LiveSession, file: i32) -> bool {
+    // TDLib does it by itself: no connection is needed.
+    let before = live.leave_when_offline(false);
+    let released = release_local_copy(live, file).await;
+    live.leave_when_offline(before);
+    released
+}
+
+async fn release_local_copy(live: &mut LiveSession, file: i32) -> bool {
     let Ok(response) = query(live, json!({"@type":"getFile","file_id":file})).await else {
         return false;
     };
@@ -1544,6 +1800,19 @@ pub(crate) async fn close_reader_copy(live: &mut LiveSession, file: i32, unwante
     unwanted && release_tdlib_copy(live, file).await
 }
 
+/// Deletes the copies of `documents` kept for a work that is over, whatever
+/// became of it.
+pub(crate) async fn release_kept(
+    live: &mut LiveSession,
+    documents: impl IntoIterator<Item = RemoteLocator>,
+) {
+    for document in documents {
+        if let Some(file) = live.take_kept(document) {
+            release_tdlib_copy(live, file).await;
+        }
+    }
+}
+
 /// Ends the download of a document the queue gave up (#87), if TDLib was left
 /// going on with it. The part it had fetched is deleted too, unless `shared`:
 /// another path fetching the same document asks again, and goes on from there.
@@ -1555,7 +1824,8 @@ pub(crate) async fn abandon_download(
     shared: bool,
     player: Option<&crate::stream::OpenStream>,
 ) {
-    let Some(file) = live.take_fetching(locator) else {
+    let kept = live.take_kept(locator);
+    let Some(file) = live.take_fetching(locator).or(kept) else {
         return;
     };
     forget_stall(file);
@@ -1575,6 +1845,33 @@ pub(crate) async fn abandon_download(
     let _ = query(live, documents::cancel_download(file)).await;
     if !shared {
         release_tdlib_copy(live, file).await;
+    }
+}
+
+/// Stops the download of an archive check (#124). With `pause` what is here
+/// stays, for when the check goes on. A document the user is downloading too,
+/// or has open, is left to them.
+pub(crate) async fn abandon_check(live: &mut LiveSession, staging: &Path, pause: bool) {
+    live.set_download_aside(None);
+    let Some((document, file)) = (live.checked.as_ref()).map(|now| (now.document, now.file)) else {
+        return;
+    };
+    if !pause {
+        live.checked = None;
+        forget_stall(file);
+    }
+    if live.is_fetching(document) {
+        return;
+    }
+    if let Ok(state) = query(live, documents::get_file(file)).await
+        && leases::held(state.payload())
+    {
+        return;
+    }
+    let _ = query(live, documents::cancel_download(file)).await;
+    if !pause {
+        release_tdlib_copy(live, file).await;
+        restore_holds(staging);
     }
 }
 
@@ -1658,46 +1955,172 @@ async fn hold_upload_copy(
 
 /// Documents up to this size are waited for until Telegram confirms them.
 const CONFIRM_WAIT_BYTES: u64 = 1024 * 1024;
-/// How long a send waits for that confirmation before leaving it pending.
+/// How long a send waits for that confirmation before leaving it pending. A
+/// command of the user ends the wait (see `LiveSession::hurry`): behind large
+/// files a confirmation can take all of it.
 const CONFIRM_WAIT: Duration = Duration::from_secs(10);
 
+/// What became of a message being sent.
+enum Sent {
+    Confirmed(MessageId),
+    Failed,
+    Unknown,
+}
+
 /// Waits for `updateMessageSendSucceeded` of the temporary message
-/// `temporary`; returns the final message id when it matches the document.
+/// `temporary`; gives the final message id when it matches the document.
 async fn await_send(
     live: &mut LiveSession,
     chat: ChatId,
     caption: &str,
     size: u64,
     temporary: i64,
-) -> Option<MessageId> {
-    let mut confirmed = None;
-    let mut failed = false;
-    let _ = live
-        .observe_until(CONFIRM_WAIT, |update| match update["@type"].as_str() {
-            Some("updateMessageSendSucceeded")
-                if update["old_message_id"].as_i64() == Some(temporary) =>
+) -> Sent {
+    let mut sent = Sent::Unknown;
+    let mut hurry = live.hurry().subscribe();
+    let wait = live.observe_until(CONFIRM_WAIT, |update| match update["@type"].as_str() {
+        Some("updateMessageSendSucceeded")
+            if update["old_message_id"].as_i64() == Some(temporary) =>
+        {
+            if let Some(Message::Final { id, .. }) =
+                parse_message(&update["message"], chat, caption, size)
             {
-                if let Some(Message::Final { id, .. }) =
-                    parse_message(&update["message"], chat, caption, size)
-                {
-                    confirmed = Some(id);
+                sent = Sent::Confirmed(id);
+            }
+            true
+        }
+        Some("updateMessageSendFailed") if update["old_message_id"].as_i64() == Some(temporary) => {
+            sent = Sent::Failed;
+            true
+        }
+        _ => false,
+    });
+    tokio::select! {
+        biased;
+        _ = wait => {}
+        _ = hurry.wait_for(|hurried| *hurried) => {}
+    }
+    sent
+}
+
+/// Sends a document, and with `wait` waits a little for its confirmation.
+async fn deliver(
+    state: &mut State<'_>,
+    content: Value,
+    (chat_id, caption): (ChatId, &str),
+    size: u64,
+    wait: bool,
+) -> Delivered {
+    let Ok(request) = Request::new(content) else {
+        return Delivered::Refused;
+    };
+    let mut early = None;
+    let mut conflict = false;
+    // It can come with the answer, before anyone waits for it.
+    let mut failed = None;
+    let result = state
+        .live
+        .perform_observing(request, |update| {
+            let Some(old) = update["old_message_id"].as_i64().filter(|id| *id != 0) else {
+                return;
+            };
+            match update["@type"].as_str() {
+                Some("updateMessageSendSucceeded") => {}
+                Some("updateMessageSendFailed") => {
+                    failed = Some(old);
+                    return;
                 }
-                true
+                _ => return,
             }
-            Some("updateMessageSendFailed")
-                if update["old_message_id"].as_i64() == Some(temporary) =>
+            if let Some(Message::Final { id, .. }) =
+                parse_message(&update["message"], chat_id, caption, size)
             {
-                failed = true;
-                true
+                if early.is_some_and(|receipt| receipt != (old, id)) {
+                    conflict = true;
+                }
+                early = Some((old, id));
             }
-            _ => false,
         })
         .await;
-    if failed { None } else { confirmed }
+    crate::debug_marks::mark("send_answered", result.is_ok());
+    if conflict {
+        return Delivered::Outcome(SendOutcome::Ambiguous);
+    }
+    let confirmed = |message_id| {
+        SendOutcome::Confirmed(RemoteLocator {
+            chat_id,
+            message_id,
+        })
+    };
+    Delivered::Outcome(match result {
+        Ok(response) => match parse_message(response.payload(), chat_id, caption, size) {
+            Some(Message::Final { id, .. }) if early.is_none_or(|(_, final_id)| id == final_id) => {
+                confirmed(id)
+            }
+            Some(Message::Pending { id, file }) => match early {
+                Some((old, final_id)) if old == id => confirmed(final_id),
+                Some(_) => SendOutcome::Ambiguous,
+                None if failed == Some(id) => return Delivered::Failed(id),
+                None => {
+                    if wait {
+                        match await_send(state.live, chat_id, caption, size, id).await {
+                            Sent::Confirmed(final_id) => {
+                                return Delivered::Outcome(confirmed(final_id));
+                            }
+                            Sent::Failed => return Delivered::Failed(id),
+                            Sent::Unknown => {}
+                        }
+                    }
+                    if state.pending_files.len() >= 128 {
+                        state.pending_files.pop_first();
+                    }
+                    state.pending_files.insert(id, file);
+                    SendOutcome::Pending {
+                        temporary_message_id: id,
+                    }
+                }
+            },
+            _ => SendOutcome::Ambiguous,
+        },
+        Err(_) if early.is_some() => confirmed(early.unwrap().1),
+        Err(LiveError::Telegram(Error::TdLib {
+            class: ErrorClass::Permission | ErrorClass::Authentication,
+            ..
+        })) => rejected(FailureCode::Permissions),
+        Err(LiveError::Telegram(Error::TdLib {
+            class: ErrorClass::Parameters,
+            ..
+        })) => return Delivered::Refused,
+        Err(LiveError::Telegram(Error::Backpressure)) => rejected(FailureCode::Network),
+        Err(_) => SendOutcome::Ambiguous,
+    })
 }
 
 /// A download is abandoned after this long without new bytes.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
+
+/// Newer than any message of a channel, and still a valid message id.
+const NEWEST_MESSAGE: i64 = 9_007_198_180_999_168;
+
+/// A document this small is waited for a moment when a check compares it.
+const SMALL_CHECKED: u64 = 1024 * 1024;
+
+/// The documents of a `messagePositions`, newest first as TDLib gives them.
+fn positions(value: &Value) -> Option<DocumentPositions> {
+    if value["@type"] != "messagePositions" {
+        return None;
+    }
+    let messages: Vec<MessageId> = value["positions"]
+        .as_array()?
+        .iter()
+        .map(|item| item["message_id"].as_i64().and_then(MessageId::new))
+        .collect::<Option<_>>()?;
+    let total = value["total_count"].as_u64()?;
+    if messages.windows(2).any(|pair| pair[0] <= pair[1]) || messages.len() as u64 > total {
+        return None;
+    }
+    Some(DocumentPositions { total, messages })
+}
 
 /// How often `download_batch` asks TDLib about its downloads.
 const BATCH_CHECK: Duration = Duration::from_millis(50);
@@ -1723,7 +2146,7 @@ fn stalled(file: i32, downloaded: u64, now: Instant) -> bool {
     stalled
 }
 
-fn forget_stall(file: i32) {
+pub(crate) fn forget_stall(file: i32) {
     if let Ok(mut progress) = PROGRESS.lock() {
         progress.remove(&file);
     }
@@ -1877,7 +2300,7 @@ pub(crate) async fn mirror_step(
     match download_cached(live, file, size, 0, false).await {
         Ok(source) => {
             let target = staging.to_path_buf();
-            let copy = tokio::task::spawn_blocking(move || copy_new(&source, &target));
+            let copy = tokio::task::spawn_blocking(move || link_or_copy(&source, &target));
             live.wait_for_input(copy)
                 .await
                 .map_err(|_| RemoteError::Unavailable)?
@@ -1912,6 +2335,25 @@ pub(crate) async fn stop_mirror(live: &mut LiveSession, file: i32) {
 mod tests {
     use super::*;
 
+    /// On Windows a name is not deleted while the file is open, unless it was
+    /// opened to allow it.
+    #[test]
+    fn the_copy_of_tdlib_can_go_while_its_bytes_are_read() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (theirs, ours) = (root.join("theirs"), root.join("ours"));
+        fs::write(&theirs, b"hello").unwrap();
+        link_or_copy(&theirs, &ours).unwrap();
+        let (mut file, _) = crate::transfers::open_staged(&ours).unwrap();
+        fs::remove_file(&theirs).unwrap();
+        assert!(!theirs.exists());
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert!(link_or_copy(&ours, &ours).is_err(), "never over a file");
+    }
+
     #[test]
     fn a_download_checked_without_waiting_stalls_only_without_new_bytes() {
         let start = Instant::now();
@@ -1927,6 +2369,20 @@ mod tests {
         // Forgotten after the stall: a new attempt starts fresh.
         assert!(!stalled(file, 10, start + DOWNLOAD_STALL * 3));
         forget_stall(file);
+    }
+
+    #[test]
+    fn positions_are_read_newest_first_or_not_at_all() {
+        let answer = |total: u64, ids: &[i64]| {
+            json!({"@type":"messagePositions","total_count":total,"positions":
+                ids.iter().enumerate().map(|(i, id)| json!({"position":i,"message_id":id,"date":1})).collect::<Vec<_>>()})
+        };
+        let read = positions(&answer(5, &[30, 20, 10])).unwrap();
+        assert_eq!((read.total, read.messages.len()), (5, 3));
+        assert_eq!(read.messages[0].get(), 30);
+        assert!(positions(&answer(5, &[10, 20])).is_none());
+        assert!(positions(&answer(1, &[20, 10])).is_none());
+        assert!(positions(&json!({"@type":"ok"})).is_none());
     }
 
     #[test]

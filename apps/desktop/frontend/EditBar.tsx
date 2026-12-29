@@ -1,17 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Download, ExternalLink, FolderPlus, FolderUp, PencilLine, RotateCcw, Share2, Trash2, Upload, X, XCircle } from 'lucide-react';
+import { Download, ExternalLink, FolderPlus, PencilLine, RotateCcw, Trash2, X, XCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { Entry, Folder } from './demo';
+import { checkRows, type CheckEnd, type CheckStatus } from './archiveChecks';
 import { startDownloads } from './downloads';
+import { exportStopped, readExport, type ExportResult } from './exportResult';
 import { CheckReport, checkProblems, type Check } from './CheckReport';
 import { Commands } from './Overflow';
+import { UploadMenu } from './UploadMenu';
 import { folderName } from './Explorer';
 import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
-import { blocking, commandLabel, offline, openCommand, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { blocking, commandLabel, offline, openCommand, openVault, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 import { finished, line } from './progressText';
-import { nextScope, shownOutcome, type Scope } from './toastScope';
+import { NoticeToast } from './NoticeToast';
+import { useNotices, type Notices } from './notices';
+import { shownOutcome } from './toastScope';
 import { reasonText } from './LeftOutDialog';
 import { UpdateNotice } from './UpdateNotice';
 
@@ -29,7 +34,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'cancel_export', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done', 'saved_import']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -45,6 +50,11 @@ export function failureReason(reason: string | null): string {
   return reason in en.failures ? t(`failures.${reason as keyof typeof en.failures}`) : reason;
 }
 
+/** Why a file of the Saved Messages was not imported, in the current language. */
+export function savedReason(reason: string | null): string {
+  return reason && reason in en.saved.reasons ? t(`saved.reasons.${reason as keyof typeof en.saved.reasons}`) : failureReason(reason);
+}
+
 /** The kind of a queued operation, in the current language. */
 export function operationKind(kind: string): string {
   return kind in en.operations ? t(`operations.${kind as keyof typeof en.operations}`) : kind;
@@ -56,6 +66,13 @@ function itemReason(name: string | null, reason: string): string {
 }
 
 type Skipped = { name: string | null; reason: string };
+
+/** What is wrong with an export that is not complete. */
+export function exportProblem({ unsound, folders, names }: ExportResult): string {
+  const list = names.join(', ');
+  const count = unsound || folders;
+  return t(unsound ? 'toast.exportIncomplete' : 'toast.exportFolders', { count, names: count > names.length ? t(unsound ? 'toast.exportMore' : 'toast.exportMoreFolders', { names: list, count: count - names.length }) : list });
+}
 
 /** One line for the outcome of the last command, in the user's words. */
 function outcome(item: Finished): string {
@@ -100,6 +117,15 @@ function outcome(item: Finished): string {
       if (!items && skipped) return t('toast.notUploaded', { skipped });
       return [t('toast.queuedUpload', { items }), skipped ? t('toast.skippedList', { list: skipped }) : ''].filter(Boolean).join(' ');
     }
+    case 'cancel_export': return t((item.result as { cancelled?: boolean } | null)?.cancelled === false ? 'toast.exportEnded' : 'toast.exportCancelled');
+    case 'export_vault': {
+      const { error } = (item.result ?? {}) as { error?: Finished['error'] };
+      if (error) return t('toast.failed', { title, error: errorText(error) });
+      const stopped = exportStopped(item.result);
+      if (stopped) return t(stopped === 'cancelled' ? 'toast.exportCancelled' : 'toast.exportInterrupted');
+      const exported = readExport(item.result);
+      return exported.complete ? t('toast.exportDone', { count: exported.files }) : exportProblem(exported);
+    }
     case 'background_drain': {
       const drained = result as { all_confirmed?: boolean; failed?: number };
       if (drained.all_confirmed) return t('toast.allConfirmed');
@@ -118,6 +144,20 @@ function outcome(item: Finished): string {
       const problems = checkProblems(item.result).join(' - ');
       const applied = check.replay_applied ? t('toast.applied', { count: check.replay_applied }) : '';
       return [problems ? t('toast.checkProblems', { problems }) : '', applied].filter(Boolean).join(' ') || t('toast.checkOk');
+    }
+    case 'archive_check_done': {
+      // Only one that failed, or an automatic one that found something.
+      const { error } = item.result as CheckEnd;
+      if (error) return t('toast.failed', { title, error: errorText(error) });
+      const [list, presence] = checkRows(item.result as CheckStatus, null);
+      const found = [list.problems.length ? t('settings.checks.listProblems', { count: list.problems.length }) : '',
+        presence.bad.count ? t('settings.checks.missing', { count: presence.bad.count }) : ''].filter(Boolean).join(', ');
+      return t('toast.archiveCheck', { found });
+    }
+    case 'saved_import': {
+      const { imported = 0, failed = [] } = item.result as { imported?: number; failed?: { name: string; reason: string }[] };
+      const refused = failed.map((entry) => itemReason(entry.name, savedReason(entry.reason))).join(' - ');
+      return [imported || !refused ? t('saved.done', { count: imported }) : '', refused ? t('saved.refused', { refused }) : ''].filter(Boolean).join(' ');
     }
     case 'purge': {
       const count = (item.result as { purged?: number } | null)?.purged ?? 0;
@@ -197,10 +237,9 @@ type Failure = { name: string | null; kind: string; reason: string | null };
 
 
 /** Queued operations that failed: kept on screen until closed. */
-function Failures({ live }: { live: Live }) {
+function Failures({ live, notices }: { live: Live; notices: Notices }) {
   const report = live.results.find((item) => item.command === 'queue_failed');
-  const [dismissed, setDismissed] = useState<Finished | null>(null);
-  if (!report || report === dismissed) return null;
+  if (!report || notices.closed.includes(report)) return null;
   const failed = ((report.result ?? {}) as { failed?: Failure[] }).failed ?? [];
   if (!failed.length) return null;
   return <div className="toast failed" role="alert">
@@ -211,33 +250,34 @@ function Failures({ live }: { live: Live }) {
       </li>)}</ul>
       {failed.length > 4 && <p className="hint">{t('toast.moreFailures', { count: failed.length - 4 })}</p>}
     </div>
-    <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setDismissed(report)}><X aria-hidden="true" /></button>
+    <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => notices.close(report)}><X aria-hidden="true" /></button>
   </div>;
 }
 
-/** Offline notice, pending work and the last outcome, as a small toast. */
-function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
+/**
+ * Offline notice, pending work and the last outcome, as a small toast. In
+ * Transfers the progress is already `listed` in the page.
+ */
+function MainToast({ live, notices, quiet, listed }: { live: Live; notices: Notices; quiet?: boolean; listed?: boolean }) {
   // Only edits and transfers are shown: reading the channel list, the cache
   // usage or the status is too short to deserve a notice.
   const running = live.status?.snapshot?.busy ?? null;
   const busy = running && (edits.has(running) || transfers.has(running)) ? running : null;
-  const task = live.status?.snapshot?.task ?? null;
-  const pending = live.status?.snapshot?.pending_operations ?? 0;
+  const now = live.status?.snapshot?.task ?? null;
+  const task = listed && now === 'download_file' ? null : now;
+  const pending = listed ? 0 : live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   // Only outcomes of the archive open now (UI-04): a notice of the previous
   // archive leaves when another one opens.
-  const snapshot = live.status?.snapshot;
-  const vault = snapshot?.vault_open ? (snapshot.selection ?? snapshot.saved_selection)?.vault_id ?? null : null;
-  const scope = useRef<Scope | null>(null);
-  scope.current = nextScope(scope.current, vault, live.results);
-  const last = shownOutcome(live.results, edits, scope.current);
-  const [hidden, setHidden] = useState<Finished | null>(null);
+  const last = shownOutcome(live.results, edits, notices.scope);
+  const { close } = notices;
+  const hidden = last && notices.closed.includes(last) ? last : null;
   // A failed background step must not hide behind the queue message.
   const queueFailed = last?.command === 'background_drain' && !last.ok && last !== hidden;
   const message = offline(live) ? t('toast.offline')
     : queueFailed ? t('toast.queueStuck', { error: errorText(last?.error) })
     : busy ? t('toast.running', { title: commandLabel(busy) })
-      : live.notice ?? (!quiet && (pending > 0 || jobs > 0) ? t('toast.pending', { count: pending + jobs })
+      : live.notice ?? (!quiet && !listed && (pending > 0 || jobs > 0) ? t('toast.pending', { count: pending + jobs })
         : last && last !== hidden ? outcome(last) : null);
   const transfer = live.status?.transfer ?? null;
   // A success notice leaves by itself after 5 s, fading out downwards.
@@ -246,14 +286,15 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   // Problems stay on screen until closed, like skipped items.
   const skipped = (partial.skipped?.length ?? 0) + (Array.isArray(partial.failed) && last?.command !== 'background_drain' ? partial.failed.length : 0)
     + (last && channelChecks.has(last.command) ? checkProblems(last.result).length : 0);
-  const fades = !!last && last.ok && !skipped && !busy && !task && !live.notice && message === outcome(last);
+  const unsound = !!last && last.ok && last.command === 'export_vault' && !exportStopped(last.result) && !readExport(last.result).complete;
+  const fades = !!last && last.ok && !skipped && !unsound && !busy && !task && !live.notice && message === outcome(last);
   const [fading, setFading] = useState<Finished | null>(null);
   useEffect(() => {
     if (!fades || !last) return;
     const fade = window.setTimeout(() => setFading(last), 5000);
-    const hide = window.setTimeout(() => setHidden(last), 5400);
+    const hide = window.setTimeout(() => close(last), 5400);
     return () => { window.clearTimeout(fade); window.clearTimeout(hide); };
-  }, [fades, last]);
+  }, [fades, last, close]);
   // The bar is for transfers only.
   if (busy && transfers.has(busy) && !offline(live) && !live.notice) return <div className="toast" role="status" aria-live="polite">
     <Progress transfer={transfer} busy={busy} />
@@ -273,7 +314,7 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
   const nothingQueued = (last?.command === 'import_paths' && last.ok && skipped > 0 && !queued.files && !queued.folders)
     || (!!last?.ok && Array.isArray(queued.failed) && queued.failed.length > 0 && last.command !== 'background_drain')
     || (!!last && channelChecks.has(last.command) && last.ok && checkProblems(last.result).length > 0);
-  const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued) && last !== hidden);
+  const failed = offline(live) || (!busy && !live.notice && last && (!last.ok || nothingQueued || unsound) && last !== hidden);
   // A check that found problems carries its full report, opened on request.
   const report = !!last && last.ok && channelChecks.has(last.command) && message === outcome(last) && checkProblems(last.result).length > 0;
   // A failed command keeps its technical detail one click away.
@@ -282,21 +323,20 @@ function MainToast({ live, quiet }: { live: Live; quiet?: boolean }) {
     {report ? <div className="toast-report"><span>{message}</span><details><summary>{t('toast.report')}</summary><CheckReport result={last.result} /></details></div>
       : failure ? <div className="toast-report"><span>{message}</span><ErrorDetails error={failure} /></div>
         : <span>{message}</span>}
-    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => setHidden(last)}><X aria-hidden="true" /></button>}
+    {!busy && last && message === outcome(last) && <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={() => close(last)}><X aria-hidden="true" /></button>}
   </div>;
 }
 
 /** Notices stacked at the bottom right: new versions on top, failures, progress below. */
-function Status({ live, quiet }: { live: Live; quiet?: boolean }) {
+function Status({ live, quiet, listed }: { live: Live; quiet?: boolean; listed?: boolean }) {
   const downloadNotice = live.downloadNotice;
+  const own = useNotices(openVault(live.status), live.results);
+  const notices = live.notices ?? own;
   return <div className="toasts">
     <UpdateNotice status={live.status} />
-    <Failures live={live} />
-    {downloadNotice && <div className={`toast${downloadNotice.failed ? ' failed' : ''}`} role="status" aria-live="polite">
-      <span>{downloadNotice.message}</span>
-      <button className="toast-close" aria-label={t('toast.close')} title={t('toast.close')} onClick={live.dismissDownloadNotice}><X aria-hidden="true" /></button>
-    </div>}
-    <MainToast live={live} quiet={quiet} />
+    <Failures live={live} notices={notices} />
+    {downloadNotice && <NoticeToast {...downloadNotice} close={live.dismissDownloadNotice} />}
+    <MainToast live={live} notices={notices} quiet={quiet} listed={listed} />
   </div>;
 }
 /**
@@ -309,9 +349,11 @@ export type EditActions = { newFolder: () => void; upload: (folders: boolean) =>
 /** What the right-click menu asks the trash bar to do (each asks first). */
 export type TrashActions = { purging: boolean; purge: (entries: Entry[]) => void; empty: () => void };
 
-export function EditBar({ live, folder, selected, many = [], rename, actions, quiet }: {
+export function EditBar({ live, folder, selected, many = [], rename, actions, quiet, listed, fromSaved }: {
+  /** Opens the files of the Saved Messages. */
+  fromSaved?: () => void;
   /** An automatic sync queued what waits: it is marked elsewhere, not announced. */
-  quiet?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
+  quiet?: boolean; listed?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
   // Commands act on the whole selection; rename and open need exactly one.
   const targets = many.length ? many : selected ? [selected] : [];
   const single = targets.length === 1 ? targets[0] : undefined;
@@ -365,12 +407,6 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
     if (paths.length) void live.send({ command: 'import_paths', paths, parent });
   }
 
-  async function exportAll() {
-    setKind(null);
-    const destination = await invoke<string | null>('pick_folder', { title: t('pickers.export') }).catch(() => null);
-    if (destination) void live.send({ command: 'export_vault', destination });
-  }
-
   /** Straight to the trash, like Windows: Ripristina brings it back. */
   function trash() {
     if (!targets.length) return;
@@ -404,8 +440,7 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
   return <>
     <Commands label={t('commands.label')}>
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />{t('commands.newFolder')}</button>
-      <button className="command" disabled={!!busy} onClick={() => void upload(false)} title={t('commands.uploadFilesTip')}><Upload aria-hidden="true" />{t('commands.uploadFiles')}</button>
-      <button className="command" disabled={!!busy} onClick={() => void upload(true)}><FolderUp aria-hidden="true" />{t('commands.uploadFolder')}</button>
+      <UploadMenu disabled={!!busy} files={() => void upload(false)} folder={() => void upload(true)} saved={fromSaved} />
       <span className="separator" />
       <button className="command" disabled={!!busy || !files.length} onClick={download}
         title={files.length > 1 ? t('commands.downloadMany', { count: files.length }) : undefined}><Download aria-hidden="true" />{t('commands.download')}</button>
@@ -414,8 +449,6 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
       <span className="separator" />
       <button className="command icon-only" disabled={!!busy || !single} onClick={startRename} data-tip={t('commands.renameTip')}><PencilLine aria-hidden="true" /><span className="sr-only">{t('commands.rename')}</span></button>
       <button className="command icon-only" disabled={!!busy || !targets.length} onClick={trash} data-tip={t('commands.deleteTip')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
-      <span className="separator" />
-      <button className="command" disabled={!!busy} onClick={() => void exportAll()}><Share2 aria-hidden="true" />{t('commands.export')}</button>
     </Commands>
     {field && <form className="flyout" onSubmit={submit}>
       <label>{field.label}
@@ -427,12 +460,12 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
         <button type="button" className="action" onClick={() => setKind(null)}>{t('common.cancel')}</button>
       </div>
     </form>}
-    <Status live={live} quiet={quiet} />
+    <Status live={live} quiet={quiet} listed={listed} />
   </>;
 }
 
 /** Trash view: restores the selected entry to its original folder and name. */
-export function TrashBar({ live, selected, many = [], empty, actions, quiet }: { quiet?: boolean; live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
+export function TrashBar({ live, selected, many = [], empty, actions, quiet, listed }: { quiet?: boolean; listed?: boolean; live: Live; selected: Entry | undefined; many?: Entry[]; empty: boolean; actions?: MutableRefObject<TrashActions | null> }) {
   const busy = blocking(live);
   const targets = many.length ? many : selected ? [selected] : [];
   // Permanent deletion cannot be undone: it always asks first.
@@ -504,6 +537,6 @@ export function TrashBar({ live, selected, many = [], empty, actions, quiet }: {
         </button>
       </>}
     </Commands>
-    <Status live={live} quiet={quiet} />
+    <Status live={live} quiet={quiet} listed={listed} />
   </>;
 }

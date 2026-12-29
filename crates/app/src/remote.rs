@@ -53,6 +53,22 @@ pub enum RemoteError {
     InProgress,
 }
 
+/// Documents of a channel, newest first (#124).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocumentPositions {
+    /// How many the whole channel has.
+    pub total: u64,
+    pub messages: Vec<MessageId>,
+}
+
+/// A document whose bytes on the channel are to be compared (#124).
+#[derive(Debug, Clone, Copy)]
+pub struct VerifyRequest {
+    pub locator: RemoteLocator,
+    pub size: u64,
+    pub sha256: gramvault_domain::Hash256,
+}
+
 pub trait RemoteBackend: Send + Sync {
     /// A temporary ID or uncertain result provides no final locator.
     fn send_document(&self, document: Document) -> impl Future<Output = SendOutcome> + Send;
@@ -67,6 +83,40 @@ pub trait RemoteBackend: Send + Sync {
         before: Option<MessageId>,
         limit: u16,
     ) -> impl Future<Output = Result<Vec<RemoteMessage>, RemoteError>> + Send;
+    /// The documents the server has now, from `newest` (included) back, or
+    /// from the last one. The first is always given; beyond `limit` the
+    /// others are spread over the rest. Never answered from this PC.
+    fn document_positions(
+        &self,
+        _chat: ChatId,
+        _newest: Option<MessageId>,
+        _limit: u16,
+    ) -> impl Future<Output = Result<DocumentPositions, RemoteError>> + Send {
+        async { Err(RemoteError::Unavailable) }
+    }
+    /// Downloads a document again and says whether its bytes are the
+    /// expected ones; nothing of it stays, and a copy already on this PC does
+    /// not count. A large one is `RemoteError::InProgress` until it was all
+    /// downloaded and compared: ask again.
+    fn verify_document(
+        &self,
+        request: VerifyRequest,
+        work: &std::path::Path,
+    ) -> impl Future<Output = Result<bool, RemoteError>> + Send {
+        async move {
+            let path = work.join("document");
+            let _ = std::fs::remove_file(&path);
+            self.download_document(request.locator, path.clone(), u64::MAX)
+                .await?;
+            let matches = crate::transfers::same_content(&path, request.size, request.sha256);
+            let _ = std::fs::remove_file(&path);
+            matches.map_err(|_| RemoteError::Unavailable)
+        }
+    }
+    /// Gives up the document [`Self::verify_document`] was going on with.
+    fn abandon_verify(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
     /// Materializes a new file at an exclusive caller-selected staging path.
     fn download_document(
         &self,
@@ -74,6 +124,11 @@ pub trait RemoteBackend: Send + Sync {
         staging: PathBuf,
         max_bytes: u64,
     ) -> impl Future<Output = Result<(), RemoteError>> + Send;
+    /// The bytes [`Self::download_document`] gave were checked and are where
+    /// they belong, or are of no use: a copy the backend kept can go.
+    fn release_document(&self, _locator: RemoteLocator) -> impl Future<Output = ()> + Send {
+        async {}
+    }
     /// Several documents, each into its own staging path, with one result
     /// per item in the order given (#65). By default they download
     /// together; a backend that holds one session overrides it.
@@ -98,7 +153,7 @@ pub trait RemoteBackend: Send + Sync {
     /// True when a pending request was removed before publication, false when
     /// nothing is being sent any more: it arrived, failed or is gone. An error
     /// leaves it unknown. The caption tells the document: a temporary id is
-    /// given again to others after a restart.
+    /// given again to others after a restart, and is 0 when never heard of.
     fn cancel(
         &self,
         chat: ChatId,

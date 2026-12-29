@@ -7,6 +7,7 @@ import { CatalogExplorer, type Source } from './CatalogExplorer';
 import { Explorer } from './Explorer';
 import { Advanced } from './Advanced';
 import { Opening } from './OpeningScreen';
+import { ProxyDialog } from './ProxySettings';
 import { openingAfter, openingAnimation, type OpeningPhase } from './opening';
 import { Start } from './Start';
 import { useLive } from './live';
@@ -102,6 +103,9 @@ function CatalogLauncher() {
   // the archive, or a page of the start screen.
   const [opening, setOpening] = useState<OpeningPhase>('unknown');
   const startWaits = useCallback((waits: boolean) => setOpening((phase) => openingAfter(phase, waits)), []);
+  // Above the screens, which change while it is open.
+  const [proxyOpen, setProxyOpen] = useState(false);
+  const openProxy = useCallback(() => setProxyOpen(true), []);
   const openingGone = useCallback(() => setOpening('over'), []);
   const ready = useCallback((source: Source) => {
     setScreen({ kind: 'explorer', source });
@@ -160,14 +164,15 @@ function CatalogLauncher() {
             setScreen({ kind: 'start', pick: true, create: archive.title });
           }} />} />;
       case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
-        takeEncryption={takeEncryption} credentialsFirst={screen.credentials} covered={opening === 'waiting'} waits={startWaits} offline={goOffline} demo={() => setScreen({ kind: 'demo' })} />;
+        takeEncryption={takeEncryption} credentialsFirst={screen.credentials} covered={opening === 'waiting'} waits={startWaits} offline={goOffline} proxy={openProxy} demo={() => setScreen({ kind: 'demo' })} />;
     }
   }
 
   const gap = live.resultsGap;
   return <>
     {renderScreen()}
-    {(opening === 'waiting' || opening === 'leaving') && <Opening live={live} animated={openingAnimation()} ready={opening === 'leaving'} offline={goOffline} gone={openingGone} />}
+    {(opening === 'waiting' || opening === 'leaving') && <Opening live={live} animated={openingAnimation()} ready={opening === 'leaving'} offline={goOffline} proxy={openProxy} gone={openingGone} />}
+    {proxyOpen && <ProxyDialog close={() => setProxyOpen(false)} changed={() => { if (!live.status?.running && live.status?.problem) live.start(); }} />}
     {gap !== undefined && gap !== dismissedGap && <div className="toasts results-gap">
       <div className="toast failed" role="status" aria-live="polite">
         <span>{t('toast.resultsGap')}</span>

@@ -1,14 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, Send, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { openingAnimation, setOpeningAnimation } from './opening';
 import { PICTURE_FITS, previews, setPreviews, type PreviewSetting } from './previews';
+import { onReadSaved, readSaved, setReadSaved } from './readSaved';
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ChecksCard } from './ChecksCard';
 import { CatalogCheckReport, catalogProblems, CheckReport, checkProblems } from './CheckReport';
+import { ExportCard } from './ExportCard';
 import { readCatalogCheck } from './catalogCheck';
 import { readRestoreCheck, type RestoreCheck } from './restoreCheck';
 import { RebuildBar } from './RebuildBar';
@@ -18,7 +21,9 @@ import { absolutePath, examplePath } from './platform';
 import { ErrorDetails, ErrorMessage, errorText, toUserError, type UserError } from './i18n/errors';
 import { LanguagePicker } from './i18n/LanguagePicker';
 import { PasswordField } from './PasswordField';
+import { ProxyCard } from './ProxySettings';
 import { useFromStore } from './storeInstall';
+import { NoticeToast } from './NoticeToast';
 import { SyncSettings } from './SyncSettings';
 import { UpdatesCard } from './UpdateNotice';
 import {
@@ -107,6 +112,21 @@ function PreviewsCard() {
         </button>
       )}
     </div>
+  </section>;
+}
+
+/** The import from the Saved Messages: turned off, it stops where it is. */
+function ReadSavedCard({ importing }: { importing: boolean }) {
+  const { t } = useI18n();
+  const on = useSyncExternalStore(onReadSaved, readSaved);
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="read-saved-title"><Send aria-hidden="true" />{t('settings.readSaved.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby="read-saved-title"
+        onClick={() => setReadSaved(!on)}><span /></button>
+    </div>
+    <p className="hint">{t(on && importing ? 'settings.readSaved.importing' : 'settings.readSaved.hint')}</p>
   </section>;
 }
 
@@ -368,17 +388,17 @@ function SpaceCard({ live }: { live: Live }) {
 }
 
 /**
- * The tools of Maintenance (#95). The two checks people need come first, in
- * plain words; the detailed tools stay for bug reports. The queue of changes
+ * The tools of Maintenance (#95), after the archive checks (#124). The one
+ * people need comes first, in plain words; the detailed tools stay for bug reports. The queue of changes
  * waiting is shown by Transfers.
  */
 type Tool = { command: string; extra?: Record<string, unknown>; title: Key; text: Key; run?: Key };
 const checkTools: Tool[] = [
-  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.checkArchive', text: 'settings.maintenance.checkArchiveText', run: 'settings.maintenance.check' },
   { command: 'verify_restore', title: 'settings.maintenance.tryRestore', text: 'settings.maintenance.tryRestoreText', run: 'settings.maintenance.tryRestoreRun' },
 ];
 const technicalTools: Tool[] = [
   { command: 'vault_status', title: 'settings.maintenance.vaultStatus', text: 'settings.maintenance.vaultStatusText' },
+  { command: 'reconcile', extra: { copy_checks: 20 }, title: 'settings.maintenance.reconcile', text: 'settings.maintenance.reconcileText' },
   { command: 'check_catalog', title: 'settings.maintenance.checkCatalog', text: 'settings.maintenance.checkCatalogText' },
   { command: 'drain_uploads', title: 'settings.maintenance.drainUploads', text: 'settings.maintenance.drainUploadsText' },
 ];
@@ -438,6 +458,7 @@ function ToolRow({ tool, live, busy, open }: { tool: Tool; live: Live; busy: str
 function MaintenanceCards({ live, busy, open }: { live: Live; busy: string | null; open: boolean }) {
   const { t } = useI18n();
   return <>
+    {open && <ChecksCard live={live} size={size} />}
     <section className="settings-card" aria-label={t('settings.maintenance.title')}>
       <ul className="tool-list">
         {checkTools.map((tool) => <ToolRow key={tool.command} tool={tool} live={live} busy={busy} open={open} />)}
@@ -643,6 +664,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
       }
       case 'archive': return <>
         {open && <SpaceCard live={live} />}
+        {open && <ExportCard live={live} busy={!!busy} />}
         {encryptedVault && <ArchivePasswordCard key={encryptedVault} vault={encryptedVault} live={live} busy={busy} />}
         <CheckpointCard live={live} busy={busy} open={open} />
         <section className="settings-card">
@@ -673,6 +695,8 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           </div>
           {confirmCredentials && <p className="hint">{t('settings.account.changeApiHint')}</p>}
         </section>
+        <ProxyCard live={live} />
+        <ReadSavedCard importing={!!snapshot?.saved} />
         {/* Signing out stays last, apart from the rest. */}
         <section className="settings-card">
           <h2><LogOut aria-hidden="true" />{t('settings.account.logout')}</h2>
@@ -721,8 +745,11 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
     </div>
 
     {/* Other work (cache cleanup, logout) and notices stay a short toast. */}
-    {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && busy !== 'change_archive_password' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ?<div className="toast" role="status" aria-live="polite">
-      <span>{live.notice ?? t('settings.running', { title: commandLabel(busy!) })}</span>
-    </div> : null}
+    <div className="toasts">
+      {live.downloadNotice && <NoticeToast {...live.downloadNotice} close={live.dismissDownloadNotice} />}
+      {(busy && busy !== 'offline' && busy !== 'create_checkpoint' && busy !== 'change_archive_password' && !isLightRead(busy) && !tools.some((tool) => tool.command === busy)) || live.notice ? <div className="toast" role="status" aria-live="polite">
+        <span>{live.notice ?? t('settings.running', { title: commandLabel(busy!) })}</span>
+      </div> : null}
+    </div>
   </div>;
 }

@@ -300,6 +300,7 @@ mod tests {
                 .load_finished(Err(Error::TdLib {
                     code: 404,
                     class: crate::requests::ErrorClass::Parameters,
+                    wait: None,
                 }))
                 .unwrap();
         }

@@ -31,6 +31,8 @@ Decisione del maintainer per la v1, con le motivazioni.
 
 **Messaggi sponsorizzati (§3.3).** Rischio residuo accettato. GramVault legge solo il canale privato scelto dall'utente. Secondo la documentazione pubblicitaria di Telegram gli annunci compaiono nei canali pubblici con almeno 1.000 iscritti, quindi nel perimetro di GramVault non ci sono annunci da mostrare. Se Telegram chiedesse il supporto, il §4 concede 10 giorni per adeguarsi.
 
+> Nota del 29 dicembre 2026: con l'importazione dai Messaggi salvati GramVault può leggere anche quella chat. La lettura è spenta finché l'utente non la attiva in Impostazioni, Account; poi avviene solo quando apre «Carica», «Messaggi salvati» e per i file che sceglie. Se la spegne, il programma rifiuta di leggerla e annulla l'importazione in corso. È la chat dell'utente con se stesso, non un canale. Il maintainer ha rivisto la valutazione sopra il 29 dicembre 2026 e la conferma anche per questa chat.
+
 **Trasparenza e marchio (§2.2–§2.4).** L'app e la guida dichiarano in modo visibile che GramVault usa l'API di Telegram, che non è un'app ufficiale e che non è affiliata a Telegram. Il nome non contiene «Telegram» e il logo di Telegram non compare nell'icona, nel pacchetto o nell'interfaccia.
 
 **Privacy.** I file vanno sui server di Telegram senza cifratura end-to-end: la guida lo dice prima del primo caricamento. Telegram cancella gli account inattivi con tutti i dati, per default dopo 18 mesi e con un periodo configurabile dall'utente in Telegram. La guida chiarisce che è una regola di Telegram, non di GramVault. GramVault non ha server propri, non raccoglie telemetria e non riceve dati degli utenti: un report diventa un trattamento solo se l'utente lo allega volontariamente a una issue.
@@ -53,6 +55,7 @@ Decisione del maintainer per la v1, con le motivazioni.
 | Sessione | Database e file TDLib sotto il profilo locale. La chiave del database è protetta con DPAPI su Windows | `crates/app/src/profile.rs`, `crates/platform/src/secrets.rs` |
 | Scelta archivio | Account e canale selezionati e controllati prima delle scritture. Bootstrap pubblicato e riletto | `docs/validation/BOOTSTRAP_DISCOVERY.md` |
 | Caricamento | File scelti dall'utente copiati nello staging, verificati e inviati come documenti. Conferma remota e commit precedono la visibilità nel catalogo | `docs/validation/GV-14.md`, `docs/validation/LIVE_VAULT.md` |
+| Importazione dai Messaggi salvati | Elenco letto da Telegram su richiesta. File scelti scaricati in una copia locale temporanea, poi caricati come gli altri. Originali mai modificati | `crates/app/src/vault/saved.rs`, `crates/telegram/src/saved.rs` |
 | Organizzazione | Nomi, albero, riferimenti, versioni e hash in SQLite. Eventi e checkpoint nel canale permettono la ricostruzione | `docs/PROTOCOL_V1.md`, [guida: recupero](https://mik1810.github.io/GramVault/guide/recovery) |
 | Download e apertura | Byte da Telegram a cache locale, controllo SHA-256, copia separata aperta nel programma associato | `docs/CACHE.md` |
 | Export | File e manifest su una destinazione scelta dall'utente, verificabili offline | `docs/FOLDERS.md`, [guida: backup ed export](https://mik1810.github.io/GramVault/guide/backup) |

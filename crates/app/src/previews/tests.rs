@@ -216,7 +216,15 @@ async fn the_window_takes_each_picture_once() {
     let version = asked().version;
     let (turn, send) = pictures.begin();
     let listed = pictures
-        .look(turn, fake.clone(), vec![asked()], &root, true)
+        .look(
+            turn,
+            fake.clone(),
+            -100,
+            vec![5],
+            |messages| all_found(messages, &[asked()]),
+            &root,
+            true,
+        )
         .await;
     assert!(send.send(listed.unwrap()).is_ok());
     assert_eq!(
@@ -250,4 +258,54 @@ async fn the_window_takes_each_picture_once() {
     );
     drop(dropped);
     assert_eq!(pictures.listed().await, None);
+}
+
+#[test]
+fn the_saved_messages_are_known_by_the_message() {
+    let film = |id: i64, chat: i64, size: u64| {
+        json!({"@type":"message","id":id,"chat_id":chat,"date":1,"content":{"@type":"messageVideo","video":{
+            "video":{"id":7,"size":900},"minithumbnail":{"data":"/9j/4AA="},
+            "thumbnail":{"format":{"@type":"thumbnailFormatJpeg"},"file":{"id":8,"expected_size":size}}}}})
+    };
+    let messages = [
+        film(1, 42, 900),
+        film(2, 43, 900),
+        film(3, 42, MAX_READ + 1),
+        Value::Null,
+    ];
+    let found = saved_found(&messages, 42);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].version, found[0].file), (1, 8));
+    assert_eq!(found[0].small.as_deref(), Some("/9j/4AA="));
+}
+
+#[tokio::test]
+async fn a_file_of_this_pc_shows_its_picture_and_a_stuck_one_only_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"content").unwrap();
+        path
+    };
+    let (good, text, stuck) = (file("a.jpg"), file("b.txt"), file("stuck.jpg"));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let pictures = LocalPictures::new(Arc::new(move |path: &Path| {
+        if path.ends_with("stuck.jpg") {
+            let _ = held.lock().unwrap().recv();
+        }
+        Some(picture(JPEG, 10))
+    }));
+    assert_eq!(pictures.picture(good.clone()).await.as_deref(), Some(JPEG));
+    assert_eq!(pictures.picture(text).await, None);
+    assert_eq!(pictures.picture(dir.path().join("gone.jpg")).await, None);
+    assert_eq!(pictures.picture(dir.path().to_owned()).await, None);
+    // One that never ends leaves the other turn to the rest.
+    let limit = Duration::from_millis(50);
+    assert_eq!(pictures.within(limit, stuck).await, None);
+    assert_eq!(pictures.turns.available_permits(), LOCAL_AT_ONCE - 1);
+    assert_eq!(pictures.picture(good).await.as_deref(), Some(JPEG));
+    drop(release);
+    let bad = LocalPictures::new(Arc::new(|_| Some(picture(b"<svg>", 10))));
+    assert_eq!(bad.picture(file("c.jpg")).await, None);
 }

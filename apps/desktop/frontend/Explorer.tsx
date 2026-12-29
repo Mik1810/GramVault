@@ -1,11 +1,12 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download,
   File, Folder as FolderIcon, FolderOpen, FolderPlus, History, Home, Loader2, PanelRight, Play, RotateCw,
-  Search, Settings, Share2, Trash2, Upload, VideoOff, X,
+  Search, Settings, Trash2, Upload, VideoOff, X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Entry, FileEntry, Folder } from './demo';
 import { fileIcon } from './fileIcons';
+import type { FolderSize } from './folderSizes';
 import { decoderMissing, decoderText, mediaKind, type Package } from './media';
 import { isWindows, packagedAs } from './platform';
 import { Player } from './Player';
@@ -288,7 +289,7 @@ const LIST_MIN_WIDTH = 240;
 const FILM_WIDTH = 440;
 
 type DetailsProps = {
-  entry: Entry | undefined; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void;
+  entry: Entry | undefined; folderSize?: FolderSize; many?: number; clear: () => void; locate?: () => void; download?: (id: string) => void;
   /** Opens the versions of a file (#115). */
   versions?: (id: string) => void;
   /** The archive whose files can be played now (#117). */
@@ -297,7 +298,7 @@ type DetailsProps = {
   onPlayer: (kind: 'video' | 'audio' | null) => void;
 };
 
-function Details({ entry, many = 0, clear, locate, download, versions, playFrom, onPlayer }: DetailsProps) {
+function Details({ entry, folderSize, many = 0, clear, locate, download, versions, playFrom, onPlayer }: DetailsProps) {
   const [playing, setPlaying] = useState<string | null>(null);
   const kind = entry?.kind === 'file' && playFrom && many <= 1 ? mediaKind(entry.name) : null;
   const media = kind === 'video' || kind === 'audio' ? entry?.name : undefined;
@@ -331,6 +332,10 @@ function Details({ entry, many = 0, clear, locate, download, versions, playFrom,
         <h2 title={entry.name}>{entry.name}</h2>
         <dl>
           <div><dt>{t('explorer.columns.type')}</dt><dd>{kindLabel(entry)}</dd></div>
+          {entry.kind === 'folder' && folderSize && <>
+            <div><dt>{t('explorer.columns.size')}</dt><dd>{size(folderSize.bytes)}</dd></div>
+            <div><dt>{t('explorer.contains')}</dt><dd>{t('explorer.containsFiles', { count: folderSize.files })}</dd></div>
+          </>}
           {entry.kind === 'file' && <>
             <div><dt>{t('explorer.columns.size')}</dt><dd>{size(entry.bytes)}</dd></div>
             {'version' in entry ? <div><dt>{t('explorer.version')}</dt><dd>{entry.version}</dd></div> : <div><dt>{t('explorer.revision')}</dt><dd>{entry.revision}</dd></div>}
@@ -370,6 +375,8 @@ type ExplorerProps = Omit<TreeProps, 'active' | 'folder' | 'highlight'> & {
   search: (query: string) => void;
   /** Search results: the entry where the names that contain the text further on begin, after a divider row. */
   insideAt?: number | null;
+  /** The folders of the list whose size is known. */
+  folderSizes?: ReadonlyMap<string, FolderSize>;
   /** Search results: the part of each name that matches, as UTF-16 offsets. */
   matches?: ReadonlyMap<string, readonly [number, number]>;
   ascending?: boolean;
@@ -587,7 +594,7 @@ function MarkedName({ name, range }: { name: string; range?: readonly [number, n
 
 const NOTHING: readonly Entry[] = [];
 
-export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, versions, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
+export function Explorer({ notice, path, shown, selectedId, select, selectedIds, selectMany, query, search, insideAt, matches, folderSizes, ascending = true, sort, sortKey, descending = false, sortBy, live, switchArchive, more, loadingMore, total, reload, loading, error, editor, mode, openTrash, trashView, activate, download, versions, moveTo, playFrom, dropTarget, settings, syncMark, renaming, rename, connection, archives, transfers, contextMenu, archiveName, ...tree }: ExplorerProps) {
   const [fileView, setFileView] = useState(storedFileView);
   const grid = fileView !== 'list';
   const [sideWidth, setSideWidth] = useState(() => storedWidth(SIDEBAR));
@@ -948,6 +955,12 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     onClick: (event: ReactMouseEvent) => { pendingFocus.current = null; if (!consumeClick() && !bandClick.current) choose(entry, event); },
     onDoubleClick: (event: ReactMouseEvent) => { if (event.target !== event.currentTarget) open(entry); },
   });
+  /** A folder's size is a sum: dimmer than those of the files. */
+  const sizeCell = (entry: Entry) => {
+    if (entry.kind === 'file') return <td className="numeric">{size(entry.bytes)}</td>;
+    const known = folderSizes?.get(entry.id);
+    return <td className="numeric muted">{known ? size(known.bytes) : ''}</td>;
+  };
   const renameField = (entry: Entry) => <RenameField name={entry.name} folder={entry.kind === 'folder'} done={(name, restoreFocus) => {
     if (restoreFocus) {
       pendingFocus.current = { kind: 'row', key: listKey, id: entry.id };
@@ -995,7 +1008,6 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
           <span className="separator" />
           <button className="command" disabled><Download aria-hidden="true" />{t('commands.download')}</button>
           <button className="command icon-only" disabled data-tip={t('commands.delete')}><Trash2 aria-hidden="true" /><span className="sr-only">{t('commands.delete')}</span></button>
-          <button className="command" disabled><Share2 aria-hidden="true" />{t('commands.export')}</button>
         </Commands>}
         <ViewMenu view={fileView} setView={(view) => { setFileView(view); saveFileView(view); }} disabled={transfers?.active}
           sortKey={sortKey} descending={descending} sortBy={sortBy} />
@@ -1153,7 +1165,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
                 <td><div className="entry-name editing"><EntryIcon entry={entry} />{renameField(entry)}</div></td>
                 {!live && <td />}
                 <td className="muted">{kindLabel(entry)}</td>
-                <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
+                {sizeCell(entry)}
                 {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr> : <tr key={entry.id} {...entryState(entry)}>
@@ -1162,7 +1174,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
                 </button></td>
                 {!live && <td>{entry.modified ? date.format(new Date(entry.modified)).replace(', ', ' ') : ''}</td>}
                 <td className="muted">{kindLabel(entry)}</td>
-                <td className="numeric">{entry.kind === 'file' ? size(entry.bytes) : ''}</td>
+                {sizeCell(entry)}
                 {live && <td className="muted">{uploaded(entry)}</td>}
                 <td>{entry.kind === 'file' ? <FileStatus status={entry.status} /> : ''}</td>
               </tr>;
@@ -1178,7 +1190,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
 
       {details && <PaneResize pane={DETAILS} width={paneWidth} resize={resizePane} className="details-resize"
         label={t('explorer.detailsWidth')} tip={t('explorer.detailsWidthTip')} room={detailsRoom} />}
-      {details && <Details entry={count > 1 ? undefined : picked} many={count > 1 ? count : 0} clear={() => select(null)} download={download} versions={versions} playFrom={playFrom} onPlayer={setPlayer}
+      {details && <Details entry={count > 1 ? undefined : picked} folderSize={picked && folderSizes?.get(picked.id)} many={count > 1 ? count : 0} clear={() => select(null)} download={download} versions={versions} playFrom={playFrom} onPlayer={setPlayer}
         locate={live && query.trim() && picked ? () => navigate(picked.parentId!) : undefined} />}
 
       <footer className="statusbar">

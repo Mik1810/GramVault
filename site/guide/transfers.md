@@ -21,7 +21,13 @@ On a row that failed or is still waiting you can:
 - **Retry** queues the same change again, checked against the current state of the archive;
 - **Cancel** stops it before it is confirmed. A file that already reached the channel is left untouched.
 
-Downloads in progress and waiting are listed too; a waiting download can be removed from the queue.
+Downloads in progress and waiting are listed too. **Cancel** works on both.
+
+## Import from the Saved Messages <Badge type="tip" text="1.10+" /> {#import}
+
+An [import from your Saved Messages](./uploading#saved-messages) is one row, with one file or with a hundred: how many files are done, how many MB, and the time left. **Pause** and **Cancel** apply to the whole import.
+
+<img class="shot" src="/images/transfers-import.png" alt="Transfers: an import from the Saved Messages in one row, with Pause and Cancel">
 
 ## Left out <Badge type="tip" text="1.4+" /> {#left-out}
 

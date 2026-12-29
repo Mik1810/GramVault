@@ -2,6 +2,86 @@
 
 All notable changes to GramVault are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are published on the [Releases page](https://github.com/Mik1810/GramVault/releases).
 
+## [Unreleased]
+
+## [1.10.0] - 2026-12-29
+
+### Added
+
+- **Archive check** in Settings, Maintenance. A quick check looks at the list of
+  files and at whether each one is still on Telegram, without downloading
+  anything; a full one also downloads every file and compares its content. Missing,
+  damaged and unchecked files are listed apart, each check shows its date, and one
+  that was stopped goes on with what is left. It can run by itself every week or
+  every month while GramVault is open; nothing is ever repaired or deleted (#124).
+- **Proxy for Telegram**, for networks that block it: MTProto, SOCKS5 or HTTP, from
+  a link or typed by hand. It is in Settings, Account, and also on the opening
+  screen and before the sign-in. GramVault tries it before saving it, keeps it
+  encrypted on this PC, and never goes back to a direct connection by itself.
+- **Import from Saved Messages**, off until you turn it on in Settings, Account:
+  before that GramVault does not read that chat, and turning it off cancels an import
+  in progress. **Upload**, **Saved Messages** then lists the files of
+  your Saved Messages, newest first, and brings the ones you choose into the open
+  folder, from a list or a grid with thumbnails. It runs in the background, as one row
+  in Transfers with its progress and the time left, can be paused, and goes on after
+  GramVault is closed. Names can be changed first; the originals stay on Telegram.
+  Files sent as documents are downloaded once and then copied by Telegram itself,
+  with nothing to upload; encrypted archives, photos, videos and audio are uploaded.
+- **Folder sizes**: the list shows how much each folder holds, subfolders
+  included, and the Details pane also says how many files. Trash and earlier
+  versions are not counted.
+- **Exports resume by themselves**: after closing GramVault, or when the drive was
+  disconnected, an export goes on from where it was.
+
+### Changed
+
+- **What a sync changes** is shown by folder, in a list or a grid with thumbnails made
+  from the files on this PC and not kept. Skipped files are in one line that opens.
+- **Two PCs wrote at the same time** has the same list and grid with thumbnails, by
+  folder. The changes that cannot be recovered are at the end, with the reason.
+- Adding a folder to sync, choosing where it goes in the archive and what it leaves
+  out are in clearer windows.
+- **Upload** is one button in the toolbar, with a menu for files, a folder or the
+  Saved Messages.
+- **Export** moved from the toolbar to Settings, Archive. The export is started,
+  followed and cancelled there.
+
+### Fixed
+
+- A file deleted from the channel while GramVault was closed is now found: the
+  check asks Telegram's servers instead of trusting what this PC remembers (#124).
+
+- An export says it is complete only when every file is there and matches its
+  fingerprint; otherwise the notice names the files that are missing or
+  different. Before, it always reported success (#122).
+- A notice about something that ended while Settings was open is shown when you
+  go back to the files, and one already closed does not come back.
+- If the connection drops while you open a file or export the archive, GramVault
+  keeps responding. The export resumes when the connection is back; opening a file
+  stops after two minutes with a clear message (#136).
+- GramVault keeps responding while a large file is written and checked at the end
+  of a download or an export. Before, it could stop answering for many seconds.
+- GramVault keeps responding when the folder of a download or an export is on a
+  network drive that does not answer, as when that computer is off. A queued
+  download, or an export already started, goes on when the folder is back.
+  Cancelling or closing the archive meanwhile leaves no incomplete file (#137).
+- The same for synced folders and uploads from a network drive. A sync whose
+  folder is out of reach stops and says so, and the automatic one tries its
+  files again later; before, it called them changed and could skip them.
+- GramVault keeps responding while a folder with thousands of files is being
+  queued for upload; before, it stopped answering until all of them were. If it
+  is closed meanwhile, the rest is queued when the archive opens again.
+- Uploading many files no longer makes GramVault stop responding for several
+  seconds at a time.
+- A file whose upload was cancelled halfway can be uploaded again. Before, it stayed
+  on "Preparing the file" for ever; files already stuck this way start again.
+- **Cancel** and the other commands no longer wait up to ten seconds while large
+  files are uploaded.
+- With several files uploaded together, Transfers shows the progress of each one.
+  Before, it said "Checking on the channel" while they were still being sent.
+- During an export of many small files GramVault keeps responding, and queued
+  downloads no longer wait for the export to end.
+
 ## [1.9.0] - 2026-12-26
 
 ### Added

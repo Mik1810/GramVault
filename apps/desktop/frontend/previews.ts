@@ -1,6 +1,8 @@
 // Small pictures of photos, films and PDFs in the grid (#121): which files have
 // one, the choices in Settings, and what is held while the window is open.
 
+import type { SavedFile } from './savedFiles';
+
 export type PictureKind = 'photo' | 'film' | 'page';
 
 /** The same extensions as `previews.rs`, which makes the pictures. */
@@ -16,6 +18,11 @@ export function pictureKind(name: string): PictureKind | null {
   if (dot < 1) return null;
   const extension = name.slice(dot + 1).toLowerCase();
   return (Object.keys(KINDS) as PictureKind[]).find((kind) => KINDS[kind].includes(extension)) ?? null;
+}
+
+/** Whether Telegram may have a small picture of this file of the Saved Messages. */
+export function savedPicture(file: SavedFile): boolean {
+  return file.kind === 'document' ? pictureKind(file.name ?? '') !== null : file.kind !== 'audio' && file.kind !== 'voice';
 }
 
 /** How a picture sits in its cell: filling it, cut at the edges, or whole. */

@@ -72,6 +72,7 @@ codes! {
     ArchiveInUse = "archive_in_use",
     ArchiveTitleInvalid = "archive_title_invalid",
     NoSavedChannel = "no_saved_channel",
+    SavedMessagesOff = "saved_messages_off",
     ChannelNotArchive = "channel_not_archive",
     ChannelManyArchives = "channel_many_archives",
     ChannelNotEmpty = "channel_not_empty",
@@ -121,6 +122,7 @@ codes! {
     SourceUnreadable = "source_unreadable",
     SourceChanged = "source_changed",
     ArchiveFileChanged = "archive_file_changed",
+    SyncFolderAway = "sync_folder_away",
     SyncFolderLink = "sync_folder_link",
     SyncFolderReserved = "sync_folder_reserved",
     SyncFolderOverlaps = "sync_folder_overlaps",
@@ -163,6 +165,10 @@ codes! {
     LogoutFirst = "logout_first",
     TelegramNotClosed = "telegram_not_closed",
     CredentialsNotSaved = "credentials_not_saved",
+    ProxyInvalid = "proxy_invalid",
+    ProxyNoAnswer = "proxy_no_answer",
+    ProxyRefused = "proxy_refused",
+    ProxyNotSaved = "proxy_not_saved",
     PickerFailed = "picker_failed",
     OpenBrowserFailed = "open_browser_failed",
     InstalledOnly = "installed_only",
@@ -294,6 +300,7 @@ impl From<CommandError> for UserError {
             | E::RelativePath
             | E::CopyChecks
             | E::CheckpointEvery
+            | E::CheckEvery
             | E::Confirmation
             | E::ArchiveDescription => Code::InvalidRequest,
             E::StaleChallenge => Code::AuthChanged,
@@ -311,6 +318,7 @@ impl From<CommandError> for UserError {
             }
             E::NoDownloads => Code::NoDownloadsFolder,
             E::NoSavedChannel => Code::NoSavedChannel,
+            E::SavedMessagesOff => Code::SavedMessagesOff,
             E::NoVaultInChannel => Code::ChannelNotArchive,
             E::ManyVaults => Code::ChannelManyArchives,
             E::StillSyncing => Code::TelegramSyncing,
@@ -339,6 +347,7 @@ impl From<TelegramError> for UserError {
             E::TdLib { code: 429, .. } => Code::TooManyAttempts,
             E::TdLib { class, .. } => match class {
                 ErrorClass::ApiCredentials => Code::ApiCredentialsRefused,
+                ErrorClass::ProxyCredentials => Code::ProxyRefused,
                 ErrorClass::Permission => Code::NoPermission,
                 ErrorClass::Retry => Code::TelegramSlow,
                 ErrorClass::Authentication | ErrorClass::Parameters | ErrorClass::Other => {
@@ -624,6 +633,7 @@ impl From<VaultError> for UserError {
             E::Lock(_) => Code::ArchiveInUse,
             E::Paths(_) | E::Io => Code::LocalFiles,
             E::Pending => Code::UploadsPending,
+            E::NoConnection => Code::Offline,
             E::KeyStorage => Code::ArchiveKeyStorage,
             E::RecoveryIncomplete => Code::ArchiveRestoreIncomplete,
             E::NotBehind => Code::ArchiveNotBehind,

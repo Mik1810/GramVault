@@ -34,11 +34,17 @@ mod sync_flow;
 #[path = "support/reconcile_flow.rs"]
 mod reconcile_flow;
 
+#[path = "support/checks_flow.rs"]
+mod checks_flow;
+
 #[path = "support/versions_flow.rs"]
 mod versions_flow;
 
 #[path = "support/compat_flow.rs"]
 mod compat_flow;
+
+#[path = "support/crash_flow.rs"]
+mod crash_flow;
 
 use fake::{Clock, Fake, Mode};
 use gramvault_app::{
@@ -89,8 +95,21 @@ fn file_hash() -> Hash256 {
     Hash256::from_bytes(Sha256::digest(FILE).into())
 }
 
+/// The directory of a fixture: removed by the process that made it, not by
+/// one that only works in it (#125).
+struct Home {
+    path: PathBuf,
+    _owner: Option<tempfile::TempDir>,
+}
+
+impl Home {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 struct Rig {
-    dir: tempfile::TempDir,
+    dir: Home,
     catalog: Catalog,
     seed: VaultSeed,
     clock: Clock,
@@ -103,7 +122,22 @@ impl Rig {
     }
 
     async fn with_recipient(recipient_sha256: Option<Hash256>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let owner = tempfile::tempdir().unwrap();
+        let mut rig = Self::attach(Home {
+            path: owner.path().to_path_buf(),
+            _owner: Some(owner),
+        });
+        rig.seed.recipient_sha256 = recipient_sha256;
+        rig.catalog
+            .handle()
+            .create_local_vault(rig.seed.clone())
+            .await
+            .unwrap();
+        rig
+    }
+
+    /// Opens what `dir` holds, as a process starting there would.
+    fn attach(dir: Home) -> Self {
         let catalog = Self::open_catalog(dir.path());
         let clock = Clock::default();
         let fake = Fake::open(dir.path().join("remote.json"), clock.clone());
@@ -115,13 +149,8 @@ impl Rig {
             writer_id: WriterId::from_uuid(uuid(3)).unwrap(),
             genesis_hash: Hash256::from_bytes([1; 32]),
             policy: VaultPolicy::default(),
-            recipient_sha256,
+            recipient_sha256: None,
         };
-        catalog
-            .handle()
-            .create_local_vault(seed.clone())
-            .await
-            .unwrap();
         Self {
             dir,
             catalog,
@@ -129,6 +158,12 @@ impl Rig {
             clock,
             fake,
         }
+    }
+
+    /// Closes everything and leaves the directory to another process.
+    fn leave(self) -> Home {
+        self.catalog.close().unwrap();
+        self.dir
     }
 
     fn open_catalog(dir: &Path) -> Catalog {

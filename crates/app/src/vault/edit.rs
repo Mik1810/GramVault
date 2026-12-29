@@ -238,6 +238,7 @@ impl LiveVault {
         let mut closed = 0;
         for job in self.handle().active_jobs(self.vault()).await? {
             if job.kind == gramvault_catalog::jobs::JobKind::Import
+                && !self.importing.borrow().contains(&job.job_id)
                 && importer.summary(job.job_id).await?.pending == 0
             {
                 closed += 1;

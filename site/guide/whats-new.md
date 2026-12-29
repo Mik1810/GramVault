@@ -1,0 +1,44 @@
+# What's new in 1.10
+
+The new things in GramVault 1.10, and where to find them. For every change, see the [changelog](https://github.com/Mik1810/GramVault/blob/main/CHANGELOG.md).
+
+## Import from your Saved Messages
+
+Bring the files you sent to yourself on Telegram into the archive, without looking for them one by one. The originals stay where they are.
+
+It is off at first: turn on **Saved Messages** in **Settings**, **Account**, then choose **Upload**, **Saved Messages**.
+
+<img class="shot" src="/images/import-saved.png" alt="Choosing files from the Saved Messages">
+
+[How to import](./uploading#saved-messages)
+
+## Archive check
+
+See whether every file of the archive is still on Telegram and intact, when you ask or by itself every week or month. It is in **Settings**, **Maintenance**.
+
+<img class="shot" src="/images/settings-maintenance.png" alt="Maintenance: the archive check, with its three rows">
+
+[What it checks](./settings#archive-check)
+
+## Proxy for Telegram
+
+For networks that block Telegram: MTProto, SOCKS5 or HTTP, from a link or typed by hand. It is in **Settings**, **Account**, and also before you sign in.
+
+<img class="shot" src="/images/proxy.png" alt="Adding a proxy for Telegram">
+
+[How to set it up](./settings#proxy)
+
+## Folder sizes
+
+The list shows how much each folder holds, subfolders included; **Details** also says how many files. See [Files and folders](./files).
+
+<img class="shot" src="/images/explorer.png" alt="The file list, with the size of each folder">
+
+## Exports that go on by themselves
+
+An export stopped halfway, because GramVault was closed or the drive was removed, goes on by itself when the archive is open again or the drive is back. See [Backup and export](./backup#export-the-archive).
+
+## Clearer windows
+
+- **Upload** is one button, with a menu for files, folders and the Saved Messages.
+- [Two PCs wrote at the same time](./recovery#two-pcs-at-the-same-time), what a [sync](./sync) will change and the [earlier versions](./files#earlier-versions) of a file use the same kind of window. The first two can also show the files as a grid.

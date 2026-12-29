@@ -276,7 +276,7 @@ pub fn new_folder(vault: Uuid, root: NodeId, name: &LogicalName) -> (Command, No
             chain: Vec::new(),
             content: Content::Folder,
         }],
-        watch: Vec::new(),
+        ..Block::default()
     };
     (
         Command::SyncStep {
@@ -618,9 +618,11 @@ pub fn scan(
 ) -> Result<Plan, UserError> {
     let folder = folder(archive, id)?;
     // It may have become a link, or moved, since it was added.
-    let metadata = std::fs::symlink_metadata(&folder.source)
-        .map_err(|error| UserError::new(Code::SourceMissing).detail(error))?;
-    if !metadata.is_dir() {
+    let look = || {
+        std::fs::symlink_metadata(&folder.source)
+            .map_err(|error| UserError::new(Code::SyncFolderAway).detail(error))
+    };
+    if !look()?.is_dir() {
         return Err(UserError::new(Code::SyncFolderLink));
     }
     let beside = archive.folder()?;
@@ -638,7 +640,9 @@ pub fn scan(
         cancel,
         &mut |count| seen.store(count, Ordering::Relaxed),
     )
-    .map_err(scan_error)?;
+    .map_err(|error| look().err().unwrap_or_else(|| scan_error(error)))?;
+    // Gone meanwhile, what was found tells nothing of the files.
+    look()?;
     // Losing this only means a rename is uploaded as a new file, and that a
     // file held after a restore is let go at a later check.
     let mut lost = None;
@@ -737,6 +741,10 @@ where
         let progressed = !result.handled.is_empty() || !result.finished.is_empty();
         run.record(&result);
         report(&run);
+        // What is not queued yet stays for the next sync.
+        if result.away {
+            return Err(UserError::new(Code::SyncFolderAway));
+        }
         if !queuing || !progressed {
             tokio::time::sleep(pause).await;
         }
@@ -1151,6 +1159,20 @@ impl Jobs {
             }
         }
         status
+    }
+
+    /// Where on this PC the file `relative` of the preview shown is; None for
+    /// any other path, or once the preview is closed.
+    pub fn source(&self, vault: VaultId, preview: u64, relative: &str) -> Option<PathBuf> {
+        let job = self.lock();
+        let job = job.as_ref()?;
+        let Phase::Ready(plan) = &job.phase else {
+            return None;
+        };
+        (job.vault == vault && job.preview == preview)
+            .then(|| plan.items.iter().find(|item| item.relative == relative))
+            .flatten()
+            .map(|item| item.source.clone())
     }
 
     /// Part of the changes of a preview, or of what was left out (`skipped`).

@@ -7,7 +7,10 @@ use super::{
     plan::{Change, ParentRef, Plan},
 };
 use gramvault_domain::{NodeId, OperationId};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+};
 use uuid::Uuid;
 
 /// More is queued only while fewer operations than this are on their way. A
@@ -38,6 +41,8 @@ struct Named {
 
 #[derive(Debug, Default)]
 pub struct Run {
+    /// The synced folder.
+    source: PathBuf,
     queue: VecDeque<Entry>,
     /// The block sent and not yet answered.
     sent: Vec<Entry>,
@@ -79,6 +84,7 @@ fn chain(plan: &Plan, mut node: NodeId) -> Vec<Link> {
 impl Run {
     pub fn new(plan: &Plan) -> Self {
         let mut run = Self {
+            source: plan.source.clone(),
             files: plan.items.len() as u64,
             bytes: plan.bytes,
             // Not those that could not be read, or with an edit on its way.
@@ -220,6 +226,7 @@ impl Run {
             .min(self.queue.len());
         self.sent = self.queue.drain(..room).collect();
         Some(Block {
+            source: Some(self.source.clone()),
             entries: self.sent.clone(),
             watch: self.outstanding.clone(),
         })

@@ -1,5 +1,6 @@
 use super::{
     Prepared, StagedFile, Stager, StagingError,
+    reach::{Found, Reach},
     retry::{RetryDecision, RetryPolicy},
     staging::Snapshot,
 };
@@ -23,7 +24,7 @@ use gramvault_protocol::{
     caption::Marker,
     scalars::{ChatId, RemoteLocator, WireInt},
 };
-use std::{future::Future, time::Instant};
+use std::{collections::HashSet, future::Future, path::Path, sync::Arc, time::Instant};
 
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
@@ -80,6 +81,9 @@ pub enum UploadStep {
     /// As above, but the room depends on a send whose outcome is unknown,
     /// which may never end: the files behind need not wait.
     WaitingForUnresolved,
+    /// The folder of the file does not answer: ask again in a moment. The
+    /// saved state is unchanged.
+    WaitingForSource,
 }
 
 #[derive(Clone)]
@@ -88,6 +92,11 @@ pub struct UploadService {
     vault: VaultId,
     stager: Stager,
     retry: RetryPolicy,
+    /// The folders of the files to upload, asked before they are read. Only
+    /// who shares them comes back later: without, the answer is waited for.
+    folders: Option<Arc<Reach>>,
+    /// Uploads the user paused: nothing more of them is sent.
+    held: Arc<HashSet<OperationId>>,
 }
 
 impl UploadService {
@@ -97,6 +106,49 @@ impl UploadService {
             vault,
             stager,
             retry: RetryPolicy::default(),
+            folders: None,
+            held: Arc::default(),
+        }
+    }
+
+    pub fn with_held(mut self, held: HashSet<OperationId>) -> Self {
+        self.held = Arc::new(held);
+        self
+    }
+
+    /// Whether `op` waits for the user, and not only to be sent.
+    pub(crate) fn holds(&self, op: &OperationSnapshot) -> bool {
+        self.held.contains(&op.intention.command.operation_id) && op.can_be_held()
+    }
+
+    /// Shares what is known of the folders with who else looks at them.
+    pub(crate) fn with_folders(mut self, folders: Arc<Reach>) -> Self {
+        self.folders = Some(folders);
+        self
+    }
+
+    /// None while `folder` does not answer: to be asked again later.
+    pub(crate) async fn look(&self, folder: &Path) -> Option<Found> {
+        match &self.folders {
+            Some(folders) => folders.look(folder, false).await,
+            None => Reach::default().look(folder, true).await,
+        }
+    }
+
+    /// Looks at the folder of `source` before the file is read, as reading
+    /// holds the queue and the commands. None when it can be read now.
+    async fn wait_for_source(
+        &self,
+        op: &OperationSnapshot,
+        source: &Path,
+    ) -> Result<Option<UploadStep>, UploadError> {
+        let Some(folder) = source.parent() else {
+            return Ok(None);
+        };
+        match self.look(folder).await {
+            None => Ok(Some(UploadStep::WaitingForSource)),
+            Some(Found::Away) => self.fail_staging(op, StagingError::Io).await.map(Some),
+            Some(Found::Folder | Found::Other) => Ok(None),
         }
     }
 
@@ -176,6 +228,12 @@ impl UploadService {
                     op = self.change(&op, OperationChange::BeginPreparation).await?;
                 }
                 let stager = self.stager.clone().for_blob(blob(&op)?);
+                // A copy already made is all it needs.
+                if !stager.has_copy(id)
+                    && let Some(step) = self.wait_for_source(&op, &source).await?
+                {
+                    return Ok(step);
+                }
                 crate::debug_marks::mark("prepare_begin", id);
                 let original = source.clone();
                 let result = tokio::task::spawn_blocking(move || stager.prepare_any(id, &source))
@@ -360,6 +418,11 @@ impl UploadService {
         // The first part carries the picture of the whole file (#121).
         let whole = (part.index == 1).then(|| source.clone());
         let stager = self.stager.clone().for_blob(blob(&op)?);
+        if stager.part_bytes_on_disk(id, part.index) == 0
+            && let Some(step) = self.wait_for_source(&op, &source).await?
+        {
+            return Ok(step);
+        }
         let part_stager = stager.clone();
         let staged = tokio::task::spawn_blocking(move || {
             // A restart, or a copy that could not be removed, must not keep
@@ -767,19 +830,62 @@ impl UploadService {
     pub async fn settle(&self, id: OperationId, transport: &impl RemoteBackend) -> Option<bool> {
         let op = self.catalog.operation(self.vault, id).await.ok()?;
         let temporary = last_send(&op)?;
-        let caption = match op.part_in_flight() {
-            Some(part) => self.part_caption(&op, part.index, part.stored.is_some()),
-            None => self.data_document(&op).await.map(|sent| sent.caption),
-        }
-        .ok()?;
+        self.stop(op, temporary, transport).await
+    }
+
+    /// Stops what a closed operation may still be sending, with 0 for a
+    /// temporary id never heard of. Then its content is free to be uploaded
+    /// again: one that had arrived stays on the channel, used by nothing.
+    async fn stop(
+        &self,
+        op: OperationSnapshot,
+        temporary: i64,
+        transport: &impl RemoteBackend,
+    ) -> Option<bool> {
+        let id = op.intention.command.operation_id;
+        let caption = self.sent_caption(&op).await.ok()?;
         let chat = self.chat().await.ok()?;
         let stopped = transport.cancel(chat, temporary, &caption).await.ok()?;
+        if in_doubt(&op) {
+            self.change(&op, OperationChange::SendStopped).await.ok()?;
+        }
         let stager = self.stager.clone();
         // One still open, as TDLib may have it for a moment, goes next time.
         if let Ok(Ok(())) = tokio::task::spawn_blocking(move || stager.remove_all(id)).await {
             self.stager.note_released();
         }
         Some(stopped)
+    }
+
+    /// Stops what Telegram is sending of an open operation, to send it again
+    /// later: TDLib goes on from the bytes it had sent. True when it was
+    /// stopped; false when there was nothing to stop, as for a file that has
+    /// just arrived; None when that is not known.
+    pub async fn hold(&self, id: OperationId, transport: &impl RemoteBackend) -> Option<bool> {
+        let op = self.catalog.operation(self.vault, id).await.ok()?;
+        if !op.sends_data() {
+            return Some(false);
+        }
+        let temporary = match op.part_in_flight() {
+            Some(part) => part.temporary_message_id,
+            None => op.transfer.as_ref()?.temporary_message_id,
+        };
+        let caption = self.sent_caption(&op).await.ok()?;
+        let chat = self.chat().await.ok()?;
+        let temporary = temporary.unwrap_or(0);
+        let stopped = transport.cancel(chat, temporary, &caption).await.ok()?;
+        if stopped {
+            self.change(&op, OperationChange::SendHeld).await.ok()?;
+        }
+        Some(stopped)
+    }
+
+    /// The caption of the document being sent.
+    async fn sent_caption(&self, op: &OperationSnapshot) -> Result<String, UploadError> {
+        match op.part_in_flight() {
+            Some(part) => self.part_caption(op, part.index, part.stored.is_some()),
+            None => Ok(self.data_document(op).await?.caption),
+        }
     }
 
     /// Whether an operation is closed while its last send may still go on.
@@ -803,11 +909,22 @@ impl UploadService {
 
     /// Gives back the space of cancelled or failed sends that could not be
     /// settled at once, as without a connection. The first one left unknown
-    /// ends the round: the others would wait for an answer in turn.
+    /// ends the round: the others would wait for an answer in turn. Also
+    /// those without a copy, when another upload waits for their content.
     pub async fn settle_closed(&self, transport: &impl RemoteBackend) {
         for id in self.unsettled().await {
             if self.settle(id, transport).await.is_none() {
-                break;
+                return;
+            }
+        }
+        let blocking = self.catalog.blocking_sends(self.vault).await;
+        for id in blocking.unwrap_or_default() {
+            let Ok(op) = self.catalog.operation(self.vault, id).await else {
+                return;
+            };
+            let temporary = last_send(&op).unwrap_or(0);
+            if in_doubt(&op) && self.stop(op, temporary, transport).await.is_none() {
+                return;
             }
         }
     }
@@ -827,7 +944,7 @@ impl UploadService {
     async fn wait_for_room(&self, id: OperationId, bytes: u64, own: u64) -> Option<UploadStep> {
         let at = self.snapshot().await?;
         let mut reclaimable = own;
-        // Held by sends whose outcome is unknown.
+        // Held by sends whose outcome is unknown, or that the user paused.
         let mut unresolved = 0_u64;
         for (&owner, &size) in &at.used {
             let Some(other) = owner.filter(|other| *other != id) else {
@@ -866,6 +983,7 @@ impl UploadService {
                         op.state,
                         OperationState::DataUnknown | OperationState::EventUnknown
                     )
+                    || self.holds(&op)
                 {
                     unresolved = unresolved.saturating_add(freed);
                 }
@@ -950,6 +1068,15 @@ impl UploadService {
 
 fn closed(op: &OperationSnapshot) -> bool {
     matches!(op.state, OperationState::Failed | OperationState::Cancelled)
+}
+
+/// Whether the data of a cancelled operation may still reach the channel.
+fn in_doubt(op: &OperationSnapshot) -> bool {
+    op.state == OperationState::Cancelled
+        && op
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.phase == TransferState::Unknown)
 }
 
 /// True for a failed or cancelled operation that has no send going on: it

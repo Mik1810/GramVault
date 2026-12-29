@@ -118,6 +118,7 @@ impl Memory {
 }
 
 pub fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    crate::transfers::reach::touch(path);
     let metadata = fs::symlink_metadata(path).ok()?;
     let time = metadata
         .modified()

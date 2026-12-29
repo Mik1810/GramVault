@@ -46,7 +46,7 @@ async fn settle(rig: &Rig) {
 }
 
 /// A small archive with folders, files, a trashed file and their versions.
-async fn archive(rig: &Rig) -> NodeId {
+pub(super) async fn archive(rig: &Rig) -> NodeId {
     let src = rig.path("Photos");
     fs::create_dir_all(src.join("2026")).unwrap();
     fs::write(src.join("cover.jpg"), b"cover bytes").unwrap();
@@ -129,19 +129,19 @@ pub(super) fn snapshot_of(path: &Path) -> Vec<Vec<Vec<Value>>> {
     .collect()
 }
 
-struct Target {
+pub(super) struct Target {
     dir: tempfile::TempDir,
     catalog: Catalog,
 }
 
-fn target() -> Target {
+pub(super) fn target() -> Target {
     let dir = tempfile::tempdir().unwrap();
     let catalog = Rig::open_catalog(dir.path());
     Target { dir, catalog }
 }
 
 impl Target {
-    async fn restore_from(
+    pub(super) async fn restore_from(
         &self,
         rig: &Rig,
         candidates: &[RemoteLocator],
@@ -159,12 +159,12 @@ impl Target {
         .unwrap()
     }
 
-    fn snapshot(&self) -> Vec<Vec<Vec<Value>>> {
+    pub(super) fn snapshot(&self) -> Vec<Vec<Vec<Value>>> {
         snapshot_of(&self.dir.path().join("catalog.sqlite3"))
     }
 }
 
-fn small_parts() -> CheckpointOptions {
+pub(super) fn small_parts() -> CheckpointOptions {
     CheckpointOptions {
         part_bytes: 900,
         ..CheckpointOptions::default()
@@ -769,7 +769,7 @@ async fn the_checkpoint_estimate_matches_the_bytes_sent() {
 }
 
 /// Captions of every message on the fake channel, oldest first.
-async fn channel(rig: &Rig) -> Vec<(RemoteLocator, String)> {
+pub(super) async fn channel(rig: &Rig) -> Vec<(RemoteLocator, String)> {
     let mut all = rig
         .fake
         .history_page(ChatId::new(rig.seed.chat_id).unwrap(), None, 1000)
@@ -780,7 +780,7 @@ async fn channel(rig: &Rig) -> Vec<(RemoteLocator, String)> {
 }
 
 /// An archive with four checkpoints in small parts, a rename between each.
-async fn four_checkpoints(rig: &Rig) -> Vec<gramvault_app::recovery::CheckpointReport> {
+pub(super) async fn four_checkpoints(rig: &Rig) -> Vec<gramvault_app::recovery::CheckpointReport> {
     let folder = archive(rig).await;
     let mut made = Vec::new();
     for index in 0..4 {

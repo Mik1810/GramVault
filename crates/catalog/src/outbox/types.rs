@@ -207,6 +207,29 @@ impl OperationSnapshot {
         .then_some(first)
     }
 
+    /// Its data was given to Telegram, and is not known to have arrived.
+    pub fn sends_data(&self) -> bool {
+        matches!(
+            self.state,
+            OperationState::DataSending | OperationState::DataUnknown
+        ) && self.next_step() == NextStep::ReconcileData
+    }
+
+    /// Its data is still to be sent and nothing of it is on its way: it can
+    /// wait for as long as the user wants.
+    pub fn can_be_held(&self) -> bool {
+        match self.next_step() {
+            NextStep::ValidateAndPrepare
+            | NextStep::PrepareData
+            | NextStep::DispatchPreparedData => true,
+            NextStep::WaitForRetry { .. } => matches!(
+                self.resume_state,
+                Some(OperationState::Preparing | OperationState::DataSending)
+            ),
+            _ => false,
+        }
+    }
+
     /// The part sent but not yet confirmed, if any.
     pub fn part_in_flight(&self) -> Option<&PartSnapshot> {
         self.parts
@@ -296,6 +319,12 @@ pub enum OperationChange {
         code: FailureCode,
     },
     Cancel,
+    /// Telegram is not sending the data of a cancelled operation any more.
+    /// The same content may be uploaded again.
+    SendStopped,
+    /// Telegram was stopped before the data arrived, as the user paused it:
+    /// it is sent again later. Until then the content is not held.
+    SendHeld,
 }
 #[derive(Debug, Clone)]
 pub struct ProgressUpdate {

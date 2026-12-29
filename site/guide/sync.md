@@ -10,6 +10,8 @@ Open **Settings**, **Sync**, then **Add a folder**. Choose the folder on this PC
 
 **Sync now** compares the two folders and shows what would be uploaded: new and modified files, and the folders to create. Nothing is sent until you confirm. A modified file is uploaded again over the one in the archive.
 
+The files are listed under their folder; the buttons at the top right switch between a list and a grid. Photos, videos and PDFs show a small picture, made from the file on this PC and not kept; the others show the icon of their type. The line under the title opens to show the skipped files, with the reason.
+
 ## Sync automatically
 
 Open a folder's row and turn on **Sync automatically**. While GramVault is running, the folder is checked shortly after the archive opens and then every 15 minutes, and new and modified files are uploaded **without a preview**. It is off until you turn it on.
@@ -37,7 +39,7 @@ Syncing deletes nothing, on the PC or in the archive. A file you delete on the P
 
 ## Choose what not to sync
 
-Open a folder's row and, at **Do not sync**, select **Edit**. You can leave out subfolders of the synced folder, and file extensions such as `iso` or `tmp`, which apply in every subfolder. What is already in the archive stays there and is no longer updated while excluded; remove the exclusion and the next sync uploads what changed. The preview says how many items you excluded. Changing this stops a sync of that folder in progress: the few files already on their way still finish.
+Open a folder's row and, at **Do not sync**, select **Edit**. You can leave out subfolders of the synced folder, and file types such as `iso` or `tmp`, which apply in every subfolder. What is already in the archive stays there and is no longer updated while excluded; remove the exclusion and the next sync uploads what changed. Changing this stops a sync of that folder in progress: the few files already on their way still finish.
 
 ## Stop
 

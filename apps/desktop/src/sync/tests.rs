@@ -84,6 +84,16 @@ fn one_sync_at_a_time_from_check_to_result() {
         ("ready", 1, 1, 1)
     );
     assert_eq!(jobs.page(archive.vault, false, 0, 10)[0].path, "a.txt");
+    // Only the files of this very preview can be looked at.
+    let source = |vault, preview, path| jobs.source(vault, preview, path);
+    assert_eq!(
+        source(archive.vault, preview, "a.txt"),
+        Some(root.join("Pictures").join("a.txt"))
+    );
+    assert_eq!(source(archive.vault, preview, "b.tmp"), None);
+    assert_eq!(source(archive.vault, preview, "../Pictures/a.txt"), None);
+    assert_eq!(source(archive.vault, first, "a.txt"), None);
+    assert_eq!(source(VaultId::new_random(), preview, "a.txt"), None);
     // Another archive sees nothing of it.
     assert!(jobs.confirm(VaultId::new_random(), preview).is_err());
 
@@ -673,4 +683,37 @@ fn lost_holds_make_modified_files_wait_for_the_user() {
     assert!(eligible(&archive, id));
     let mut plan = look(&archive, &view, id);
     assert!(unattended(&archive, &view, id, &mut plan).unwrap());
+}
+
+#[tokio::test]
+async fn a_folder_that_goes_away_ends_the_sync_and_says_so() {
+    let error = drive(
+        Run::new(&plan_of(3)),
+        Uuid::new_v4(),
+        &AtomicBool::new(false),
+        async |_| {
+            let away = BlockResult {
+                away: true,
+                ..Default::default()
+            };
+            Ok(serde_json::to_value(away).unwrap())
+        },
+        |run| assert!(run.left.is_empty()),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, Code::SyncFolderAway);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let archive = archive(&root);
+    let view = empty_view();
+    let source = root.join("Pictures");
+    std::fs::create_dir(&source).unwrap();
+    let id = add(&archive, source.clone(), view.root).unwrap();
+    std::fs::remove_dir(&source).unwrap();
+    let (stop, seen) = (AtomicBool::new(false), AtomicU64::new(0));
+    let error = scan(&archive, &view, id, &stop, &seen).unwrap_err();
+    assert_eq!(error.code, Code::SyncFolderAway);
 }

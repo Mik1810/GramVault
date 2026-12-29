@@ -12,6 +12,7 @@ use crate::{
 use gramvault_domain::{commands::Action, errors::ConflictReason, *};
 use gramvault_protocol::{scalars::Timestamp, wire::ValidatedEvent};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::path::PathBuf;
 pub use types::*;
 
 /// A data document of purged content, still to delete from the channel.
@@ -273,6 +274,8 @@ pub struct PendingClaim {
     pub created: Option<(NodeId, bool)>,
     pub edited: Option<NodeId>,
     pub place: Option<(NodeId, LogicalName)>,
+    /// The file on this PC an upload reads.
+    pub source: Option<PathBuf>,
 }
 
 /// The claims of every operation still waiting for the channel, read in one
@@ -299,6 +302,10 @@ pub(crate) fn pending_claims(
         let created = match &intention.command.action {
             Action::CreateFile { node_id, .. } => Some((*node_id, false)),
             Action::CreateDirectory { node_id, .. } => Some((*node_id, true)),
+            _ => None,
+        };
+        let source = match intention.data {
+            DataPlan::Upload { source } => Some(source),
             _ => None,
         };
         let (edited, place) = match intention.command.action {
@@ -337,9 +344,31 @@ pub(crate) fn pending_claims(
             created,
             edited,
             place,
+            source,
         });
     }
     Ok(claims)
+}
+
+/// Cancelled uploads whose data may still be on its way and whose content
+/// another operation waits to upload (see `dedup::claim`).
+pub(crate) fn blocking_sends(
+    conn: &Connection,
+    vault: VaultId,
+) -> Result<Vec<OperationId>, CatalogError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT c.operation_id FROM operations o
+         JOIN transfers w ON w.operation_id=o.operation_id AND w.direction='upload' AND w.phase='preparing'
+         JOIN transfers t ON t.sha256=w.sha256 AND t.bytes_total=w.bytes_total AND t.direction='upload' AND t.phase='unknown'
+         JOIN operations c ON c.operation_id=t.operation_id AND c.vault_id=o.vault_id AND c.state='cancelled'
+         WHERE o.vault_id=?1 AND o.state NOT IN ('complete','failed','cancelled') AND w.sha256 IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([vault.as_bytes()])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        found.push(OperationId::from_bytes(queries::bytes16(row.get(0)?)?)?);
+    }
+    Ok(found)
 }
 
 /// The latest closed operations (complete, failed, cancelled), newest first.
@@ -922,6 +951,37 @@ fn change_in(
                 due = op.retry_due_ms;
                 failure = op.failure;
             }
+        }
+        C::SendStopped => {
+            require(
+                op.state == S::Cancelled
+                    && op
+                        .transfer
+                        .as_ref()
+                        .is_some_and(|t| t.phase == TransferState::Unknown),
+            )?;
+            tx.execute(
+                "UPDATE transfer_parts SET phase='pending',temp_message_id=NULL WHERE operation_id=?1 AND phase IN ('sending','unknown')",
+                [id.as_bytes()],
+            )?;
+            tx.execute(
+                "UPDATE transfers SET phase='cancelled',temp_message_id=NULL WHERE operation_id=?1 AND direction='upload'",
+                [id.as_bytes()],
+            )?;
+        }
+        C::SendHeld => {
+            require(op.sends_data() && !op.cancel_requested)?;
+            tx.execute(
+                "UPDATE transfer_parts SET phase='pending',temp_message_id=NULL WHERE operation_id=?1 AND phase IN ('sending','unknown')",
+                [id.as_bytes()],
+            )?;
+            tx.execute(
+                "UPDATE transfers SET phase='preparing',temp_message_id=NULL WHERE operation_id=?1 AND direction='upload'",
+                [id.as_bytes()],
+            )?;
+            state = S::DataSending;
+            // Not a failure: it does not bring the last attempt closer.
+            attempts = attempts.saturating_sub(1);
         }
     }
     let revision = op

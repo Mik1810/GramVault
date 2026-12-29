@@ -8,15 +8,17 @@ Telegram also deletes accounts that stay inactive, with all their data: after 18
 
 ## Export the archive
 
-**Export** in the toolbar copies the whole archive into a folder you choose:
+In **Settings**, **Archive**, under **Export the archive**, click **Choose the folder…**. GramVault copies the whole archive into it:
 
 - every file, downloaded and checked against its SHA-256 fingerprint;
 - the same folder structure as in GramVault;
 - a list called `gramvault-export.json` with every file, its path and its fingerprint.
 
-The export is a normal, readable folder, including when you export an encrypted archive. Names that Windows does not allow are adapted, and the change is written in the list. An interrupted export resumes in the same folder, without downloading again what is already there.
+The export is a normal, readable folder, including when you export an encrypted archive. Names that Windows does not allow are adapted, and the change is written in the list. If the connection drops, the export waits and goes on when it is back. If you close GramVault, it resumes by itself the next time you open the archive. If the drive is disconnected, it waits and goes on when the drive is back.
 
-The export runs in the background; [Transfers](./transfers) shows its progress.
+It contains the archive as it was when the export began; files deleted for good in the meantime may be missing, and the final notice names them.
+
+The export runs in the background. The same place shows its folder and how many files are written, and at the end how it went. **Cancel** stops it; the files already exported stay in the folder.
 
 ## A simple routine
 

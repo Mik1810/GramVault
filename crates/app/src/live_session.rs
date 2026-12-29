@@ -19,8 +19,9 @@ use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +36,16 @@ pub enum LiveError {
     AuthTimeout,
 }
 
+/// The document an archive check (#124) is downloading. Kept apart from the
+/// user's downloads, which may want the same file.
+pub(crate) struct Checked {
+    pub(crate) document: RemoteLocator,
+    pub(crate) file: i32,
+    /// Its bytes are all here and being compared.
+    pub(crate) comparing:
+        Option<tokio::task::JoinHandle<Result<bool, crate::transfers::StagingError>>>,
+}
+
 pub struct LiveSession {
     client: Option<Client>,
     updates: mpsc::Receiver<Observation>,
@@ -47,6 +58,13 @@ pub struct LiveSession {
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
     fetching: BTreeMap<RemoteLocator, i32>,
+    /// Whole documents whose copy in TDLib waits for a work on it to end.
+    kept: BTreeMap<RemoteLocator, i32>,
+    /// See `leave_when_offline`.
+    leaves_offline: bool,
+    /// See `hurry`.
+    hurry: Arc<watch::Sender<bool>>,
+    pub(crate) checked: Option<Checked>,
     pictures: crate::previews::PictureMaker,
     pictures_read: bool,
 }
@@ -84,7 +102,29 @@ impl LiveSession {
     ) -> Result<Self, LiveError> {
         let profile = ProfileRuntime::open(data_root, profile_id)?;
         let session = Session::new(profile.expected_account_id())?;
-        let (client, updates) = Client::open(dll, Options::default(), sink).await?;
+        let opened = Client::open(dll, Options::default(), sink).await?;
+        Self::begin(opened, profile, session, credentials).await
+    }
+
+    /// Over a scripted TDLib, already signed in.
+    #[cfg(test)]
+    pub(crate) async fn scripted(
+        opened: (Client, mpsc::Receiver<Observation>),
+        data_root: &Path,
+        profile_id: Uuid,
+    ) -> Result<Self, LiveError> {
+        let profile = ProfileRuntime::without_key(data_root, profile_id)?;
+        let session = Session::new(profile.expected_account_id())?;
+        let credentials = Credentials::new("1", &"0".repeat(32)).expect("test credentials");
+        Self::begin(opened, profile, session, credentials).await
+    }
+
+    async fn begin(
+        (client, updates): (Client, mpsc::Receiver<Observation>),
+        profile: ProfileRuntime,
+        session: Session,
+        credentials: Credentials,
+    ) -> Result<Self, LiveError> {
         let mut live = Self {
             client: Some(client),
             updates,
@@ -97,6 +137,10 @@ impl LiveSession {
             transfers: Default::default(),
             rebuild: Default::default(),
             fetching: BTreeMap::new(),
+            kept: BTreeMap::new(),
+            leaves_offline: false,
+            hurry: Arc::new(watch::Sender::new(false)),
+            checked: None,
             pictures: Default::default(),
             pictures_read: false,
         };
@@ -175,6 +219,21 @@ impl LiveSession {
         self.transfers.current()
     }
 
+    /// The file an archive check downloads (#124): not shown in the bar.
+    pub(crate) fn set_download_aside(&mut self, unique_id: Option<String>) {
+        self.transfers.set_aside(unique_id);
+    }
+
+    pub(crate) fn aside_done(&self) -> u64 {
+        self.transfers.aside_done()
+    }
+
+    /// Chat and message of documents another device deleted from the channel
+    /// selected then.
+    pub(crate) fn take_deleted(&mut self) -> Vec<(i64, i64)> {
+        self.session.take_deleted()
+    }
+
     /// The frame of a file in parts being downloaded (#87), for the bar.
     pub fn set_download_frame(&mut self, frame: Option<crate::transfer_progress::Frame>) {
         self.transfers.set_frame(frame);
@@ -213,9 +272,40 @@ impl LiveSession {
         };
     }
 
+    /// Remembers that TDLib's copy of `document` is to be deleted later.
+    pub(crate) fn set_kept(&mut self, document: RemoteLocator, file: i32) {
+        self.kept.insert(document, file);
+    }
+
+    pub(crate) fn take_kept(&mut self, document: RemoteLocator) -> Option<i32> {
+        self.kept.remove(&document)
+    }
+
+    /// The copies themselves stay where they are.
+    pub(crate) fn forget_kept(&mut self) {
+        self.kept.clear();
+    }
+
+    pub(crate) fn all_kept(&self) -> Vec<RemoteLocator> {
+        self.kept.keys().copied().collect()
+    }
+
+    /// Whether a download of the user was left going on `document`.
+    pub(crate) fn is_fetching(&self, document: RemoteLocator) -> bool {
+        self.fetching.contains_key(&document)
+    }
+
     /// The file of `document` when its download was left going.
     pub(crate) fn take_fetching(&mut self, document: RemoteLocator) -> Option<i32> {
         self.fetching.remove(&document)
+    }
+
+    /// After a time without a connection: that no byte arrived meanwhile does
+    /// not make the downloads left going stalled.
+    pub(crate) fn forget_stalls(&self) {
+        for file in self.fetching.values() {
+            crate::transfers::forget_stall(*file);
+        }
     }
 
     /// Requests for a reader that must go on while this session is busy.
@@ -314,8 +404,13 @@ impl LiveSession {
             directory,
             effects,
             transfers,
+            leaves_offline,
             ..
         } = self;
+        let gone = |session: &Session| *leaves_offline && session.connection() != Connection::Ready;
+        if gone(session) {
+            return Err(SessionError::NotAuthorized.into());
+        }
         let response = client
             .as_ref()
             .ok_or(Error::Closed)?
@@ -328,6 +423,9 @@ impl LiveSession {
                     let update = update.ok_or(Error::Closed)?;
                     observe(update.payload());
                     consume(session,directory,effects,transfers,update)?;
+                    if gone(session) {
+                        return Err(SessionError::NotAuthorized.into());
+                    }
                 },
             }
         };
@@ -367,6 +465,24 @@ impl LiveSession {
                 return Ok(true);
             }
         }
+    }
+
+    /// While it is true, a wait for something that can also be looked at later
+    /// ends at once: the user waits for the session.
+    pub(crate) fn hurry(&self) -> Arc<watch::Sender<bool>> {
+        self.hurry.clone()
+    }
+
+    /// Bytes sent and size of the file of `operation` being uploaded.
+    pub(crate) fn uploading(&self, operation: gramvault_domain::OperationId) -> Option<(u64, u64)> {
+        self.transfers.uploading(operation)
+    }
+
+    /// While on, a request ends with an error as soon as there is no
+    /// connection, instead of holding the session until its time is over. For
+    /// reads only: what became of a send would be unknown. Gives what it was.
+    pub(crate) fn leave_when_offline(&mut self, leave: bool) -> bool {
+        std::mem::replace(&mut self.leaves_offline, leave)
     }
 
     /// Tells TDLib whether the system has a network: without it TDLib waits
@@ -410,6 +526,12 @@ impl LiveSession {
                 update=self.updates.recv()=>consume(&mut self.session,&mut self.directory,&mut self.effects,&mut self.transfers,update.ok_or(Error::Closed)?)?,
             }
         }
+    }
+
+    /// TDLib said that the session is over: nothing more comes from it.
+    pub(crate) fn closed(&self) -> bool {
+        let challenge = self.session.auth().challenge();
+        challenge.is_some_and(|challenge| challenge.kind == AuthKind::Closed)
     }
 
     /// Only parameters and getMe are automatic. Phone/code/password/email,

@@ -115,6 +115,7 @@ fn wrong_code_can_retry_and_only_server_updates_advance_to_password_or_ready() {
         Err(Error::TdLib {
             code: 400,
             class: ErrorClass::Parameters,
+            wait: None,
         }),
     );
     assert_eq!(auth.challenge(), Some(challenge));

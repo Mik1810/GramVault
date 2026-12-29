@@ -13,6 +13,7 @@ GramVault speaks English and Italian. It starts in the language of the system, a
 | **Runs on** | Windows 10 and 11, and Linux (`.deb`, AppImage, Flatpak), 64-bit |
 | **Your files** | In a private channel of your own Telegram account |
 | **Folders and search** | In a catalog on your PC: instant, also offline |
+| **Video and music** | They play in the app while they arrive from Telegram: see [Watch and listen](./downloading#watch-and-listen) |
 | **Encryption** | Optional, per archive, before upload |
 | **Servers** | None: GramVault talks to Telegram, and to GitHub only for new versions if you turn it on |
 | **Price** | Free and open source (AGPL-3.0) |

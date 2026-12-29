@@ -7,7 +7,7 @@
 //! appended there. Earlier versions kept verified copies in `blobs/` and
 //! mismatched bytes in `quarantine/`: opening the archive deletes both, with
 //! anything a crash left in `partial/`.
-use crate::transfers::{StagingError, is_link, verify_download};
+use crate::transfers::{StagingError, disk::Stop, is_link, same_snapshot, verify_until};
 use gramvault_catalog::CatalogError;
 use gramvault_domain::{BlobId, ExportPath, Hash256, LogicalName};
 use std::{
@@ -114,6 +114,7 @@ pub(crate) fn validated_name(name: &LogicalName) -> Result<&str, CacheError> {
 /// `dir` as a download destination: an absolute directory, never a link.
 /// Returns the form every file API accepts at any length.
 pub(crate) fn usable_dir(dir: &Path) -> Result<PathBuf, CacheError> {
+    crate::transfers::reach::touch(dir);
     let metadata = fs::symlink_metadata(dir).map_err(|_| CacheError::InvalidDestination)?;
     if !dir.is_absolute() || !metadata.is_dir() || is_link(&metadata) {
         return Err(CacheError::InvalidDestination);
@@ -184,28 +185,30 @@ impl DownloadArea {
     }
 }
 
-/// The last step of a download. `assembly`, the file rebuilt in `dir`, is
-/// checked against `size` and `sha256`, then takes `name` as `conflict` says:
+/// The last step of a download. `assembly`, the file rebuilt in `dir` and
+/// checked by [`verify`], takes `name` as `conflict` says:
 /// `Skip` never touches an existing file, `Rename` picks `name (n).ext`,
-/// `Replace` replaces it atomically. Bytes that differ are deleted; so is the
-/// assembly when it cannot take its name, unless `keep` (the download queue
+/// `Replace` replaces it atomically. The assembly is deleted when it cannot take its name, unless `keep` (the download queue
 /// then publishes the same bytes under another name). A failed replacement
 /// leaves the existing destination untouched.
+///
+/// `verified` is what the file looked like when [`verify`] read it: one
+/// changed since is refused.
 pub(crate) fn place(
     assembly: &Path,
     dir: &Path,
     name: &str,
     conflict: Conflict,
-    (size, sha256): (u64, Hash256),
+    verified: &fs::Metadata,
     keep: bool,
 ) -> Result<ExportOutcome, CacheError> {
     // Disk operations use `io_dir` (on Windows the extended `\\?\` form, so
     // the final rename also works beyond 260 characters); the outcome keeps
     // the path as the user gave it.
     let io_dir = usable_dir(dir)?;
-    if let Err(error) = verify_download(assembly, size, sha256) {
+    if !same_snapshot(verified, &fs::symlink_metadata(assembly)?) {
         let _ = remove_file(assembly);
-        return Err(error.into());
+        return Err(CacheError::Corrupt);
     }
     let mut temp = tempfile::TempPath::try_from_path(assembly)?;
     temp.disable_cleanup(keep);
@@ -243,6 +246,23 @@ pub(crate) fn place(
     };
     sync_dir(&io_dir)?;
     Ok(outcome)
+}
+
+/// Reads the rebuilt file again before it takes its name. One that differs is
+/// deleted; when it could not be read, or was only stopped, it is left to the
+/// caller.
+pub(crate) fn verify(
+    assembly: &Path,
+    (size, sha256): (u64, Hash256),
+    stop: &Stop,
+) -> Result<fs::Metadata, CacheError> {
+    verify_until(assembly, size, sha256, stop).map_err(|error| {
+        let error = CacheError::from(error);
+        if matches!(error, CacheError::Corrupt) && !stop.is_set() {
+            let _ = remove_file(assembly);
+        }
+        error
+    })
 }
 
 /// The directory in the form every file API accepts at any length: on

@@ -363,7 +363,8 @@ enum Job {
 enum Outcome {
     Refresh,
     Reconcile,
-    /// Check again in a moment (a verification download is running).
+    /// Check again in a moment (a verification download is running, or the
+    /// folder of a file does not answer).
     Soon,
     Park(ParkReason),
     Error,
@@ -590,6 +591,12 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
         // wait for ever, also after a restart.
         if op.next_step() == NextStep::WaitForDependencies && self.orphaned(&op).await? {
             fail_precondition(&self.catalog, self.vault, id).await;
+            self.queue.forget(id);
+            self.holding.remove(&id);
+            return Ok(());
+        }
+        // Until the user resumes it.
+        if self.upload.holds(&op) {
             self.queue.forget(id);
             self.holding.remove(&id);
             return Ok(());
@@ -828,6 +835,22 @@ impl<'a, T: UploadTransport + Sync> Scheduler<'a, T> {
         }
     }
 
+    /// The same, but starts nothing more once `budget` is over: what runs is
+    /// waited for. Whether it was cut short, so that there may be more to do.
+    pub async fn run_for(&mut self, now_ms: i64, budget: Duration) -> Result<bool, CatalogError> {
+        let started = std::time::Instant::now();
+        let mut cut = false;
+        loop {
+            if !cut {
+                self.dispatch(now_ms).await?;
+            }
+            if !self.complete_one().await? {
+                return Ok(cut);
+            }
+            cut = cut || started.elapsed() >= budget;
+        }
+    }
+
     pub fn next_wake(&self) -> Option<i64> {
         match (self.queue.next_due(), self.commit_due) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -934,6 +957,7 @@ async fn run_operation<T: UploadTransport + Sync>(
         Ok(UploadStep::WaitingForDependencies) => Outcome::Park(ParkReason::Dependencies),
         Ok(UploadStep::WaitingForSpace) => Outcome::Park(ParkReason::Space),
         Ok(UploadStep::WaitingForUnresolved) => Outcome::Park(ParkReason::Unresolved),
+        Ok(UploadStep::WaitingForSource) => Outcome::Soon,
         Ok(_) => Outcome::Refresh,
         // Staging failures were persisted as terminal by the service.
         Err(UploadError::Staging(_)) => Outcome::Refresh,

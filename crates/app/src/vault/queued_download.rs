@@ -3,7 +3,12 @@ use crate::{
     cache::{self, CacheError, ExportOutcome},
     live_session::LiveSession,
     stream::OpenStream,
-    transfers::{DownloadError, abandon_download, discard_queued_assembly, queued_directory},
+    transfers::{
+        DownloadError, abandon_download, abandon_queued_assembly, discard_queued_assembly,
+        give_up_queued_assembly, queued_directory,
+        reach::{self, Found},
+        release_kept,
+    },
     usecases::{FileOps, OpsError},
     user_error::UserError,
 };
@@ -12,7 +17,7 @@ use gramvault_catalog::{
     content::ContentRef,
     downloads::{DownloadChange, DownloadJob, MAX_DOWNLOAD_BATCH},
 };
-use gramvault_domain::{JobId, LogicalName, NodeId, VaultId, VersionId};
+use gramvault_domain::{BlobId, JobId, LogicalName, NodeId, VaultId, VersionId};
 use gramvault_protocol::scalars::Timestamp;
 use serde_json::{Value, json};
 use std::{
@@ -27,21 +32,60 @@ pub(crate) struct DownloadRunner {
     copy: CopyCheck,
     target_check: Option<JoinHandle<bool>>,
     retry_at: Option<Instant>,
+    /// Since when its folder has not answered.
+    silent: Option<Instant>,
 }
 
 fn timestamp() -> Result<Timestamp, VaultError> {
     Timestamp::from_system_time(SystemTime::now()).ok_or(VaultError::Io)
 }
 
+async fn abandon_content(
+    live: &mut LiveSession,
+    content: &ContentRef,
+    shared: bool,
+    player: Option<&OpenStream>,
+) {
+    let parts = content.parts.iter().map(|part| part.locator);
+    for document in content.copies.iter().map(|copy| copy.locator).chain(parts) {
+        abandon_download(live, document, shared, player).await;
+    }
+}
+
 impl LiveVault {
+    /// Whether downloads can be queued for `destination`. One that does not
+    /// answer is accepted: the queue waits for it, the commands do not.
+    async fn accepts(&self, destination: &Path) -> Result<(), VaultError> {
+        if !destination.is_absolute()
+            || matches!(
+                reach::answer(destination).await,
+                Some(Found::Away | Found::Other)
+            )
+        {
+            return Err(CatalogError::InvalidOptions.into());
+        }
+        Ok(())
+    }
+
+    /// Looks at a folder chosen by the user before it is used: `InProgress`
+    /// while it does not answer.
+    pub(super) async fn reached(&self, folder: &Path) -> Result<Found, DownloadError> {
+        let wait = !self.background.get();
+        let found = self.folders.look(folder, wait).await;
+        found.ok_or(DownloadError::InProgress)
+    }
+
+    /// Whether `folder` was asked and does not answer.
+    pub(crate) fn silent(&self, folder: &Path) -> bool {
+        self.folders.pending(folder)
+    }
+
     pub(crate) async fn enqueue_downloads(
         &self,
         nodes: Vec<NodeId>,
         destination: PathBuf,
     ) -> Result<Value, VaultError> {
-        if !destination.is_absolute() || !destination.is_dir() {
-            return Err(CatalogError::InvalidOptions.into());
-        }
+        self.accepts(&destination).await?;
         let queued = self
             .handle()
             .change_download(
@@ -63,9 +107,7 @@ impl LiveVault {
         label: &str,
         destination: PathBuf,
     ) -> Result<Value, VaultError> {
-        if !destination.is_absolute() || !destination.is_dir() {
-            return Err(CatalogError::InvalidOptions.into());
-        }
+        self.accepts(&destination).await?;
         let queued = FileOps::new(self.handle(), self.vault())
             .download_version(node, version, label, destination, timestamp()?)
             .await?;
@@ -106,17 +148,74 @@ impl LiveVault {
         if let Some(job) = running {
             live.set_download_frame(None);
             if let Ok(content) = catalog.blob_content(self.vault(), job.blob).await {
-                let parts = content.parts.iter().map(|part| part.locator);
-                for document in content.copies.iter().map(|copy| copy.locator).chain(parts) {
-                    abandon_download(live, document, shared, player).await;
-                }
+                abandon_content(live, &content, shared, player).await;
             }
-            // Not waited for: a network folder can take long.
-            drop(tokio::task::spawn_blocking(move || {
-                discard_queued_assembly(&job);
-            }));
+            abandon_queued_assembly(&self.disk, &self.attempts, job);
         }
         Ok(json!({ "cancelled": true }))
+    }
+
+    /// A download outside the queue is over without its file: TDLib does not go
+    /// on with it. What it had fetched stays, for whoever asks again.
+    pub(crate) async fn give_up_download(
+        &self,
+        live: &mut LiveSession,
+        node: NodeId,
+        destination: &Path,
+    ) {
+        live.set_download_frame(None);
+        if let Ok(content) = self.handle().node_content(self.vault(), node).await {
+            if let Ok(downloads) = self.downloads() {
+                downloads.give_up(content.blob_id, destination).await;
+            }
+            abandon_content(live, &content, true, None).await;
+        }
+    }
+
+    /// A download outside the queue ended without its file, for good.
+    pub(crate) async fn abandon_file(
+        &self,
+        live: &mut LiveSession,
+        blob: BlobId,
+        destination: &Path,
+    ) {
+        if let Ok(downloads) = self.downloads() {
+            downloads.abandon(blob, destination).await;
+        }
+        self.release_content(live, blob).await;
+    }
+
+    /// The file an export was at is not wanted any more; `shared` and
+    /// `player` as in `abandon_download`.
+    pub(super) async fn abandon_export_file(
+        &self,
+        live: &mut LiveSession,
+        blob: BlobId,
+        folder: &Path,
+        shared: bool,
+        player: Option<&OpenStream>,
+    ) {
+        live.set_download_frame(None);
+        if let Ok(content) = self.handle().blob_content(self.vault(), blob).await {
+            abandon_content(live, &content, shared, player).await;
+        }
+        if let Ok(downloads) = self.downloads() {
+            downloads.abandon(blob, folder).await;
+        }
+    }
+
+    /// The copies of a content kept for its work. One no longer known, as when
+    /// its file was deleted for good, cannot tell which: then all.
+    async fn release_content(&self, live: &mut LiveSession, blob: BlobId) {
+        let documents = match self.handle().blob_content(self.vault(), blob).await {
+            Ok(content) => {
+                let parts = content.parts.iter().map(|part| part.locator);
+                let copies = content.copies.iter().map(|copy| copy.locator);
+                copies.chain(parts).collect()
+            }
+            Err(_) => live.all_kept(),
+        };
+        release_kept(live, documents).await;
     }
 
     /// Deletes what cancelled downloads left in a folder that was away, such
@@ -178,14 +277,22 @@ impl LiveVault {
         if runner.retry_at.is_some_and(|at| Instant::now() < at) {
             return Ok(false);
         }
-        let (ok, result) = match self.deliver_queued(live, &job, runner).await {
+        let before = live.leave_when_offline(true);
+        let delivered = self.deliver_queued(live, &job, runner).await;
+        live.leave_when_offline(before);
+        let (ok, result) = match delivered {
             Ok(Some(path)) => (true, json!({ "saved": path.to_string_lossy() })),
-            Ok(None) | Err(VaultError::Download(DownloadError::InProgress)) => {
+            Ok(None)
+            | Err(VaultError::Download(DownloadError::InProgress) | VaultError::NoConnection) => {
                 return Ok(false);
             }
-            Err(VaultError::Download(
-                DownloadError::Offline | DownloadError::DestinationUnavailable,
-            )) => {
+            Err(VaultError::Download(DownloadError::Offline)) => {
+                runner.retry_at = Some(Instant::now() + Duration::from_secs(2));
+                return Ok(false);
+            }
+            Err(VaultError::Download(DownloadError::DestinationUnavailable)) => {
+                give_up_queued_assembly(&self.disk, &job);
+                runner.folder_away();
                 runner.retry_at = Some(Instant::now() + Duration::from_secs(2));
                 return Ok(false);
             }
@@ -196,16 +303,17 @@ impl LiveVault {
             }
             Err(_)
                 if matches!(
-                    queued_directory(&job.destination),
-                    Err(DownloadError::DestinationUnavailable)
+                    reach::answer(&job.destination).await,
+                    None | Some(Found::Away)
                 ) =>
             {
+                give_up_queued_assembly(&self.disk, &job);
+                runner.folder_away();
                 runner.retry_at = Some(Instant::now() + Duration::from_secs(2));
                 return Ok(false);
             }
             Err(error) => (false, json!({ "error": UserError::from(error) })),
         };
-        discard_queued_assembly(&job);
         catalog
             .change_download(
                 self.vault(),
@@ -217,6 +325,11 @@ impl LiveVault {
                 },
             )
             .await?;
+        // It can end while a work on it goes on, as when the file is deleted
+        // for good or its name is found taken by the same bytes.
+        let blob = job.blob;
+        abandon_queued_assembly(&self.disk, &self.attempts, job);
+        self.release_content(live, blob).await;
         *runner = DownloadRunner::default();
         Ok(true)
     }
@@ -228,6 +341,21 @@ impl LiveVault {
         runner: &mut DownloadRunner,
     ) -> Result<Option<PathBuf>, VaultError> {
         let content = queued_content(&self.handle(), self.vault(), job).await?;
+        let found = match self.reached(&job.destination).await {
+            Ok(found) => found,
+            Err(error) => {
+                runner.silent.get_or_insert_with(Instant::now);
+                return Err(error.into());
+            }
+        };
+        // A slow folder is not one that was away.
+        let silent = runner.silent.take();
+        if silent.is_some_and(|since| since.elapsed() >= Duration::from_secs(2)) {
+            runner.folder_away();
+        }
+        if found == Found::Away {
+            return Err(DownloadError::DestinationUnavailable.into());
+        }
         let io_dir = queued_directory(&job.destination)?;
         let copies = LocalCopies::new(&self.paths.config);
         let target = match &job.target {
@@ -269,7 +397,7 @@ impl LiveVault {
             }
         }
         let downloads = self.downloads()?;
-        let docs = self.queue_documents(live).await?;
+        let docs = self.reading(live).await?;
         match downloads.export_queued(job, &docs).await? {
             ExportOutcome::Written(path) => {
                 remember(&copies, job, &path);
@@ -289,6 +417,12 @@ impl LiveVault {
 }
 
 impl DownloadRunner {
+    /// What was found there may not be when the folder is back.
+    fn folder_away(&mut self) {
+        self.copy = CopyCheck::default();
+        self.target_check = None;
+    }
+
     async fn verify_target(
         &mut self,
         path: PathBuf,

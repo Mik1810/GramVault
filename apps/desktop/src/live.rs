@@ -5,6 +5,7 @@
 use crate::bridge::{CommandBus, CommandId, Submit};
 use gramvault_app::driver::{self, Command, DriverSink, Exit, QuietSink, Snapshot};
 use gramvault_app::live_session::LiveSession;
+use gramvault_app::proxy::{self, Proxy, ProxyKind, ProxyLine, SavedProxy};
 use gramvault_app::user_error::{Code, UserError};
 use gramvault_platform::credentials::{self, Credentials, PROTECTED_FILE};
 use serde::Serialize;
@@ -386,6 +387,31 @@ impl CommandReplies {
     }
 }
 
+/// The saved proxy as Settings shows it, without its secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+pub struct ProxyInfo {
+    pub enabled: bool,
+    pub kind: &'static str,
+    pub server: String,
+    pub port: u16,
+}
+
+impl From<&SavedProxy> for ProxyInfo {
+    fn from(saved: &SavedProxy) -> Self {
+        Self {
+            enabled: saved.enabled,
+            kind: match saved.proxy.kind {
+                ProxyKind::Mtproto { .. } => "mtproto",
+                ProxyKind::Socks5 { .. } => "socks5",
+                ProxyKind::Http { .. } => "http",
+            },
+            server: saved.proxy.server.clone(),
+            port: saved.proxy.port,
+        }
+    }
+}
+
 pub struct LiveCore {
     data_root: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
@@ -397,12 +423,19 @@ pub struct LiveCore {
     pub player: gramvault_app::stream::Player,
     /// Small pictures of the files in the grid (#121).
     pub pictures: gramvault_app::previews::Pictures,
+    /// Those of the files in the Saved Messages, by message.
+    pub saved_pictures: gramvault_app::previews::Pictures<i64>,
+    /// The files on this PC of the changes left out (STORAGE-03).
+    pub left_out_files: gramvault_app::previews::LeftOutFiles,
     /// How this system makes them.
     make_picture: Option<gramvault_app::previews::Make>,
+    /// Those of the files a sync is about to upload.
+    pub local_pictures: Option<gramvault_app::previews::LocalPictures>,
     /// Whether uploads carry one: the setting of the window.
     pub previews: Arc<std::sync::atomic::AtomicBool>,
     /// Told when a realignment starts and ends (STORAGE-03).
     rebuilding: Option<RebuildingHook>,
+    proxy: ProxyLine,
 }
 
 /// Told the vault whose catalog a realignment rebuilds, then None.
@@ -415,6 +448,8 @@ struct ThreadSink<E> {
     mirror: gramvault_app::mirror::Hydrations,
     player: gramvault_app::stream::Player,
     pictures: gramvault_app::previews::Pictures,
+    saved_pictures: gramvault_app::previews::Pictures<i64>,
+    left_out_files: gramvault_app::previews::LeftOutFiles,
     replies: Arc<CommandReplies>,
     rebuilding: Option<RebuildingHook>,
 }
@@ -487,6 +522,14 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
         Some(self.pictures.clone())
     }
 
+    fn saved_pictures(&self) -> Option<gramvault_app::previews::Pictures<i64>> {
+        Some(self.saved_pictures.clone())
+    }
+
+    fn left_out_files(&self) -> Option<gramvault_app::previews::LeftOutFiles> {
+        Some(self.left_out_files.clone())
+    }
+
     fn rebuilding(&mut self, vault: Option<Uuid>) {
         if let Some(hook) = &self.rebuilding {
             hook(vault);
@@ -501,6 +544,7 @@ async fn session(
     sink: &mut dyn DriverSink<CommandId>,
     status: Arc<Mutex<LiveStatus>>,
     pictures: gramvault_app::previews::PictureMaker,
+    line: ProxyLine,
 ) -> Result<(), UserError> {
     let mut live = LiveSession::open(
         config.dll,
@@ -511,6 +555,10 @@ async fn session(
     )
     .await
     .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
+    if let Err(problem) = line.open(&live, &config.data_root).await {
+        let _ = live.close().await;
+        return Err(problem);
+    }
     live.set_picture_maker(pictures);
     let rebuilding = status.clone();
     live.set_progress_hook(Some(Box::new(move |progress| {
@@ -542,9 +590,13 @@ impl LiveCore {
             mirror: gramvault_app::mirror::Hydrations::default(),
             player: gramvault_app::stream::Player::default(),
             pictures: gramvault_app::previews::Pictures::default(),
+            saved_pictures: gramvault_app::previews::Pictures::default(),
+            left_out_files: gramvault_app::previews::LeftOutFiles::default(),
             make_picture: None,
+            local_pictures: None,
             previews: Arc::default(),
             rebuilding: None,
+            proxy: ProxyLine::default(),
         }
     }
 
@@ -564,6 +616,7 @@ impl LiveCore {
         allow(dead_code)
     )]
     pub fn make_pictures(mut self, make: gramvault_app::previews::Make) -> Self {
+        self.local_pictures = Some(gramvault_app::previews::LocalPictures::new(make.clone()));
         self.make_picture = Some(make);
         self
     }
@@ -641,6 +694,7 @@ impl LiveCore {
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = starting.clone();
         emit.state(&starting);
         let progress = self.status.clone();
+        let line = self.proxy.clone();
         let maker = self
             .make_picture
             .clone()
@@ -654,6 +708,8 @@ impl LiveCore {
             mirror: self.mirror.clone(),
             player: self.player.clone(),
             pictures: self.pictures.clone(),
+            saved_pictures: self.saved_pictures.clone(),
+            left_out_files: self.left_out_files.clone(),
             replies: replies.clone(),
             rebuilding: self.rebuilding.clone(),
         };
@@ -665,14 +721,20 @@ impl LiveCore {
                     .build()
                     .map_err(|error| UserError::new(Code::Unexpected).detail(error))
                     .and_then(|runtime| {
-                        runtime.block_on(session(
+                        let ended = runtime.block_on(session(
                             config,
                             credentials,
                             receiver,
                             &mut sink,
                             progress,
                             maker,
-                        ))
+                            line.clone(),
+                        ));
+                        line.close();
+                        // A look at a network folder that does not answer
+                        // must not keep the app from closing.
+                        runtime.shutdown_timeout(Duration::from_secs(5));
+                        ended
                     });
                 sink.update(|status| {
                     status.transfer = None;
@@ -798,6 +860,30 @@ impl LiveCore {
         )?;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = LiveStatus::default();
         Ok(())
+    }
+
+    /// The saved proxy, with what it needs to connect: only for the form
+    /// that changes it.
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub fn saved_proxy(&self) -> Result<Option<SavedProxy>, UserError> {
+        proxy::read(self.data_root()?)
+    }
+
+    /// Whether `proxy` reaches Telegram.
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub async fn test_proxy(&self, proxy: &Proxy) -> Result<(), UserError> {
+        self.proxy.test(proxy).await
+    }
+
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub async fn enable_proxy(&self, enabled: bool) -> Result<(), UserError> {
+        self.proxy.enable(self.data_root()?, enabled).await
+    }
+
+    /// Saves the proxy, or takes it away, and has the session use it at once.
+    #[cfg_attr(not(feature = "desktop-ui"), allow(dead_code))]
+    pub async fn set_proxy(&self, saved: Option<SavedProxy>) -> Result<(), UserError> {
+        self.proxy.set(self.data_root()?, saved.as_ref()).await
     }
 
     /// The data folder and the signed-in account, for the File Explorer

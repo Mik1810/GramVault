@@ -121,6 +121,9 @@ pub struct Transfers {
     /// The files in parts being uploaded. Only what the hook is told counts
     /// them: `last` stays about what TDLib is moving.
     sending: BTreeMap<OperationId, Sending>,
+    /// The file an archive check reads (#124), by remote id, and how much of
+    /// it is here: the user asked for no download, so the bar leaves it out.
+    aside: Option<(String, u64)>,
 }
 
 impl Transfers {
@@ -157,8 +160,46 @@ impl Transfers {
         }
     }
 
+    /// Leaves the file with this remote id out of the bar, or no file.
+    pub fn set_aside(&mut self, unique_id: Option<String>) {
+        if self.aside.as_ref().map(|(id, _)| id) != unique_id.as_ref() {
+            if let Some(id) = &unique_id {
+                self.files
+                    .retain(|_, file| file.same_as.as_ref() != Some(id));
+            }
+            self.aside = unique_id.map(|id| (id, 0));
+            self.publish();
+        }
+    }
+
+    /// Bytes here of the file left out of the bar.
+    pub fn aside_done(&self) -> u64 {
+        self.aside.as_ref().map_or(0, |(_, done)| *done)
+    }
+
     pub fn current(&self) -> Option<TransferProgress> {
         self.last
+    }
+
+    /// Bytes sent and size of the document TDLib is uploading for `operation`,
+    /// whose staged copies are named after it; None when none is moving. Its
+    /// small picture, sent before it, is the smaller of the two. A file in
+    /// parts counts whole.
+    pub fn uploading(&self, operation: OperationId) -> Option<(u64, u64)> {
+        let name = operation.to_string();
+        let moving = self
+            .files
+            .values()
+            .filter(|file| file.direction == Direction::Upload)
+            .filter(|file| file.path.as_ref().is_some_and(|path| path.contains(&name)))
+            .map(|file| (file.done.min(file.total), file.total))
+            .max_by_key(|(done, total)| (*total, *done))?;
+        Some(match self.sending.get(&operation) {
+            Some(Sending { frame, reached }) => {
+                ((frame.before + reached).min(frame.whole), frame.whole)
+            }
+            None => moving,
+        })
     }
 
     /// Reads one TDLib update; anything but `updateFile` is ignored.
@@ -170,6 +211,13 @@ impl Transfers {
         let Some(id) = file["id"].as_i64() else {
             return;
         };
+        if let Some((aside, done)) = self.aside.as_mut()
+            && file["remote"]["unique_id"].as_str() == Some(aside)
+            && file["remote"]["is_uploading_active"] != true
+        {
+            *done = file["local"]["downloaded_size"].as_u64().unwrap_or(0);
+            return;
+        }
         let total = file["size"]
             .as_u64()
             .filter(|size| *size > 0)
@@ -364,6 +412,45 @@ mod tests {
     }
 
     #[test]
+    fn each_operation_knows_its_own_upload() {
+        let ids = [(); 3].map(|()| OperationId::new_random());
+        let mut transfers = Transfers::default();
+        let sent = |id: i64, name: String, done: u64, size: u64, active: bool| {
+            let mut update = upload(id, done, size, active);
+            update["file"]["local"]["path"] = json!(format!("C:\\staging\\{name}"));
+            update
+        };
+        transfers.observe(&sent(1, format!("{}.named\\a.zip", ids[0]), 5, 100, true));
+        transfers.observe(&sent(2, format!("{}.jpg", ids[1]), 9, 9, true));
+        transfers.observe(&sent(3, format!("{}.ready", ids[1]), 0, 300, true));
+        assert_eq!(
+            ids.map(|id| transfers.uploading(id)),
+            [Some((5, 100)), Some((0, 300)), None]
+        );
+        transfers.observe(&sent(
+            1,
+            format!("{}.named\\a.zip", ids[0]),
+            100,
+            100,
+            false,
+        ));
+        assert_eq!(transfers.uploading(ids[0]), None);
+        // The second part of a file in parts.
+        let staged = format!("{}.p001.ready", ids[2]);
+        let frame = UploadFrame {
+            before: 500,
+            part: 400,
+            stored_part: 400,
+            whole: 900,
+            staged: staged.clone(),
+        };
+        transfers.set_upload_frame(ids[2], frame);
+        assert_eq!(transfers.uploading(ids[2]), None);
+        transfers.observe(&sent(4, staged, 100, 400, true));
+        assert_eq!(transfers.uploading(ids[2]), Some((600, 900)));
+    }
+
+    #[test]
     fn uploads_add_up_and_finished_files_leave_the_bar() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut transfers = Transfers::default();
@@ -391,6 +478,27 @@ mod tests {
         // The repeated update did not notify twice; the end is reported.
         assert_eq!(seen.lock().unwrap().len(), 4);
         assert_eq!(seen.lock().unwrap().last(), Some(&None));
+    }
+
+    #[test]
+    fn a_file_read_by_a_check_stays_out_of_the_bar() {
+        let moving = |id: i64, name: &str, done: u64| {
+            json!({"@type":"updateFile","file":{"id":id,"size":900_000,
+                "local":{"is_downloading_active":true,"downloaded_size":done},
+                "remote":{"is_uploading_active":false,"unique_id":name}}})
+        };
+        let mut transfers = Transfers::default();
+        transfers.observe(&moving(1, "checked", 1_000));
+        transfers.set_aside(Some("checked".into()));
+        assert_eq!(transfers.current(), None);
+        transfers.observe(&moving(1, "checked", 400_000));
+        transfers.observe(&moving(2, "asked", 100_000));
+        assert_eq!(transfers.current().map(|p| p.done), Some(100_000));
+        assert_eq!(transfers.aside_done(), 400_000);
+        // The user asks for the same file: it is theirs to see.
+        transfers.set_aside(None);
+        transfers.observe(&moving(1, "checked", 500_000));
+        assert_eq!(transfers.current().map(|p| p.done), Some(600_000));
     }
 
     #[test]

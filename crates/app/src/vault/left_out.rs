@@ -17,6 +17,7 @@
 //! touched starts unselected.
 use super::{LiveVault, VaultError, precondition_cause};
 use crate::operations::OperationService;
+use crate::previews::has_picture;
 use crate::usecases::{FileOps, OpsError};
 use gramvault_catalog::{
     CatalogError,
@@ -252,7 +253,7 @@ fn made_below(made: &HashMap<NodeId, Made>, node: NodeId) -> Vec<OperationId> {
 }
 
 impl LiveVault {
-    async fn changes(&self) -> Result<Vec<Change>, VaultError> {
+    pub(super) async fn changes(&self) -> Result<Vec<Change>, VaultError> {
         let before = gramvault_protocol::scalars::Timestamp::from_system_time(
             SystemTime::now()
                 .checked_sub(KEPT_FOR)
@@ -487,34 +488,53 @@ impl LiveVault {
         })
     }
 
-    /// The name of a node now, if it has one.
-    async fn node_name(&self, node: NodeId) -> Result<Option<String>, VaultError> {
-        Ok(self
-            .handle()
-            .node(self.vault(), node)
-            .await?
-            .and_then(|node| node.name)
-            .map(|name| name.as_str().to_owned()))
-    }
-
-    /// The name of a node: a node made again here is not in the catalog, so
-    /// its name is the one its creation gives it.
-    async fn name_of(
+    /// The name of a node and whether it is a folder. A node made again here
+    /// is not in the catalog: its creation says both.
+    async fn shown(
         &self,
         creators: &HashMap<NodeId, (OperationId, String, bool)>,
         node: NodeId,
-    ) -> Result<Option<String>, VaultError> {
-        match creators.get(&node) {
-            Some((_, name, _)) => Ok(Some(name.clone())),
-            None => self.node_name(node).await,
+    ) -> Result<(Option<String>, bool), VaultError> {
+        if let Some((_, name, folder)) = creators.get(&node) {
+            return Ok((Some(name.clone()), *folder));
         }
+        let Some(node) = self.handle().node(self.vault(), node).await? else {
+            return Ok((None, false));
+        };
+        let folder = node.kind == NodeKind::Directory;
+        Ok((node.name.map(|name| name.as_str().to_owned()), folder))
+    }
+
+    /// The file whose small picture Telegram may have: the node of a change
+    /// that adds no content, with the version it has now.
+    async fn pictured(
+        &self,
+        change: &Change,
+        name: Option<&str>,
+    ) -> Result<Option<Value>, VaultError> {
+        let (Action::Rename { node_id, .. }
+        | Action::Move { node_id, .. }
+        | Action::Trash { node_id, .. }
+        | Action::Restore { node_id, .. }) = &change.action
+        else {
+            return Ok(None);
+        };
+        if !name.is_some_and(|name| has_picture(Path::new(name))) {
+            return Ok(None);
+        }
+        let version = self
+            .handle()
+            .current_version(self.vault(), *node_id)
+            .await?;
+        Ok(version.map(|version| json!({ "node": node_id, "version": version })))
     }
 
     /// The changes left out, for the window: oldest first, each with what it
     /// would do and whether it can be made again. A change that follows the
     /// creation of its node, or moves a node into a folder made here, names
-    /// that creation in `requires`. Local read.
-    pub async fn left_out(&self) -> Result<Value, VaultError> {
+    /// that creation in `requires`. With them, the files on this PC whose
+    /// picture may be shown (`local` in the list). Local read.
+    pub async fn left_out(&self) -> Result<(Value, HashMap<OperationId, PathBuf>), VaultError> {
         let changes = self.changes().await?;
         let created = created_nodes(&changes);
         // Each node a change creates: that change and the node's name.
@@ -539,22 +559,26 @@ impl LiveVault {
                 .map(|(operation, _, _)| *operation)
         };
         let mut entries = Vec::with_capacity(changes.len());
+        let mut files = HashMap::new();
         for change in &changes {
             let state = self.state(&changes, change, &created).await?;
-            let (name, to, folder, requires) = match &change.action {
+            let ((name, directory), to, folder, requires) = match &change.action {
                 Action::CreateDirectory {
                     name, parent_id, ..
                 }
                 | Action::CreateFile {
                     name, parent_id, ..
                 } => (
-                    Some(name.as_str().to_owned()),
+                    (
+                        Some(name.as_str().to_owned()),
+                        matches!(change.action, Action::CreateDirectory { .. }),
+                    ),
                     None,
                     folder_of(parent_id),
                     None,
                 ),
                 Action::Rename { node_id, name, .. } => (
-                    self.name_of(&creators, *node_id).await?,
+                    self.shown(&creators, *node_id).await?,
                     Some(name.as_str().to_owned()),
                     None,
                     None,
@@ -562,11 +586,11 @@ impl LiveVault {
                 Action::Move {
                     node_id, parent_id, ..
                 } => (
-                    self.name_of(&creators, *node_id).await?,
+                    self.shown(&creators, *node_id).await?,
                     match creators.get(parent_id) {
                         Some((_, name, _)) => Some(name.clone()),
                         None if *parent_id == self.seed.root_id => Some(String::new()),
-                        None => self.node_name(*parent_id).await?,
+                        None => self.shown(&creators, *parent_id).await?.0,
                     },
                     None,
                     folder_of(parent_id),
@@ -574,12 +598,25 @@ impl LiveVault {
                 Action::AddFileVersion { node_id, .. }
                 | Action::Trash { node_id, .. }
                 | Action::Restore { node_id, .. } => (
-                    self.name_of(&creators, *node_id).await?,
+                    self.shown(&creators, *node_id).await?,
                     None,
                     None,
                     creators.get(node_id).map(|(operation, _, _)| *operation),
                 ),
-                Action::Purge { .. } => (None, None, None, None),
+                Action::Purge { .. } => ((None, false), None, None, None),
+            };
+            // The staged copy has another name and may be sealed: no picture.
+            let local = match self.source(change) {
+                Some(Source::Original(path)) if has_picture(&path) => {
+                    files.insert(change.entry.operation_id, path);
+                    true
+                }
+                _ => false,
+            };
+            let picture = if directory {
+                None
+            } else {
+                self.pictured(change, name.as_deref()).await?
             };
             let (state, reason) = match state {
                 State::Ready => ("ready", None),
@@ -596,9 +633,13 @@ impl LiveVault {
                 "state": state,
                 "reason": reason,
                 "left_at": change.entry.left_at,
+                "directory": directory,
+                "local": local,
+                "picture": picture,
             }));
         }
-        Ok(json!({ "vault_id": self.vault().as_uuid(), "entries": entries }))
+        let list = json!({ "vault_id": self.vault().as_uuid(), "entries": entries });
+        Ok((list, files))
     }
 
     /// Makes again the chosen changes left out, in their order, as new

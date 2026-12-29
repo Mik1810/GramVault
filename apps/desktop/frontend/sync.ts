@@ -1,6 +1,8 @@
 // Synced folders (#96): what the desktop process answers, and the pure parts
 // of the Settings section.
 
+import type { FileGroup } from './fileGroups';
+
 export type SyncFolder = {
   id: string;
   source: string;
@@ -61,6 +63,25 @@ export type SyncStatus = {
 };
 
 export type SyncRow = { path: string; kind: string; size: number | null };
+
+/** The files of one folder below the synced one; its own have no path. */
+export type SyncGroup = FileGroup<SyncRow>;
+
+/** The files under their folder, in the order the folders are first met. */
+export function byFolder(rows: readonly SyncRow[]): SyncGroup[] {
+  const folders = new Map<string, SyncGroup>();
+  for (const row of rows) {
+    const key = row.path.slice(0, Math.max(0, row.path.lastIndexOf('/')));
+    const folder = folders.get(key);
+    if (folder) folder.files.push(row); else folders.set(key, { key, files: [row] });
+  }
+  return [...folders.values()];
+}
+
+/** What happens to a file, among those the window has a word for. */
+export function change(kind: string): 'new' | 'modified' | 'trashed' | 'renamed' | 'moved' {
+  return kind === 'modified' || kind === 'trashed' || kind === 'renamed' || kind === 'moved' ? kind : 'new';
+}
 
 export const idle: SyncStatus = {
   folder: null, preview: 0, phase: 'idle', seen: 0, new: 0, modified: 0, unchanged: 0, queued: 0,

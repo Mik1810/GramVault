@@ -90,7 +90,7 @@ impl UploadTransport for Probe {
 }
 
 struct Bed {
-    dir: tempfile::TempDir,
+    dir: Home,
     catalog: Catalog,
     seed: VaultSeed,
     clock: Clock,
@@ -177,6 +177,17 @@ impl Bed {
         probe.fake.script(vec![Mode::Early; 64]);
         for _ in 0..12 {
             self.round(probe).await;
+        }
+    }
+
+    /// Removes the staged copies of an operation.
+    fn remove_copies(&self, id: OperationId) {
+        for entry in fs::read_dir(self.staged("")).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with(&id.to_string()) && path.is_file() {
+                fs::remove_file(path).unwrap();
+            }
         }
     }
 
@@ -337,6 +348,36 @@ async fn scheduler_completes_mixed_work_within_lane_limits() {
         "peak concurrent data sends: {peak}"
     );
     assert!(scheduler.next_wake().is_none());
+}
+
+#[tokio::test]
+async fn a_round_ends_in_time_and_the_next_ones_go_on() {
+    let (bed, fake) = Bed::new(Rig::new().await);
+    let mut ids = Vec::new();
+    for n in 0..30 {
+        let name = format!("file-{n}.txt");
+        ids.push(bed.submit_file(&name, name.as_bytes()).await);
+    }
+    let probe = Probe::new(fake, Duration::from_millis(20), false);
+    let mut rounds = 0;
+    loop {
+        let mut scheduler = bed.scheduler(&probe, Limits::default());
+        scheduler.rebuild().await.unwrap();
+        let budget = Duration::from_millis(30);
+        if !scheduler.run_for(0, budget).await.unwrap() {
+            break;
+        }
+        rounds += 1;
+        if rounds == 1 {
+            let sent = probe.sends.load(Ordering::SeqCst);
+            assert!(sent < 30, "all sent in one round");
+        }
+        assert!(rounds < 200, "the rounds do not go on");
+    }
+    for id in &ids {
+        assert_eq!(bed.state(*id).await.state, OperationState::Complete);
+    }
+    assert_eq!(probe.sends.load(Ordering::SeqCst), 30, "each sent once");
 }
 
 #[tokio::test]
@@ -914,6 +955,75 @@ async fn a_cancelled_send_gives_its_space_back_once_stopped() {
     }
 }
 
+/// A file cancelled while being sent can be uploaded again, also when the
+/// send was never settled and its copy is gone, as with earlier versions.
+#[tokio::test]
+async fn a_file_cancelled_while_sent_can_be_uploaded_again() {
+    let whole = |_: &mut Bed| ();
+    let parts = |bed: &mut Bed| bed.staging = (20_000, 4_000, Some(4_000));
+    for set in [whole as fn(&mut Bed), parts] {
+        for (sent, settled) in [
+            (Mode::Pending, true),
+            (Mode::Pending, false),
+            (Mode::Early, false),
+            // No temporary id was ever heard of.
+            (Mode::Timeout, false),
+        ] {
+            let (mut bed, fake) = Bed::new(Rig::new().await);
+            set(&mut bed);
+            let first = bed.submit_file("first.bin", &[1; 8_000]).await;
+            fake.script([sent]);
+            let probe = Probe::new(fake, Duration::ZERO, false);
+            let upload = bed.upload();
+            for _ in 0..5 {
+                if upload.advance(first, 0, &*probe).await.unwrap() == UploadStep::Reconcile {
+                    break;
+                }
+            }
+            bed.cancel().cancel(first).await.unwrap();
+            let phase = |op: OperationSnapshot| op.transfer.unwrap().phase;
+            assert_eq!(phase(bed.state(first).await), TransferState::Unknown);
+            if settled {
+                assert_eq!(upload.settle(first, &probe.fake).await, Some(true));
+                assert_eq!(phase(bed.state(first).await), TransferState::Cancelled);
+            } else {
+                bed.remove_copies(first);
+            }
+            probe.fake.clear_script();
+
+            let again = bed.submit_file("again.bin", &[1; 8_000]).await;
+            for _ in 0..4 {
+                upload.settle_closed(&probe.fake).await;
+                bed.round(&probe).await;
+            }
+            assert_eq!(bed.state(again).await.state, OperationState::Complete);
+            let first = bed.state(first).await;
+            assert_eq!(first.state, OperationState::Cancelled);
+            assert_eq!(phase(first), TransferState::Cancelled);
+            assert_eq!(bed.head().await, 1);
+        }
+    }
+}
+
+/// While Telegram cannot be asked, the content stays held.
+#[tokio::test]
+async fn a_cancelled_send_in_doubt_still_holds_its_content() {
+    let (bed, fake) = Bed::new(Rig::new().await);
+    let first = bed.submit_file("first.bin", FILE).await;
+    fake.script([Mode::Pending]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    bed.round(&probe).await;
+    bed.cancel().cancel(first).await.unwrap();
+    let again = bed.submit_file("again.bin", FILE).await;
+    bed.round(&probe).await;
+    probe.fake.deny(true);
+    bed.upload().settle_closed(&probe.fake).await;
+    probe.fake.deny(false);
+    bed.round(&probe).await;
+    assert_eq!(bed.state(again).await.state, OperationState::Preparing);
+    assert_eq!(probe.sends.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn a_cancelled_send_that_had_arrived_needs_no_copy() {
     let (bed, fake) = Bed::new(Rig::new().await);
@@ -1051,4 +1161,79 @@ async fn a_part_held_for_good_is_not_waited_for_forever() {
     wait(10).await;
     upload.advance(id, 0, &fake).await.unwrap_err();
     assert_eq!(bed.failure(id).await, Some(FailureCode::DiskBudget));
+}
+
+/// Paused while Telegram sends it: nothing more is sent until it is resumed,
+/// the others go on, and its staged copy stays to go on from.
+#[tokio::test]
+async fn a_held_upload_waits_and_then_is_sent_once() {
+    let whole = |_: &mut Bed| ();
+    let parts = |bed: &mut Bed| bed.staging = (20_000, 4_000, Some(4_000));
+    for set in [whole as fn(&mut Bed), parts] {
+        let (mut bed, fake) = Bed::new(Rig::new().await);
+        set(&mut bed);
+        let id = bed.submit_file("held.bin", &[1; 8_000]).await;
+        fake.script([Mode::Pending]);
+        let probe = Probe::new(fake, Duration::ZERO, false);
+        bed.round(&probe).await;
+        probe.fake.deny(true);
+        assert_eq!(bed.upload().hold(id, &probe.fake).await, None);
+        probe.fake.deny(false);
+        assert_eq!(bed.upload().hold(id, &probe.fake).await, Some(true));
+        assert_eq!(bed.upload().hold(id, &probe.fake).await, Some(false));
+        probe.fake.clear_script();
+        let staged = bed.staged_bytes();
+        assert!(staged > 0);
+
+        let other = bed.submit_file("other.txt", FILE).await;
+        let sends = probe.sends.load(Ordering::SeqCst);
+        for _ in 0..3 {
+            let upload = bed.upload().with_held([id].into());
+            let mut scheduler = Scheduler::new(
+                upload,
+                bed.catalog.handle(),
+                &*probe,
+                Arc::new(Manual(bed.clock.clone())),
+                Limits::default(),
+                RetryPolicy::default(),
+            );
+            scheduler.rebuild().await.unwrap();
+            scheduler.run_until_idle(bed.clock.now()).await.unwrap();
+            bed.upload().clean_staging().await;
+            bed.clock.advance_to(bed.clock.now() + 20_000);
+        }
+        assert_eq!(bed.state(other).await.state, OperationState::Complete);
+        assert!(bed.state(id).await.can_be_held());
+        assert_eq!(probe.sends.load(Ordering::SeqCst), sends + 1);
+        assert_eq!(bed.staged_bytes(), staged);
+
+        for _ in 0..4 {
+            bed.round(&probe).await;
+        }
+        assert_eq!(bed.state(id).await.state, OperationState::Complete);
+        assert_eq!(bed.staged_bytes(), 0);
+        assert_eq!(bed.head().await, 2);
+    }
+}
+
+/// It had arrived when the pause came: it is confirmed, not sent again.
+#[tokio::test]
+async fn a_held_upload_that_had_arrived_is_confirmed() {
+    let (bed, fake) = Bed::new(Rig::new().await);
+    let id = bed.submit_file("arrived.txt", FILE).await;
+    fake.script([Mode::Early]);
+    let probe = Probe::new(fake, Duration::ZERO, false);
+    let upload = bed.upload();
+    for _ in 0..5 {
+        if upload.advance(id, 0, &*probe).await.unwrap() == UploadStep::Reconcile {
+            break;
+        }
+    }
+    assert_eq!(upload.hold(id, &probe.fake).await, Some(false));
+    let sends = probe.sends.load(Ordering::SeqCst);
+    for _ in 0..3 {
+        bed.round(&probe).await;
+    }
+    assert_eq!(bed.state(id).await.state, OperationState::Complete);
+    assert_eq!(probe.sends.load(Ordering::SeqCst), sends);
 }

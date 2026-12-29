@@ -90,6 +90,8 @@ GramVault checks the format straight away. Telegram checks the pair itself when 
 
 Enter your phone number, then the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
 
+If your network blocks Telegram, click **Use a proxy** under the phone number: see [Proxy for Telegram](./settings#proxy).
+
 ### 4. Archive
 
 <img class="shot" src="/images/setup-archive.png" alt="Choosing the archive">
@@ -107,7 +109,7 @@ The archive is open. Click **Open GramVault**. On later launches GramVault reope
 
 <GuideVideo src="/media/upload.mp4" poster="/images/upload-poster.png" label="Dragging a file into the window uploads it" />
 
-Drag a file or a folder from File Explorer, or your Linux file manager, into the GramVault window, or use **Upload files**. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
+Drag a file or a folder from File Explorer, or your Linux file manager, into the GramVault window, or use **Upload** in the toolbar. The progress bar shows the transfer; when Telegram confirms it, the file is part of the archive. More in [Uploading](./uploading).
 
 ## Verify the installer
 

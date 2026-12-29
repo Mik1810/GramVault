@@ -146,6 +146,24 @@ pub(crate) fn version_content(
     blob_content(conn, vault, blob(id)?)
 }
 
+/// The version a file has now; None for a folder or a node that is not there.
+pub(crate) fn current_version(
+    conn: &Connection,
+    vault: VaultId,
+    node: NodeId,
+) -> Result<Option<VersionId>, CatalogError> {
+    let id: Option<Option<Vec<u8>>> = conn
+        .query_row(
+            "SELECT current_version_id FROM nodes WHERE vault_id=?1 AND node_id=?2",
+            params![vault.as_bytes(), node.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    id.flatten()
+        .map(|id| Ok(VersionId::from_bytes(queries::bytes16(id)?)?))
+        .transpose()
+}
+
 /// One version of a file, for the list the user chooses from (#115).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileVersion {

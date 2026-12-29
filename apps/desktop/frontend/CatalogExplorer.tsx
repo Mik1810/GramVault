@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { catalogDropFolder } from './catalogDrop';
 import { canAppendCatalogPage, sameCatalogList, type CatalogQuery, type SortKey } from './catalogPaging';
 import type { CatalogFile, Entry, Folder } from './demo';
@@ -10,13 +10,17 @@ import { ForkNotice, queuedTotal } from './ForkNotice';
 import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
+import { transferCount } from './importProgress';
+import { onReadSaved, readSaved } from './readSaved';
+import { SavedDialog } from './SavedDialog';
 import { VersionsDialog } from './VersionsDialog';
 import { downloadItem } from './EditBar';
-import { blocking, connectionLabel, downloadDir, editable, openCommand, type Live } from './live';
+import { blocking, connectionLabel, downloadDir, editable, offline, openCommand, type Live } from './live';
 import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import { mark, working, type SyncStatus } from './sync';
 import type { FolderPage } from './sidebarPages';
+import { listedSizes, readSizes, sizesToRead, withSizes, type KnownSize, type SizesAnswer } from './folderSizes';
 import { insideStart } from './searchGroups';
 import { useDelayed } from './Setup';
 import { isUploading, withUploads, type Uploading } from './uploadRows';
@@ -42,6 +46,8 @@ type View = {
   highlights: ReadonlyMap<string, Highlight>;
   /** New files still uploading into this folder (first page). */
   uploading: Uploading[];
+  /** The request of the first page: a new one each time the list is read again. */
+  round: CatalogQuery;
 };
 
 export function CatalogExplorer({ source, switchArchive, settings, live, archives, notice }: { source: Source; switchArchive?: () => void; settings?: () => void; live?: Live; archives?: React.ReactNode; notice?: React.ReactNode }) {
@@ -64,6 +70,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [renaming, setRenaming] = useState<string | null>(null);
   // The file whose versions are listed in a window (#115).
   const [versionsOf, setVersionsOf] = useState<{ id: string; name: string } | null>(null);
+  // The folder the files of the Saved Messages go into, while they are chosen.
+  const [savedInto, setSavedInto] = useState<Folder | null>(null);
+  const savedOn = useSyncExternalStore(onReadSaved, readSaved);
   const [showTransfers, setShowTransfers] = useState(false);
   // STORAGE-03, phase 3: the window of the changes a realignment left out.
   // It opens by itself after a realignment that left some out, and from
@@ -81,9 +90,20 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   }, [realigned, openLeftOut]);
   const leftOutOpen = leftOut !== null;
   const sendCommand = live?.send;
+  const [leftOutSent, setLeftOutSent] = useState<number | null>(null);
   useEffect(() => {
-    if (leftOutOpen && sendCommand) void sendCommand({ command: 'left_out' });
+    if (!leftOutOpen || !sendCommand) return;
+    setLeftOutSent(null);
+    void sendCommand({ command: 'left_out' }, setLeftOutSent).then((sent) => { if (!sent) setLeftOut(null); });
   }, [leftOutOpen, sendCommand]);
+  // Not read: the window has nothing to show, and the notices say why.
+  const leftOutRefused = leftOutOpen ? live?.results.find((item) => item.id === leftOutSent && !item.ok) : undefined;
+  const notify = live?.notify;
+  useEffect(() => {
+    if (!leftOutRefused) return;
+    setLeftOut(null);
+    notify?.(t('leftOut.notRead', { error: errorText(leftOutRefused.error) }), leftOutRefused.error ?? undefined, true);
+  }, [leftOutRefused, notify, t]);
   const leftOutList = leftOut && leftOutRead && leftOutRead.id > leftOut.asked
     ? leftOutRead.result as { vault_id?: string; entries?: LeftOutEntry[] } | null : null;
   const leftOutEntries = leftOutList && leftOutList.vault_id === source.vault ? leftOutList.entries ?? [] : null;
@@ -200,14 +220,14 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
         const page = {
           path: result.path, entries, next: result.next, total: result.total, query: request,
           insideAt: insideStart(null, result.insideFrom), highlights: new Map(marked),
-          uploading: result.uploading ?? [],
+          uploading: result.uploading ?? [], round: request,
         };
         setView((previous) => {
           if (cursor === null) return page;
           if (!previous || !canAppendCatalogPage(request, previous.query, previous.next)) return previous;
           // Later pages keep the total and the divider from the first ones.
           return {
-            ...page, entries: [...previous.entries, ...entries], total: previous.total,
+            ...page, entries: [...previous.entries, ...entries], total: previous.total, round: previous.round,
             insideAt: insideStart({ count: previous.entries.length, at: previous.insideAt }, result.insideFrom),
             highlights: new Map([...previous.highlights, ...marked]),
             // Each page brings the uploads that belong among its rows.
@@ -227,6 +247,29 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     return () => { active = false; window.clearTimeout(timer); };
   }, [request, source]);
 
+
+  // The list is shown at once; the sizes of its folders follow, but not in
+  // the trash: what was deleted inside a folder would not be counted.
+  const [folderSizes, setFolderSizes] = useState<ReadonlyMap<string, KnownSize>>(() => new Map());
+  const knownSizes = useRef(folderSizes);
+  const listed = view && !view.query.trash ? view : null;
+  useEffect(() => {
+    if (!listed) return;
+    let active = true;
+    const { entries, round } = listed;
+    knownSizes.current = listedSizes(entries, knownSizes.current);
+    void readSizes(sizesToRead(entries, knownSizes.current, round), {
+      ask: (folders) => invoke<SizesAnswer>('catalog_folder_sizes', { request: { source: { account, vault }, folders } }),
+      active: () => active,
+      busy: (reason) => toUserError(reason).code === 'busy_retry',
+      wait: () => new Promise((resolve) => { window.setTimeout(resolve, 2000); }),
+      found: (read, sizes) => {
+        knownSizes.current = withSizes(knownSizes.current, read, sizes, round);
+        setFolderSizes(knownSizes.current);
+      },
+    });
+    return () => { active = false; };
+  }, [listed, account, vault]);
 
   function load(next: CatalogQuery) {
     setShowTransfers(false);
@@ -313,8 +356,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const dropTarget = hover && dropFolder ? folderAt(hover.x, hover.y) ?? dropFolder : null;
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
-    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} />;
+    ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} listed={showTransfers} />
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={savedOn ? () => setSavedInto(view.path.at(-1)!) : undefined} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -338,6 +381,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       { label: t('commands.newFolder'), disabled: busy || !folderView, run: () => editActions.current?.newFolder() },
       { label: t('commands.uploadFiles'), disabled: busy || !folderView, run: () => editActions.current?.upload(false) },
       { label: t('commands.uploadFolder'), disabled: busy || !folderView, run: () => editActions.current?.upload(true) },
+      ...(savedOn ? [{ label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedInto(view!.path.at(-1)!) }] : []),
       { label: t('commands.paste'), keys: 'Ctrl+V', separator: true, disabled: busy || !folderView, run: pasteClipboard },
       { label: t('explorer.refresh'), separator: true, run: first },
     ];
@@ -360,14 +404,16 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       rebuild={realigning ? live.status?.rebuild ?? { phase: 'channel', done: 0, total: 0 } : null}
       realign={() => void live.send({ command: 'realign_vault', vault_id: source.vault, queued: queuedTotal(fork ?? {}) })} />
     : undefined);
-  const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} close={() => setLeftOut(null)}
+  const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} vault={offline(live) ? undefined : source.vault} close={() => setLeftOut(null)}
     apply={(operations) => { setLeftOut(null); void live.send({ command: 'apply_left_out', vault_id: source.vault, operations }); }} /> : null;
+  const savedDialog = savedInto && live && canEdit ? <SavedDialog live={live} folder={savedInto} close={() => setSavedInto(null)} /> : null;
   const versionsDialog = versionsOf && live && canEdit ? <VersionsDialog key={versionsOf.id} source={source} node={versionsOf.id} name={versionsOf.name}
     generation={generation} blocked={!!blocking(live)} close={() => setVersionsOf(null)}
     download={(version, label) => void (label === null
       ? startDownloads(live, [{ id: versionsOf.id, name: versionsOf.name, bytes: null }])
       : live.queueVersion?.(source.vault, versionsOf.id, version, label, downloadDir()))}
-    restored={(date) => live.notify?.(t('versions.restored', { name: versionsOf.name, date }))} /> : null;
+    restored={(date) => live.notify?.(t('versions.restored', { name: versionsOf.name, date }))}
+    failed={(what, error) => live.notify?.(t(what === 'restore' ? 'versions.notRestored' : 'versions.notRead', { name: versionsOf.name, error: errorText(error) }), error)} /> : null;
   return <><Explorer live notice={forkNotice} path={view.path} trashView={request.trash} openTrash={openTrash}
     mode={dropNotice ?? (canEdit ? connectionLabel(live) : undefined)}
     connection={canEdit ? live?.status?.snapshot?.connection : undefined}
@@ -387,7 +433,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     transfers={live && canEdit ? {
       open: () => { select(null); setShowTransfers(true); },
       active: showTransfers,
-      count: (live.status?.snapshot?.pending_operations ?? 0) + (live.status?.snapshot?.interrupted_jobs ?? 0) + (live.status?.snapshot?.pending_downloads ?? 0),
+      count: transferCount(live.status?.snapshot),
       view: <Transfers live={live} openLeftOut={openLeftOut} />,
     } : undefined}
     renaming={canEdit && !request.trash ? renaming : null}
@@ -395,12 +441,12 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     editor={editor} shown={shown} selectedId={selectedId} select={select} selectedIds={selection.ids} selectMany={selectMany}
     sortKey={folderView ? request.sort : undefined} descending={request.descending} sortBy={folderView ? sortBy : undefined}
     query={request.prefix} search={(prefix) => load({ ...request, prefix, cursor: null })}
-    insideAt={view.insideAt} matches={view.highlights}
+    insideAt={view.insideAt} matches={view.highlights} folderSizes={request.trash ? undefined : folderSizes}
     contextMenu={live && canEdit ? menuItems : undefined}
     archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} syncMark={syncMark} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
-    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}</>;
+    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}{savedDialog}</>;
 }
 
 /** The key fields `pastesFiles` reads. */
