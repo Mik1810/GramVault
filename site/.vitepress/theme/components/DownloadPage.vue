@@ -6,6 +6,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import { data as releases, type Asset, type Package } from '../../../releases.data'
 import { icons, type IconName } from '../platformIcons'
+import StoreBadge from './StoreBadge.vue'
 
 const latest = releases[0]
 const version = ref(latest.version)
@@ -76,8 +77,6 @@ function moveTab(event: KeyboardEvent, index: number) {
         <template v-if="msi">
           <div class="dl-file"><span class="dl-name">{{ msi.name }}</span><span class="dl-size">{{ size(msi) }}</span></div>
           <a class="dl-button" :href="msi.url">Download installer</a>
-          <a class="dl-button dl-store" href="https://apps.microsoft.com/detail/9N2B5MHZ2V0S" target="_blank" rel="noopener">Get it from Microsoft Store</a>
-          <p class="dl-note">The Store copy updates itself, with no SmartScreen warning. It gets the releases that add features.</p>
           <a class="dl-more" :href="withBase('/guide/getting-started#install-on-windows')">How to install</a>
         </template>
         <p v-else class="dl-missing">No installer for this version.</p>
@@ -112,6 +111,11 @@ function moveTab(event: KeyboardEvent, index: number) {
         <a class="dl-more" href="https://github.com/Mik1810/GramVault" target="_blank" rel="noopener">GramVault on GitHub</a>
       </section>
     </div>
+
+    <aside class="dl-store">
+      <StoreBadge />
+      <p><strong>On Windows, also in the Microsoft Store.</strong> It updates itself, with no SmartScreen warning. It gets the releases that add features.</p>
+    </aside>
 
     <p class="dl-foot">
       Every file is built by GitHub Actions from the public source code, with a record of where it came from:
@@ -172,9 +176,6 @@ function moveTab(event: KeyboardEvent, index: number) {
   transition: background-color .2s;
 }
 .dl-button:hover { background: var(--vp-button-brand-hover-bg); color: var(--vp-button-brand-hover-text); }
-.dl-store { border: 1px solid var(--vp-c-brand-1); background: transparent; color: var(--vp-c-brand-1); }
-.dl-store:hover { background: var(--vp-c-default-soft); color: var(--vp-c-brand-1); }
-.dl-note { margin: -4px 0 0; font-size: 13px; line-height: 1.5; color: var(--vp-c-text-2); }
 .dl-more { margin-top: auto; padding-top: 4px; font-size: 14px; font-weight: 500; color: var(--vp-c-brand-1); }
 .dl-missing { font-size: 14px; color: var(--vp-c-text-2); }
 
@@ -184,6 +185,15 @@ function moveTab(event: KeyboardEvent, index: number) {
   padding: 2px 10px; border-radius: 999px; background: var(--vp-c-default-soft);
   font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--vp-c-text-2);
 }
+
+.dl-store {
+  display: flex; align-items: center; gap: 16px 24px; margin-top: 20px; padding: 20px 28px;
+  border: 1px solid var(--vp-c-divider); border-radius: 14px; background: var(--vp-c-bg-soft);
+}
+.dl-store p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--vp-c-text-2); }
+.dl-store strong { display: block; font-weight: 600; color: var(--vp-c-text-1); }
+@media (max-width: 960px) { .dl-store { max-width: 560px; margin-inline: auto; } }
+@media (max-width: 560px) { .dl-store { flex-direction: column; align-items: flex-start; } }
 
 .dl-foot { max-width: 720px; margin: 40px auto 0; text-align: center; font-size: 14px; color: var(--vp-c-text-2); }
 .dl-foot a { color: var(--vp-c-brand-1); font-weight: 500; }
