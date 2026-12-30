@@ -15,5 +15,7 @@ bash scripts/dev-wsl.sh fmt --all -- --check
 bash scripts/dev-wsl.sh clippy --locked "${scope[@]}" --all-targets -- -D warnings
 bash scripts/dev-wsl.sh test --locked "${scope[@]}"
 if [[ $# -eq 0 ]]; then
+    # As the packages ship it, without the developer tools.
+    bash scripts/dev-wsl.sh clippy --locked -p gramvault-cli --no-default-features --all-targets -- -D warnings
     python3 -B -m unittest discover -s scripts -p test_verify_ci_bundle.py -v
 fi

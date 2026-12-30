@@ -39,6 +39,7 @@ modules:
         path: io.github.Mik1810.GramVault.metainfo.xml
     build-commands:
       - install -Dm755 usr/bin/gramvault /app/bin/gramvault
+      - install -Dm755 usr/bin/gramvault-cli /app/bin/gramvault-cli
       - install -Dm644 usr/lib/gramvault/libtdjson.so /app/lib/gramvault/libtdjson.so
       - install -Dm644 usr/share/applications/GramVault.desktop /app/share/applications/GramVault.desktop
       - for size in 32x32 64x64 128x128 512x512; do install -Dm644 usr/share/icons/hicolor/$size/apps/gramvault.png /app/share/icons/hicolor/$size/apps/gramvault.png; done

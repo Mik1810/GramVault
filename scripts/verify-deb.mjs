@@ -11,6 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyCli } from './verify-cli.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -32,6 +33,7 @@ const REQUIRED_DEPENDS = ['libwebkit2gtk-4.1-0', 'libgtk-3-0', 'libssl3 | libssl
 const ICONS = ['32x32', '64x64', '128x128', '256x256@2', '512x512'].map((size) => `usr/share/icons/hicolor/${size}/apps/gramvault.png`);
 const FILES = new Map([
   ['usr/bin/gramvault', '-rwxr-xr-x'],
+  ['usr/bin/gramvault-cli', '-rwxr-xr-x'],
   ['usr/lib/gramvault/libtdjson.so', '-rw-r--r--'],
   ['usr/share/applications/GramVault.desktop', '-rw-r--r--'],
   ['usr/share/doc/gramvault/LICENSE.txt', '-rw-r--r--'],
@@ -77,7 +79,7 @@ try {
     pinned = 'matches native/artifacts.linux-x64.json';
   }
   const glibc = {};
-  for (const name of ['usr/bin/gramvault', 'usr/lib/gramvault/libtdjson.so']) {
+  for (const name of ['usr/bin/gramvault', 'usr/bin/gramvault-cli', 'usr/lib/gramvault/libtdjson.so']) {
     const versions = [...run('objdump', ['-T', join(work, name)]).matchAll(/GLIBC_([0-9.]+)/g)]
       .map((match) => match[1].split('.').map(Number))
       .sort((a, b) => a[0] - b[0] || (a[1] ?? 0) - (b[1] ?? 0));
@@ -86,6 +88,7 @@ try {
     const tooNew = max[0] > GLIBC_MAX[0] || (max[0] === GLIBC_MAX[0] && (max[1] ?? 0) > GLIBC_MAX[1]);
     if (tooNew && !unpinned) fail(`${name} needs glibc ${max.join('.')}; supported systems start at ${GLIBC_MAX.join('.')}`);
   }
+  const cli = verifyCli({ path: join(work, 'usr/bin/gramvault-cli'), version, fail });
   let secret = 'not checked';
   if (secretEnv) {
     const hash = /^\s*TELEGRAM_API_HASH\s*=\s*"?([0-9a-fA-F]{32})"?\s*$/m.exec(readFileSync(secretEnv, 'utf8'))?.[1];
@@ -97,7 +100,7 @@ try {
     }
     secret = 'absent';
   }
-  console.log(JSON.stringify({ status: 'ok', package: field('Package'), version, files: found.size, depends, libtdjson: pinned, glibc, api_hash: secret }));
+  console.log(JSON.stringify({ status: 'ok', package: field('Package'), version, files: found.size, depends, libtdjson: pinned, glibc, cli, api_hash: secret }));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

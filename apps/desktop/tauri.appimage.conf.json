@@ -15,6 +15,7 @@
       "appimage": {
         "bundleMediaFramework": false,
         "files": {
+          "/usr/bin/gramvault-cli": "../../target/cli/gramvault-cli",
           "/usr/lib/gramvault/libtdjson.so": "../../.local/tdlib-linux/lib/libtdjson.so",
           "/usr/share/doc/gramvault/LICENSE.txt": "../../LICENSE",
           "/usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt": "../../target/appimage/THIRD_PARTY_NOTICES.txt"

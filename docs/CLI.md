@@ -1,8 +1,23 @@
 # Scripting GramVault from the command line
 
-`gramvault-cli` has a small set of commands meant for scripts ([#128](https://github.com/Mik1810/GramVault/issues/128)). Their output and exit codes are a contract. **Every other command of the CLI is a developer tool** and may change at any time.
+`gramvault-cli` has a small set of commands meant for scripts ([#128](https://github.com/Mik1810/GramVault/issues/128)). Their output and exit codes are a contract.
 
-The CLI is not part of the installers yet: build it from source with `cargo build --release -p gramvault-cli`.
+## Where it is
+
+After version 1.10.0 it comes with GramVault, always of the same version:
+
+| Package | How to call it |
+| --- | --- |
+| Windows installer | `& "$env:ProgramFiles\GramVault\gramvault-cli.exe" archives` (PowerShell). The folder is not added to `PATH` |
+| `.deb` | `gramvault-cli archives` |
+| AppImage | `./gramvault-<version>-x86_64.AppImage cli archives` |
+| Flatpak | `flatpak run --command=gramvault-cli io.github.Mik1810.GramVault archives` |
+
+The examples below use `gramvault-cli` for all of them. The Microsoft Store version does not have it.
+
+**The Flatpak is sandboxed.** The program sees only the Download folder there; for another one add `--filesystem=/path` after `flatpak run`, for that command alone. It has the data of the Flatpak, not of the other packages.
+
+**From source**, `cargo build --release -p gramvault-cli` also brings in the developer tools (`auth`, the probes, `fsck` and others), which may change at any time and are in no package. `--no-default-features` leaves them out.
 
 ## Commands that read this PC
 
@@ -95,7 +110,7 @@ Checks an exported folder against its `gramvault-export.json`, reading every fil
 - **Close GramVault first** (`gramvault --quit`): one program at a time can use the Telegram session.
 - **Sign-in and credentials are the app's.** No phone number, code or password is ever asked or passed. If the sign-in is over, open the app, sign in and close it.
 - **Same version.** A catalog of another GramVault version is refused, so that the program never upgrades the data of an older installed app.
-- **TDLib:** `tdjson.dll` (`libtdjson.so`) beside the program, or `--tdjson <path>`. Use the one of the same version as the app.
+- **TDLib:** the packages have it where the program looks. Built from source it needs `tdjson.dll` (`libtdjson.so`) beside it, or `--tdjson <path>`: use the one of the same version as the app.
 - The archive the app opens next does not change.
 - **Progress** goes to standard error, such as `Downloading 12.3 / 20.0 MB`: one line written over in a terminal, a line every few seconds elsewhere. It counts the files moving now, not the whole command. `Checking` is an upload being read back. Its text is for people and may change.
 - An interrupted `download` or `export` is not resumed by running it again: `export` writes a new folder each time.

@@ -11,6 +11,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyCli } from './verify-cli.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const [msi, flag, secretEnv] = process.argv.slice(2);
@@ -39,7 +40,7 @@ try {
   // their index, which Windows looks for beside the executable (Assets).
   const explorer = ['gramvault-explorer.msix', 'gramvault-explorer.cer', 'resources.pri'];
   const logos = readdirSync(join(root, 'packaging/windows/explorer/Assets')).map((name) => name.toLowerCase());
-  const allowed = new Set(['gramvault.exe', 'license.txt', 'third_party_notices.txt', ...explorer, ...pinned.keys()]);
+  const allowed = new Set(['gramvault.exe', 'gramvault-cli.exe', 'license.txt', 'third_party_notices.txt', ...explorer, ...pinned.keys()]);
   const installed = new Map();
   // All files sit in one folder, the DLLs beside the executable; only the
   // logos are in its Assets subfolder.
@@ -77,6 +78,8 @@ try {
   const shipped = powershell(
     `(New-Object Security.Cryptography.X509Certificates.X509Certificate2(${quote(installed.get('gramvault-explorer.cer').path)})).Thumbprint`);
   if (!signer || signer !== shipped) fail('GramVault-Explorer.msix is not signed by GramVault-Explorer.cer');
+  const { version } = JSON.parse(readFileSync(join(root, 'apps/desktop/tauri.conf.json'), 'utf8'));
+  const cli = verifyCli({ path: installed.get('gramvault-cli.exe').path, version, fail });
   let secret = 'not checked';
   if (secretEnv) {
     const hash = /^\s*TELEGRAM_API_HASH\s*=\s*"?([0-9a-fA-F]{32})"?\s*$/m.exec(readFileSync(secretEnv, 'utf8'))?.[1];
@@ -86,7 +89,7 @@ try {
     if (found) fail('the developer api_hash was found inside the package');
     secret = 'absent';
   }
-  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, explorer_signer: signer, api_hash: secret }));
+  console.log(JSON.stringify({ status: 'ok', files: files.length, folder: [...folders][0], dlls_pinned: pinned.size, explorer_signer: signer, cli, api_hash: secret }));
 } catch (error) {
   if (!process.exitCode) { console.error(`verify-msi: ${error.message}`); process.exitCode = 1; }
 } finally {

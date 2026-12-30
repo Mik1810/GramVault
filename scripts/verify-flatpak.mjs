@@ -11,6 +11,7 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyCli } from './verify-cli.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -36,6 +37,7 @@ if (basename(bundle) !== `gramvault-${version}-x86_64.flatpak`) {
 
 const FILES = [
   'bin/gramvault',
+  'bin/gramvault-cli',
   'lib/gramvault/libtdjson.so',
   `share/applications/${APP}.desktop`,
   ...['32x32', '64x64', '128x128', '512x512'].map((size) => `share/icons/hicolor/${size}/apps/${APP}.png`),
@@ -105,7 +107,11 @@ try {
   for (const name of FILES) if (!all.includes(name)) fail(`missing from the Flatpak: ${name}`);
   const extra = all.filter((name) => !FILES.includes(name) && !GENERATED(name));
   if (extra.length) fail(`unexpected files in the Flatpak: ${extra.join(', ')}`);
-  if (!(statSync(join(app, 'bin/gramvault')).mode & 0o111)) fail('bin/gramvault is not executable');
+  for (const name of ['bin/gramvault', 'bin/gramvault-cli']) {
+    if (!(statSync(join(app, name)).mode & 0o111)) fail(`${name} is not executable`);
+  }
+  // Run outside the sandbox: its help needs nothing from the runtime.
+  const cli = verifyCli({ path: join(app, 'bin/gramvault-cli'), version, fail });
 
   const desktop = readFileSync(join(app, `share/applications/${APP}.desktop`), 'utf8');
   if (!/^Icon=io\.github\.Mik1810\.GramVault$/m.test(desktop)) fail('the menu entry does not use the app icon');
@@ -148,7 +154,7 @@ try {
     secret = 'absent';
   }
   console.log(JSON.stringify({ status: 'ok', version, app: APP, files: all.length, libtdjson: pinned,
-    runtime: metadata.Application.runtime, permissions: 'exactly the manifest\'s', api_hash: secret }));
+    runtime: metadata.Application.runtime, permissions: 'exactly the manifest\'s', cli, api_hash: secret }));
 } catch (error) {
   console.error(`verify-flatpak: ${error instanceof Failure ? error.message : error.stderr?.toString().trim() || error.message}`);
   process.exitCode = 1;

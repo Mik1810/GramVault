@@ -150,10 +150,20 @@ fn profile(data_root: &Path) -> Result<Uuid, Failure> {
     }
 }
 
+/// Beside the program, or on Linux where the packages keep it, as the app does:
+/// `/usr/lib/gramvault` for `/usr/bin`.
+fn packaged(folder: &Path) -> Option<PathBuf> {
+    let beside = folder.join(TDJSON);
+    if cfg!(windows) || beside.is_file() {
+        return Some(beside);
+    }
+    Some(folder.parent()?.join("lib").join("gramvault").join(TDJSON))
+}
+
 fn library(tdjson: Option<PathBuf>) -> Result<PathBuf, Failure> {
     tdjson
         .or_else(|| std::env::var_os("GRAMVAULT_TDJSON").map(PathBuf::from))
-        .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(TDJSON)))
+        .or_else(|| packaged(std::env::current_exe().ok()?.parent()?))
         .and_then(|path| std::path::absolute(path).ok())
         .filter(|path| path.is_file())
         .ok_or_else(|| Failure::usage(format!("{TDJSON} not found: name it with --tdjson.")))

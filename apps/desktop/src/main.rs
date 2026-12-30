@@ -45,6 +45,13 @@ mod background;
 mod instance;
 
 #[cfg(any(all(target_os = "linux", feature = "desktop-ui"), all(test, unix)))]
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "desktop-ui")),
+    allow(dead_code)
+)]
+mod command_line;
+
+#[cfg(any(all(target_os = "linux", feature = "desktop-ui"), all(test, unix)))]
 mod graphics;
 
 #[cfg(all(any(windows, target_os = "linux"), feature = "desktop-ui"))]
@@ -79,6 +86,9 @@ fn main() -> tauri::Result<()> {
     {
         pdf::draw_and_exit();
     }
+    // The command line program instead of the window (#128).
+    #[cfg(target_os = "linux")]
+    command_line::take_over();
     // WSLg has no GPU path for WebKitGTK's DMA-BUF renderer: without this the
     // window stays empty. Only under WSL, and never over the user's own choice.
     #[cfg(target_os = "linux")]
