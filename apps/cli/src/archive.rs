@@ -2,6 +2,7 @@
 //! no writer lock, so they work while the app is open. Each prints one JSON
 //! object on standard output and ends with a documented code; the shapes are
 //! a contract with scripts, described in `docs/CLI.md`.
+mod progress;
 mod remote;
 
 use clap::Subcommand;
@@ -23,7 +24,14 @@ use std::{
 /// Version of the output shapes.
 const SCHEMA: u32 = 1;
 
-pub const NAMES: [&str; 5] = ["archives", "list", "verify-export", "download", "export"];
+pub const NAMES: [&str; 6] = [
+    "archives",
+    "list",
+    "verify-export",
+    "download",
+    "export",
+    "upload",
+];
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -69,6 +77,20 @@ pub enum Command {
         to: PathBuf,
         #[arg(long)]
         tdjson: Option<PathBuf>,
+    },
+    /// Upload files and folders, and wait until they are on the channel.
+    /// Needs the app closed.
+    Upload {
+        #[arg(long)]
+        archive: String,
+        /// An existing folder of the archive, with `/` between names.
+        #[arg(long, default_value = "/")]
+        to: String,
+        #[arg(long)]
+        tdjson: Option<PathBuf>,
+        /// Files and folders of this PC.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -148,6 +170,12 @@ pub async fn run(command: Command, data_root: &Path) -> ExitCode {
             to,
             tdjson,
         } => remote::export(data_root, &archive, &path, &to, tdjson).await,
+        Command::Upload {
+            archive,
+            to,
+            tdjson,
+            paths,
+        } => remote::upload(data_root, &archive, &to, &paths, tdjson).await,
         Command::Archives => archives(data_root),
         Command::List {
             archive,

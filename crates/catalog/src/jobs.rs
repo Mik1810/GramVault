@@ -44,6 +44,8 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobItem {
     pub node_id: NodeId,
+    /// Imports only: its path inside the folder, or the folder itself.
+    pub source: Option<String>,
     pub position: u32,
     pub operation_id: Option<OperationId>,
     pub state: ItemState,
@@ -204,7 +206,7 @@ pub(crate) fn items(
 ) -> Result<Vec<JobItem>, CatalogError> {
     get_in(conn, vault, job)?;
     let mut stmt = conn.prepare_cached(
-        "SELECT item_id,position,operation_id,state,error FROM job_items WHERE job_id=?1 ORDER BY position",
+        "SELECT item_id,position,operation_id,state,error,source FROM job_items WHERE job_id=?1 ORDER BY position",
     )?;
     let mut rows = stmt.query([job.as_bytes()])?;
     let mut items = Vec::new();
@@ -219,6 +221,7 @@ pub(crate) fn items(
                 .transpose()?,
             state: ItemState::parse(&row.get::<_, String>(3)?)?,
             error: row.get(4)?,
+            source: row.get(5)?,
         });
     }
     Ok(items)

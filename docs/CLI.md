@@ -88,16 +88,17 @@ Checks an exported folder against its `gramvault-export.json`, reading every fil
 
 `verified` counts the files and folders that match, `files` only the files. `mismatched` are written entries that are now missing or different; `incomplete` are entries the export never wrote. Files added to the folder afterwards are not looked at.
 
-## Commands that fetch from Telegram
+## Commands that use Telegram
 
-`download` and `export` only read the channel: they send, change and delete nothing there.
+`download` and `export` only read the channel: they send, change and delete nothing there. `upload` adds to it.
 
 - **Close GramVault first** (`gramvault --quit`): one program at a time can use the Telegram session.
 - **Sign-in and credentials are the app's.** No phone number, code or password is ever asked or passed. If the sign-in is over, open the app, sign in and close it.
 - **Same version.** A catalog of another GramVault version is refused, so that the program never upgrades the data of an older installed app.
 - **TDLib:** `tdjson.dll` (`libtdjson.so`) beside the program, or `--tdjson <path>`. Use the one of the same version as the app.
-- The archive the app opens next does not change, and nothing queued in the app is sent.
-- There is no progress display yet, and an interrupted command is not resumed by running it again: `export` writes a new folder each time.
+- The archive the app opens next does not change.
+- **Progress** goes to standard error, such as `Downloading 12.3 / 20.0 MB`: one line written over in a terminal, a line every few seconds elsewhere. It counts the files moving now, not the whole command. `Checking` is an upload being read back. Its text is for people and may change.
+- An interrupted `download` or `export` is not resumed by running it again: `export` writes a new folder each time.
 
 ### `download`
 
@@ -131,6 +132,37 @@ gramvault-cli export --archive Documents --path /Photos --to /backup
 
 Without `--path` the whole archive is exported. The folder is a new one, with the manifest that `verify-export` reads. When a file could not be written, `ok` is false, the exit code is 1 and `incomplete` names it.
 
+### `upload`
+
+```sh
+gramvault-cli upload --archive Documents --to /Photos sea.jpg /home/me/Summer
+```
+
+```json
+{
+  "schema": 1,
+  "ok": false,
+  "files": 12,
+  "folders": 2,
+  "skipped": [{ "name": "sea.jpg", "reason": "name_taken" }],
+  "failed": [],
+  "also_sent": 1,
+  "still_queued": 0
+}
+```
+
+Files and folders go into `--to`, a folder the archive already has (its top by default), at most 1,000 at once. The command returns when they are confirmed on the channel.
+
+- `files` and `folders` were confirmed, those inside the folders included.
+- `skipped` were never queued. A taken name is `name_taken`: nothing is replaced, no new version is made and folders are not merged. Others are `link`, `in_use`, `unreadable`, `denied`, `vanished`, `changed`, `too_large`, `no_space`, `invalid_name`, `not_regular` and `away`; anything else is a description. Inside a folder, `name` is the path from there.
+- `failed` were queued and did not succeed.
+- **One queue:** changes the app had left waiting go too. `also_sent` counts them, `still_queued` what is left for the app or the next `upload`.
+- **Left to the app:** the import of the Saved Messages, which may be paused or turned off there, and deleting from the channel the content of files deleted for good.
+- **Interrupted, or without a connection:** what was queued stays so and is sent later. `stopped` then says why, if the command could still answer.
+- Files uploaded this way have no preview picture.
+
+`ok` is false, and the exit code 1, when anything was skipped, failed or stopped.
+
 ## Errors and exit codes
 
 Standard output always holds exactly one JSON object, also for errors (except `--help`):
@@ -142,10 +174,10 @@ Standard output always holds exactly one JSON object, also for errors (except `-
 | Exit code | Meaning | `error.code` |
 | --- | --- | --- |
 | 0 | Done | |
-| 1 | `verify-export` or `export` found differences (no `error` object), or a fetch failed | `download_failed`, `export_failed` |
+| 1 | `verify-export` or `export` found differences, or `upload` left something out (no `error` object); or the transfer failed | `download_failed`, `export_failed`, `upload_failed` |
 | 2 | Wrong command line or configuration | `usage` |
 | 3 | Not found, or two archives with that name | `archive_not_found`, `archive_ambiguous`, `path_not_found`, `not_a_file`, `not_a_folder` |
-| 4 | Data that cannot be read or used | `data_unreadable`, `catalog_newer`, `catalog_version`, `manifest_unreadable`, `credentials_unreadable`, `session_unavailable`, `session_ambiguous`, `proxy_unreadable`, `other_account`, `archive_unavailable` |
+| 4 | Data that cannot be read or used | `data_unreadable`, `catalog_newer`, `catalog_version`, `manifest_unreadable`, `credentials_unreadable`, `session_unavailable`, `session_ambiguous`, `proxy_unreadable`, `other_account`, `archive_unavailable`, `archive_read_only` |
 | 5 | Sign-in needed | `sign_in_needed` |
 | 6 | GramVault is open | `app_open` |
 | 7 | Telegram cannot be reached | `offline` |

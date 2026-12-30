@@ -275,6 +275,27 @@ async fn fetching_is_refused_before_any_session_is_opened() {
         (3, "path_not_found".into())
     );
 
+    let upload = |to: &str, source: &str| {
+        let (code, value) = run(
+            dir.path(),
+            &[
+                "upload",
+                "--archive",
+                "Documenti",
+                "--to",
+                to,
+                "--tdjson",
+                &library,
+                source,
+            ],
+        );
+        (code, value["error"]["code"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(upload("/note.txt", &library), (3, "not_a_folder".into()));
+    assert_eq!(upload("/assente", &library), (3, "path_not_found".into()));
+    assert_eq!(upload("/Foto", "not-here"), (3, "path_not_found".into()));
+    assert_eq!(upload("/Foto", &library), (5, "sign_in_needed".into()));
+
     // Never signed in: no session is created by looking.
     assert_eq!(
         refused("download", "/note.txt", &out),

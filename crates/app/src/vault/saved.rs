@@ -423,6 +423,17 @@ impl LiveVault {
         import
     }
 
+    /// For a caller that is not the app (#128): the uploads of the import wait
+    /// for it, as only the app knows whether they may go on.
+    pub(super) async fn leave_saved(&self, live: &LiveSession) -> Result<(), VaultError> {
+        let import = self.saved_import(live).await;
+        if import.unread {
+            return Err(VaultError::Io);
+        }
+        self.saved.borrow_mut().paused = true;
+        Ok(())
+    }
+
     /// Tells the queue which uploads are of the import, and whether they are
     /// paused.
     async fn share_saved(&self, import: &mut SavedImport) {

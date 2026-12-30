@@ -59,6 +59,7 @@ mod scripted;
 pub(crate) use queued_download::DownloadRunner;
 pub(crate) use saved::SavedImport;
 pub use saved::{AutoSaved, SavedChoice, SavedProgress};
+pub use scripted::Uploaded;
 mod transfer;
 pub(crate) mod watched;
 pub use transfer::MAX_DROPPED;
@@ -1517,6 +1518,16 @@ impl LiveVault {
     /// Between rounds the session borrow ends, so updates keep flowing while
     /// waiting for a retry.
     async fn drain(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
+        self.drain_until(live, None).await
+    }
+
+    /// As `drain`, and over as soon as all of `wanted` ended: something else
+    /// in the queue may never do.
+    async fn drain_until(
+        &self,
+        live: &mut LiveSession,
+        mut wanted: Option<Vec<gramvault_domain::OperationId>>,
+    ) -> Result<u64, VaultError> {
         let mut started = Instant::now();
         let mut moved = live.transfer_progress();
         let mut left = self.pending_operations().await?;
@@ -1602,7 +1613,12 @@ impl LiveVault {
                     "operations": states,
                 }),
             );
-            if pending == 0 {
+            if let Some(ids) = &mut wanted {
+                let (ended, _) = self.settled(ids).await;
+                let ended: std::collections::HashSet<_> = ended.into_iter().collect();
+                ids.retain(|id| !ended.contains(id));
+            }
+            if pending == 0 || wanted.as_ref().is_some_and(Vec::is_empty) {
                 return Ok(rounds);
             }
             let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));

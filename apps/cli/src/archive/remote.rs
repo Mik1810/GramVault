@@ -1,6 +1,7 @@
-//! `download` and `export` (#128): they use the app's own sign-in, so the app
-//! must be closed, and they only read from the channel. Everything that can be
-//! refused is refused before the session is opened.
+//! `download`, `export` and `upload` (#128): they use the app's own sign-in, so
+//! the app must be closed. Only `upload` sends anything. Everything that can
+//! be refused is refused before the session is opened.
+use super::progress;
 use super::{Failure, SCHEMA, children, find, pick};
 use gramvault_app::{
     cache::ExportOutcome,
@@ -10,7 +11,7 @@ use gramvault_app::{
     profile::ProfileError,
     proxy::ProxyLine,
     session::Connection,
-    vault::LiveVault,
+    vault::{LiveVault, MAX_DROPPED},
 };
 use gramvault_catalog::{CatalogReader, migrations::SCHEMA_VERSION};
 use gramvault_domain::{NodeId, NodeKind};
@@ -69,10 +70,23 @@ struct Request {
     root: NodeId,
     /// Size of the file asked for; None for a folder.
     file: Option<Option<u64>>,
-    destination: PathBuf,
+    read_only: bool,
 }
 
-fn request(data_root: &Path, wanted: &str, path: &str, to: &Path) -> Result<Request, Failure> {
+/// The folder of this PC to write in.
+fn destination(to: &Path) -> Result<PathBuf, Failure> {
+    std::path::absolute(to)
+        .ok()
+        .filter(|path| path.is_dir())
+        .ok_or_else(|| {
+            Failure::not_found(
+                "path_not_found",
+                format!("{} is not a folder of this PC.", to.display()),
+            )
+        })
+}
+
+fn request(data_root: &Path, wanted: &str, path: &str) -> Result<Request, Failure> {
     let archive = pick(data_root, wanted)?;
     let reader = CatalogReader::open(&archive.catalog)?;
     // Opening it to write would migrate it, and lock an older app out.
@@ -86,15 +100,6 @@ fn request(data_root: &Path, wanted: &str, path: &str, to: &Path) -> Result<Requ
     let tree = reader.tree(archive.vault)?;
     let children = children(&tree);
     let place = find(&children, record.root_id, path)?;
-    let destination = std::path::absolute(to)
-        .ok()
-        .filter(|path| path.is_dir())
-        .ok_or_else(|| {
-            Failure::not_found(
-                "path_not_found",
-                format!("{} is not a folder of this PC.", to.display()),
-            )
-        })?;
     Ok(Request {
         account: record.account_id,
         root: record.root_id,
@@ -103,8 +108,8 @@ fn request(data_root: &Path, wanted: &str, path: &str, to: &Path) -> Result<Requ
             .file
             .filter(|entry| entry.node.kind == NodeKind::File)
             .map(|entry| entry.size),
+        read_only: record.read_only.is_some(),
         archive,
-        destination,
     })
 }
 
@@ -191,13 +196,19 @@ async fn connect(
         .map_err(|error| Failure::unreadable("archive_unavailable", error.to_string()))
 }
 
-async fn open(data_root: &Path, tdjson: Option<PathBuf>) -> Result<LiveSession, Failure> {
+async fn open(
+    data_root: &Path,
+    tdjson: Option<PathBuf>,
+    uploads: bool,
+) -> Result<LiveSession, Failure> {
     let dll = library(tdjson)?;
     let profile = profile(data_root)?;
     let api = api(data_root)?;
-    LiveSession::open(dll, data_root, profile, api, QuietSink)
+    let mut live = LiveSession::open(dll, data_root, profile, api, QuietSink)
         .await
-        .map_err(session_failure)
+        .map_err(session_failure)?;
+    live.set_progress_hook(Some(progress::hook(uploads)));
+    Ok(live)
 }
 
 /// The archive and then the session are closed whatever `done` is.
@@ -213,20 +224,21 @@ pub(super) async fn download(
     to: &Path,
     tdjson: Option<PathBuf>,
 ) -> Result<(Value, u8), Failure> {
-    let request = request(data_root, archive, path, to)?;
+    let request = request(data_root, archive, path)?;
     let Some(size) = request.file else {
         return Err(Failure::not_found(
             "not_a_file",
             format!("{path} is a folder: use export."),
         ));
     };
-    let mut live = open(data_root, tdjson).await?;
+    let destination = destination(to)?;
+    let mut live = open(data_root, tdjson, false).await?;
     let vault = match connect(&mut live, data_root, &request).await {
         Ok(vault) => vault,
         Err(failure) => return finish(live, Err(failure)).await,
     };
     let outcome = vault
-        .download_file(&mut live, request.node, &request.destination)
+        .download_file(&mut live, request.node, &destination)
         .await;
     let _ = vault.close(&mut live).await;
     let outcome = finish(live, outcome).await.map_err(|error| Failure {
@@ -254,22 +266,21 @@ pub(super) async fn export(
     to: &Path,
     tdjson: Option<PathBuf>,
 ) -> Result<(Value, u8), Failure> {
-    let request = request(data_root, archive, path, to)?;
+    let request = request(data_root, archive, path)?;
     if request.file.is_some() {
         return Err(Failure::not_found(
             "not_a_folder",
             format!("{path} is a file: use download."),
         ));
     }
+    let destination = destination(to)?;
     let node = Some(request.node).filter(|node| *node != request.root);
-    let mut live = open(data_root, tdjson).await?;
+    let mut live = open(data_root, tdjson, false).await?;
     let vault = match connect(&mut live, data_root, &request).await {
         Ok(vault) => vault,
         Err(failure) => return finish(live, Err(failure)).await,
     };
-    let report = vault
-        .export_subtree(&mut live, node, &request.destination)
-        .await;
+    let report = vault.export_subtree(&mut live, node, &destination).await;
     let _ = vault.close(&mut live).await;
     let report = finish(live, report).await.map_err(|error| Failure {
         exit: 1,
@@ -289,4 +300,73 @@ pub(super) async fn export(
         }),
         if report.complete { 0 } else { 1 },
     ))
+}
+
+pub(super) async fn upload(
+    data_root: &Path,
+    archive: &str,
+    to: &str,
+    paths: &[PathBuf],
+    tdjson: Option<PathBuf>,
+) -> Result<(Value, u8), Failure> {
+    let request = request(data_root, archive, to)?;
+    if request.file.is_some() {
+        return Err(Failure::not_found(
+            "not_a_folder",
+            format!("{to} is a file of the archive."),
+        ));
+    }
+    if request.read_only {
+        return Err(Failure::unreadable(
+            "archive_read_only",
+            "This archive is read-only on this PC: open it in GramVault to see why.",
+        ));
+    }
+    // The app takes as many at once: never a part of them in silence.
+    if paths.len() > MAX_DROPPED {
+        return Err(Failure::usage(format!(
+            "At most {MAX_DROPPED} files and folders at once."
+        )));
+    }
+    let mut sources = Vec::new();
+    for path in paths {
+        let source = std::path::absolute(path)
+            .ok()
+            .filter(|path| path.symlink_metadata().is_ok())
+            .ok_or_else(|| {
+                Failure::not_found(
+                    "path_not_found",
+                    format!("{} is not on this PC.", path.display()),
+                )
+            })?;
+        sources.push(source);
+    }
+    let parent = Some(request.node).filter(|node| *node != request.root);
+    let mut live = open(data_root, tdjson, true).await?;
+    let vault = match connect(&mut live, data_root, &request).await {
+        Ok(vault) => vault,
+        Err(failure) => return finish(live, Err(failure)).await,
+    };
+    let uploaded = vault.upload_paths(&mut live, sources, parent).await;
+    let _ = vault.close(&mut live).await;
+    let uploaded = finish(live, uploaded).await.map_err(|error| Failure {
+        exit: 1,
+        code: "upload_failed",
+        message: error.to_string(),
+    })?;
+    let ok = uploaded.complete();
+    let mut value = json!({
+        "schema": SCHEMA,
+        "ok": ok,
+        "files": uploaded.files,
+        "folders": uploaded.folders,
+        "skipped": uploaded.skipped,
+        "failed": uploaded.failed,
+        "also_sent": uploaded.also_sent,
+        "still_queued": uploaded.still_queued,
+    });
+    if let Some(reason) = uploaded.stopped {
+        value["stopped"] = reason.into();
+    }
+    Ok((value, if ok { 0 } else { 1 }))
 }

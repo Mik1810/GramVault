@@ -4,7 +4,7 @@
 //! identifier derives from the import, so nothing is queued twice.
 use super::{LiveVault, MAX_DROPPED, MAX_FILE_BYTES, VaultError, notes::Notes};
 use crate::{
-    folders::{ImportService, Walk, derived},
+    folders::{ImportError, ImportService, Walk, derived},
     transfers::{StagingError, UploadError, is_link, reach::Found},
 };
 use gramvault_catalog::{
@@ -108,6 +108,13 @@ impl ImportJob {
             "name": name.map(|name| name.to_string_lossy()),
             "reason": reason,
         }));
+    }
+
+    /// The folders among its paths, each a job of its own.
+    pub(super) fn jobs(&self) -> Vec<JobId> {
+        (0..self.what.paths.len())
+            .filter_map(|index| self.what.job(index).ok())
+            .collect()
     }
 
     /// What was queued so far.
@@ -252,6 +259,12 @@ impl LiveVault {
                 // Read to the end before the app was closed.
                 Ok(None) => {
                     job.folders += 1;
+                    return true;
+                }
+                Err(ImportError::Catalog(CatalogError::Domain(DomainError::NameConflict {
+                    ..
+                }))) => {
+                    job.skip("name_taken");
                     return true;
                 }
                 Err(error) => {

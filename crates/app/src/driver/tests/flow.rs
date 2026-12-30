@@ -2783,6 +2783,92 @@ async fn a_pause_stops_the_uploads_of_an_import() {
     .await;
 }
 
+/// An upload from the command line (#128) sends what the app left queued, and
+/// leaves it the import of the Saved Messages, paused or not: only the app
+/// knows whether it may go on.
+#[tokio::test]
+async fn an_upload_without_the_app_leaves_it_the_saved_messages() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.save_file("1.txt", b"one..");
+        window.telegram.hold_sends(true);
+        window.start_saved(vault, &[(one, "1.txt")]).await;
+        window
+            .until("the send", |window| window.telegram.sending() == 1)
+            .await;
+        let pause = Command::PauseSaved {
+            vault_id: vault,
+            paused: true,
+        };
+        window.ask(pause).await.unwrap();
+        window
+            .until("the stop", |window| window.telegram.sending() == 0)
+            .await;
+        window
+            .shown("nothing to do", |now| now.pending_operations == Some(0))
+            .await;
+        window.telegram.hold_sends(false);
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    let data = window.data();
+    let note = window.saved_folder(vault).0;
+    let noted = std::fs::read_to_string(&note).unwrap();
+    assert!(noted.contains("\"paused\":true"));
+    let going = noted.replace("\"paused\":true", "\"paused\":false");
+    std::fs::write(&note, &going).unwrap();
+
+    let summer = window.folder("Summer");
+    std::fs::create_dir(summer.join("sub")).unwrap();
+    std::fs::write(summer.join("a.txt"), b"aa").unwrap();
+    std::fs::write(summer.join("sub").join("b.txt"), b"bbb").unwrap();
+    let mine = window.root.path().join("mine.txt");
+    std::fs::write(&mine, b"mine").unwrap();
+    let paths = || vec![mine.clone(), summer.clone()];
+
+    let mut live = window.telegram.again().sign_in(&data, PROFILE).await;
+    live.advance().await.unwrap();
+    live.drain_updates().unwrap();
+    live.visit_channel(CHAT, vault.as_uuid()).await.unwrap();
+    let archive = LiveVault::open(&mut live, &data).await.unwrap();
+    archive.create_folder(None, "Left").await.unwrap();
+    let done = (archive.upload_paths(&mut live, paths(), None).await).unwrap();
+    assert!(done.complete(), "{done:?}");
+    assert_eq!((done.files, done.folders), (3, 2));
+    // Queued in the same second, it may come after the last of ours: then it
+    // stays in the queue, and is counted there.
+    let left = u64::from(window.parent(vault, "Left").is_some());
+    assert_eq!((done.also_sent, done.still_queued), (left, 2 - left));
+    assert!(window.parent(vault, "1.txt").is_none());
+
+    // Taken names replace nothing, and alone they do not run the queue.
+    archive.create_folder(None, "Later").await.unwrap();
+    let sent = window.telegram.asked("sendMessage");
+    let again = (archive.upload_paths(&mut live, paths(), None).await).unwrap();
+    assert!(!again.complete());
+    assert_eq!((again.files, again.folders), (0, 0));
+    assert_eq!(again.skipped.len(), 2);
+    assert!((again.skipped.iter()).all(|item| item["reason"] == "name_taken"));
+    assert_eq!((again.also_sent, again.still_queued), (0, 3 - left));
+    assert_eq!(window.telegram.asked("sendMessage"), sent);
+    archive.close(&mut live).await.unwrap();
+    live.close().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), going);
+
+    reopened(window, async |window| {
+        window.start(vault).await;
+        window.saved_ended().await;
+        window
+            .until("the import", |window| {
+                window.parent(vault, "1.txt").is_some()
+            })
+            .await;
+    })
+    .await;
+}
+
 /// Telegram has the file already: it is read once, to know its content, and
 /// never uploaded.
 #[tokio::test]
