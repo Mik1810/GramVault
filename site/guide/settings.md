@@ -102,7 +102,7 @@ While it is off, GramVault does not read your Saved Messages, and **Upload** off
 
 Turning it off cancels an import in progress, the file on its way included. Files already imported stay in the archive.
 
-<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the Saved Messages switch">
+<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the two switches of the Saved Messages">
 
 ### Proxy for Telegram <Badge type="tip" text="1.10+" /> {#proxy}
 

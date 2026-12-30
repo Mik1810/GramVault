@@ -33,7 +33,7 @@ Brings files from your **Saved Messages**, the chat with yourself on Telegram, i
 
 It is off at first, and until you turn it on GramVault does not read that chat. Open **Settings**, **Account** and turn on **Saved Messages**. From then on **Upload** has a third item, **Saved Messages**; it is also in the menu you get by right-clicking an empty area of the list.
 
-<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the Saved Messages switch">
+<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the two switches of the Saved Messages">
 
 ### Choose the files
 
@@ -58,7 +58,7 @@ The window closes when the import starts and you can keep working. Files come in
 - **Cancel** stops what is left, the file on its way included. Files already imported stay in the archive.
 - **Turning the switch off** in Settings does the same as **Cancel**, and removes **Saved Messages** from **Upload**.
 
-### New files by themselves {#new-files}
+### New files by themselves <Badge type="tip" text="1.11+" /> {#new-files}
 
 In **Settings**, **Account**, below **Saved Messages**, turn on **Import new files by itself**. From then on the files you send to your Saved Messages go into **Saved Messages** in the archive that is open at that moment, without you choosing them. It is off at first.
 

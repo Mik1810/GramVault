@@ -50,7 +50,7 @@ GramVault puts a real file system on top of that channel:
 | --- | --- |
 | 📁 **Folders** | Nested folders, address bar, folder tree and columns for name, type, size and date |
 | ⬆️ **Upload** | Drag files and whole folders into the window, or pick them with Upload |
-| 📥 **Import from Telegram** | Bring the files of your Saved Messages into the archive, in the background; the originals stay where they are. Off until you turn it on |
+| 📥 **Import from Telegram** | Bring the files of your Saved Messages into the archive, in the background, or let the new ones come in by themselves; the originals stay where they are. Off until you turn it on |
 | 🔄 **Sync a folder** | Copy the new and modified files of a folder of your PC into the archive, after seeing what changes or by itself while GramVault runs, leaving out the subfolders and extensions you choose; nothing is ever deleted |
 | ⬇️ **Download and open** | Download one or more files, or open them directly with their associated program |
 | 🎬 **Watch and listen** | Play films and music from the archive without downloading them first (Windows, and Linux with the .deb or the Flatpak) |
@@ -61,6 +61,7 @@ GramVault puts a real file system on top of that channel:
 | 🔁 **New PC** | Connect to the same channel from a new PC and find folders and names as they were |
 | 🔐 **Encrypted archives** | Encrypt files, names and catalog changes on your PC before uploading |
 | 🕘 **Earlier versions** | List the versions of a file, restore one without uploading it again or download a copy |
+| ⌨️ **Command line** | List, upload, download and export from scripts, with [`gramvault-cli`](https://mik1810.github.io/GramVault/guide/command-line) |
 | 📋 **Transfers** | Queue with progress and estimated time; resumes after the app is closed or the PC restarts |
 | 📶 **Offline** | Browse and search the archive without a connection; uploading, downloading and editing need the network |
 | 🌐 **Languages** | English and Italian; it starts in the language of the system and you can change it in Settings |
