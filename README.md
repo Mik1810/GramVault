@@ -15,6 +15,15 @@
 </p>
 
 <p align="center">
+  <a href="https://apps.microsoft.com/detail/9N2B5MHZ2V0S">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://get.microsoft.com/images/en-us%20light.svg">
+      <img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Download from the Microsoft Store" width="180">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://mik1810.github.io/GramVault/"><b>Guide</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#getting-started"><b>Getting started</b></a>
