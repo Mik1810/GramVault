@@ -4,7 +4,7 @@
 
 ## Where it is
 
-After version 1.10.0 it comes with GramVault, always of the same version:
+Since version 1.11.0 it comes with GramVault, always of the same version:
 
 | Package | How to call it |
 | --- | --- |

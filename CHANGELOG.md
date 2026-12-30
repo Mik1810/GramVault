@@ -4,9 +4,12 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-30
+
 ### Added
 
 - **Import new files by itself**, in Settings, Account, off by default: the files you send to your Saved Messages from then on go into the archive you turn it on for, while GramVault is open with that archive. Nothing is ever written in that chat.
+- **Commands for scripts:** `gramvault-cli`, installed with GramVault, lists your archives and their files, uploads, downloads, exports and checks an export, with a JSON result and documented exit codes. It uses the sign-in of the app, so no password goes in a script. It comes with the Windows installer, the `.deb`, the AppImage and the Flatpak, not with the Microsoft Store version. [How to use it](https://mik1810.github.io/GramVault/guide/command-line).
 
 ### Changed
 
