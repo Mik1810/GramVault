@@ -392,6 +392,39 @@ fn a_configuration_problem_is_reported_and_nothing_runs() {
     assert!(core.stop(Duration::from_millis(10)));
 }
 
+/// On Linux the credentials may wait for the user to unlock the keyring:
+/// quitting meanwhile must not wait for them, nor start the session later.
+#[test]
+fn stopping_does_not_wait_for_a_locked_keyring() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(default_tdjson(root.path()), b"synthetic").unwrap();
+    std::fs::write(root.path().join(PROTECTED_FILE), b"synthetic").unwrap();
+    let core = LiveCore::new(Some(root.path().into()), Some(root.path().into()));
+    let recorder = Recorder::default();
+    let (asked, asks) = std::sync::mpsc::channel();
+    let (unlock, unlocked) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| {
+            core.start_with(recorder.clone(), move |_| {
+                asked.send(()).unwrap();
+                let _ = unlocked.recv();
+                Ok(Credentials::new("1", "0123456789abcdef0123456789abcdef").unwrap())
+            })
+        });
+        asks.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (ended, ends) = std::sync::mpsc::channel();
+        let stopping = &core;
+        scope.spawn(move || ended.send(stopping.stop(Duration::from_secs(10))));
+        let stopped = ends.recv_timeout(Duration::from_secs(10));
+        // Unlocked before any assertion, so a failure cannot hang the test.
+        drop(unlock);
+        assert!(!start.join().unwrap().running);
+        assert_eq!(stopped, Ok(true));
+    });
+    assert!(core.running.lock().unwrap().is_none());
+    assert!(recorder.0.lock().unwrap().is_empty());
+}
+
 /// Every error the core can send has a text in the reference dictionary;
 /// TypeScript then requires the same keys in every other language.
 #[test]

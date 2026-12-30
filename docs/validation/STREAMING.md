@@ -252,9 +252,11 @@ WSL, librerie di Ubuntu 22.04 (GStreamer 1.20.3, WebKitGTK 2.50.4), pacchetto co
 | Un salto in Ogg e Opus, senza rimedio | persi 9 su 10; con il WebKitGTK di Ubuntu 26.04, 2 su 10 |
 | Salti in Ogg e Opus con il player corretto e la durata nota | 46 su 46 |
 | File `WebKit-Media` in `/var/tmp` | nessuno |
+| AppImage della CI (run Packages 52782865228 sul commit `5ed1076`, 164 MB): avvio e chiusura con una cartella dati vuota, gli 8 formati, altri 8 video, avvisi di licenza | tutto riuscito |
+| Ogg e Opus con la stessa AppImage | 4 su 6: i 2 persi sono l’Opus sintetico senza durata |
 
 - WebKitGTK segna «in riproduzione» anche quando resta fermo: il video segue l'orologio dell'uscita audio, che con la libreria vecchia non ripartiva.
 - Pausa e ripresa sbloccano Ogg e Opus, ma a volte da un altro punto; un elemento nuovo torna a quello chiesto.
 - Di un Opus sintetico, a volte, WebKitGTK non trova la durata, anche quello di sistema: la barra resta spenta e il file si ascolta dall'inizio.
 
-Non provati: un archivio vero nell'AppImage, PipeWire, il suono all'orecchio, il pacchetto costruito dalla CI.
+Non provati: un archivio vero nell’AppImage (il 30 dicembre il portachiavi di WSL era bloccato), PipeWire, il suono all’orecchio.
