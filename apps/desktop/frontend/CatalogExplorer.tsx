@@ -19,6 +19,7 @@ import { blocking, connectionLabel, downloadDir, editable, offline, openCommand,
 import type { MenuItem, MenuKind } from './listMenu';
 import { t } from './i18n';
 import { mark, working, type SyncStatus } from './sync';
+import { OWN_FOLDERS } from './savedFiles';
 import type { FolderPage } from './sidebarPages';
 import { listedSizes, readSizes, sizesToRead, withSizes, type KnownSize, type SizesAnswer } from './folderSizes';
 import { insideStart } from './searchGroups';
@@ -70,8 +71,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [renaming, setRenaming] = useState<string | null>(null);
   // The file whose versions are listed in a window (#115).
   const [versionsOf, setVersionsOf] = useState<{ id: string; name: string } | null>(null);
-  // The folder the files of the Saved Messages go into, while they are chosen.
-  const [savedInto, setSavedInto] = useState<Folder | null>(null);
+  // Whether the files of the Saved Messages are being chosen.
+  const [savedOpen, setSavedOpen] = useState(false);
   const savedOn = useSyncExternalStore(onReadSaved, readSaved);
   const [showTransfers, setShowTransfers] = useState(false);
   // STORAGE-03, phase 3: the window of the changes a realignment left out.
@@ -110,7 +111,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const [lastFolderPath, setLastFolderPath] = useState<Folder[]>([]);
   const { account, vault } = source;
   const readFolders = useCallback((parent: string, cursor: string | null) =>
-    invoke<FolderPage>('catalog_folders', { request: { source: { account, vault }, parent, cursor } }),
+    invoke<FolderPage>('catalog_folders', { request: { source: { account, vault }, parent, cursor, first: OWN_FOLDERS } }),
   [account, vault]);
   // Folders outside the current path that the user opened in the tree.
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -213,7 +214,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     const { folder, prefix: rawPrefix, cursor, trash, sort, descending } = request;
     const prefix = rawPrefix.trim();
     const timer = window.setTimeout(() => {
-      void invoke<WireView>('catalog_view', { request: { folder, prefix: prefix || null, cursor, trash, sort, descending, source } }).then((result) => {
+      void invoke<WireView>('catalog_view', { request: { folder, prefix: prefix || null, cursor, trash, sort, descending, source, first: OWN_FOLDERS } }).then((result) => {
         if (!active) return;
         const entries = result.entries.map((entry): Entry => entry.kind === 'folder' ? entry : { ...entry, status: entry.availability ?? 'unknown' });
         const marked = result.entries.flatMap((entry) => entry.highlight ? [[entry.id, entry.highlight] as const] : []);
@@ -357,7 +358,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
     ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} listed={showTransfers} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={savedOn ? () => setSavedInto(view.path.at(-1)!) : undefined} />;
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={savedOn ? () => setSavedOpen(true) : undefined} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -381,7 +382,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       { label: t('commands.newFolder'), disabled: busy || !folderView, run: () => editActions.current?.newFolder() },
       { label: t('commands.uploadFiles'), disabled: busy || !folderView, run: () => editActions.current?.upload(false) },
       { label: t('commands.uploadFolder'), disabled: busy || !folderView, run: () => editActions.current?.upload(true) },
-      ...(savedOn ? [{ label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedInto(view!.path.at(-1)!) }] : []),
+      ...(savedOn ? [{ label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedOpen(true) }] : []),
       { label: t('commands.paste'), keys: 'Ctrl+V', separator: true, disabled: busy || !folderView, run: pasteClipboard },
       { label: t('explorer.refresh'), separator: true, run: first },
     ];
@@ -406,7 +407,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     : undefined);
   const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} vault={offline(live) ? undefined : source.vault} close={() => setLeftOut(null)}
     apply={(operations) => { setLeftOut(null); void live.send({ command: 'apply_left_out', vault_id: source.vault, operations }); }} /> : null;
-  const savedDialog = savedInto && live && canEdit ? <SavedDialog live={live} folder={savedInto} close={() => setSavedInto(null)} /> : null;
+  const savedDialog = savedOpen && live && canEdit ? <SavedDialog live={live} close={() => setSavedOpen(false)} /> : null;
   const versionsDialog = versionsOf && live && canEdit ? <VersionsDialog key={versionsOf.id} source={source} node={versionsOf.id} name={versionsOf.name}
     generation={generation} blocked={!!blocking(live)} close={() => setVersionsOf(null)}
     download={(version, label) => void (label === null

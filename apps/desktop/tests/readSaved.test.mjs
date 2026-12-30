@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { onReadSaved, parseReadSaved, readSaved, setReadSaved } from '../frontend/readSaved.ts';
+import { autoSaved, onReadSaved, parseAutoSaved, parseReadSaved, readSaved, readSavedCommand, setAutoSaved, setReadSaved } from '../frontend/readSaved.ts';
 
 test('the Saved Messages are not read unless the user said so', () => {
   assert.equal(parseReadSaved(null), false);
@@ -19,4 +19,26 @@ test('a change is told to who listens, also without a storage', () => {
   stop();
   setReadSaved(true);
   assert.equal(told, 2);
+});
+
+test('the new files go into one archive, only while the reading is on', () => {
+  const to = { vault: 'v', since: 5, name: 'Mine' };
+  setReadSaved(false);
+  setAutoSaved(to);
+  assert.equal(autoSaved(), null);
+  setReadSaved(true);
+  setAutoSaved(to);
+  assert.deepEqual(autoSaved(), to);
+  assert.deepEqual(readSavedCommand(true, to), { command: 'read_saved', on: true, auto: { vault_id: 'v', since: 5 } });
+  assert.deepEqual(readSavedCommand(false, to), { command: 'read_saved', on: false });
+  // Turned on again, the reading does not bring it back.
+  setReadSaved(false);
+  setReadSaved(true);
+  assert.equal(autoSaved(), null);
+});
+
+test('a setting that cannot be read is off', () => {
+  assert.deepEqual(parseAutoSaved('{"vault":"v","since":5,"name":"Mine"}'), { vault: 'v', since: 5, name: 'Mine' });
+  assert.deepEqual(parseAutoSaved('{"vault":"v","since":5}'), { vault: 'v', since: 5, name: null });
+  for (const wrong of [null, '', 'on', 'null', '{}', '{"vault":"","since":5}', '{"vault":"v","since":"5"}', '{"vault":"v","since":-1}']) assert.equal(parseAutoSaved(wrong), null);
 });

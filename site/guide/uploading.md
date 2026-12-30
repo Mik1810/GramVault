@@ -33,11 +33,11 @@ Brings files from your **Saved Messages**, the chat with yourself on Telegram, i
 
 It is off at first, and until you turn it on GramVault does not read that chat. Open **Settings**, **Account** and turn on **Saved Messages**. From then on **Upload** has a third item, **Saved Messages**; it is also in the menu you get by right-clicking an empty area of the list.
 
-<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the Saved Messages switch">
+<img class="shot" src="/images/settings-account.png" alt="Settings, Account: the two switches of the Saved Messages">
 
 ### Choose the files
 
-**Upload**, then **Saved Messages**, lists the files in your Saved Messages, from the newest; **Show older files** goes further back. Tick the ones you want, a whole month or everything with **Select all**, and click **Import**: they go into the folder that is open. **Select all** first reads all your Saved Messages, which takes a while if there are many.
+**Upload**, then **Saved Messages**, lists the files in your Saved Messages, from the newest; **Show older files** goes further back. Tick the ones you want, a whole month or everything with **Select all**, and click **Import**: they go into **Saved Messages**, a blue folder at the top of the archive that the first import makes. **Change**, at the top of the window, chooses another folder or makes a new one. **Select all** first reads all your Saved Messages, which takes a while if there are many.
 
 <img class="shot" src="/images/import-saved.png" alt="Choosing files from the Saved Messages">
 
@@ -57,6 +57,17 @@ The window closes when the import starts and you can keep working. Files come in
 - **Pause** stops the file on its way, whether it is being downloaded or uploaded. **Resume** goes on from where it was. The pause stays after closing GramVault; an import that is not paused goes on by itself at the next launch.
 - **Cancel** stops what is left, the file on its way included. Files already imported stay in the archive.
 - **Turning the switch off** in Settings does the same as **Cancel**, and removes **Saved Messages** from **Upload**.
+
+### New files by themselves <Badge type="tip" text="1.11+" /> {#new-files}
+
+In **Settings**, **Account**, below **Saved Messages**, turn on **Import new files by itself**. From then on the files you send to your Saved Messages go into **Saved Messages** in the archive that is open at that moment, without you choosing them. It is off at first.
+
+- **One archive:** the new files go into the one you turned it on for, while GramVault is open with that archive. What arrives in the meantime comes in the next time you open it. To use another archive, open it, then turn the switch off and on again.
+- **Only new files:** those already in the chat, or sent while the switch is off, can be imported by hand. A file you delete from the archive does not come back, and one you delete from Telegram stays in the archive.
+- **One PC:** turn it on on one PC only. On two, each file comes in twice.
+- **Notices:** only when a file could not be imported. You can then import it by hand.
+
+GramVault never writes in that chat.
 
 ### What it uses of your connection
 

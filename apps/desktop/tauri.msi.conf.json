@@ -23,6 +23,7 @@
       "../../.local/tdlib/bin/vcruntime140.dll": "vcruntime140.dll",
       "../../.local/tdlib/bin/vcruntime140_1.dll": "vcruntime140_1.dll",
       "../../.local/tdlib/bin/vcruntime140_threads.dll": "vcruntime140_threads.dll",
+      "../../target/cli/gramvault-cli.exe": "gramvault-cli.exe",
       "../../LICENSE": "LICENSE.txt",
       "../../target/msi/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
       "../../target/msi/GramVault-Explorer.msix": "GramVault-Explorer.msix",

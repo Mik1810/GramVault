@@ -10,6 +10,8 @@ The window works like the file explorer of your PC:
 - **Details** on the right, opened with the button at the top right: type, size, version and dates of the selected item. A long name takes two lines and shows in full in its tooltip.
 - **Status bar** at the bottom: how many items the folder holds and how many are selected.
 
+A folder with something inside shows a sheet in its icon; an empty one does not. **Saved Messages**, where [imported files](./uploading#saved-messages) go, is blue with a bookmark and always comes first.
+
 The size of a folder is the sum of the files in it and in its subfolders; **Details** also shows how many they are. Trash and earlier versions are not counted, so the space used on Telegram can be larger. When you sort by size, folders stay on top in name order.
 
 Drag the right edge of the sidebar or the left edge of **Details** to make them wider or narrower; double-click the edge for the normal width. GramVault keeps the widths on this PC. With the edge focused, the arrow keys move it.

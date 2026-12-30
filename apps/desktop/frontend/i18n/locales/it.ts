@@ -654,7 +654,8 @@ export const it: Messages = {
     older: 'Mostra i meno recenti',
     notStarted: 'Importazione non partita.',
     partStarted: 'Importazione partita solo in parte.',
-    into: 'Nella cartella {folder}',
+    into: 'Importa in',
+    change: 'Cambia',
     startNone: 'Importa',
     start: { one: 'Importa 1 file', other: 'Importa {count} file' },
     running: 'Importazione da Telegram',
@@ -1005,6 +1006,14 @@ export const it: Messages = {
       hint: 'Le copie di Telegram si possono sempre cancellare: i file restano sul canale.',
       free: 'Libera spazio',
     },
+    autoSaved: {
+      title: 'Importa i nuovi file da solo',
+      hint: 'I file che ti mandi da quando lo attivi entrano in questo archivio, mentre è aperto. Attivalo su un solo PC, altrimenti entrano doppi.',
+      into: 'I nuovi file entrano nell’archivio «{name}», mentre è aperto. Attivalo su un solo PC, altrimenti entrano doppi.',
+      other: 'I nuovi file entrano nell’archivio per cui l’hai attivato, mentre è aperto.',
+      first: 'Prima attiva Messaggi salvati.',
+      closed: 'Per attivarlo serve un archivio aperto e connesso.',
+    },
     readSaved: {
       title: 'Messaggi salvati',
       hint: 'Permette di importare file dalla tua chat Messaggi salvati. Se è disattivato, GramVault non la legge.',
@@ -1163,7 +1172,7 @@ export const it: Messages = {
       noExtensions: 'Nessun tipo escluso',
       done: 'Fatto',
     },
-    pick: { title: 'Cartella nell’archivio', choose: 'Scegli «{name}»', empty: 'Nessuna sottocartella', notRead: 'Cartelle non lette. {error}' },
+    pick: { title: 'Cartella nell’archivio', choose: 'Scegli «{name}»', empty: 'Nessuna sottocartella', notMade: 'Cartella non creata. Riprova tra poco.', notRead: 'Cartelle non lette. {error}' },
     review: {
       title: '{name}: cosa cambia',
       notRead: 'Modifiche di «{name}» non lette. {error}',

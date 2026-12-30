@@ -1,6 +1,7 @@
 // Prepares what the AppImage ships besides the executable (#60):
 //   1. checks libtdjson.so as for the .deb (linux-tdlib.mjs);
-//   2. writes target/appimage/THIRD_PARTY_NOTICES.txt.
+//   2. writes target/appimage/THIRD_PARTY_NOTICES.txt;
+//   3. builds the command line program into target/cli (build-cli.mjs).
 // Unlike the .deb, the AppImage carries the system libraries GramVault needs
 // (WebKitGTK, GTK, GLib...), copied by Tauri's linuxdeploy from the build
 // system. Their licenses go into the notices, found through the packages of
@@ -16,6 +17,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkTdjson } from './linux-tdlib.mjs';
 import { buildNotices } from './third-party-notices.mjs';
+import { buildCli } from './build-cli.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (message) => { console.error(`prepare-appimage: ${message}`); process.exit(1); };
@@ -34,7 +36,7 @@ if (appdir && !existsSync(appdir)) fail(`${appdir} does not exist: build the App
 const { built, install, pinned } = checkTdjson({ root, unpinned, fail, tool: 'prepare-appimage' });
 
 // 2. The system libraries in the AppDir, by package of the build system.
-const OURS = new Set(['usr/bin/gramvault', 'usr/lib/gramvault/libtdjson.so']);
+const OURS = new Set(['usr/bin/gramvault', 'usr/bin/gramvault-cli', 'usr/lib/gramvault/libtdjson.so']);
 
 function isElf(path) {
   const fd = openSync(path, 'r');
@@ -147,5 +149,8 @@ const notices = buildNotices({
 const target = join(root, 'target/appimage');
 mkdirSync(target, { recursive: true });
 writeFileSync(join(target, 'THIRD_PARTY_NOTICES.txt'), notices.text);
+
+// 3. The command line program.
+buildCli(root);
 console.log(JSON.stringify({ pinned, glibc: built.glibc_max, crates: notices.crates, npm: notices.npm,
   system_packages: system.packages, system_files: system.files, notices: 'target/appimage/THIRD_PARTY_NOTICES.txt' }));

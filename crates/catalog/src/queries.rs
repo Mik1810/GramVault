@@ -12,6 +12,7 @@ use std::{collections::VecDeque, path::Path};
 pub mod ancestors;
 pub mod children;
 pub mod folder_size;
+pub(crate) mod folders;
 mod navigation;
 pub mod order;
 pub mod search;

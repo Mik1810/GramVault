@@ -98,7 +98,7 @@ npm run desktop:msi
 ```
 
 Il comando esegue due passi:
-1. [scripts/prepare-msi.mjs](../scripts/prepare-msi.mjs) controlla le DLL di `.local/tdlib/bin` contro [native/artifacts.windows-x64.json](../native/artifacts.windows-x64.json) (nome, dimensione, SHA-256). Poi scrive `target/msi/THIRD_PARTY_NOTICES.txt` con i testi di licenza di:
+1. [scripts/prepare-msi.mjs](../scripts/prepare-msi.mjs) controlla le DLL di `.local/tdlib/bin` contro [native/artifacts.windows-x64.json](../native/artifacts.windows-x64.json) (nome, dimensione, SHA-256). Poi scrive `target/msi/THIRD_PARTY_NOTICES.txt` con i testi di licenza di: Infine compila in `target/cli` il [programma da terminale](CLI.md), senza gli strumenti da sviluppatore ([build-cli.mjs](../scripts/build-cli.mjs)): l'MSI lo installa accanto a `gramvault.exe` e `verify-msi.mjs` controlla che abbia solo i comandi documentati.
    - i crate Rust collegati all'app per Windows (`cargo metadata --locked`);
    - i pacchetti npm di produzione;
    - TDLib, OpenSSL e zlib;

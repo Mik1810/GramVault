@@ -5,7 +5,8 @@ import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { openingAnimation, setOpeningAnimation } from './opening';
 import { PICTURE_FITS, previews, setPreviews, type PreviewSetting } from './previews';
-import { onReadSaved, readSaved, setReadSaved } from './readSaved';
+import { archiveTitle } from './Archives';
+import { autoSaved, onReadSaved, readSaved, setAutoSaved, setReadSaved } from './readSaved';
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -27,7 +28,7 @@ import { NoticeToast } from './NoticeToast';
 import { SyncSettings } from './SyncSettings';
 import { UpdatesCard } from './UpdateNotice';
 import {
-  autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline,
+  autoCheckpoint, autoCheckpointCommand, CHECKPOINT_STEPS, commandLabel, connectionLabel, downloadDir, isLightRead, offline, openVault,
   purgeRemote, setAutoCheckpoint, setDownloadDir, setPurgeRemote, type AutoCheckpointSetting, type Live,
 } from './live';
 import { checkpointButton } from './checkpointButton';
@@ -116,9 +117,13 @@ function PreviewsCard() {
 }
 
 /** The import from the Saved Messages: turned off, it stops where it is. */
-function ReadSavedCard({ importing }: { importing: boolean }) {
+function ReadSavedCard({ live }: { live: Live }) {
   const { t } = useI18n();
   const on = useSyncExternalStore(onReadSaved, readSaved);
+  const auto = useSyncExternalStore(onReadSaved, autoSaved);
+  const importing = !!live.status?.snapshot?.saved;
+  const vault = openVault(live.status);
+  const ready = !!vault && live.status?.snapshot?.connection === 'Ready';
   return <section className="settings-card">
     <div className="settings-switch-head">
       <h2 id="read-saved-title"><Send aria-hidden="true" />{t('settings.readSaved.title')}</h2>
@@ -127,6 +132,17 @@ function ReadSavedCard({ importing }: { importing: boolean }) {
         onClick={() => setReadSaved(!on)}><span /></button>
     </div>
     <p className="hint">{t(on && importing ? 'settings.readSaved.importing' : 'settings.readSaved.hint')}</p>
+    <div className="auto-saved" data-off={!on || undefined}>
+      <div className="settings-switch-head">
+        <h3 id="auto-saved-title">{t('settings.autoSaved.title')}</h3>
+        <span className="settings-switch-state">{auto ? t('settings.on') : t('settings.off')}</span>
+        <button type="button" role="switch" className="switch" aria-checked={!!auto} aria-labelledby="auto-saved-title" disabled={!on || (!auto && !ready)}
+          onClick={() => setAutoSaved(auto || !vault ? null : { vault, since: Date.now(), name: archiveTitle(live) })}><span /></button>
+      </div>
+      <p className="hint">{!on ? t('settings.autoSaved.first')
+        : auto?.name ? t('settings.autoSaved.into', { name: auto.name })
+          : auto && auto.vault !== vault ? t('settings.autoSaved.other') : auto || ready ? t('settings.autoSaved.hint') : t('settings.autoSaved.closed')}</p>
+    </div>
   </section>;
 }
 
@@ -696,7 +712,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
           {confirmCredentials && <p className="hint">{t('settings.account.changeApiHint')}</p>}
         </section>
         <ProxyCard live={live} />
-        <ReadSavedCard importing={!!snapshot?.saved} />
+        <ReadSavedCard live={live} />
         {/* Signing out stays last, apart from the rest. */}
         <section className="settings-card">
           <h2><LogOut aria-hidden="true" />{t('settings.account.logout')}</h2>

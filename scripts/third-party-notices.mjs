@@ -1,6 +1,7 @@
 // THIRD_PARTY_NOTICES.txt for a GramVault package: the license texts of the
 // native libraries, of the bundled icons, of the npm packages in the window
-// and of the Rust crates linked into gramvault-desktop for one platform.
+// and of the Rust crates linked into gramvault-desktop and into the command
+// line program, gramvault-cli, for one platform.
 // Used by prepare-msi.mjs (Windows) and prepare-deb.mjs (Linux). Reads files
 // only; the one command it runs is `cargo metadata --locked`.
 import { createHash } from 'node:crypto';
@@ -92,7 +93,7 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
     section(`npm: ${name} ${value.version} — ${value.license ?? 'license not declared'}`, texts(dir, name));
   }
 
-  // Rust crates linked into gramvault-desktop for this platform (normal
+  // Rust crates linked into the two programs for this platform (normal
   // dependencies). --locked keeps the pinned versions; sources of crates used
   // only by other workspace members may still need a download on a fresh runner.
   const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked',
@@ -100,11 +101,11 @@ export function buildNotices({ root, native, nativeExtra = [], rustTarget, fail 
     '--manifest-path', join(root, 'Cargo.toml')], { cwd: root, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8' }));
   const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
-  const start = metadata.packages.find((pkg) => pkg.name === 'gramvault-desktop');
-  if (!start) fail('gramvault-desktop not found in cargo metadata');
+  const starts = ['gramvault-desktop', 'gramvault-cli'].map((name) =>
+    metadata.packages.find((pkg) => pkg.name === name)?.id ?? fail(`${name} not found in cargo metadata`));
   const members = new Set(metadata.workspace_members);
   const reached = new Set();
-  const queue = [start.id];
+  const queue = [...starts];
   while (queue.length) {
     const id = queue.pop();
     if (reached.has(id)) continue;

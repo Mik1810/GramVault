@@ -3,6 +3,8 @@ export type Folder = {
   parentId: string | null;
   name: string;
   modified?: string;
+  /** Nothing inside, not even a folder. */
+  empty?: boolean;
   kind: 'folder';
 };
 

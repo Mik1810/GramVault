@@ -5,14 +5,15 @@
 //      Rust crates and npm packages compiled into the app, of the native
 //      libraries and of the bundled icons (scripts/third-party-notices.mjs);
 //   3. writes target/msi/LICENSE-installer.txt, the AGPL with one paragraph
-//      per line, for the license page of the installer.
-// Run from anywhere: node scripts/prepare-msi.mjs. Reads files only; the one
-// command it runs is `cargo metadata --locked`.
+//      per line, for the license page of the installer;
+//   4. builds the command line program into target/cli (build-cli.mjs).
+// Run from anywhere: node scripts/prepare-msi.mjs.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNotices } from './third-party-notices.mjs';
+import { buildCli } from './build-cli.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (message) => { console.error(`prepare-msi: ${message}`); process.exit(1); };
@@ -67,5 +68,8 @@ const paragraphs = readFileSync(join(root, 'LICENSE'), 'utf8').replace(/\r\n/g, 
   .map((block) => block.split('\n').map((line) => line.trim()).filter(Boolean).join(' '))
   .filter(Boolean);
 writeFileSync(join(target, 'LICENSE-installer.txt'), `${paragraphs.join('\n')}\n`);
+
+// 4. The command line program.
+buildCli(root);
 console.log(JSON.stringify({ dlls: dlls.length, crates: notices.crates, npm: notices.npm,
   notices: 'target/msi/THIRD_PARTY_NOTICES.txt', crates_without_license_field: notices.cratesWithoutLicense }));

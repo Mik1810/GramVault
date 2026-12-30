@@ -2,7 +2,7 @@
 // Messages, and what a sync changes. A list or a grid, in groups, with no box
 // around it.
 import { LayoutGrid, List } from 'lucide-react';
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { fileIcon } from './fileIcons';
 import { GRID_TOP, groupBlocks, groupShape, type FileGroup, type GroupBlock, type GroupShape } from './fileGroups';
 import { useI18n } from './i18n';
@@ -26,6 +26,8 @@ export function FilesWindow({ icon, title, text, grid, setGrid, close, submit, s
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  // One may be open over another.
+  const label = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -36,7 +38,7 @@ export function FilesWindow({ icon, title, text, grid, setGrid, close, submit, s
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
-  return <dialog ref={dialog} className="dialog-backdrop archive-dialog-shell" aria-labelledby="files-title"
+  return <dialog ref={dialog} className="dialog-backdrop archive-dialog-shell" aria-labelledby={label}
     // A second Escape would close the dialog whatever onCancel says.
     onKeyDown={(event) => { if (locked && event.key === 'Escape') event.preventDefault(); }}
     onCancel={(event) => { event.preventDefault(); if (!locked) close(); }}
@@ -44,7 +46,7 @@ export function FilesWindow({ icon, title, text, grid, setGrid, close, submit, s
     <form className="dialog files-window" data-small={small || undefined} data-narrow={narrow || undefined} onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <header className="files-head">
         {icon}
-        <div><h2 id="files-title" title={title}>{title}</h2>{text && <p className="hint">{text}</p>}</div>
+        <div><h2 id={label} title={title}>{title}</h2>{text && <p className="hint">{text}</p>}</div>
         {setGrid && <div className="files-views" role="group" aria-label={t('files.view')}>
           <button type="button" aria-pressed={!grid} aria-label={t('files.list')} title={t('files.list')} onClick={() => setGrid(false)}><List aria-hidden="true" /></button>
           <button type="button" aria-pressed={grid} aria-label={t('files.grid')} title={t('files.grid')} onClick={() => setGrid(true)}><LayoutGrid aria-hidden="true" /></button>

@@ -5,9 +5,9 @@ use crate::{
         children::ChildrenQuery, search::SearchQuery,
     },
 };
-use gramvault_domain::{NodeId, VaultId};
+use gramvault_domain::{LogicalName, Node, NodeId, VaultId};
 use rusqlite::{Connection, OpenFlags};
-use std::{path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, time::Duration};
 
 /// A new file still on its way to the channel (#3 of the Linux trial): the
 /// window shows it in its folder before the upload is confirmed.
@@ -45,6 +45,12 @@ impl CatalogReader {
             connection,
             navigation: NavigationState::new(),
         })
+    }
+
+    /// The schema of the catalog as it is on the disk: a writer of a later
+    /// version would migrate it, and earlier versions could not open it any more.
+    pub fn schema_version(&self) -> Result<u32, CatalogError> {
+        migrations::validate_history(&self.connection)
     }
 
     pub fn vault(&self, id: VaultId) -> Result<VaultRecord, CatalogError> {
@@ -205,6 +211,25 @@ impl CatalogReader {
         let sizes = queries::folder_size::sizes(&transaction, vault, folders, time)?;
         transaction.commit()?;
         Ok(sizes)
+    }
+
+    /// The active folders right inside `parent` with one of `names`.
+    pub fn folders_named(
+        &self,
+        vault: VaultId,
+        parent: NodeId,
+        names: &[LogicalName],
+    ) -> Result<Vec<Node>, CatalogError> {
+        queries::folders::named(&self.connection, vault, parent, names)
+    }
+
+    /// Those of `folders` with nothing inside, not even a folder.
+    pub fn empty_folders(
+        &self,
+        vault: VaultId,
+        folders: impl IntoIterator<Item = NodeId>,
+    ) -> Result<HashSet<NodeId>, CatalogError> {
+        queries::folders::empty(&self.connection, vault, folders)
     }
 
     /// How many active entries a folder holds, for the status bar while the

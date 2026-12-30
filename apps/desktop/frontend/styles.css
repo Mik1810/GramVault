@@ -26,7 +26,11 @@
   --gold: #fce100;
   --danger: #ff99a4;
   --folder: #ffd35c;
-  --folder-fill: #ffd35c33;
+  --folder-back: #d09a1c;
+  --folder-saved: #60cdff;
+  --folder-saved-back: #2a86bb;
+  --folder-sheet: #f4f4f4;
+  --folder-mark: #0b3a55;
   --contrast-rgb: 255 255 255;
   --sidebar: var(--pane);
   --file-surface: var(--window);
@@ -70,8 +74,12 @@
   --green: #237545;
   --gold: #81520b;
   --danger: #b43345;
-  --folder: #8c5c05;
-  --folder-fill: #f1bf525c;
+  --folder: #f3bc40;
+  --folder-back: #c4850c;
+  --folder-saved: #4f90e6;
+  --folder-saved-back: #205bb7;
+  --folder-sheet: #ffffff;
+  --folder-mark: #0f2f66;
   --contrast-rgb: 38 59 90;
   --sidebar: #f6f8fb;
   --file-surface: #fff;
@@ -193,7 +201,6 @@ label.search input, label.search input:focus { flex: 1; min-width: 0; height: 30
 .context-menu button.danger { color: var(--danger); }
 .context-menu kbd { font: inherit; color: var(--subtle); }
 .more-menu button.danger:disabled { color: var(--disabled); }
-.more-menu .folder-icon { color: var(--folder); }
 /* The Vista menu: the mark only on the choice in use. */
 .more-menu [role='menuitemradio'][aria-checked='false'] svg { visibility: hidden; }
 .menu-heading { margin-top: 4px; padding: 8px 10px 4px; border-top: 1px solid var(--stroke); color: var(--subtle); font-size: .92308rem; }
@@ -258,6 +265,10 @@ label.language-picker { position: relative; display: inline-flex; flex: none; al
 /* Something left for the user to do, such as a restart. */
 .hint.attention { color: var(--danger); }
 /* As wide as "Disattivato" in both states, so the text beside never moves. */
+.auto-saved { display: grid; gap: 6px; border-top: 1px solid var(--stroke); padding-top: 10px; }
+.auto-saved h3 { margin: 0; font-size: inherit; font-weight: 600; }
+.auto-saved[data-off] h3, .auto-saved[data-off] p { opacity: .5; }
+.auto-saved .switch:disabled { opacity: .4; cursor: default; }
 .settings-switch-state { flex: none; min-width: 6.5em; text-align: right; color: var(--text); font-size: 1.07692rem; }
 /* Windows 11 toggle switch. */
 .switch { position: relative; flex: none; width: 40px; height: 20px; padding: 0; border: 1px solid var(--switch-edge); border-radius: 10px; background: transparent; cursor: pointer; }
@@ -480,7 +491,13 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .sort svg { width: 11px; height: 11px; color: var(--subtle); }
 .entry-name:focus-visible { outline-offset: -2px; }
 .entry-icon { width: 18px; height: 18px; }
-.folder-icon { color: var(--folder); fill: var(--folder-fill); }
+/* FolderIcon.tsx; in blue, the folder of the Saved Messages. */
+.folder-front { fill: var(--folder); }
+.folder-back { fill: var(--folder-back); }
+.folder-sheet { fill: var(--folder-sheet); }
+.folder-mark { fill: var(--folder-mark); }
+.folder-icon[data-saved] .folder-front { fill: var(--folder-saved); }
+.folder-icon[data-saved] .folder-back { fill: var(--folder-saved-back); }
 /* File type icons (Atom Material Icons): drawn by their own SVG colours. */
 .file-type-icon { flex: none; object-fit: contain; user-select: none; }
 
@@ -493,7 +510,6 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .file-grid .entry-name { flex-direction: column; gap: 6px; height: 100%; padding: 8px 6px; border-radius: 6px; text-align: center; }
 .grid-art { position: relative; flex: none; display: grid; place-items: center; width: var(--art); height: var(--art); pointer-events: none; }
 .grid-art .entry-icon { width: 88%; height: 88%; pointer-events: auto; }
-.grid-art .folder-icon { stroke-width: 1; }
 .file-grid .grid-name { flex: none; white-space: normal; max-width: 100%; max-height: var(--name-height); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; }
 /* Pictures (#121): filling the cell's width, or whole in its square. A tall
    photo that is cut keeps its top, where faces are. */
@@ -999,6 +1015,11 @@ label.phone-search input, label.phone-search input:focus { flex: 1; min-width: 0
 .files-views button:hover { background: var(--hover); }
 .files-views button[aria-pressed='true'] { background: var(--selected-strong); color: var(--text); }
 .files-views svg { width: 18px; height: 18px; }
+.saved-into { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 20px 14px; }
+.saved-into svg { flex: none; width: 18px; height: 18px; }
+.saved-into b { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.saved-into .hint, .saved-into .link { flex: none; }
+.saved-into .link { margin-left: 4px; }
 .saved-all { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px 12px; }
 .dialog .saved-all label { display: flex; align-items: center; gap: 12px; color: var(--text); }
 .saved-all .hint { display: flex; align-items: center; gap: 6px; }
@@ -1106,7 +1127,6 @@ div.files-tile { cursor: default; }
 .files-group svg.left-out-folder { flex: none; width: 18px; height: 18px; }
 .files-art svg.left-out-folder { width: 24px; height: 24px; }
 .files-cover svg.left-out-folder { width: 46px; height: 46px; }
-.left-out-folder { color: var(--folder); fill: var(--folder-fill); }
 .files-tile:disabled .left-out-folder { opacity: .4; }
 .files-group .hint { font-weight: 400; }
 .left-out-open { width: 100%; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -1153,7 +1173,7 @@ div.files-tile { cursor: default; }
 /* A folder to sync, and where it goes (AddFolderDialog.tsx). */
 .files-body.add-folders { flex: 0 1 auto; padding: 10px 20px 12px; }
 .add-folder { display: flex; align-items: center; gap: 14px; min-height: max(58px, 4.2rem); }
-.add-folder > svg { flex: none; width: 26px; height: 26px; color: var(--folder); fill: var(--folder-fill); }
+.add-folder > svg { flex: none; width: 26px; height: 26px; }
 .add-folder[data-none] > svg { color: var(--muted); fill: none; }
 .add-folder > div { display: grid; flex: 1; gap: 2px; min-width: 0; }
 .add-folder-path { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -1171,7 +1191,7 @@ div.files-tile { cursor: default; }
 .files-body ul.exclude-folders { padding: 0 12px 8px; }
 .exclude-folders li { display: flex; align-items: center; gap: 10px; height: max(36px, 2.4rem); padding: 0 4px 0 8px; border-radius: 5px; }
 .exclude-folders li:hover { background: var(--hover); }
-.exclude-folders li > svg { flex: none; width: 18px; height: 18px; color: var(--folder); fill: var(--folder-fill); }
+.exclude-folders li > svg { flex: none; width: 18px; height: 18px; }
 .exclude-folders span { flex: 1; }
 .exclude-folders span, .exclude-kinds span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-body ul.exclude-kinds { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 20px 16px; }
@@ -1194,7 +1214,16 @@ div.files-tile { cursor: default; }
 .pick-folders button:hover { background: var(--hover); }
 .pick-folders span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-folders svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
-.pick-folders svg.pick-folder { width: 18px; height: 18px; color: var(--folder); fill: var(--folder-fill); }
+.pick-folders svg.pick-folder { width: 18px; height: 18px; }
+/* It takes the focus only when there is no folder to give it to. */
+.files-body[tabindex='-1']:focus-visible { outline: none; }
+/* The name of a new folder, as the first one of the list. */
+.pick-new { display: flex; align-items: center; gap: 10px; padding: 10px 20px 0; }
+.pick-new svg { flex: none; width: 18px; height: 18px; }
+.dialog .pick-new input { flex: 1; min-width: 0; height: max(32px, 2.2rem); margin: 0 0 0 -8px; padding-inline: 7px; }
+.pick-wrong { margin: 0; padding: 4px 20px 0 48px; color: var(--danger); }
+.pick-make { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+.pick-make svg { width: 16px; height: 16px; }
 .pick-choose { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ul.sync-panel { list-style: none; }
 .sync-state { padding: 0; }

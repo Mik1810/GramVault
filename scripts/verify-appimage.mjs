@@ -12,6 +12,7 @@ import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyCli } from './verify-cli.mjs';
 import { GLIBC_MAX, glibcTooNew } from './linux-tdlib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,6 +35,7 @@ if (!(statSync(image).mode & 0o111)) fail('the AppImage is not executable');
 
 const OURS = [
   'usr/bin/gramvault',
+  'usr/bin/gramvault-cli',
   'usr/lib/gramvault/libtdjson.so',
   'usr/share/applications/GramVault.desktop',
   'usr/share/doc/gramvault/LICENSE.txt',
@@ -114,6 +116,11 @@ try {
     if (!OURS.includes(name) && !notices.includes(name)) fail(`${name} is bundled but not named in the notices`);
   }
 
+  // Through the file itself, as a user would: the window must not open.
+  const cli = verifyCli({ path: join(app, 'usr/bin/gramvault-cli'), version, fail });
+  const through = run(image, ['cli', '--version'], { env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: '1' } }).trim();
+  if (through !== `gramvault-cli ${version}`) fail(`"cli --version" on the AppImage says "${through}"`);
+
   let secret = 'not checked';
   if (secretEnv) {
     const hash = /^\s*TELEGRAM_API_HASH\s*=\s*"?([0-9a-fA-F]{32})"?\s*$/m.exec(readFileSync(secretEnv, 'utf8'))?.[1];
@@ -126,7 +133,7 @@ try {
     secret = 'absent';
   }
   console.log(JSON.stringify({ status: 'ok', version, files: all.length, binaries: elves.length, libtdjson: pinned,
-    glibc_newest: newest.join('.'), notices: 'name every bundled binary', api_hash: secret }));
+    glibc_newest: newest.join('.'), notices: 'name every bundled binary', cli, api_hash: secret }));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

@@ -302,9 +302,17 @@ pub enum Command {
     },
     /// Whether the user lets GramVault read their Saved Messages. Nothing of
     /// them is read until told so; turning it off cancels the import. Set by
-    /// the window from Settings.
+    /// the window from Settings. With `auto` the files that come from then on
+    /// are imported by themselves into that archive, while it is open.
     ReadSaved {
         on: bool,
+        #[serde(default)]
+        auto: Option<crate::vault::AutoSaved>,
+    },
+    /// The files found by themselves, that wait for the window to name them
+    /// and to start their import with `auto`.
+    NewSaved {
+        vault_id: VaultId,
     },
     /// Files of the user's Saved Messages, newest first, from before the
     /// message `before`. Reads only.
@@ -318,12 +326,19 @@ pub enum Command {
     OpenSavedPictures {
         messages: Vec<i64>,
     },
-    /// Brings the chosen ones into the archive, below `parent` (the vault
-    /// root by default), beside the other commands. More can be added.
+    /// Brings the chosen ones into the archive, below `parent`, beside the
+    /// other commands. More can be added. Without it they go into the folder
+    /// at the top with one of the names `own`, made with the first of them if
+    /// there is none, or at the top itself without names.
     StartSaved {
         vault_id: VaultId,
         #[serde(default)]
         parent: Option<NodeId>,
+        #[serde(default)]
+        own: Vec<gramvault_domain::LogicalName>,
+        /// They are of those of `NewSaved`: only a failure is worth telling.
+        #[serde(default)]
+        auto: bool,
         files: Vec<crate::vault::SavedChoice>,
     },
     /// Until the user goes on with it, also across a restart.
@@ -534,6 +549,7 @@ impl Command {
             Self::PauseSaved { .. } => "pause_saved",
             Self::CancelSaved { .. } => "cancel_saved",
             Self::SavedStatus => "saved_status",
+            Self::NewSaved { .. } => "new_saved",
             Self::CreateCheckpoint => "create_checkpoint",
             Self::AutoCheckpoint { .. } => "auto_checkpoint",
             Self::CheckpointStatus => "checkpoint_status",
@@ -730,6 +746,7 @@ impl Command {
                 | Self::LeftOut
                 | Self::Exports
                 | Self::SavedStatus
+                | Self::NewSaved { .. }
                 | Self::CheckStatus
                 | Self::CheckpointStatus
                 | Self::StorageSpace
@@ -761,6 +778,7 @@ impl Command {
                 | Self::PauseSaved { .. }
                 | Self::CancelSaved { .. }
                 | Self::SavedStatus
+                | Self::NewSaved { .. }
                 | Self::CloseStream { .. }
                 | Self::AutoCheckpoint { .. }
                 | Self::CheckpointStatus
@@ -786,6 +804,7 @@ impl Command {
         matches!(
             self,
             Self::SavedFiles { .. }
+                | Self::NewSaved { .. }
                 | Self::OpenSavedPictures { .. }
                 | Self::StartSaved { .. }
                 | Self::PauseSaved { paused: false, .. }

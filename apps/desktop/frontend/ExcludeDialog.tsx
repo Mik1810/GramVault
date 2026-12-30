@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Folder, FolderPlus, FolderSync, X } from 'lucide-react';
+import { FolderPlus, FolderSync, X } from 'lucide-react';
+import { FolderIcon } from './FolderIcon';
 import { useEffect, useRef, useState } from 'react';
 import { FilesWindow } from './FilesWindow';
 import { useI18n } from './i18n';
@@ -61,7 +62,7 @@ export function ExcludeDialog({ folder, close, saved }: { folder: SyncFolder; cl
       <div className="exclude-head"><h3>{t('sync.exclude.folders')}</h3>
         <button type="button" className="link" disabled={busy} onClick={pick}><FolderPlus aria-hidden="true" />{t('sync.exclude.choose')}</button></div>
       {folders.length === 0 ? <p className="exclude-none hint">{t('sync.exclude.noFolders')}</p> : <ul className="exclude-folders">
-        {folders.map((value) => <li key={value}><Folder aria-hidden="true" /><span title={shownFolder(value)}>{shownFolder(value)}</span>
+        {folders.map((value) => <li key={value}><FolderIcon /><span title={shownFolder(value)}>{shownFolder(value)}</span>
           {remove(shownFolder(value), { folders: folders.filter((item) => item !== value), extensions })}</li>)}</ul>}
       <div className="exclude-head"><h3>{t('sync.exclude.extensions')}</h3></div>
       {extensions.length === 0 ? <p className="exclude-none hint">{t('sync.exclude.noExtensions')}</p> : <ul className="exclude-kinds">

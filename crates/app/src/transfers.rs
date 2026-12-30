@@ -36,4 +36,6 @@ pub(crate) use tdlib::{MirrorStep, mirror_file, mirror_step, stop_mirror};
 pub use tdlib::{TD_CACHE_IMMUNITY_SECONDS, TdCacheLimit, TdDocuments};
 pub(crate) use tdlib::{abandon_check, abandon_download, release_kept};
 pub(crate) use tdlib::{clear_reader_copy, close_reader_copy, fetch_messages, reader_file};
-pub use upload::{ExpectedDocument, UploadError, UploadService, UploadStep, UploadTransport};
+pub use upload::{
+    ExpectedDocument, MissingEvents, UploadError, UploadService, UploadStep, UploadTransport,
+};

@@ -14,9 +14,9 @@ use gramvault_catalog::{
     CatalogError, CatalogHandle,
     apply::{ApplyOutcome, ConfirmedEvent},
     outbox::{
-        DataPlan, FailureCode, Intention, NextStep, OperationChange, OperationSnapshot,
-        OperationState, OperationUpdate, PartPlan, PartSnapshot, PartState, ProgressUpdate,
-        TransferState,
+        DataPlan, FailureCode, FrozenEvent, Intention, NextStep, OperationChange,
+        OperationSnapshot, OperationState, OperationUpdate, PartPlan, PartSnapshot, PartState,
+        ProgressUpdate, TransferState,
     },
 };
 use gramvault_domain::{BlobId, DomainError, Hash256, OperationId, VaultId, commands::Action};
@@ -24,7 +24,13 @@ use gramvault_protocol::{
     caption::Marker,
     scalars::{ChatId, RemoteLocator, WireInt},
 };
-use std::{collections::HashSet, future::Future, path::Path, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
@@ -54,6 +60,17 @@ pub trait UploadTransport: EventTransport {
         &self,
         expected: ExpectedDocument,
     ) -> impl Future<Output = Result<Option<RemoteLocator>, RemoteError>> + Send;
+    /// Whether the channel surely has no trace of event `seq`: no message
+    /// with its caption, not even one still being sent, and no other event
+    /// with that number or a later one. False when it cannot tell, so that
+    /// without an answer nothing is sent twice.
+    fn event_absent(
+        &self,
+        _expected: &ExpectedDocument,
+        _seq: u64,
+    ) -> impl Future<Output = Result<bool, RemoteError>> + Send {
+        async { Ok(false) }
+    }
     /// For the progress bar only: the part of a file in parts (#87) being
     /// sent or read back. Ignored by default.
     fn upload_frame(
@@ -62,6 +79,47 @@ pub trait UploadTransport: EventTransport {
         _frame: UploadFrame,
     ) -> impl Future<Output = ()> + Send {
         async {}
+    }
+}
+
+/// How long an event stays missing before it is sent again: Telegram may
+/// still be sending the one it was given.
+const RESEND_AFTER: Duration = Duration::from_secs(120);
+
+/// The events looked for and not found, since when. Shared by the services of
+/// an open archive, and empty again after a restart.
+#[derive(Clone)]
+pub struct MissingEvents {
+    wait: Duration,
+    since: Arc<Mutex<HashMap<OperationId, Instant>>>,
+}
+
+impl Default for MissingEvents {
+    fn default() -> Self {
+        Self::waiting(RESEND_AFTER)
+    }
+}
+
+impl MissingEvents {
+    pub fn waiting(wait: Duration) -> Self {
+        Self {
+            wait,
+            since: Arc::default(),
+        }
+    }
+
+    /// Notes that `id` is missing; true once it has been for long enough.
+    fn long_enough(&self, id: OperationId) -> bool {
+        let Ok(mut since) = self.since.lock() else {
+            return false;
+        };
+        since.entry(id).or_insert_with(Instant::now).elapsed() >= self.wait
+    }
+
+    fn forget(&self, id: OperationId) {
+        if let Ok(mut since) = self.since.lock() {
+            since.remove(&id);
+        }
     }
 }
 
@@ -97,6 +155,7 @@ pub struct UploadService {
     folders: Option<Arc<Reach>>,
     /// Uploads the user paused: nothing more of them is sent.
     held: Arc<HashSet<OperationId>>,
+    missing: MissingEvents,
 }
 
 impl UploadService {
@@ -108,7 +167,13 @@ impl UploadService {
             retry: RetryPolicy::default(),
             folders: None,
             held: Arc::default(),
+            missing: MissingEvents::default(),
         }
+    }
+
+    pub fn with_missing_events(mut self, missing: MissingEvents) -> Self {
+        self.missing = missing;
+        self
     }
 
     pub fn with_held(mut self, held: HashSet<OperationId>) -> Self {
@@ -693,7 +758,7 @@ impl UploadService {
         if op.next_step() != NextStep::ReconcileEvent {
             return Err(CatalogError::InvalidTransition.into());
         }
-        let event = op.event.ok_or(CatalogError::Corrupt)?;
+        let event = op.event.as_ref().ok_or(CatalogError::Corrupt)?;
         let encrypted = self.catalog.vault(self.vault).await?.is_encrypted();
         let expected = ExpectedDocument {
             chat: self.chat().await?,
@@ -706,19 +771,51 @@ impl UploadService {
             bytes: event.bytes.len() as u64,
             sha256: event.hash,
         };
-        let Some(remote) = transport.find_confirmed(expected).await? else {
+        let Some(remote) = transport.find_confirmed(expected.clone()).await? else {
+            self.resend_if_lost(&op, event, &expected, transport)
+                .await?;
             return Ok(None);
         };
+        self.missing.forget(id);
         // Recovery test: event confirmed on Telegram, not yet in SQLite.
         crate::debug_marks::failpoint("event_confirmed");
         Ok(Some(
             Committer::new(self.catalog.clone(), self.vault)
                 .confirm(ConfirmedEvent {
                     remote,
-                    bytes: event.bytes,
+                    bytes: event.bytes.clone(),
                 })
                 .await?,
         ))
+    }
+
+    /// An event recorded as being sent may never have reached Telegram, as
+    /// when the process ends in between. Missing from the channel for a while,
+    /// it is put back to be sent, with the same bytes: should the first one
+    /// arrive after all, two identical events count once.
+    async fn resend_if_lost(
+        &self,
+        op: &OperationSnapshot,
+        event: &FrozenEvent,
+        expected: &ExpectedDocument,
+        transport: &impl UploadTransport,
+    ) -> Result<(), UploadError> {
+        let id = op.intention.command.operation_id;
+        let record = self.catalog.vault(self.vault).await?;
+        if event.temporary_message_id.is_some()
+            || record.read_only.is_some()
+            || record.head_seq.checked_add(1) != Some(event.seq)
+            || record.head_hash != event.previous_hash
+        {
+            return Ok(());
+        }
+        if !transport.event_absent(expected, event.seq).await? {
+            self.missing.forget(id);
+        } else if self.missing.long_enough(id) {
+            self.missing.forget(id);
+            self.change(op, OperationChange::ResendEvent).await?;
+        }
+        Ok(())
     }
 
     pub async fn progress(

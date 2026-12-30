@@ -17,8 +17,8 @@ use crate::{
     remote::RemoteBackend,
     session::{Connection, SessionError},
     transfers::{
-        Attempts, DownloadService, Folders, Limits, RetryPolicy, Scheduler, Stager, StagingError,
-        Step, SystemClock, TdDocuments, UploadService, disk::DiskWork, reach::Reach,
+        Attempts, DownloadService, Folders, Limits, MissingEvents, RetryPolicy, Scheduler, Stager,
+        StagingError, Step, SystemClock, TdDocuments, UploadService, disk::DiskWork, reach::Reach,
     },
 };
 use gramvault_catalog::{
@@ -55,9 +55,11 @@ mod left_out;
 mod notes;
 mod queued_download;
 mod saved;
+mod scripted;
 pub(crate) use queued_download::DownloadRunner;
 pub(crate) use saved::SavedImport;
-pub use saved::{SavedChoice, SavedProgress};
+pub use saved::{AutoSaved, SavedChoice, SavedProgress};
+pub use scripted::Uploaded;
 mod transfer;
 pub(crate) mod watched;
 pub use transfer::MAX_DROPPED;
@@ -244,6 +246,8 @@ pub struct LiveVault {
     export_loads: DiskWork<Option<ExportRun>>,
     /// The folders of downloads and exports that have not answered yet.
     folders: Arc<Reach>,
+    /// Events being looked for on the channel, since when.
+    missing_events: MissingEvents,
     /// The folders still being read: their jobs are not over.
     importing: std::cell::RefCell<std::collections::HashSet<gramvault_domain::JobId>>,
     /// Bootstrap message verified when the vault was opened: a later
@@ -477,6 +481,7 @@ impl LiveVault {
             export_checks: ExportChecks::default(),
             export_loads: DiskWork::default().waiting(false),
             folders: Arc::default(),
+            missing_events: MissingEvents::default(),
             importing: Default::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
             saved: Default::default(),
@@ -1359,6 +1364,7 @@ impl LiveVault {
         }
         Ok(UploadService::new(self.handle(), self.vault(), stager)
             .with_folders(self.folders.clone())
+            .with_missing_events(self.missing_events.clone())
             .with_held(self.held_uploads()))
     }
 
@@ -1512,6 +1518,16 @@ impl LiveVault {
     /// Between rounds the session borrow ends, so updates keep flowing while
     /// waiting for a retry.
     async fn drain(&self, live: &mut LiveSession) -> Result<u64, VaultError> {
+        self.drain_until(live, None).await
+    }
+
+    /// As `drain`, and over as soon as all of `wanted` ended: something else
+    /// in the queue may never do.
+    async fn drain_until(
+        &self,
+        live: &mut LiveSession,
+        mut wanted: Option<Vec<gramvault_domain::OperationId>>,
+    ) -> Result<u64, VaultError> {
         let mut started = Instant::now();
         let mut moved = live.transfer_progress();
         let mut left = self.pending_operations().await?;
@@ -1597,7 +1613,12 @@ impl LiveVault {
                     "operations": states,
                 }),
             );
-            if pending == 0 {
+            if let Some(ids) = &mut wanted {
+                let (ended, _) = self.settled(ids).await;
+                let ended: std::collections::HashSet<_> = ended.into_iter().collect();
+                ids.retain(|id| !ended.contains(id));
+            }
+            if pending == 0 || wanted.as_ref().is_some_and(Vec::is_empty) {
                 return Ok(rounds);
             }
             let wait = next.map_or(1000, |due| due.saturating_sub(now_ms()).clamp(200, 5000));

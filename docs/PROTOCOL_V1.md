@@ -125,7 +125,7 @@ Parti JSONL ordinate e generate in streaming; ciascuna ha indice, lunghezza e SH
 
 Restore in DB temporaneo: bootstrap -> ultimo checkpoint completo/compatibile -> replay successivo senza gap -> check integrità -> catch-up. Verificare registro checkpoint contro candidati osservati anche pre-checkpoint per non nascondere fork. Checkpoint incompleto/corrotto non sostituisce uno valido; senza snapshot valido ripartire dal genesis se la history lo consente. Un gap non risolvibile lascia l'ultima testa valida in sola lettura.
 
-Checkpoint e blob sono verifiche diverse: recuperare tutti i metadati NON dimostra che ogni documento dati sia ancora disponibile. Una cancellazione permanente marca remote object missing senza eliminare la struttura; indisponibilità o cache eviction non dimostrano cancellazione. Conservare tutti gli eventi e checkpoint nella v1, senza compattazione distruttiva.
+Checkpoint e blob sono verifiche diverse: recuperare tutti i metadati NON dimostra che ogni documento dati sia ancora disponibile. Una cancellazione permanente marca remote object missing senza eliminare la struttura; indisponibilità o cache eviction non dimostrano cancellazione. Conservare tutti gli eventi nella v1, senza compattazione distruttiva. I checkpoint superati si possono eliminare, solo su scelta dell'utente e tenendone due completi ([pulizia](CHECKPOINT_RESTORE.md#checkpoint-automatici)).
 
 ## 10. Limiti parser e compatibilità da congelare
 

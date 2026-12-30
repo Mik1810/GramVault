@@ -8,7 +8,7 @@ description: Prepare and publish a GramVault release - version bump, CHANGELOG, 
 The user decides when; publishing the draft is theirs unless they say otherwise.
 
 1. **Version**: `wsl -d Ubuntu -- bash scripts/set-version.sh X.Y.Z` updates Cargo.toml, tauri.conf.json, package.json, package-lock.json and Cargo.lock together (the release workflow fails if they differ). Before tagging, run the **Update keys check** workflow (`gh workflow run update-keys-check.yml --ref main`): it proves the signing secrets open and match the public keys, signing nothing.
-2. **CHANGELOG.md**: move `[Unreleased]` items under `## [x.y.z] - date`, short Added/Changed/Fixed in English. The draft notes are pasted from it.
+2. **CHANGELOG.md**: move `[Unreleased]` items under `## [x.y.z] - date`, short Added/Changed/Fixed in English. One entry, one line, never wrapped: GitHub shows every line break in the release notes. The draft notes are pasted from it.
 3. **docs/PROJECT_STATUS.md**: header date and version; a `## Versione x.y.z` section.
 4. Checks: `powershell -File scripts/check-all.ps1`.
 5. Commit "Prepare GramVault x.y.z" on dev (no AI attribution), push, open the PR dev → main (body: Added / Changed / Evidence / Not verified). Wait for CI and Packages: `gh pr checks <n> --watch` from a WSL script.

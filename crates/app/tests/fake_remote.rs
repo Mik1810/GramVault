@@ -50,6 +50,7 @@ use fake::{Clock, Fake, Mode};
 use gramvault_app::{
     committer::{CommitStep, Committer, EventDocument, EventTransport, SendOutcome},
     remote::{Document, DocumentSource, RemoteBackend, RemoteError, RemoteUpdate},
+    transfers::{MissingEvents, Stager, UploadService},
 };
 use gramvault_catalog::{
     Catalog, CatalogOptions, VaultSeed,
@@ -78,6 +79,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -578,6 +580,152 @@ async fn recovery_at_each_cut_matches_uninterrupted_catalog() {
             "semantic state diverged at {cut:?}"
         );
     }
+}
+
+/// The first directory's event as a process that ends before sending it
+/// leaves it: recorded as being sent, with its exact bytes.
+async fn event_never_sent(rig: &Rig) -> (OperationId, Vec<u8>) {
+    let id = rig.ready_directory().await;
+    rig.catalog
+        .handle()
+        .reserve_event(rig.seed.vault_id, time())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut op = rig.change(id, OperationChange::BeginEventSend).await;
+    (id, op.event.take().unwrap().bytes)
+}
+
+/// What the queue does at each round: a step of the committer, and a search
+/// on the channel when the step asks for one.
+async fn rounds(rig: &Rig, missing: MissingEvents) {
+    let staging = rig.path("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let uploads = UploadService::new(
+        rig.catalog.handle(),
+        rig.seed.vault_id,
+        Stager::new(staging, 1 << 20, 0, 1 << 20).unwrap(),
+    )
+    .with_missing_events(missing);
+    for _ in 0..10 {
+        rig.clock.advance_to(rig.clock.now() + 600_000);
+        let step = rig
+            .committer()
+            .advance(time(), rig.clock.now(), &rig.fake)
+            .await
+            .unwrap();
+        if let CommitStep::Reconcile(id) = step {
+            uploads.reconcile_event(id, &rig.fake).await.unwrap();
+        }
+    }
+}
+
+fn no_wait() -> MissingEvents {
+    MissingEvents::waiting(Duration::ZERO)
+}
+
+/// The process ends after the event is recorded as being sent and before the
+/// transport has it. The change must still reach the channel, and the one
+/// queued after it must not wait for ever.
+#[tokio::test]
+async fn an_event_that_never_left_is_sent_after_a_restart() {
+    let rig = Rig::new().await;
+    let (first, _) = event_never_sent(&rig).await;
+
+    let rig = rig.reopen();
+    assert_eq!(rig.fake.requests(), 0, "nothing reached the transport");
+    let second = OperationId::from_uuid(uuid(6)).unwrap();
+    rig.enqueue(
+        second,
+        Action::CreateDirectory {
+            node_id: NodeId::from_uuid(uuid(7)).unwrap(),
+            parent_id: rig.seed.root_id,
+            name: LogicalName::new("later").unwrap(),
+        },
+        DataPlan::None,
+    )
+    .await;
+    rig.change(second, OperationChange::MetadataReady).await;
+
+    rounds(&rig, no_wait()).await;
+
+    assert_eq!(
+        (
+            rig.operation(first).await.state,
+            rig.operation(second).await.state,
+            rig.fake.requests(),
+        ),
+        (OperationState::Complete, OperationState::Complete, 2),
+        "(first change, later change, events sent)"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_event_is_not_sent_again_before_the_wait() {
+    let rig = Rig::new().await;
+    let (id, _) = event_never_sent(&rig).await;
+    let rig = rig.reopen();
+    rounds(&rig, MissingEvents::default()).await;
+    assert_eq!(rig.fake.requests(), 0);
+    assert_eq!(rig.operation(id).await.state, OperationState::EventSending);
+}
+
+/// Telegram had the first one after all: both arrive, and count once.
+#[tokio::test]
+async fn an_event_sent_twice_is_applied_once() {
+    let rig = Rig::new().await;
+    let (id, bytes) = event_never_sent(&rig).await;
+    let event = ValidatedEvent::parse(&bytes).unwrap().event;
+    rig.fake.script([Mode::Pending]);
+    // The answer is lost with the process: no message id is recorded.
+    let held = pending(rig.control(marker(&event), bytes).await);
+
+    let rig = rig.reopen();
+    rounds(&rig, no_wait()).await;
+    assert_eq!(rig.operation(id).await.state, OperationState::Complete);
+    let applied = rig.snapshot();
+
+    let late = rig.fake.finish(held).unwrap();
+    assert_eq!(
+        rig.committer()
+            .confirm(rig.receipt(late).await)
+            .await
+            .unwrap(),
+        ApplyOutcome::AlreadyApplied { seq: 1 }
+    );
+    assert_eq!(rig.snapshot(), applied);
+}
+
+/// Another PC took the number: the channel is to be read, not written to.
+#[tokio::test]
+async fn an_event_whose_number_is_taken_is_not_sent_again() {
+    let rig = Rig::new().await;
+    let (id, _) = event_never_sent(&rig).await;
+    let other = directory_event(&rig, 1, rig.seed.genesis_hash, "from the other PC");
+    publish_event(&rig, &other).await;
+    let rig = rig.reopen();
+    let requests = rig.fake.requests();
+    rounds(&rig, no_wait()).await;
+    assert_eq!(rig.fake.requests(), requests);
+    assert_eq!(rig.operation(id).await.state, OperationState::EventSending);
+}
+
+/// With a message id Telegram has the event, and sends it on its own.
+#[tokio::test]
+async fn an_event_telegram_holds_is_not_sent_again() {
+    let rig = Rig::new().await;
+    let (id, _) = event_never_sent(&rig).await;
+    rig.change(
+        id,
+        OperationChange::EventPending {
+            temporary_message_id: -5,
+        },
+    )
+    .await;
+    let rig = rig.reopen();
+    rounds(&rig, no_wait()).await;
+    assert_eq!(rig.fake.requests(), 0);
+    assert_eq!(rig.operation(id).await.state, OperationState::EventSending);
 }
 
 struct ReceiveFirst<'a>(&'a Rig);

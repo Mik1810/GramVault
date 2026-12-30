@@ -1,4 +1,5 @@
-import { Check, Folder, GitMerge, Loader2, TriangleAlert } from 'lucide-react';
+import { Check, GitMerge, Loader2, TriangleAlert } from 'lucide-react';
+import { FolderIcon } from './FolderIcon';
 import { useMemo, useState } from 'react';
 import { FileArt, FileGroups, FilesWindow, drawnOf, useGroups } from './FilesWindow';
 import { t } from './i18n';
@@ -45,7 +46,7 @@ export function LeftOutDialog({ entries, vault, close, apply }: {
   const count = chosen(rows, selected).length;
   const pick = (operations: string[], on: boolean) => setPicked(toggleAll(rows, selected, operations, on));
 
-  const art = (entry: LeftOutEntry) => entry.directory || entry.kind === 'folder' ? <Folder className="left-out-folder" aria-hidden="true" />
+  const art = (entry: LeftOutEntry) => entry.directory || entry.kind === 'folder' ? <FolderIcon className="left-out-folder" />
     : <FileArt picture={pictureOf(entry)} name={nameOf(entry)} />;
   const told = ({ entry, blocked }: LeftOutRow) => blocked ? reasonText(blocked) : t(`leftOut.kinds.${entry.kind}`);
   const titleOf = (entry: LeftOutEntry) => entry.to === null ? nameOf(entry) : `${nameOf(entry)} → ${targetOf(entry)}`;
@@ -82,7 +83,7 @@ export function LeftOutDialog({ entries, vault, close, apply }: {
     const on = folder ? selected.has(folder.operation) : mine.every((operation) => selected.has(operation));
     return <label>
       <input type="checkbox" checked={on} onChange={() => pick(mine, !on)} />
-      {folder && <Folder className="left-out-folder" aria-hidden="true" />}
+      {folder && <FolderIcon className="left-out-folder" />}
       <span className="files-under">{folder ? path.join(' / ') : t('leftOut.others')}</span>
       {folder && <span className="hint">{t(folder.state === 'changed' ? 'leftOut.both' : 'leftOut.kinds.folder')}</span>}
     </label>;

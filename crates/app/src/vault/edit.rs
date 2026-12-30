@@ -70,9 +70,18 @@ impl LiveVault {
         parent: Option<NodeId>,
         text: &str,
     ) -> Result<Value, VaultError> {
-        let node = NodeId::new_random();
         let parent = parent.unwrap_or(self.seed.root_id);
-        let text = name(text)?;
+        let node = self.new_folder(parent, name(text)?).await?;
+        self.edited(json!({ "node": node })).await
+    }
+
+    /// Queues an empty folder and says which node it will be.
+    pub(super) async fn new_folder(
+        &self,
+        parent: NodeId,
+        text: LogicalName,
+    ) -> Result<NodeId, VaultError> {
+        let node = NodeId::new_random();
         self.ops().name_free(parent, &text).await?;
         let command = Command {
             operation_id: OperationId::new_random(),
@@ -83,12 +92,20 @@ impl LiveVault {
                 name: text,
             },
         };
-        // Name collisions are reported before anything is queued.
-        self.handle().validate(command.clone()).await?;
+        let mut intention = Intention::new(command.clone(), DataPlan::None);
+        let claims = self.handle().pending_claims(self.vault()).await?;
+        let above = (claims.iter()).find(|claim| claim.created == Some((parent, true)));
+        if let Some(above) = above {
+            // Inside a folder still in the queue: only after it.
+            intention.dependencies.push(above.operation);
+        } else {
+            // Name collisions are reported before anything is queued.
+            self.handle().validate(command).await?;
+        }
         OperationService::new(self.handle())
-            .submit(Intention::new(command, DataPlan::None))
+            .submit(intention)
             .await?;
-        self.edited(json!({ "node": node })).await
+        Ok(node)
     }
 
     pub async fn rename(&self, node: NodeId, text: &str) -> Result<Value, VaultError> {

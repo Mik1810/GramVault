@@ -147,6 +147,8 @@ struct Ongoing<I> {
     saved: Option<SavedImport>,
     /// Whether the user lets those be read; None until the window says it.
     read_saved: Option<bool>,
+    /// Where the new ones go by themselves, if they do.
+    auto_saved: Option<crate::vault::AutoSaved>,
     work: Work,
     /// The state last published.
     shown: Option<Snapshot>,
@@ -196,6 +198,7 @@ pub async fn run<I>(
         downloads: DownloadRunner::default(),
         saved: None,
         read_saved: None,
+        auto_saved: None,
         work: Work::default(),
         shown: None,
     };
@@ -271,6 +274,7 @@ async fn drive<I>(
             downloads,
             saved,
             read_saved,
+            auto_saved,
             work,
             shown,
         } = &mut *ongoing;
@@ -293,6 +297,11 @@ async fn drive<I>(
                 }
                 crate::session::SessionEffect::ChannelActivity => {
                     channel_check.activity(Instant::now())
+                }
+                crate::session::SessionEffect::SavedActivity => {
+                    if let Some(import) = saved.as_mut() {
+                        import.heard();
+                    }
                 }
                 _ => {}
             }
@@ -335,6 +344,7 @@ async fn drive<I>(
         snapshot.checkpointing = checkpoints.asked_for();
         snapshot.check = checks.state(live);
         snapshot.saved = saved.as_ref().and_then(SavedImport::progress);
+        snapshot.saved_new = saved.as_ref().and_then(SavedImport::unnamed);
         if shown.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);
             *shown = Some(snapshot);
@@ -441,6 +451,17 @@ async fn drive<I>(
                     Err(error) => {
                         import.rest();
                         tracing::warn!(event = "saved_import_step_failed", error = %error);
+                    }
+                }
+            }
+            if let (Some(open), Some(import), true) =
+                (vault.as_ref(), saved.as_mut(), read_saved.is_some())
+                && channel_check.due(open.vault(), Instant::now()) != Some(CheckKind::Startup)
+            {
+                match open.watch_saved(live, import, *auto_saved).await {
+                    Ok(more) => saved_ready |= more,
+                    Err(error) => {
+                        tracing::warn!(event = "saved_watch_failed", error = %error)
                     }
                 }
             }

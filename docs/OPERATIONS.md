@@ -44,6 +44,7 @@ Retry, fallimento e cancellazione sono percorsi aggiuntivi, con regole descritte
 | event_sending / outbox prepared | DispatchFrozenEvent con gli esatti byte salvati |
 | event_sending / outbox sending | ReconcileEvent, perché il processo può essere terminato dopo l'invio |
 | event_unknown | ReconcileEvent; nessuna nuova assegnazione nel medesimo vault |
+| evento assente dal canale | ResendEvent: senza numero di messaggio da Telegram, se il canale non ne ha traccia per due minuti gli stessi byte tornano da inviare ([condizioni](RECOVERY_GUARANTEES.md#2-one-upload-in-parts-from-staging-to-replay)) |
 | event_sending / outbox confirmed | ApplyConfirmedEvent; la sola conferma Telegram non equivale ad applicazione locale |
 | complete | Nessun reinvio |
 | retry_wait | Attendere retry_due_ms, poi ResumeRetry riprende la fase salvata |

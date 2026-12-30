@@ -47,6 +47,8 @@ pub(crate) struct Checked {
 }
 
 pub struct LiveSession {
+    /// See [`Self::visit_channel`].
+    visited: Option<Selection>,
     client: Option<Client>,
     updates: mpsc::Receiver<Observation>,
     profile: ProfileRuntime,
@@ -126,6 +128,7 @@ impl LiveSession {
         credentials: Credentials,
     ) -> Result<Self, LiveError> {
         let mut live = Self {
+            visited: None,
             client: Some(client),
             updates,
             profile,
@@ -636,6 +639,24 @@ impl LiveSession {
         vault_id: Uuid,
     ) -> Result<Selection, LiveError> {
         self.select_channel_inner(chat_id, vault_id, true).await
+    }
+
+    /// Selects an archive for this session only: the one the app opens next
+    /// stays as it was (#128). The archive can be opened like the saved one,
+    /// with every check of account and channel.
+    pub async fn visit_channel(
+        &mut self,
+        chat_id: i64,
+        vault_id: Uuid,
+    ) -> Result<Selection, LiveError> {
+        let selection = self.select_channel_inner(chat_id, vault_id, false).await?;
+        self.visited = Some(selection);
+        Ok(selection)
+    }
+
+    /// The archive chosen for this session without saving it.
+    pub(crate) fn visited_selection(&self) -> Option<Selection> {
+        self.visited
     }
 
     pub(crate) async fn select_probe_channel(
