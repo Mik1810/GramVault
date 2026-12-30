@@ -28,10 +28,11 @@ const TYPES: Record<string, string> = {
 /** How GramVault was installed, on Linux. */
 export type Package = 'system' | 'appimage' | 'flatpak';
 
-/** What to say when the decoder is missing: only a system package can have it. */
-export const decoderText = (from: Package) => (
-  from === 'appimage' ? 'player.decoderAppImage' : from === 'flatpak' ? 'player.format' : 'player.decoder'
-);
+/**
+ * What to say when the decoder is missing: the AppImage and the Flatpak carry
+ * theirs, and a component installed on the system would not help them.
+ */
+export const decoderText = (from: Package) => (from === 'system' ? 'player.decoder' : 'player.format');
 
 /**
  * Whether the system lacks what a file like this most often needs. On Linux
@@ -58,6 +59,21 @@ export function clock(seconds: number): string {
  * little further on is not enough: the last frames may still be going by.
  */
 export const playsOn = (waitingSince: number, time: number) => time > waitingSince + 0.2;
+
+/**
+ * Files in which WebKitGTK often loses a jump: it stands still, or goes on
+ * from another place. The jump works in a new element.
+ */
+export const jumpsGetLost = (windows: boolean, name: string) => !windows && /\.(ogg|oga|opus|ogv)$/i.test(name);
+
+/**
+ * Whether a jump to `to` got there: a moment after it was at `before`, it
+ * plays, near the place asked.
+ */
+export function jumpArrived({ ended, seeking, currentTime }: { ended: boolean; seeking: boolean; currentTime: number }, before: number, to: number): boolean {
+  if (seeking || currentTime < to - 1 || currentTime > to + 5) return false;
+  return ended || playsOn(before, currentTime);
+}
 
 /**
  * Where a new media element has to start from, or null when the present one

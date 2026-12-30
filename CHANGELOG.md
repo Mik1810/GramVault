@@ -4,6 +4,14 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Watch and listen in the AppImage** too, as in the other packages. It carries its own decoders, so there is nothing to install; the file grows to about 160 MB.
+
+### Fixed
+
+- On Linux, after a jump, Ogg and Opus files could stand still or go on from another place.
+
 ## [1.11.0] - 2026-12-30
 
 ### Added

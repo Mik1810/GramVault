@@ -208,14 +208,22 @@ mod imp {
 /// The environment changes that give a program started from inside an
 /// AppImage the system's own environment: list variables lose the entries
 /// under `appdir`, a variable pointing only inside it is removed, and so are
-/// the AppImage's own markers. `None` removes the variable.
+/// the AppImage's own markers and its GStreamer index. `None` removes the
+/// variable.
 #[cfg(any(test, target_os = "linux"))]
 fn outside_appimage(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     appdir: &std::ffi::OsStr,
 ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
     use std::ffi::OsString;
-    const MARKERS: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
+    const MARKERS: [&str; 6] = [
+        "APPDIR",
+        "APPIMAGE",
+        "ARGV0",
+        "OWD",
+        "GST_REGISTRY_1_0",
+        "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
+    ];
     let appdir = appdir.to_string_lossy();
     let appdir = appdir.trim_end_matches('/');
     if appdir.is_empty() {
@@ -262,6 +270,14 @@ mod tests {
             ),
             ("APPIMAGE", "/home/user/GramVault.AppImage"),
             ("APPDIR", "/tmp/.mount_GramVa"),
+            (
+                "GST_REGISTRY_1_0",
+                "/home/user/.cache/gramvault/gstreamer-registry.bin",
+            ),
+            (
+                "GST_PLUGIN_SYSTEM_PATH_1_0",
+                "/tmp/.mount_GramVa/usr/lib/gstreamer-1.0:/tmp/.mount_GramVa/usr/lib/gstreamer-1.0",
+            ),
             ("HOME", "/home/user"),
             // Only a name that merely starts like the bundle: kept.
             ("OTHER", "/tmp/.mount_GramVault2/bin"),
@@ -283,6 +299,8 @@ mod tests {
         assert_eq!(change("GDK_PIXBUF_MODULE_FILE"), Some(None));
         assert_eq!(change("APPIMAGE"), Some(None));
         assert_eq!(change("APPDIR"), Some(None));
+        assert_eq!(change("GST_REGISTRY_1_0"), Some(None));
+        assert_eq!(change("GST_PLUGIN_SYSTEM_PATH_1_0"), Some(None));
         assert_eq!(change("HOME"), None);
         assert_eq!(change("OTHER"), None);
         assert!(outside_appimage([], OsStr::new("")).is_empty());

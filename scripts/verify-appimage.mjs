@@ -3,7 +3,7 @@
 // Extracts it (--appimage-extract, in a temporary folder) and checks:
 // GramVault's own files, libtdjson.so against the pinned manifest, the glibc
 // every binary inside needs, that the notices name every bundled system
-// library, and with --secret-env the api_hash of that file in every byte.
+// library, the media components, and with --secret-env the api_hash of that file in every byte.
 // The bundled libraries come from the build system, so unlike the .deb the
 // list of files is not closed. Runs on Linux (objdump).
 import { createHash } from 'node:crypto';
@@ -14,6 +14,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyCli } from './verify-cli.mjs';
 import { GLIBC_MAX, glibcTooNew } from './linux-tdlib.mjs';
+import { MEDIA_PLUGINS } from './appimage-media.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -116,6 +117,20 @@ try {
     if (!OURS.includes(name) && !notices.includes(name)) fail(`${name} is bundled but not named in the notices`);
   }
 
+  // Films and music: the chosen plugins and no others, and the PulseAudio
+  // client of the system.
+  const media = 'usr/lib/gstreamer-1.0';
+  const carried = all.filter((name) => dirname(name) === media).map((name) => basename(name));
+  const wrong = [...MEDIA_PLUGINS.filter((name) => !carried.includes(name)).map((name) => `without ${name}`),
+    ...carried.filter((name) => !MEDIA_PLUGINS.includes(name)).map((name) => `with ${name}`)];
+  if (wrong.length) fail(`the media plugins are not the chosen ones: ${wrong.join(', ')}`);
+  for (const name of ['apprun-hooks/linuxdeploy-plugin-gstreamer.sh', 'usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner']) {
+    if (!all.includes(name)) fail(`missing from the AppImage: ${name}`);
+  }
+  if (!readFileSync(join(app, 'AppRun'), 'utf8').includes('linuxdeploy-plugin-gstreamer.sh')) fail('AppRun does not set up the media plugins');
+  const pulse = all.filter((name) => basename(name).startsWith('libpulse'));
+  if (pulse.length) fail(`${pulse.join(', ')} must come from the system (appimage-media.mjs)`);
+
   // Through the file itself, as a user would: the window must not open.
   const cli = verifyCli({ path: join(app, 'usr/bin/gramvault-cli'), version, fail });
   const through = run(image, ['cli', '--version'], { env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: '1' } }).trim();
@@ -132,7 +147,7 @@ try {
     }
     secret = 'absent';
   }
-  console.log(JSON.stringify({ status: 'ok', version, files: all.length, binaries: elves.length, libtdjson: pinned,
+  console.log(JSON.stringify({ status: 'ok', version, files: all.length, binaries: elves.length, media_plugins: carried.length, libtdjson: pinned,
     glibc_newest: newest.join('.'), notices: 'name every bundled binary', cli, api_hash: secret }));
 } finally {
   rmSync(work, { recursive: true, force: true });

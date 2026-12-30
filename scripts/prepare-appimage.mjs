@@ -6,7 +6,7 @@
 // (WebKitGTK, GTK, GLib...), copied by Tauri's linuxdeploy from the build
 // system. Their licenses go into the notices, found through the packages of
 // the build system (dpkg). That needs the AppDir of a first build, so
-// npm run desktop:appimage builds twice: once to learn what is bundled, then
+// build-appimage.mjs builds twice: once to learn what is bundled, then
 // with the complete notices. Without --appdir only GramVault's own
 // components are listed.
 //   node scripts/prepare-appimage.mjs [--unpinned] [--appdir <AppDir>|auto]

@@ -121,7 +121,7 @@ Everything lives in `%LOCALAPPDATA%\GramVault` on Windows and in `~/.local/share
 | Telegram's temporary copies | about 256 MB, cleaned every 10 minutes; "Free up space" in Settings empties them |
 | Working copy of a file being uploaded | as large as the file, only until Telegram confirms it; free space at least equal to the file is needed |
 
-Downloaded files go to your Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB; the AppImage, which carries its own system libraries, about 100 MB.
+Downloaded files go to your Downloads folder, or the one you choose in Settings, and they are yours: GramVault does not touch them. The installed app takes about 60 MB; the AppImage, which carries its own system libraries and decoders, about 160 MB.
 
 ## Privacy
 

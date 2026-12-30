@@ -7,7 +7,7 @@ import { Download, Loader2, Maximize2, Minimize2, Music, Pause, Play, RotateCw, 
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
-import { clock, decoderMissing, decoderText, loadedUntil, playsOn, startAfresh } from './media';
+import { clock, decoderMissing, decoderText, jumpArrived, jumpsGetLost, loadedUntil, playsOn, startAfresh } from './media';
 import { isWindows, packagedAs } from './platform';
 
 type Props = {
@@ -25,6 +25,8 @@ const CONTROLS_MS = 2500;
  * for, and it starts when they have come.
  */
 const start = isWindows ? { autoPlay: true } : { preload: 'metadata' };
+/** How long a jump may take to be ready, and then to play. */
+const JUMP_MS = { ready: 8000, plays: 1500 };
 /** An arrow key moves by this many seconds. */
 const STEP = 5;
 const VOLUME = 'gramvault.volume';
@@ -73,6 +75,9 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   const [full, setFull] = useState(false);
   const [shown, setShown] = useState(true);
   const hide = useRef<number | undefined>(undefined);
+  /** The last jump, until it is seen to have got there (`jumpsGetLost`). */
+  const jump = useRef<{ to: number; tries: number } | null>(null);
+  const look = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let alive = true;
@@ -162,10 +167,8 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   };
   useEffect(() => { wake(); return () => window.clearTimeout(hide.current); }, [full, playing]);
 
-  /** Goes on in a new element when the present one must not be used again. */
-  const again = (element: HTMLMediaElement, to: number) => {
-    const from = startAfresh(isWindows, element.ended, to, length);
-    if (from === null) return false;
+  /** Goes on in a new element. */
+  const afresh = (element: HTMLMediaElement, from: number) => {
     element.removeAttribute('src');
     element.load();
     resume.current = from;
@@ -173,8 +176,31 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     setTime(from);
     setWaiting(true);
     setRound((count) => count + 1);
+  };
+  /** The same, when the present one must not be used again. */
+  const again = (element: HTMLMediaElement, to: number) => {
+    const from = startAfresh(isWindows, element.ended, to, length);
+    if (from === null) return false;
+    jump.current = from && jumpsGetLost(isWindows, name) ? { to: from, tries: 0 } : null;
+    afresh(element, from);
     return true;
   };
+  /** Looks, after a while, whether the last jump got there. */
+  const lookAfterJump = (after: number) => {
+    window.clearTimeout(look.current);
+    const element = media.current;
+    if (!element || !jump.current) return;
+    const before = element.currentTime;
+    look.current = window.setTimeout(() => {
+      const last = jump.current;
+      // Paused, it is looked at once it plays again.
+      if (!last || media.current !== element || (element.paused && !element.ended)) return;
+      if (last.tries >= 3 || jumpArrived(element, before, last.to)) { jump.current = null; return; }
+      last.tries += 1;
+      afresh(element, last.to);
+    }, after);
+  };
+  useEffect(() => () => window.clearTimeout(look.current), []);
   const toggle = () => {
     const element = media.current;
     // Not before the source is there: it starts by itself then.
@@ -187,8 +213,12 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     if (!element || !length) return;
     if (element.ended && to >= length) return;
     if (again(element, to)) return;
-    element.currentTime = Math.min(Math.max(to, 0), length);
-    setTime(element.currentTime);
+    const place = Math.min(Math.max(to, 0), length);
+    element.currentTime = place;
+    setTime(place);
+    if (!jumpsGetLost(isWindows, name)) return;
+    jump.current = { to: place, tries: 0 };
+    lookAfterJump(JUMP_MS.ready);
   };
   const louder = (value: number) => {
     setVolume(value);
@@ -253,11 +283,11 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
       if (!seeking && playsOn(waitingSince.current, currentTime)) setWaiting(false);
     },
     onProgress: () => setLoaded(loadedUntil(media.current!.buffered, media.current!.currentTime)),
-    onPlay: () => { if (hidden.current) media.current!.pause(); else setPlaying(true); },
+    onPlay: () => { if (hidden.current) media.current!.pause(); else { setPlaying(true); lookAfterJump(media.current!.seeking ? JUMP_MS.ready : JUMP_MS.plays); } },
     onPause: () => setPlaying(false),
     onWaiting: () => { waitingSince.current = media.current!.currentTime; setWaiting(true); },
     onSeeking: () => { waitingSince.current = media.current!.currentTime; setWaiting(true); },
-    onSeeked: () => setWaiting(false),
+    onSeeked: () => { setWaiting(false); lookAfterJump(JUMP_MS.plays); },
     onPlaying: () => setWaiting(false),
     onCanPlay: () => setWaiting(false),
     onError: failed,
