@@ -34,7 +34,7 @@ The keyring is locked: unlock it with its password when the system asks. If it a
 ### A film does not play
 
 - With the `.deb`, install the decoders with `sudo apt install gstreamer1.0-libav`, then reopen GramVault.
-- The AppImage plays files since version 1.12: with an earlier one, [update](./getting-started) or download the file.
+- The AppImage plays files since version 1.11.1: with an earlier one, [update](./getting-started) or download the file.
 
 ### The Flatpak cannot see a file or a folder
 
