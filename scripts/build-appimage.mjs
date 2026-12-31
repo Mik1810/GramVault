@@ -1,11 +1,13 @@
 // Builds the AppImage (#60), from apps/desktop:
 //   npm run desktop:appimage [-- <more options of tauri build>]
-// Twice: the first build tells which system libraries it carries, the second
-// has their notices (prepare-appimage.mjs). Tauri's linuxdeploy adds the
+// Tauri's folder tells which system libraries the AppImage carries: their
+// notices (prepare-appimage.mjs) go into that folder, which is packed again
+// without building the app a second time. Tauri's linuxdeploy adds the
 // GStreamer plugins chosen in appimage-media.mjs, which must be installed.
 // GRAMVAULT_UNPINNED=1 accepts a TDLib that is not the recorded one.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MEDIA_PACKAGES, MEDIA_PLUGINS, SYSTEM_LIBRARIES } from './appimage-media.mjs';
@@ -34,4 +36,22 @@ const build = () => run('tauri', ['build', '--config', 'tauri.appimage.conf.json
 run(process.execPath, [prepare]);
 build();
 run(process.execPath, [prepare, '--appdir', 'auto']);
-build();
+
+// The tool linuxdeploy packed the folder with, which Tauri downloaded. Tauri
+// goes on without it if that download fails: then everything is built again.
+const packer = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'tauri/linuxdeploy-plugin-appimage.AppImage');
+if (existsSync(packer)) {
+  const target = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, 'target');
+  const folder = join(target, 'release/bundle/appimage');
+  const images = readdirSync(folder).filter((name) => name.endsWith('.AppImage'));
+  if (images.length !== 1) fail(`expected one AppImage in ${folder}, found ${images.length}`);
+  const appdir = join(folder, 'GramVault.AppDir');
+  copyFileSync(join(root, 'target/appimage/THIRD_PARTY_NOTICES.txt'), join(appdir, 'usr/share/doc/gramvault/THIRD_PARTY_NOTICES.txt'));
+  const image = join(folder, images[0]);
+  rmSync(image);
+  run(packer, ['--appdir', appdir], { OUTPUT: image, ARCH: 'x86_64', APPIMAGE_EXTRACT_AND_RUN: '1' });
+  if (!existsSync(image)) fail(`${image} was not written`);
+} else {
+  console.warn(`build-appimage: ${packer} is missing, building again`);
+  build();
+}

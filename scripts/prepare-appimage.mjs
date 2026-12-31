@@ -5,10 +5,9 @@
 // Unlike the .deb, the AppImage carries the system libraries GramVault needs
 // (WebKitGTK, GTK, GLib...), copied by Tauri's linuxdeploy from the build
 // system. Their licenses go into the notices, found through the packages of
-// the build system (dpkg). That needs the AppDir of a first build, so
-// build-appimage.mjs builds twice: once to learn what is bundled, then
-// with the complete notices. Without --appdir only GramVault's own
-// components are listed.
+// the build system (dpkg). That needs the AppDir of a finished build, so
+// build-appimage.mjs builds, writes the complete notices and packs again.
+// Without --appdir only GramVault's own components are listed.
 //   node scripts/prepare-appimage.mjs [--unpinned] [--appdir <AppDir>|auto]
 // GRAMVAULT_UNPINNED=1 works as --unpinned.
 import { execFileSync } from 'node:child_process';

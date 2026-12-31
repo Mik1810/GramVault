@@ -115,9 +115,7 @@ jobs:
           key: tdlib-linux-${{ runner.arch }}-${{ hashFiles('native/tdlib.lock.json', 'scripts/build-tdlib-linux.sh') }}
       - name: Install build packages
         if: steps.tdlib.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake gperf zlib1g-dev libssl-dev
+        run: bash scripts/ci-apt-install.sh build-essential cmake gperf zlib1g-dev libssl-dev
       - name: Build pinned TDLib
         if: steps.tdlib.outputs.cache-hit != 'true'
         run: JOBS=4 bash scripts/build-tdlib-linux.sh
