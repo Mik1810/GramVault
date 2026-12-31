@@ -34,9 +34,10 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Dopo la 1.11.0
 
-- **Video e musica nell'AppImage** (30 dicembre, su `dev`). L'AppImage porta i propri componenti di GStreamer e decodificatori, circa 50 MB in più; `libpulse` resta quella del sistema ([BUILD_LINUX](BUILD_LINUX.md#lappimage)). Provati i formati del player con le librerie di Ubuntu 22.04 su Ubuntu 26.04 e Fedora 45 in WSL ([STREAMING](validation/STREAMING.md#appimage-con-i-propri-componenti-30-dicembre-2026)). Provata anche l’AppImage costruita dalla CI. Mancano un archivio vero e un PC con PipeWire.
+- **Video e musica nell'AppImage** (30 dicembre, su `dev`). L'AppImage porta i propri componenti di GStreamer e decodificatori, circa 50 MB in più; `libpulse` resta quella del sistema ([BUILD_LINUX](BUILD_LINUX.md#lappimage)). Provati i formati del player con le librerie di Ubuntu 22.04 su Ubuntu 26.04 e Fedora 45 in WSL ([STREAMING](validation/STREAMING.md#appimage-con-i-propri-componenti-30-dicembre-2026)). Provata anche l’AppImage costruita dalla CI, il 31 dicembre con un archivio vero. Manca un PC con PipeWire.
 - **Salti nei file Ogg e Opus su Linux** (30 dicembre, su `dev`). WebKitGTK spesso li perdeva; il player se ne accorge e riparte dal punto chiesto con un elemento nuovo (`jumpArrived` in `media.ts`).
 - **Chiusura con il portachiavi bloccato su Linux** (30 dicembre, su `dev`). Finché aspettava lo sblocco, GramVault non si chiudeva con `--quit` (la chiusura dalla finestra passa dallo stesso codice): la lettura delle credenziali teneva occupata la sessione che la chiusura deve prendere. Ora la chiusura non aspetta e la sessione non parte dopo. Coperto da test e provato in WSL con dati finti: prima ancora aperto dopo 20 secondi, ora chiuso in 0,2.
+- **Ultima riga coperta dalla barra orizzontale su Linux** (31 dicembre, su `dev`). La barra di WebKitGTK sta sopra l’elenco e ne prendeva i clic; ora sotto l’ultima riga resta lo spazio della barra (`roomUnderBar` in `fileLayout.ts`). Su Windows la barra ha già un posto suo e non cambia niente.
 
 ## Versione 1.11.0
 

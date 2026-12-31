@@ -12,6 +12,7 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 - On Linux, after a jump, Ogg and Opus files could stand still or go on from another place.
 - On Linux, GramVault now closes at once also while it waits for you to unlock the keyring; before, it stayed open until you did.
+- On Linux, the last file of the list can be clicked also when the list scrolls sideways; before, the scrollbar covered it.
 
 ## [1.11.0] - 2026-12-30
 

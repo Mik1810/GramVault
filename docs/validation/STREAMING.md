@@ -259,4 +259,8 @@ WSL, librerie di Ubuntu 22.04 (GStreamer 1.20.3, WebKitGTK 2.50.4), pacchetto co
 - Pausa e ripresa sbloccano Ogg e Opus, ma a volte da un altro punto; un elemento nuovo torna a quello chiesto.
 - Di un Opus sintetico, a volte, WebKitGTK non trova la durata, anche quello di sistema: la barra resta spenta e il file si ascolta dall'inizio.
 
-Non provati: un archivio vero nell’AppImage (il 30 dicembre il portachiavi di WSL era bloccato), PipeWire, il suono all’orecchio.
+**Con un archivio vero** (31 dicembre, AppImage della CI in WSL, «GramVault prova 2026-11-30» ricostruito dal canale, solo lettura): MP4 da 60,4 MB avviato, portato a 5 e a 26 secondi e visto fino alla fine; MP4 da 7,8 MB avviato; vocale OGG di un secondo riprodotto per intero. Nessuna operazione partita verso il canale, nessun file `WebKit-Media`.
+
+- Difetto trovato: con il player largo compare la barra orizzontale dell’elenco, che copre l’ultima riga: il clic lì toglie la selezione invece di scegliere il file (3 su 3). Corretto lo stesso giorno, provato con WebKitGTK su dati finti: prima i 20 pixel in basso della riga non rispondevano, ora rispondono tutti i 7 punti provati.
+
+Non provati: PipeWire, il suono all’orecchio.

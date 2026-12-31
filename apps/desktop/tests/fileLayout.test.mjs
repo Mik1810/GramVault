@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileLayout } from '../frontend/fileLayout.ts';
+import { BAR_ROOM, fileLayout, roomUnderBar } from '../frontend/fileLayout.ts';
 
 const list = (count, at) => fileLayout({ count, at, lineHeight: 32 });
 // 4 columns of 100 px, lines of 120 px, a divider of 40 px.
@@ -84,4 +84,11 @@ test('in the grid the band takes only the columns it touches', () => {
   assert.deepEqual(grid(6).touched({ left: 410, right: 450, top: 0, bottom: 200 }), [], 'right of the last column');
   assert.deepEqual(grid(6).touched({ left: -20, right: 5, top: 0, bottom: 200 }), [0, 4]);
   assert.deepEqual(grid(11, 6).touched({ left: 110, right: 120, top: 130, bottom: 300 }), [5, 7]);
+});
+
+test('only a horizontal scrollbar drawn over the list leaves room under it', () => {
+  const wide = { scrollWidth: 620, clientWidth: 560, offsetHeight: 400 };
+  assert.equal(roomUnderBar({ ...wide, clientHeight: 400 }), BAR_ROOM);
+  assert.equal(roomUnderBar({ ...wide, clientHeight: 385 }), 0);
+  assert.equal(roomUnderBar({ ...wide, scrollWidth: 560, clientHeight: 400 }), 0);
 });
