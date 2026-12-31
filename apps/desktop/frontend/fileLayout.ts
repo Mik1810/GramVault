@@ -9,6 +9,20 @@
 export type FileLayout = ReturnType<typeof fileLayout>;
 export type Box = { left: number; right: number; top: number; bottom: number };
 
+/** The height an overlay scrollbar takes at the bottom, with the pointer on it. */
+export const BAR_ROOM = 24;
+
+/**
+ * The room to leave under the last entry: a horizontal scrollbar drawn over
+ * the list (Linux) would take the clicks meant for that entry. A bar with a
+ * place of its own (Windows) already makes the list shorter.
+ */
+export function roomUnderBar({ scrollWidth, clientWidth, offsetHeight, clientHeight }: {
+  scrollWidth: number; clientWidth: number; offsetHeight: number; clientHeight: number;
+}): number {
+  return scrollWidth > clientWidth && offsetHeight - clientHeight < 2 ? BAR_ROOM : 0;
+}
+
 export function fileLayout({ count, at, columns = 1, columnWidth = Infinity, lineHeight, dividerHeight = lineHeight }: {
   count: number;
   /** The entry that starts the second group, if there is one. */

@@ -1,6 +1,6 @@
 {
   "name": "gramvault-desktop",
-  "version": "1.11.0",
+  "version": "1.11.1",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -16,7 +16,7 @@
     "desktop:build": "tauri build --no-bundle -- --locked",
     "desktop:msi": "node ../../scripts/prepare-msi.mjs && tauri build --config tauri.msi.conf.json --bundles msi -- --locked",
     "desktop:deb": "node ../../scripts/prepare-deb.mjs && tauri build --config tauri.deb.conf.json --bundles deb -- --locked",
-    "desktop:appimage": "node ../../scripts/prepare-appimage.mjs && tauri build --config tauri.appimage.conf.json --bundles appimage -- --locked && node ../../scripts/prepare-appimage.mjs --appdir auto && tauri build --config tauri.appimage.conf.json --bundles appimage -- --locked"
+    "desktop:appimage": "node ../../scripts/build-appimage.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

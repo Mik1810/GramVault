@@ -117,6 +117,24 @@ fn main() -> tauri::Result<()> {
         // SAFETY: still before any other thread exists.
         unsafe { std::env::remove_var("GTK_THEME") };
     }
+    // The AppImage has GStreamer plugins of its own (#117): their index must
+    // not replace the one the other programs of the user keep.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some()
+        && std::env::var_os("GST_REGISTRY_1_0").is_none()
+        && let Some(cache) = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
+    {
+        // SAFETY: still before any other thread exists.
+        unsafe {
+            std::env::set_var(
+                "GST_REGISTRY_1_0",
+                cache.join("gramvault/gstreamer-registry.bin"),
+            )
+        };
+    }
     // Uninstalling (#52): the MSI runs this as the user before removing the
     // files: the File Explorer folders and package go away. No window opens.
     // The certificate is removed by the MSI itself (installer/

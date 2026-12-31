@@ -1,0 +1,37 @@
+// Builds the AppImage (#60), from apps/desktop:
+//   npm run desktop:appimage [-- <more options of tauri build>]
+// Twice: the first build tells which system libraries it carries, the second
+// has their notices (prepare-appimage.mjs). Tauri's linuxdeploy adds the
+// GStreamer plugins chosen in appimage-media.mjs, which must be installed.
+// GRAMVAULT_UNPINNED=1 accepts a TDLib that is not the recorded one.
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MEDIA_PACKAGES, MEDIA_PLUGINS, SYSTEM_LIBRARIES } from './appimage-media.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const desktop = join(root, 'apps/desktop');
+const fail = (message) => { console.error(`build-appimage: ${message}`); process.exit(1); };
+const run = (program, args, env = {}) => {
+  const { status, error } = spawnSync(program, args, { cwd: desktop, stdio: 'inherit', env: { ...process.env, ...env } });
+  if (error) fail(`${program}: ${error.message}`);
+  if (status !== 0) process.exit(status ?? 1);
+};
+
+// linuxdeploy takes every plugin of one folder: here only the chosen ones.
+const installed = '/usr/lib/x86_64-linux-gnu/gstreamer-1.0';
+const missing = MEDIA_PLUGINS.filter((name) => !existsSync(join(installed, name)));
+if (missing.length) fail(`missing in ${installed}: ${missing.join(', ')}. Install ${MEDIA_PACKAGES.join(' ')}`);
+const plugins = join(root, 'target/appimage/gstreamer-1.0');
+rmSync(plugins, { recursive: true, force: true });
+mkdirSync(plugins, { recursive: true });
+for (const name of MEDIA_PLUGINS) copyFileSync(join(installed, name), join(plugins, name));
+
+const prepare = join(root, 'scripts/prepare-appimage.mjs');
+const build = () => run('tauri', ['build', '--config', 'tauri.appimage.conf.json', ...process.argv.slice(2), '--bundles', 'appimage', '--', '--locked'],
+  { GSTREAMER_PLUGINS_DIR: plugins, LINUXDEPLOY_EXCLUDED_LIBRARIES: SYSTEM_LIBRARIES.join(';') });
+run(process.execPath, [prepare]);
+build();
+run(process.execPath, [prepare, '--appdir', 'auto']);
+build();

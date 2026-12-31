@@ -43,4 +43,5 @@ Facts and decisions that are not obvious from the code. One line each where poss
 - XML comments cannot contain `--` (an `AppxManifest.xml` comment with `--quit` made makepri fail).
 - `github-pages` environment must allow tags `v*.*.*`, or publishing a release cannot redeploy the site (fixed 2026-12-21).
 - The 1.5.0 signing job failed because `GRAMVAULT_UPDATE_KEYS` held the public keys instead of the key file. The tool now says so, and `gramvault-update-keys check` / the *Update keys check* workflow verify the secrets before a release.
+- AppImage media: never bundle `libpulse` (the 22.04 one leaves films still after a jump). Plugins are chosen in `scripts/appimage-media.mjs`; details in `docs/validation/STREAMING.md`.
 - Tauri's AppImage restart passes the old image's environment and open files: GramVault relaunches it itself (`updater.rs`).

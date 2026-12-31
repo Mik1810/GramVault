@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clock, decoderMissing, loadedUntil, mediaKind, playsOn, startAfresh } from '../frontend/media.ts';
+import { clock, decoderMissing, decoderText, jumpArrived, jumpsGetLost, loadedUntil, mediaKind, playsOn, startAfresh } from '../frontend/media.ts';
 
 test('files are told apart by the end of their name', () => {
   assert.equal(mediaKind('Vacanze.2026.MP4'), 'video');
@@ -44,6 +44,24 @@ test('the wait is over once the film has really moved on', () => {
   assert.equal(playsOn(4.1, 4.4), true);
   // After a jump back it counts from the new place.
   assert.equal(playsOn(14, 3), false);
+});
+
+test('a jump lost by WebKitGTK is recognised', () => {
+  const at = (currentTime, more) => ({ ended: false, seeking: false, currentTime, ...more });
+  assert.equal(jumpArrived(at(13.2), 12.1, 12), true);
+  assert.equal(jumpArrived(at(12), 12, 12), false, 'stands still');
+  assert.equal(jumpArrived(at(1.9), 0.8, 12), false, 'plays from the old place');
+  assert.equal(jumpArrived(at(30, { ended: true }), 30, 12), false, 'went to the end');
+  assert.equal(jumpArrived(at(12, { seeking: true }), 12, 12), false, 'never ready');
+  assert.equal(jumpArrived(at(30, { ended: true }), 29.5, 29), true, 'ended by itself');
+  for (const name of ['a.ogg', 'b.OPUS', 'c.oga', 'd.ogv']) assert.equal(jumpsGetLost(false, name), true, name);
+  for (const name of ['a.mp3', 'film.mp4', 'ogg']) assert.equal(jumpsGetLost(false, name), false, name);
+  assert.equal(jumpsGetLost(true, 'a.ogg'), false);
+});
+
+test('only a system package can get a missing decoder', () => {
+  assert.equal(decoderText('system'), 'player.decoder');
+  for (const from of ['appimage', 'flatpak']) assert.equal(decoderText(from), 'player.format', from);
 });
 
 test('past the end, Linux goes on in a new element', () => {

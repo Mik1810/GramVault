@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -416,6 +417,11 @@ pub struct LiveCore {
     data_root: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
     running: Mutex<Option<Running>>,
+    /// One start at a time, held while the keyring may wait for the user.
+    /// Never `running` for that long: `stop` and every command need it.
+    starting: Mutex<()>,
+    /// Counts the calls to `stop`, so a start that was waiting gives up.
+    stops: AtomicU64,
     status: Arc<Mutex<LiveStatus>>,
     /// File content asked from File Explorer (#52), served by the session.
     pub mirror: gramvault_app::mirror::Hydrations,
@@ -586,6 +592,8 @@ impl LiveCore {
             data_root,
             exe_dir,
             running: Mutex::new(None),
+            starting: Mutex::new(()),
+            stops: AtomicU64::new(0),
             status: Arc::new(Mutex::new(LiveStatus::default())),
             mirror: gramvault_app::mirror::Hydrations::default(),
             player: gramvault_app::stream::Player::default(),
@@ -639,8 +647,22 @@ impl LiveCore {
     /// Starts the session thread unless it already runs. A configuration
     /// problem is reported in the status and nothing is started.
     pub fn start<E: Emit>(&self, emit: E) -> LiveStatus {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        if running
+        self.start_with(emit, ApiSource::read)
+    }
+
+    /// `read` may wait for the user to unlock the keyring, for as long as
+    /// they like: a `stop` meanwhile returns at once and nothing starts.
+    fn start_with<E: Emit>(
+        &self,
+        emit: E,
+        read: impl FnOnce(&ApiSource) -> Result<Credentials, UserError>,
+    ) -> LiveStatus {
+        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        let stops = self.stops.load(Ordering::SeqCst);
+        if self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|current| !current.thread.is_finished())
         {
@@ -661,7 +683,14 @@ impl LiveCore {
                 });
             }
         };
-        let credentials = match config.api.as_ref().map(ApiSource::read) {
+        let credentials = config.api.as_ref().map(read);
+        // Held from here on, so a `stop` comes either before this look or
+        // after the session is there to be stopped.
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stops.load(Ordering::SeqCst) != stops {
+            return self.status();
+        }
+        let credentials = match credentials {
             Some(Ok(credentials)) => credentials,
             Some(Err(problem)) => {
                 // Saved credentials nobody can read are entered again; a
@@ -938,12 +967,12 @@ impl LiveCore {
     /// session), then waits up to `deadline`. A command still running at the
     /// deadline is left to the durable state: the next start reconciles it.
     pub fn stop(&self, deadline: Duration) -> bool {
-        let Some(Running { bus, thread, .. }) = self
-            .running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        else {
+        let stopped = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            running.take()
+        };
+        let Some(Running { bus, thread, .. }) = stopped else {
             return true;
         };
         drop(bus);

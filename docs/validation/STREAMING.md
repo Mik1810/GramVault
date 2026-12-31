@@ -238,3 +238,29 @@ TDLib ricorda quindi il file parziale anche dopo un blocco. Lo stesso, con la co
 | Player chiuso dopo la ripresa | copia e nota eliminate |
 
 Non provati: spegnimento del PC, film in più parti nel player, rete lenta o instabile, archivio vero su Linux.
+
+## AppImage con i propri componenti (30 dicembre 2026)
+
+WSL, librerie di Ubuntu 22.04 (GStreamer 1.20.3, WebKitGTK 2.50.4), pacchetto composto con linuxdeploy di Tauri, avviato dal suo AppRun; file letti dal PC, non da Telegram.
+
+| Prova | Risultato |
+| --- | --- |
+| MP4 (H.264, HEVC), MKV, WebM, MP3, M4A, FLAC, WAV: avvio e due salti, componente vero del player | 8 su 8 |
+| Due salti ravvicinati nei video, con la `libpulse` di Ubuntu 22.04 inclusa | 11 su 13 nell'ultima serie: il video resta fermo |
+| Gli stessi, senza traccia audio | 13 su 13 |
+| Gli stessi, con la `libpulse` del sistema | 39 su 39 (Ubuntu 26.04), 20 su 20 (Fedora 45) |
+| Un salto in Ogg e Opus, senza rimedio | persi 9 su 10; con il WebKitGTK di Ubuntu 26.04, 2 su 10 |
+| Salti in Ogg e Opus con il player corretto e la durata nota | 46 su 46 |
+| File `WebKit-Media` in `/var/tmp` | nessuno |
+| AppImage della CI (run Packages 52782865228 sul commit `5ed1076`, 164 MB): avvio e chiusura con una cartella dati vuota, gli 8 formati, altri 8 video, avvisi di licenza | tutto riuscito |
+| Ogg e Opus con la stessa AppImage | 4 su 6: i 2 persi sono l’Opus sintetico senza durata |
+
+- WebKitGTK segna «in riproduzione» anche quando resta fermo: il video segue l'orologio dell'uscita audio, che con la libreria vecchia non ripartiva.
+- Pausa e ripresa sbloccano Ogg e Opus, ma a volte da un altro punto; un elemento nuovo torna a quello chiesto.
+- Di un Opus sintetico, a volte, WebKitGTK non trova la durata, anche quello di sistema: la barra resta spenta e il file si ascolta dall'inizio.
+
+**Con un archivio vero** (31 dicembre, AppImage della CI in WSL, «GramVault prova 2026-11-30» ricostruito dal canale, solo lettura): MP4 da 60,4 MB avviato, portato a 5 e a 26 secondi e visto fino alla fine; MP4 da 7,8 MB avviato; vocale OGG di un secondo riprodotto per intero. Nessuna operazione partita verso il canale, nessun file `WebKit-Media`.
+
+- Difetto trovato: con il player largo compare la barra orizzontale dell’elenco, che copre l’ultima riga: il clic lì toglie la selezione invece di scegliere il file (3 su 3). Corretto lo stesso giorno, provato con WebKitGTK su dati finti: prima i 20 pixel in basso della riga non rispondevano, ora rispondono tutti i 7 punti provati.
+
+Non provati: PipeWire, il suono all’orecchio.

@@ -17,7 +17,7 @@ import { useSidebarBranch } from './useSidebarBranch';
 import { listDensity } from './listDensity';
 import { DETAILS, SIDEBAR, draggedWidth, keyedWidth, saveWidth, storedWidth, type Pane } from './paneWidth';
 import { highlightParts } from './searchGroups';
-import { fileLayout, type FileLayout } from './fileLayout';
+import { fileLayout, roomUnderBar, type FileLayout } from './fileLayout';
 import { GRID_EDGE, gridCells, saveFileView, storedFileView, type FileView } from './fileView';
 import { pictureKind, type Picture } from './previews';
 import { usePictures } from './usePictures';
@@ -493,6 +493,8 @@ function useWindow(layoutFor: (width: number, textSize: number) => FileLayout, s
     if (!element) return;
     let textSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const update = () => {
+      const room = roomUnderBar(element);
+      element.style.paddingBottom = room > 0 ? `${room}px` : '';
       const { scrollTop: top, clientHeight: height, clientWidth: width } = element;
       const active = document.activeElement;
       // Move focus to the list before a scroll unmounts its focused row.
@@ -779,7 +781,7 @@ export function Explorer({ notice, path, shown, selectedId, select, selectedIds,
     }
     // The column header stays visible above the focused row.
     // The first line after the search divider keeps the divider in view.
-    const minimum = layout.topOf(index) + rowHeight + headOf(frame) - frame.clientHeight;
+    const minimum = layout.topOf(index) + rowHeight + headOf(frame) + roomUnderBar(frame) - frame.clientHeight;
     const maximum = layout.scrollTopOf(index);
     frame.scrollTop = Math.min(maximum, Math.max(minimum, frame.scrollTop));
   }
