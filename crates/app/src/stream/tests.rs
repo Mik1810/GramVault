@@ -4,7 +4,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Enough of an encoder for the answers of the simulated TDLib.
-mod base64_of {
+pub(super) mod base64_of {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     pub fn encode(bytes: &[u8]) -> String {
@@ -101,8 +101,8 @@ impl Fake {
 
 /// A file in several documents, whose ids are their places here.
 #[derive(Clone)]
-struct Shelf {
-    plain: Arc<Vec<u8>>,
+pub(super) struct Shelf {
+    pub(super) plain: Arc<Vec<u8>>,
     documents: Vec<Fake>,
 }
 
@@ -118,7 +118,7 @@ impl Source for Shelf {
 
 impl Shelf {
     /// Documents of these sizes, sealed with `key` if any.
-    fn new(
+    pub(super) fn new(
         sizes: &[u64],
         speed: u64,
         key: Option<Arc<ArchiveKey>>,
@@ -154,7 +154,14 @@ impl Shelf {
         &self.plain[offset as usize..(offset + length) as usize]
     }
 
-    fn aims(&self, id: usize) -> Vec<u64> {
+    /// Nothing more arrives from now on.
+    pub(super) fn cut_off(&self) {
+        for one in &self.documents {
+            one.stuck.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn aims(&self, id: usize) -> Vec<u64> {
         self.documents[id].aims()
     }
 

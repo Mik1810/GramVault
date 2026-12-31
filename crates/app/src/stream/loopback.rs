@@ -16,11 +16,11 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 /// Longer than any request of a media element.
-const MAX_REQUEST: usize = 16 * 1024;
-const REQUEST_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const MAX_REQUEST: usize = 16 * 1024;
+pub(super) const REQUEST_LIMIT: Duration = Duration::from_secs(2);
 /// A media element keeps one or two connections; the others are for what
 /// else on this PC may knock.
-const MAX_CONNECTIONS: usize = 32;
+pub(super) const MAX_CONNECTIONS: usize = 32;
 /// Handed to the connection at a time: what a slow reader can still get once
 /// the file is closed.
 const SLICE: usize = 64 * 1024;
@@ -72,9 +72,9 @@ pub fn serve<S: Source + 'static>(
 
 /// What matters of a request.
 #[derive(Debug, PartialEq, Eq)]
-struct Asked {
-    path: String,
-    range: Option<String>,
+pub(super) struct Asked {
+    pub path: String,
+    pub range: Option<String>,
 }
 
 /// One request and its answer; the connection is not used again.
@@ -182,7 +182,7 @@ async fn refuse(to: &mut (impl AsyncWrite + Unpin), status: u16, more: &str) -> 
 
 /// Everything asked, a piece at a time: the element takes them as it plays,
 /// and holds the others back.
-async fn send<S: Source>(
+pub(super) async fn send<S: Source>(
     player: &Player<S>,
     asked_for: &Asked,
     to: &mut (impl AsyncWrite + Unpin),

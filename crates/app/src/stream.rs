@@ -838,3 +838,5 @@ pub use serve::{Answer, Player};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod webdav;
