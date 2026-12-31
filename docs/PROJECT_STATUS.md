@@ -1,6 +1,6 @@
 # Stato consolidato di GramVault
 
-Aggiornato il 31 dicembre 2026 per la versione 1.11.1, in preparazione; la 1.11.0 è pubblicata su GitHub dal 30 dicembre. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
+Aggiornato il 31 dicembre 2026 per la versione 1.11.1, pubblicata su GitHub lo stesso giorno. Questa pagina distingue implementazione verificata e funzioni ancora da realizzare. Il piano del prodotto completo è in PLAN.md. Le evidenze CI e di promozione sono collegate nelle issue.
 
 ## Lavoro integrato su main
 
@@ -34,7 +34,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Versione 1.11.1
 
-Correzioni per Linux, solo su GitHub: le versioni di sole correzioni non vanno al Microsoft Store.
+Correzioni per Linux, pubblicata il 31 dicembre solo su GitHub: le versioni di sole correzioni non vanno al Microsoft Store.
 
 - **Video e musica nell'AppImage** (30 dicembre). L'AppImage porta i propri componenti di GStreamer e decodificatori, circa 50 MB in più; `libpulse` resta quella del sistema ([BUILD_LINUX](BUILD_LINUX.md#lappimage)). Provati i formati del player con le librerie di Ubuntu 22.04 su Ubuntu 26.04 e Fedora 45 in WSL ([STREAMING](validation/STREAMING.md#appimage-con-i-propri-componenti-30-dicembre-2026)). Provata anche l’AppImage costruita dalla CI, il 31 dicembre con un archivio vero. Manca un PC con PipeWire.
 - **Salti nei file Ogg e Opus su Linux** (30 dicembre). WebKitGTK spesso li perdeva; il player se ne accorge e riparte dal punto chiesto con un elemento nuovo (`jumpArrived` in `media.ts`).
