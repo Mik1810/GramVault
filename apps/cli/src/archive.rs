@@ -3,7 +3,7 @@
 //! object on standard output and ends with a documented code; the shapes are
 //! a contract with scripts, described in `docs/CLI.md`.
 mod progress;
-mod remote;
+pub(crate) mod remote;
 
 use clap::Subcommand;
 use gramvault_app::{

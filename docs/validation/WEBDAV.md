@@ -1,6 +1,6 @@
 # Archivio leggibile da altre app: prova di WebDAV (#130)
 
-31 dicembre 2026, WSL Ubuntu 26.04, rclone 1.76.1. Archivio finto: catalogo vero, Telegram simulato. Nessun accesso a Telegram. Il codice ([webdav.rs](../../crates/app/src/stream/webdav.rs)) è compilato solo nei test: nelle versioni pubblicate non c'è.
+31 dicembre 2026, WSL Ubuntu 26.04, rclone 1.76.1. Prima su un archivio finto (catalogo vero, Telegram simulato), poi sul canale di prova in sola lettura. Il codice ([webdav.rs](../../crates/app/src/stream/webdav.rs)) è compilato solo nei test e nella CLI da sviluppatore: nei pacchetti non c'è.
 
 ## Confronto
 
@@ -13,7 +13,7 @@
 
 **Consiglio: WebDAV.** Il backend nativo non evita il servizio locale (#129), si aggiunge.
 
-## Risultati
+## Risultati sull'archivio finto
 
 | Prova | Esito |
 | --- | --- |
@@ -31,6 +31,29 @@ Ripetere: `RCLONE=<percorso> bash scripts/dev-wsl.sh test -p gramvault-app --lib
 
 **Trovato con la prova:** a un `MKCOL` rifiutato con 405 rclone risponde che la cartella è stata creata, perché 405 lì significa «esiste già». Le scritture si rifiutano con 403.
 
+## Misure sul canale di prova
+
+31 dicembre 2026, Windows, TDLib 1.8.72, `gramvault-cli webdav` su Windows e rclone in WSL. Sessione nuova a ogni prova, quindi niente già scaricato. SHA-256 sempre uguali a quelli dell'archivio.
+
+| Prova | Esito |
+| --- | --- |
+| 200 MB, scaricati da GramVault (`gramvault-cli download`) | 79 s, avvio e verifica compresi |
+| 200 MB, rclone a un flusso, due volte | 67 e 69 s, circa 3 MB/s |
+| 200 MB, rclone a quattro flussi | 63 s |
+| 18 file, 95 MB, quattro per volta / uno per volta | 32 s / 36 s |
+| 50 file da 10 byte, quattro per volta | 7 s |
+| 2,2 GB in due parti, quattro flussi (il comportamento di serie di rclone) | **fallisce dopo 60 s**: 504 |
+| 2,2 GB in due parti, un flusso, solo i primi 40 s | 98 MiB, nessun errore |
+| Aprire un file | 20-110 ms |
+
+- La velocità è quella di GramVault: quel giorno il limite era la linea (altre volte 5-7 MB/s).
+- **Quattro flussi su un file oltre 256 MB:** decide la lettura più recente, le altre aspettano e scadono dopo 60 s. Con `--multi-thread-streams 0` non succede. Una funzione vera deve far aspettare le altre finché il download avanza.
+- Dopo 50 file piccoli è rimasta in TDLib una copia da 10 byte, finita di scaricare mentre veniva cancellata.
+- Canale invariato: stessa ultima modifica (373), nessuna operazione in attesa.
+- L'archivio cifrato di prova non è stato letto dal vero: il suo catalogo è di una versione precedente e la CLI non lo aggiorna.
+
+Ripetere, con GramVault chiuso: `gramvault-cli --data-dir <dati> webdav --archive <nome>`. Stampa indirizzo, utente e password, e finisce quando si chiude lo standard input.
+
 ## Limiti
 
 - Sola lettura; il cestino e le versioni precedenti non si vedono.
@@ -40,13 +63,14 @@ Ripetere: `RCLONE=<percorso> bash scripts/dev-wsl.sh test -p gramvault-app --lib
 
 ## Non provato
 
-- Telegram vero: velocità, attese e più file insieme. rclone copia 4 file per volta e divide quelli grandi in più flussi; un documento ha un solo punto di download, che ogni salto sposta (circa 3 s, [STREAMING](STREAMING.md)). Da misurare, probabilmente consigliando `--multi-thread-streams 0`.
+- Il file da 2,2 GB intero, e un file cifrato dal canale vero.
 - Gestori file di Linux, `rclone mount`, Windows. Il client WebDAV di Windows ha di serie un limite di 50 MB per file.
 
 ## Cosa manca per farne una funzione
 
-1. Aprire i file a richiesta: prenotazione dei documenti alla prima lettura, chiusura dopo un po' senza letture, un massimo di file aperti, convivenza con player, coda ed Esplora file. Oggi la finestra ne apre uno per volta. È la parte più grande.
-2. Trattenere l'ultimo pezzo finché l'impronta del documento non torna.
-3. Interruttore nelle impostazioni, spento di serie; password casuale, conservata come gli altri segreti e sostituibile; porta fissa, altrimenti l'indirizzo cambia a ogni avvio.
-4. Archivio cifrato bloccato, cambio di archivio o account: fermare il servizio e le letture in corso.
-5. Una ricerca per nome esatto nel catalogo: la prova rilegge la cartella a ogni richiesta.
+1. Convivenza con player, coda ed Esplora file: la prova apre i file a richiesta, fino a 16, e li chiude dopo 30 s senza letture, ma ha la sessione tutta per sé. È la parte più grande.
+2. Letture in attesa che non scadono mentre il download avanza.
+3. Trattenere l'ultimo pezzo finché l'impronta del documento non torna.
+4. Interruttore nelle impostazioni, spento di serie; password casuale, conservata come gli altri segreti e sostituibile; porta fissa, altrimenti l'indirizzo cambia a ogni avvio.
+5. Archivio cifrato bloccato, cambio di archivio o account: fermare il servizio e le letture in corso.
+6. Una ricerca per nome esatto nel catalogo: la prova rilegge la cartella a ogni richiesta.

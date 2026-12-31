@@ -227,6 +227,54 @@ async fn finish<T>(live: LiveSession, done: T) -> T {
     done
 }
 
+/// Serves an archive over WebDAV (#130, a proof of concept) until the standard
+/// input ends. Prints where, and at the end how it went.
+#[cfg(feature = "developer")]
+pub(crate) async fn webdav(
+    data_root: &Path,
+    archive: &str,
+    tdjson: Option<PathBuf>,
+) -> Result<(), Failure> {
+    use gramvault_app::stream::{loopback, webdav};
+
+    let request = request(data_root, archive, "/")?;
+    let mut live = open(data_root, tdjson, false).await?;
+    let vault = match connect(&mut live, data_root, &request).await {
+        Ok(vault) => vault,
+        Err(failure) => return finish(live, Err(failure)).await,
+    };
+    let password = Uuid::new_v4().simple().to_string();
+    let served = async {
+        let failed = |error: String| Failure::unreadable("not_served", error);
+        let listener = loopback::listen().await.map_err(|e| failed(e.to_string()))?;
+        let address = listener.local_addr().map_err(|e| failed(e.to_string()))?;
+        println!(
+            "{}",
+            json!({ "url": format!("http://{address}"), "user": webdav::USER, "password": password })
+        );
+        let ended = async {
+            let rest = || std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            let _ = tokio::task::spawn_blocking(rest).await;
+        };
+        webdav::serve_vault(&mut live, &vault, listener, &password, ended)
+            .await
+            .map_err(session_failure)
+    }
+    .await;
+    let _ = vault.close(&mut live).await;
+    let served = finish(live, served).await?;
+    println!(
+        "{}",
+        json!({
+            "opened": served.opened,
+            "refused": served.refused,
+            "opening_ms": served.opening.as_millis(),
+            "slowest_ms": served.slowest.as_millis(),
+        })
+    );
+    Ok(())
+}
+
 pub(super) async fn download(
     data_root: &Path,
     archive: &str,

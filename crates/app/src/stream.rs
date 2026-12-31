@@ -838,5 +838,5 @@ pub use serve::{Answer, Player};
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod webdav;
+#[cfg(any(test, feature = "webdav"))]
+pub mod webdav;

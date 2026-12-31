@@ -1,31 +1,7 @@
+use super::webdav::encode;
 use super::*;
-use base64_of::encode;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Enough of an encoder for the answers of the simulated TDLib.
-pub(super) mod base64_of {
-    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    pub fn encode(bytes: &[u8]) -> String {
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let n = chunk
-                .iter()
-                .chain([0, 0].iter())
-                .take(3)
-                .fold(0_u32, |n, b| n << 8 | u32::from(*b));
-            for i in 0..4 {
-                if i <= chunk.len() {
-                    out.push(SET[(n >> (18 - 6 * i) & 63) as usize] as char);
-                } else {
-                    out.push('=');
-                }
-            }
-        }
-        out
-    }
-}
 
 const BLOCK: u64 = 64 * 1024;
 const MIB: u64 = 1024 * 1024;

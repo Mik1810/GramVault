@@ -811,6 +811,12 @@ impl LiveVault {
         self.seed.chat_id
     }
 
+    /// What the WebDAV proof of concept (#130) lists.
+    #[cfg(any(test, feature = "webdav"))]
+    pub(crate) fn offered(&self) -> (CatalogHandle, VaultId, gramvault_domain::NodeId) {
+        (self.handle(), self.vault(), self.seed.root_id)
+    }
+
     fn handle(&self) -> CatalogHandle {
         self.catalog.handle()
     }

@@ -52,6 +52,15 @@ pub enum Command {
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
         top: u16,
     },
+    /// Serve an archive over WebDAV on 127.0.0.1, read-only, until the
+    /// standard input ends (#130). Needs the app closed.
+    Webdav {
+        /// Name or id, as `archives` prints them.
+        #[arg(long)]
+        archive: String,
+        #[arg(long)]
+        tdjson: Option<PathBuf>,
+    },
     /// Acquire and hold the real OS writer lock for diagnostic use.
     LockProbe {
         #[arg(long)]
@@ -147,6 +156,16 @@ pub async fn run(command: Command, config: AppConfig) -> Result<(), Box<dyn std:
             let (reader, vault) = open_reader(&config, account_id, vault_id)?;
             let value = gramvault_app::fsck::space_json(&reader.space(vault, top)?);
             println!("{}", serde_json::to_string_pretty(&value)?);
+        }
+        Command::Webdav { archive, tdjson } => {
+            let root = config
+                .data_directory
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(gramvault_platform::paths::default_data_root)?;
+            crate::archive::remote::webdav(&root, &archive, tdjson)
+                .await
+                .map_err(|failure| format!("{}: {}", failure.code, failure.message))?;
         }
         Command::LockProbe {
             account_id,

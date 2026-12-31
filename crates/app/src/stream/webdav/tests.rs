@@ -1,21 +1,27 @@
-use super::super::tests::{Shelf, base64_of::encode};
+use super::super::tests::Shelf;
 use super::*;
 use gramvault_catalog::{Catalog, CatalogOptions, FileMetadata, VaultSeed};
 use gramvault_domain::{BlobId, Hash256, LogicalName, VaultPolicy, VersionId, WriterId};
 use gramvault_platform::lock::WriterLock;
 use gramvault_protocol::{crypto::ArchiveKey, scalars::Timestamp};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
 use tokio::net::TcpStream;
 
 const MIB: u64 = 1024 * 1024;
-const USER: &str = "gramvault";
 const PASSWORD: &str = "only-for-this-test";
 const FOLDER: &str = "Università & Città";
 const PARTS: &str = "in più parti (100%) #1?.bin";
 const SEALED: &str = "写真 🎞️ 'cifrato'.bin";
 const EMPTY: &str = "vuoto.txt";
 const PLAIN: &str = "a+b;c=d.bin";
+
+impl Files<Shelf> for HashMap<NodeId, Arc<StreamFile<Shelf>>> {
+    async fn open(&self, node: NodeId) -> Option<Arc<StreamFile<Shelf>>> {
+        self.get(&node).cloned()
+    }
+}
 
 /// An archive with files of every kind, served on a port of this PC.
 struct Bed {
@@ -145,10 +151,6 @@ impl Bed {
     async fn ask(&self, method: &str, path: &str, more: &str) -> (String, Vec<u8>) {
         self.send(&self.request(method, path, more)).await
     }
-}
-
-fn authorization(password: &str) -> String {
-    format!("Basic {}", encode(format!("{USER}:{password}").as_bytes()))
 }
 
 fn status(head: &str) -> u16 {

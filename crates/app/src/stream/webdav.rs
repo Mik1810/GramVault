@@ -1,44 +1,190 @@
-//! Proof of concept for #130, compiled for the tests only: an archive as a
-//! read-only WebDAV server on 127.0.0.1, for rclone and file managers.
+//! Proof of concept for #130, compiled for the tests and the developer build
+//! of the CLI only: an archive as a read-only WebDAV server on 127.0.0.1, for
+//! rclone and file managers.
 //!
 //! The listing comes from the catalog, the bytes from the reader of the
 //! player. What is missing before it can be a feature is in
 //! docs/validation/WEBDAV.md.
 
 use super::loopback::{self, Asked, MAX_CONNECTIONS, MAX_REQUEST, REQUEST_LIMIT};
-use super::{Player, Source, StreamFile};
+use super::{OpenStream, Player, Source, StreamFile};
+use crate::live_session::{LiveError, LiveSession};
+use crate::vault::LiveVault;
 use gramvault_catalog::{
     CatalogError, CatalogHandle,
     queries::{NodeEntry, PageSize, children::ChildrenQuery},
 };
 use gramvault_domain::{NodeId, NodeKind, VaultId};
+use gramvault_telegram::client::Requests;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 
 /// Times a listing is begun again when the catalog changes under it.
 const LISTINGS: usize = 5;
 
+/// Files kept open at the same time.
+const MAX_OPEN: usize = 16;
+/// A file nobody has read for this long is closed, and its copy deleted.
+const UNUSED: Duration = Duration::from_secs(30);
+
+pub const USER: &str = "gramvault";
+
+/// Where the bytes of a file come from.
+pub(super) trait Files<S>: Send + Sync {
+    /// None when it cannot be read now.
+    fn open(&self, node: NodeId) -> impl Future<Output = Option<Arc<StreamFile<S>>>> + Send;
+}
+
 /// The archive offered and who may read it.
-pub(super) struct Dav<S> {
+pub(super) struct Dav<F> {
     pub catalog: CatalogHandle,
     pub vault: VaultId,
     pub root: NodeId,
-    /// The files that can be opened. In the app a file would be opened, and
-    /// its documents leased, at the first read.
-    pub files: HashMap<NodeId, Arc<StreamFile<S>>>,
+    pub files: F,
     /// The only `Authorization` accepted.
     pub authorization: String,
 }
 
+type Reader = Arc<StreamFile<Requests>>;
+type Ask = (NodeId, oneshot::Sender<Option<Reader>>);
+
+/// Asks whoever owns the session to open a file: only they can.
+struct Session(mpsc::Sender<Ask>);
+
+impl Files<Requests> for Session {
+    async fn open(&self, node: NodeId) -> Option<Reader> {
+        let (reply, answer) = oneshot::channel();
+        self.0.send((node, reply)).await.ok()?;
+        answer.await.ok()?
+    }
+}
+
+/// How it went, for the measures.
+#[derive(Debug, Default)]
+pub struct Served {
+    pub opened: usize,
+    pub refused: Vec<String>,
+    pub opening: Duration,
+    pub slowest: Duration,
+}
+
+struct Open {
+    node: NodeId,
+    stream: OpenStream,
+    asked: Instant,
+}
+
+impl Open {
+    /// No answer holds it: only the stream and what goes on beside it do.
+    fn unused(&self) -> bool {
+        Arc::strong_count(&self.stream.reader) <= 2
+    }
+}
+
+/// Serves `vault` on `listener` until `until` is over, to who knows
+/// `password`. It only reads: nothing is sent to the channel.
+pub async fn serve_vault(
+    live: &mut LiveSession,
+    vault: &LiveVault,
+    listener: TcpListener,
+    password: &str,
+    until: impl Future<Output = ()>,
+) -> Result<Served, LiveError> {
+    let (asks, mut asked) = mpsc::channel(MAX_CONNECTIONS);
+    let (catalog, id, root) = vault.offered();
+    let server = serve(
+        listener,
+        Dav {
+            catalog,
+            vault: id,
+            root,
+            files: Session(asks),
+            authorization: authorization(password),
+        },
+    );
+    let mut served = Served::default();
+    let mut open: Vec<Open> = Vec::new();
+    tokio::pin!(until);
+    let ended = loop {
+        let next = async {
+            tokio::select! {
+                () = &mut until => None,
+                ask = asked.recv() => ask,
+            }
+        };
+        let (node, reply) = match live.wait_for_input(next).await {
+            Ok(Some(ask)) => ask,
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(error),
+        };
+        // Those forgotten go, and the oldest when there is no room.
+        open.sort_by_key(|one| one.asked);
+        let mut index = 0;
+        while index < open.len() {
+            let one = &open[index];
+            let old = one.asked.elapsed() >= UNUSED && one.node != node;
+            let ended = one.stream.reader.ended().is_some();
+            let room = open.len() < MAX_OPEN || one.node == node;
+            if one.unused() && (old || ended || !room) {
+                open.remove(index).stream.close(live).await;
+            } else {
+                index += 1;
+            }
+        }
+        if let Some(one) = open.iter_mut().find(|one| one.node == node) {
+            one.asked = Instant::now();
+            let _ = reply.send(Some(one.stream.reader()));
+            continue;
+        }
+        let begun = Instant::now();
+        let stream = if open.len() < MAX_OPEN {
+            vault
+                .open_stream(live, node)
+                .await
+                .map_err(|error| error.to_string())
+        } else {
+            Err("too many files open".to_owned())
+        };
+        match stream {
+            Ok((stream, _)) => {
+                served.opened += 1;
+                served.opening += begun.elapsed();
+                served.slowest = served.slowest.max(begun.elapsed());
+                let _ = reply.send(Some(stream.reader()));
+                open.push(Open {
+                    node,
+                    stream,
+                    asked: Instant::now(),
+                });
+            }
+            Err(error) => {
+                served.refused.push(error);
+                let _ = reply.send(None);
+            }
+        }
+    };
+    server.abort();
+    let _ = server.await;
+    for one in open {
+        one.stream.close(live).await;
+    }
+    ended.map(|()| served)
+}
+
 /// Serves until the task returned is aborted: the answers go with it.
-pub(super) fn serve<S: Source + 'static>(listener: TcpListener, dav: Dav<S>) -> JoinHandle<()> {
+pub(super) fn serve<S: Source + 'static, F: Files<S> + 'static>(
+    listener: TcpListener,
+    dav: Dav<F>,
+) -> JoinHandle<()> {
     let dav = Arc::new(dav);
     tokio::spawn(async move {
         let Ok(host) = listener.local_addr().map(|address| address.to_string()) else {
@@ -143,8 +289,8 @@ async fn read_request(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Result<
     Ok(Ok(request))
 }
 
-async fn answer<S: Source>(
-    dav: &Dav<S>,
+async fn answer<S: Source, F: Files<S>>(
+    dav: &Dav<F>,
     host: &str,
     mut from: impl AsyncRead + Unpin,
     mut to: impl AsyncWrite + Unpin,
@@ -173,7 +319,7 @@ enum Found {
     Entry(Box<NodeEntry>),
 }
 
-impl<S: Source> Dav<S> {
+impl<F> Dav<F> {
     /// Nothing of the archive, not even whether a name exists, is said to
     /// whoever does not know the password.
     fn admit(&self, host: &str, request: &Request) -> Result<(), u16> {
@@ -197,7 +343,14 @@ impl<S: Source> Dav<S> {
         }
     }
 
-    async fn reply(&self, request: &Request, to: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
+    async fn reply<S: Source>(
+        &self,
+        request: &Request,
+        to: &mut (impl AsyncWrite + Unpin),
+    ) -> io::Result<()>
+    where
+        F: Files<S>,
+    {
         if request.method == "OPTIONS" {
             return respond(to, 200, "DAV: 1\r\n", "").await;
         }
@@ -232,7 +385,7 @@ impl<S: Source> Dav<S> {
             to.write_all(head.as_bytes()).await?;
             return to.shutdown().await;
         }
-        let Some(reader) = self.files.get(&entry.node.id) else {
+        let Some(reader) = self.files.open(entry.node.id).await else {
             return refuse(to, 503).await;
         };
         let range = match request.header("Range") {
@@ -241,7 +394,7 @@ impl<S: Source> Dav<S> {
         };
         // The way of the player, with an address for this answer alone.
         let player = Player::default();
-        let path = player.offer(reader.clone(), "");
+        let path = player.offer(reader, "");
         loopback::send(&player, &Asked { path, range }, to).await
     }
 
@@ -389,6 +542,33 @@ fn describe(body: &mut String, path: &str, entry: Option<&NodeEntry>) {
     body.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n");
 }
 
+/// What a client sends for `password`.
+fn authorization(password: &str) -> String {
+    format!("Basic {}", encode(format!("{USER}:{password}").as_bytes()))
+}
+
+/// Base64.
+const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub(super) fn encode(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .chain([0, 0].iter())
+            .take(3)
+            .fold(0_u32, |n, b| n << 8 | u32::from(*b));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(SET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// `2026-11-07T10:00:00Z` as HTTP writes it.
 fn http_date(text: &str) -> Option<String> {
     let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<usize>().ok();
@@ -496,4 +676,5 @@ async fn respond(
     to.shutdown().await
 }
 
+#[cfg(test)]
 mod tests;

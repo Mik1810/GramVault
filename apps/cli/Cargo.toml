@@ -10,7 +10,7 @@ license.workspace = true
 default = ["developer"]
 # Sign-in, probes and other tools of who develops GramVault. The packages are
 # built without it (scripts/build-cli.mjs).
-developer = ["dep:rpassword", "dep:zeroize"]
+developer = ["dep:rpassword", "dep:zeroize", "gramvault-app/webdav"]
 
 [dependencies]
 gramvault-app.workspace = true

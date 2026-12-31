@@ -34,7 +34,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Dopo la 1.11.1
 
-- **#130, archivio leggibile da altre app** (31 dicembre): confronto fatto e prova riuscita di un servizio WebDAV locale in sola lettura con rclone, su un archivio finto. Il codice è compilato solo nei test, l'app non cambia. Risultati, limiti e lavoro che manca: [WEBDAV](validation/WEBDAV.md).
+- **#130, archivio leggibile da altre app** (31 dicembre): confronto fatto e prova riuscita di un servizio WebDAV locale in sola lettura con rclone, su un archivio finto e sul canale di prova, alla stessa velocità di GramVault. Il codice è solo nei test e nella CLI da sviluppatore, l'app non cambia. Risultati, limiti e lavoro che manca: [WEBDAV](validation/WEBDAV.md).
 
 ## Versione 1.11.1
 

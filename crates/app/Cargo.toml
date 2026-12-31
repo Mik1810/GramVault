@@ -6,6 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# The WebDAV proof of concept (#130), for the developer build of the CLI: in no
+# package.
+webdav = []
+
 [dependencies]
 gramvault-domain.workspace = true
 gramvault-protocol.workspace = true
