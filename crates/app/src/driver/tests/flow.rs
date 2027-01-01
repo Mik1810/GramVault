@@ -3255,3 +3255,61 @@ async fn of_new_saved_messages_only_a_failure_is_told() {
     })
     .await;
 }
+
+/// An archive under `newer` other documents, as in a channel used for long:
+/// opened again on its PC, and rebuilt on a new one.
+async fn opens_under(newer: i64, only_newest: bool) {
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        window.upload(vault, "a.txt", b"hello").await;
+    })
+    .await;
+    window.telegram.bury(newer);
+    if only_newest {
+        window.telegram.only_newest();
+    }
+    let (here, there) = (Cell::new(None), Cell::new(None));
+    let (_, window) = reopened(window, async |window| {
+        here.set(Some(window.ask(Command::Start { chat_id: None }).await));
+    })
+    .await;
+    let new_pc = tempfile::tempdir().unwrap();
+    session_on(window.telegram.elsewhere(), new_pc, async |window| {
+        let chat_id = Some(CHAT);
+        let found = window.ask(Command::Start { chat_id }).await.unwrap();
+        let genesis = found["needs_adopt"]["genesis_hash"].as_str().unwrap();
+        let adopt = Command::AdoptVault {
+            confirm_chat_id: CHAT,
+            genesis_hash: genesis.to_owned(),
+        };
+        window.ask(adopt).await.unwrap();
+        let vault = VaultId::from_uuid(window.state().selection.unwrap().vault_id).unwrap();
+        there.set(window.node(vault, "a.txt"));
+    })
+    .await;
+    assert_eq!(here.take().unwrap().unwrap()["opened"], true);
+    assert!(there.take().is_some(), "the file is in the rebuilt archive");
+}
+
+/// It stopped after 10,000 messages from a new PC and 20,000 on its own.
+#[tokio::test]
+async fn an_archive_opens_however_many_messages_came_after_it() {
+    opens_under(20_500, false).await;
+}
+
+#[tokio::test]
+async fn an_archive_is_found_also_without_the_oldest_messages_first() {
+    opens_under(10_500, true).await;
+}
+
+#[tokio::test]
+async fn a_channel_used_for_something_else_is_told_from_its_beginning() {
+    session(async |window| {
+        window.telegram.bury(10_500);
+        let chat_id = Some(CHAT);
+        let refused = window.ask(Command::Start { chat_id }).await;
+        assert_eq!(code(refused), "channel_not_archive");
+        assert_eq!(window.telegram.asked("getChatHistory"), 1);
+    })
+    .await;
+}

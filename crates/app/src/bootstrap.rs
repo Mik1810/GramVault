@@ -29,7 +29,6 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_PAGES: usize = 200;
 const PAGE_SIZE: usize = 100;
 
 mod password;
@@ -252,11 +251,10 @@ fn parse_bootstrap(bytes: &[u8], encrypted: bool) -> Result<ValidatedBootstrap, 
     Ok(verified)
 }
 
-async fn scan(
-    history: &mut impl History,
-    vault: WireId,
-    budget: usize,
-) -> Result<Scan, BootstrapError> {
+/// Reads the whole history, however long: the bootstrap is its oldest
+/// document. Every request has its own deadline, and a page that brings nothing
+/// older ends the scan as incomplete.
+async fn scan_history(history: &mut impl History, vault: WireId) -> Result<Scan, BootstrapError> {
     let mut before = None;
     let mut result = Scan {
         messages: 0,
@@ -268,12 +266,12 @@ async fn scan(
         checkpoints: Vec::new(),
     };
     let mut protocol = None;
-    for index in 0..budget {
+    loop {
         let page = history.page(before).await?;
         if page.len() > PAGE_SIZE {
             return Err(BootstrapError::InvalidDocument);
         }
-        if index == 0 {
+        if before.is_none() {
             result.head = page.first().map(|item| item.id);
         }
         if page.is_empty() {
@@ -358,7 +356,6 @@ async fn scan(
         }
         before = Some(oldest.ok_or(BootstrapError::IncompleteHistory)?);
     }
-    Err(BootstrapError::IncompleteHistory)
 }
 
 impl Scan {
@@ -900,7 +897,7 @@ impl LiveSession {
             chat,
             upload_copy: None,
         };
-        let result = bounded_scan(&mut history, vault.into()).await?;
+        let result = scan_history(&mut history, vault.into()).await?;
         Ok((result, authority))
     }
 
@@ -933,12 +930,6 @@ fn password_key(
     Ok(KeyDocument::open(bytes, password, bootstrap, id)
         .map_err(|_| CatalogError::WrongKey)?
         .key)
-}
-
-async fn bounded_scan(history: &mut impl History, vault: WireId) -> Result<Scan, BootstrapError> {
-    tokio::time::timeout(Duration::from_secs(120), scan(history, vault, MAX_PAGES))
-        .await
-        .map_err(|_| BootstrapError::IncompleteHistory)?
 }
 
 fn prepare_draft(

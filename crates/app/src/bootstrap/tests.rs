@@ -169,12 +169,16 @@ async fn empty_requires_two_consistent_views_and_nonempty_external_history_is_oc
     let vault = VaultId::new_random().into();
     let mut empty = FakeHistory::new([(None, vec![])], None);
     assert_eq!(
-        scan(&mut empty, vault, 4).await.unwrap().report().state,
+        scan_history(&mut empty, vault)
+            .await
+            .unwrap()
+            .report()
+            .state,
         BootstrapState::EmptyChannel
     );
     let mut changed = FakeHistory::new([(None, vec![])], Some(10));
     assert!(matches!(
-        scan(&mut changed, vault, 4).await,
+        scan_history(&mut changed, vault).await,
         Err(BootstrapError::HistoryChanged)
     ));
     let mut occupied = FakeHistory::new(
@@ -184,7 +188,7 @@ async fn empty_requires_two_consistent_views_and_nonempty_external_history_is_oc
         ],
         Some(7),
     );
-    let report = scan(&mut occupied, vault, 4).await.unwrap().report();
+    let report = scan_history(&mut occupied, vault).await.unwrap().report();
     assert_eq!(report.state, BootstrapState::OccupiedChannel);
     assert!(!report.write_authorized);
     assert_eq!(occupied.downloads, 0);
@@ -205,7 +209,7 @@ async fn only_the_telegram_channel_creation_event_allows_initialization() {
         )
         .unwrap();
         let mut history = FakeHistory::new([(None, vec![item]), (Some(7), vec![])], Some(7));
-        let scan = scan(&mut history, vault, 4).await.unwrap();
+        let scan = scan_history(&mut history, vault).await.unwrap();
         assert_eq!(scan.head, Some(id(7)));
         assert_eq!(scan.report().scanned_messages, 1);
         assert_eq!(scan.report().state, expected);
@@ -230,7 +234,7 @@ async fn short_overlapping_pages_validate_identical_copies_and_keep_the_oldest_i
     );
     history.add(1, &bootstrap);
     history.add(2, &bootstrap);
-    let report = scan(&mut history, vault, 4).await.unwrap().report();
+    let report = scan_history(&mut history, vault).await.unwrap().report();
     assert_eq!(report.state, BootstrapState::PristineVault);
     assert_eq!(report.scanned_messages, 3);
     assert_eq!(report.message_id, Some(17));
@@ -239,7 +243,7 @@ async fn short_overlapping_pages_validate_identical_copies_and_keep_the_oldest_i
 }
 
 #[tokio::test]
-async fn overlap_without_progress_and_exhausted_budget_do_not_prove_absence() {
+async fn overlap_without_progress_does_not_prove_absence() {
     let vault = VaultId::new_random().into();
     let mut overlap = FakeHistory::new(
         [
@@ -249,12 +253,7 @@ async fn overlap_without_progress_and_exhausted_budget_do_not_prove_absence() {
         Some(7),
     );
     assert!(matches!(
-        scan(&mut overlap, vault, 2).await,
-        Err(BootstrapError::IncompleteHistory)
-    ));
-    let mut budget = FakeHistory::new([(None, vec![message(7, Caption::External)])], Some(7));
-    assert!(matches!(
-        scan(&mut budget, vault, 1).await,
+        scan_history(&mut overlap, vault).await,
         Err(BootstrapError::IncompleteHistory)
     ));
 }
@@ -275,12 +274,12 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
     history.add(1, &first);
     history.add(2, &second);
     assert!(matches!(
-        scan(&mut history, vault, 3).await,
+        scan_history(&mut history, vault).await,
         Err(BootstrapError::Conflict)
     ));
     let mut history = FakeHistory::new([(None, vec![candidate(20, 1, &foreign)])], Some(20));
     assert!(matches!(
-        scan(&mut history, vault, 3).await,
+        scan_history(&mut history, vault).await,
         Err(BootstrapError::Conflict)
     ));
     assert_eq!(history.downloads, 0);
@@ -290,7 +289,7 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
         Some(20),
     );
     assert!(matches!(
-        scan(&mut history, vault, 3).await,
+        scan_history(&mut history, vault).await,
         Err(BootstrapError::NewerVersion)
     ));
     // A malformed v1 marker stays an archive that cannot be verified.
@@ -299,14 +298,14 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
         Some(20),
     );
     assert!(matches!(
-        scan(&mut history, vault, 3).await,
+        scan_history(&mut history, vault).await,
         Err(BootstrapError::InvalidDocument)
     ));
     let mut oversized = candidate(20, 1, &first);
     oversized.file.as_mut().unwrap().bytes = MAX_CONTROL_DOCUMENT_BYTES + 1;
     let mut history = FakeHistory::new([(None, vec![oversized])], Some(20));
     assert!(matches!(
-        scan(&mut history, vault, 3).await,
+        scan_history(&mut history, vault).await,
         Err(BootstrapError::InvalidDocument)
     ));
     assert_eq!(history.downloads, 0);
@@ -315,7 +314,7 @@ async fn rejects_foreign_invalid_oversized_and_conflicting_bootstraps() {
     let mut history = FakeHistory::new([(None, vec![invalid])], Some(20));
     history.files.insert(1, b"bad".to_vec());
     assert!(matches!(
-        scan(&mut history, vault, 3).await,
+        scan_history(&mut history, vault).await,
         Err(BootstrapError::InvalidDocument)
     ));
 }
@@ -334,7 +333,11 @@ async fn data_and_events_cannot_make_a_vault_writable_before_replay() {
         Some(20),
     );
     assert_eq!(
-        scan(&mut missing, vault, 4).await.unwrap().report().state,
+        scan_history(&mut missing, vault)
+            .await
+            .unwrap()
+            .report()
+            .state,
         BootstrapState::MissingBootstrap
     );
     let mut existing = FakeHistory::new(
@@ -348,7 +351,7 @@ async fn data_and_events_cannot_make_a_vault_writable_before_replay() {
         Some(20),
     );
     existing.add(1, &bootstrap);
-    let report = scan(&mut existing, vault, 4).await.unwrap().report();
+    let report = scan_history(&mut existing, vault).await.unwrap().report();
     assert_eq!(report.state, BootstrapState::ReplayRequired);
     assert!(!report.write_authorized);
 }
@@ -389,7 +392,7 @@ async fn the_scan_offers_its_checkpoints_newest_first() {
     history.add(1, &bootstrap);
     let chat = ChatId::new(-100_123).unwrap();
     let found = checkpoint_candidates(
-        &scan(&mut history, vault, 4).await.unwrap().checkpoints,
+        &scan_history(&mut history, vault).await.unwrap().checkpoints,
         chat,
     );
     assert_eq!(

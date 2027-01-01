@@ -137,7 +137,7 @@ async fn publish_change(
 ) -> Result<(), BootstrapError> {
     let vault = bootstrap.bootstrap.vault_id;
     let stage = config.join(format!("{}.age", pending.key.id));
-    let mut scan = bounded_scan(history, vault).await?;
+    let mut scan = scan_history(history, vault).await?;
     let (mut verified, mut previous) =
         inspect_change(history, &scan, bootstrap, pending, &stage).await?;
     if !verified {
@@ -164,7 +164,7 @@ async fn publish_change(
             .refresh()
             .await
             .map_err(|_| BootstrapError::PasswordPublicationPending)?;
-        scan = bounded_scan(history, vault).await?;
+        scan = scan_history(history, vault).await?;
         (verified, previous) = inspect_change(history, &scan, bootstrap, pending, &stage).await?;
         if !verified {
             return Err(BootstrapError::PasswordPublicationPending);
@@ -181,7 +181,7 @@ async fn publish_change(
             .map_err(|_| BootstrapError::PasswordCleanupPending)?;
     }
     if !previous.is_empty() {
-        let scan = bounded_scan(history, vault).await?;
+        let scan = scan_history(history, vault).await?;
         let (verified, remaining) =
             inspect_change(history, &scan, bootstrap, pending, &stage).await?;
         if !verified || !remaining.is_empty() {

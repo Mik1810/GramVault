@@ -1,20 +1,29 @@
 //! From a channel to an open archive.
 use super::*;
 
-/// Upper bound for the history pages read to find a channel's bootstrap.
-const DISCOVERY_PAGES: usize = 100;
-
-/// Reads the channel without saving the choice and returns the only vault
+/// Looks at the channel without saving the choice and returns the only vault
 /// announced by a bootstrap caption. The bootstrap itself is validated later,
-/// when the vault is opened.
+/// when the vault is opened and the whole history is read.
+///
+/// The oldest messages are asked for first: an archive starts there, however
+/// long the channel is. The whole history is read only if they do not tell.
 async fn discover_vault(live: &mut LiveSession, chat_id: i64) -> Result<ChannelState, UserError> {
     live.select_probe_channel(chat_id, Uuid::new_v4())
         .await
         .map_err(UserError::from)?;
     let mut found = std::collections::BTreeSet::new();
+    if let Ok(oldest) = live.inspect_oldest().await {
+        found.extend(oldest.candidates.iter().filter_map(|one| one.vault_id));
+        let (messages, creations) = (oldest.scanned_messages, oldest.channel_creations);
+        // With the creation of the channel, they are its real beginning.
+        let occupied = creations == 1 && messages > 1 && oldest.candidates.is_empty();
+        if !found.is_empty() || occupied {
+            return channel_state(&found, messages, creations);
+        }
+    }
     let mut before = 0;
     let (mut messages, mut creations) = (0, 0);
-    for _ in 0..DISCOVERY_PAGES {
+    loop {
         let page = live
             .inspect_bootstrap(before)
             .await

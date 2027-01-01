@@ -767,18 +767,37 @@ impl LiveSession {
         if before_message_id < 0 {
             return Err(Error::InvalidRequest.into());
         }
+        self.inspect_page(before_message_id, 0).await
+    }
+
+    /// The oldest messages of the channel, up to 100, asked for from the first
+    /// id a server gives. An archive starts in an empty channel, so its
+    /// bootstrap is among them whatever came later. Telegram may answer with
+    /// less: only what is found here is sure.
+    pub(crate) async fn inspect_oldest(
+        &mut self,
+    ) -> Result<crate::bootstrap_discovery::DiscoveryPage, LiveError> {
+        self.inspect_page(1 << 20, -99).await
+    }
+
+    async fn inspect_page(
+        &mut self,
+        from_message_id: i64,
+        offset: i32,
+    ) -> Result<crate::bootstrap_discovery::DiscoveryPage, LiveError> {
         let selection = self
             .session
             .selected_channel()
             .ok_or(SessionError::NotAuthorized)?;
-        let response=self.perform(Request::new(json!({"@type":"getChatHistory","chat_id":selection.chat_id,"from_message_id":before_message_id,"offset":0,"limit":100,"only_local":false}))?).await?;
+        let response=self.perform(Request::new(json!({"@type":"getChatHistory","chat_id":selection.chat_id,"from_message_id":from_message_id,"offset":offset,"limit":100,"only_local":false}))?).await?;
         if self.session.selected_channel() != Some(selection) {
             return Err(SessionError::StaleDestination.into());
         }
         Ok(crate::bootstrap_discovery::page(
             response.payload(),
             selection.chat_id,
-            before_message_id,
+            // Newer messages than the one named are wanted with an offset.
+            if offset == 0 { from_message_id } else { 0 },
         )?)
     }
 

@@ -4,6 +4,10 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Fixed
+
+- An archive in a channel with very many messages opens again. Beyond about 20,000 messages it could stop opening, and beyond about 10,000 a new PC could say that the channel had no archive. Nothing was lost in the channel.
+
 ## [1.11.1] - 2026-12-31
 
 ### Added

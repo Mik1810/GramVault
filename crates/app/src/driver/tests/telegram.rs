@@ -60,6 +60,8 @@ struct State {
     mute: Option<&'static str>,
     /// Requests of this kind fail, for a while.
     fail: Option<&'static str>,
+    /// Gives no messages to who asks for the oldest ones.
+    only_newest: bool,
     log: Vec<String>,
 }
 
@@ -210,15 +212,21 @@ impl State {
             "getChatHistory" => {
                 let from = request["from_message_id"].as_i64().unwrap();
                 let limit = request["limit"].as_u64().unwrap() as usize;
-                let older = |id: &&i64| from == 0 || **id < from;
-                let found: Vec<Value> = self
-                    .messages
-                    .keys()
-                    .rev()
-                    .filter(older)
-                    .take(limit)
-                    .map(|id| self.message(*id))
-                    .collect();
+                let newer = request["offset"].as_i64().unwrap().unsigned_abs() as usize;
+                let ids: Vec<i64> = if newer > 0 && self.only_newest {
+                    Vec::new()
+                } else if newer > 0 {
+                    // The one it starts from and those after it, newest first.
+                    let after = self.messages.range(from..).map(|(id, _)| *id);
+                    let mut ids: Vec<i64> = after.take(newer.min(limit)).collect();
+                    ids.reverse();
+                    ids
+                } else {
+                    let end = if from == 0 { i64::MAX } else { from };
+                    let older = self.messages.range(..end).rev().take(limit);
+                    older.map(|(id, _)| *id).collect()
+                };
+                let found: Vec<Value> = ids.iter().map(|id| self.message(*id)).collect();
                 json!({"@type":"messages","total_count":found.len(),"messages":found})
             }
             "getMessage" => match request["message_id"].as_i64() {
@@ -363,6 +371,7 @@ impl Telegram {
                 at: None,
                 mute: None,
                 fail: None,
+                only_newest: false,
                 log: Vec::new(),
             })),
             wire: Wire::default(),
@@ -379,6 +388,14 @@ impl Telegram {
         };
         telegram.connection("connectionStateReady");
         telegram
+    }
+
+    /// The same account and channel on another PC, without any copy there.
+    pub(super) fn elsewhere(&self) -> Self {
+        for file in self.lock().files.values_mut() {
+            file.path = None;
+        }
+        self.again()
     }
 
     pub(super) async fn sign_in(&self, data_root: &Path, profile: Uuid) -> LiveSession {
@@ -513,6 +530,31 @@ impl Telegram {
     /// The next request of this kind is refused, for these seconds.
     pub(super) fn flood(&self, kind: &'static str, seconds: u32) {
         self.lock().flood = Some((kind, seconds));
+    }
+
+    pub(super) fn only_newest(&self) {
+        self.lock().only_newest = true;
+    }
+
+    /// `count` more documents in the channel, newer than all it has.
+    pub(super) fn bury(&self, count: i64) {
+        let file = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+        let whole = File {
+            bytes: b"other".to_vec(),
+            path: None,
+            wanted: false,
+        };
+        let mut state = self.lock();
+        state.files.insert(file, whole);
+        let first = state.next_final();
+        for index in 0..count {
+            let message = Message {
+                caption: String::new(),
+                file: Some(file),
+                sending: false,
+            };
+            state.messages.insert(first + (index << 20), message);
+        }
     }
 
     /// The session ends from another device.

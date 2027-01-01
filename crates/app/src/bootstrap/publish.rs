@@ -253,7 +253,7 @@ async fn publish_or_reconcile(
     let draft = &publication.draft;
     let vault = draft.bootstrap.vault_id;
     let attempted = publication.attempted()?;
-    let scan = bounded_scan(history, vault).await?;
+    let scan = scan_history(history, vault).await?;
     let head = scan.head;
     if let Some(message) = verified_receipt(scan, draft)? {
         publish_key(history, publication).await?;
@@ -277,7 +277,7 @@ async fn publish_or_reconcile(
         .refresh()
         .await
         .map_err(|_| BootstrapError::PublicationPending)?;
-    let scanned = bounded_scan(history, vault)
+    let scanned = scan_history(history, vault)
         .await
         .map_err(|error| match error {
             BootstrapError::Session(_)
@@ -304,7 +304,7 @@ async fn publish_key(
     let vault = publication.draft.bootstrap.vault_id;
     let stage = publication.paths.config.join(format!("{}.age", key.id));
     let attempt = publication.paths.config.join("key-send-attempt");
-    let scan = bounded_scan(history, vault).await?;
+    let scan = scan_history(history, vault).await?;
     let head = scan.head;
     if verify_key(history, scan, key, &stage, &publication.draft).await? {
         return Ok(());
@@ -335,7 +335,7 @@ async fn publish_key(
         .refresh()
         .await
         .map_err(|_| BootstrapError::PublicationPending)?;
-    let scan = match bounded_scan(history, vault).await {
+    let scan = match scan_history(history, vault).await {
         Ok(scan) => scan,
         Err(
             BootstrapError::IncompleteHistory

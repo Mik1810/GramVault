@@ -34,6 +34,7 @@ Procedura corrente: [sviluppo WSL e promozione dev → main](DEVELOPMENT_WORKFLO
 
 ## Dopo la 1.11.1
 
+- **Canali con moltissimi messaggi** (1° gennaio 2027): oltre 20.000 messaggi un archivio non si apriva più, e oltre 10.000 un PC nuovo diceva che nel canale non c'era. Tolti i limiti di pagine; il bootstrap si cerca prima dai messaggi più vecchi ([dettagli](validation/BOOTSTRAP_DISCOVERY.md)). Coperto da test con il Telegram simulato, apertura e ricostruzione con 20.500 messaggi. Non provato su un canale vero così lungo, né dal vivo su un PC nuovo.
 - **#130, archivio leggibile da altre app** (31 dicembre): confronto fatto e prova riuscita di un servizio WebDAV locale in sola lettura con rclone, su un archivio finto e sul canale di prova, alla stessa velocità di GramVault. Il codice è solo nei test e nella CLI da sviluppatore, l'app non cambia. Risultati, limiti e lavoro che manca: [WEBDAV](validation/WEBDAV.md).
 
 ## Versione 1.11.1
