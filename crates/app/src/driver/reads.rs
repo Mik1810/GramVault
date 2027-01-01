@@ -193,7 +193,11 @@ async fn look<I>(
                     open.deliver_file(live, *node, destination, *opening, copy_check)
                         .await
                 }
-                Job::Import(job) => match open.import_step(job).await {
+                Job::Import(job) => match if job.cancelling() {
+                    open.cancel_import_step(live, job).await
+                } else {
+                    open.import_step(job).await
+                } {
                     Ok(None) => return Some(read),
                     Ok(Some(report)) => Ok(report),
                     Err(error) => Err(error),
@@ -372,6 +376,34 @@ impl<I> Reads<I> {
         Ok(true)
     }
 
+    /// The uploads still being read.
+    pub(super) fn imports(&self) -> Vec<crate::vault::ReadingImport> {
+        let jobs = self.0.iter().filter_map(|read| match &read.job {
+            Job::Import(job) => Some(job.view()),
+            _ => None,
+        });
+        jobs.collect()
+    }
+
+    /// False when there is no such upload any more: all of it is queued.
+    pub(super) async fn cancel_import(
+        &mut self,
+        vault: &LiveVault,
+        import: gramvault_domain::JobId,
+    ) -> Result<bool, VaultError> {
+        for read in &mut self.0 {
+            if let Job::Import(job) = &mut read.job
+                && job.id() == import
+            {
+                vault.cancel_import(job).await?;
+                // Its folder may not answer: it is not needed any more.
+                read.silent = false;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The archive closes: what the exports wrote is recorded in their folders.
     pub(super) async fn save(&mut self) {
         for job in self.0.iter_mut().filter_map(Read::export_mut) {
@@ -408,7 +440,11 @@ impl<I> Reads<I> {
             if let Job::Import(job) = &read.job
                 && read.goes_on()
             {
-                let mut report = job.report();
+                let mut report = if job.cancelling() {
+                    json!({ "cancelled": true })
+                } else {
+                    job.report()
+                };
                 report["interrupted"] = json!(true);
                 if read.id.is_some() {
                     read.answer(sink, Ok(report));

@@ -5,6 +5,7 @@
 use super::{LiveVault, MAX_DROPPED, MAX_FILE_BYTES, VaultError, notes::Notes};
 use crate::{
     folders::{ImportError, ImportService, Walk, derived},
+    live_session::LiveSession,
     transfers::{StagingError, UploadError, is_link, reach::Found},
 };
 use gramvault_catalog::{
@@ -22,6 +23,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod cancel;
+use cancel::Cancelling;
+
+/// The operations each upload still being read has queued.
+pub(super) type BeingRead =
+    std::collections::HashMap<JobId, std::collections::HashSet<OperationId>>;
+
 /// How long one step may hold the commands.
 #[cfg(not(test))]
 const STEP: Duration = Duration::from_millis(150);
@@ -33,9 +41,29 @@ pub(crate) struct NotedImport {
     id: JobId,
     parent: NodeId,
     paths: Vec<PathBuf>,
+    /// To be taken out of the queue, and not gone on with.
+    #[serde(default)]
+    cancelled: bool,
+}
+
+/// An upload whose files are still being read, or being taken back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadingImport {
+    pub id: JobId,
+    /// The first of what was dropped, and how many more there are.
+    pub name: String,
+    pub more: usize,
+    /// Files found so far, or still to take out of the queue.
+    pub files: u64,
+    pub cancelling: bool,
 }
 
 impl NotedImport {
+    /// The operation of the file at `index`.
+    fn operation(&self, index: usize) -> Result<OperationId, DomainError> {
+        OperationId::from_bytes(derived(self.id, b"op", &index.to_string()))
+    }
+
     /// The job of the folder at `index`.
     fn job(&self, index: usize) -> Result<JobId, DomainError> {
         JobId::from_bytes(derived(self.id, b"job", &index.to_string()))
@@ -49,7 +77,7 @@ impl NotedImport {
     ) -> Result<Command, DomainError> {
         let id = |role: &[u8]| derived(self.id, role, &index.to_string());
         Ok(Command {
-            operation_id: OperationId::from_bytes(id(b"op"))?,
+            operation_id: self.operation(index)?,
             vault_id: vault,
             action: Action::CreateFile {
                 node_id: NodeId::from_bytes(id(b"node"))?,
@@ -68,6 +96,9 @@ pub(crate) struct ImportJob {
     /// The next of the paths, and the folder being read at it.
     next: usize,
     walk: Option<Walk>,
+    /// Files queued from the folders already read.
+    inside: u64,
+    cancelling: Option<Cancelling>,
     files: u64,
     folders: u64,
     skipped: Vec<Value>,
@@ -78,9 +109,11 @@ pub(crate) struct ImportJob {
 impl ImportJob {
     fn of(what: NotedImport, noted: bool) -> Self {
         Self {
+            cancelling: what.cancelled.then(Cancelling::default),
             what,
             next: 0,
             walk: None,
+            inside: 0,
             files: 0,
             folders: 0,
             skipped: Vec::new(),
@@ -90,6 +123,10 @@ impl ImportJob {
 
     /// The folder looked at before the next step.
     pub(crate) fn folder(&self) -> &Path {
+        // Nothing is read any more.
+        if self.cancelling() {
+            return Path::new("");
+        }
         match (&self.walk, self.what.paths.get(self.next)) {
             (Some(walk), _) => walk.source(),
             (None, Some(path)) => path.parent().unwrap_or(path),
@@ -117,6 +154,22 @@ impl ImportJob {
             .collect()
     }
 
+    pub(crate) fn id(&self) -> JobId {
+        self.what.id
+    }
+
+    pub(crate) fn view(&self) -> ReadingImport {
+        let found = self.files + self.inside + self.walk.as_ref().map_or(0, Walk::files);
+        let name = self.what.paths.first().and_then(|path| path.file_name());
+        ReadingImport {
+            id: self.what.id,
+            name: name.map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            more: self.what.paths.len().saturating_sub(1),
+            files: (self.cancelling.as_ref().and_then(Cancelling::left)).unwrap_or(found),
+            cancelling: self.cancelling(),
+        }
+    }
+
     /// What was queued so far.
     pub(crate) fn report(&self) -> Value {
         json!({
@@ -138,6 +191,7 @@ impl LiveVault {
             id: JobId::new_random(),
             parent: parent.unwrap_or(self.seed.root_id),
             paths,
+            cancelled: false,
         };
         ImportJob::of(what, false)
     }
@@ -159,6 +213,7 @@ impl LiveVault {
     /// The queue they were filling is gone, as after a realignment.
     pub(crate) fn forget_imports(&self) {
         self.importing.borrow_mut().clear();
+        self.being_read.borrow_mut().clear();
         if let Err(error) = self.import_notes().change(Vec::clear) {
             tracing::warn!(event = "imports_not_forgotten", error = %error);
         }
@@ -183,8 +238,9 @@ impl LiveVault {
                 true
             };
             if over {
-                if job.walk.take().is_some() {
+                if let Some(walk) = job.walk.take() {
                     job.folders += 1;
+                    job.inside += walk.files();
                 }
                 if let Ok(id) = job.what.job(job.next) {
                     self.importing.borrow_mut().remove(&id);
@@ -199,13 +255,28 @@ impl LiveVault {
         if job.what.paths.len() > MAX_DROPPED {
             (job.skipped).push(json!({ "name": null, "reason": "too_many_items" }));
         }
-        if job.noted {
-            let id = job.what.id;
-            if let Err(error) = (self.import_notes()).change(|all| all.retain(|n| n.id != id)) {
-                tracing::warn!(event = "import_not_forgotten", error = %error);
-            }
-        }
+        self.forget_import(job);
         Ok(Some(job.report()))
+    }
+
+    /// It is over: nothing of it goes on, nor is hidden in the list.
+    fn forget_import(&self, job: &ImportJob) {
+        for id in job.jobs() {
+            self.importing.borrow_mut().remove(&id);
+        }
+        self.being_read.borrow_mut().remove(&job.what.id);
+        let id = job.what.id;
+        if job.noted
+            && let Err(error) = (self.import_notes()).change(|all| all.retain(|n| n.id != id))
+        {
+            tracing::warn!(event = "import_not_forgotten", error = %error);
+        }
+    }
+
+    /// Whether it is of an import still being read, shown as one.
+    pub(super) fn is_being_read(&self, operation: OperationId) -> bool {
+        let reading = self.being_read.borrow();
+        reading.values().any(|queued| queued.contains(&operation))
     }
 
     fn note_import(&self, job: &mut ImportJob) {
@@ -276,7 +347,11 @@ impl LiveVault {
         let Some(walk) = &mut job.walk else {
             return true;
         };
-        match importer.go_on(walk, Some(until)).await {
+        let read = importer.go_on(walk, Some(until)).await;
+        let queued = walk.take_queued();
+        let mut reading = self.being_read.borrow_mut();
+        reading.entry(job.what.id).or_default().extend(queued);
+        match read {
             Ok(over) => over,
             Err(error) => {
                 job.walk = None;
@@ -284,6 +359,11 @@ impl LiveVault {
                 true
             }
         }
+    }
+
+    fn read_one(&self, job: &ImportJob, operation: OperationId) {
+        let mut reading = self.being_read.borrow_mut();
+        reading.entry(job.what.id).or_default().insert(operation);
     }
 
     /// Queues one dropped file, or says why not.
@@ -302,7 +382,9 @@ impl LiveVault {
         // Queued before the app was closed.
         let catalog = self.handle();
         let queued = catalog.operation(self.vault(), command.operation_id);
+        let ours = command.operation_id;
         if job.noted && queued.await.is_ok() {
+            self.read_one(job, ours);
             return Ok(());
         }
         // A name already used in the folder is reported, never replaced.
@@ -316,7 +398,10 @@ impl LiveVault {
         let intention = Intention::new(command, DataPlan::Upload { source });
         let uploads = self.uploads().map_err(|error| error.to_string())?;
         match uploads.submit(intention).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.read_one(job, ours);
+                Ok(())
+            }
             // Another application holding it open, or a change meanwhile, is
             // reported at once.
             Err(UploadError::Staging(error)) => Err(match error {
@@ -342,11 +427,22 @@ mod tests {
             id: JobId::new_random(),
             parent: NodeId::new_random(),
             paths: vec![dir.path().join("a"), dir.path().join("b")],
+            cancelled: true,
         };
         notes.change(|all| all.push(what.clone())).unwrap();
         let back = notes.all().unwrap().remove(0);
         assert_eq!(back, what);
         assert_eq!(back.job(1).unwrap(), what.job(1).unwrap());
         assert_ne!(back.job(0).unwrap(), what.job(1).unwrap());
+    }
+
+    /// One noted by 1.11, before an upload could be cancelled while read.
+    #[test]
+    fn a_note_of_an_earlier_version_is_gone_on_with() {
+        let note = json!({
+            "id": JobId::new_random(), "parent": NodeId::new_random(), "paths": ["a"],
+        });
+        let what: NotedImport = serde_json::from_value(note).unwrap();
+        assert!(!what.cancelled && !ImportJob::of(what, true).cancelling());
     }
 }

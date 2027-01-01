@@ -1,4 +1,5 @@
 import type { SavedImport } from './importProgress';
+import type { ReadingImport } from './reading';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { submitDownloadBatches } from './downloadBatches';
@@ -28,6 +29,8 @@ export type Snapshot = {
   check?: CheckState | null;
   /** Files of the Saved Messages being brought in, until all are. */
   saved?: SavedImport | null;
+  /** Uploads whose files are still being read (#139). */
+  reading?: ReadingImport[];
   /** The newest of the files that came by themselves and have no name yet. */
   saved_new?: number | null;
   connection: string; pending_operations: number | null; interrupted_jobs: number | null;

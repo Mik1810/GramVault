@@ -372,6 +372,8 @@ pub(crate) fn blocking_sends(
 }
 
 /// The latest closed operations (complete, failed, cancelled), newest first.
+/// The latest closed ones. Not those of a folder whose upload was cancelled
+/// as a whole: thousands of them would hide everything else.
 pub(crate) fn recent_closed(
     conn: &Connection,
     vault: VaultId,
@@ -380,7 +382,13 @@ pub(crate) fn recent_closed(
     if !(1..=1000).contains(&limit) {
         return Err(CatalogError::InvalidOptions);
     }
-    let mut stmt = conn.prepare_cached("SELECT operation_id,state,transition_revision FROM operations WHERE vault_id=?1 AND state IN ('complete','failed','cancelled') ORDER BY created_at DESC, operation_id DESC LIMIT ?2")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT operation_id,state,transition_revision FROM operations AS o WHERE vault_id=?1
+         AND (state IN ('complete','failed') OR state='cancelled' AND NOT EXISTS(
+             SELECT 1 FROM job_items AS i JOIN jobs AS j ON j.job_id=i.job_id
+             WHERE i.operation_id=o.operation_id AND j.kind='import' AND j.state='cancelled'))
+         ORDER BY created_at DESC, operation_id DESC LIMIT ?2",
+    )?;
     let mut rows = stmt.query(params![vault.as_bytes(), i64::from(limit)])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {

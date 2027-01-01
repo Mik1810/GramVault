@@ -14,6 +14,8 @@ import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, openVault, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
 import { finished, line } from './progressText';
+import { ReadingToast } from './ReadingUpload';
+import { cancelledImport } from './reading';
 import { NoticeToast } from './NoticeToast';
 import { useNotices, type Notices } from './notices';
 import { shownOutcome } from './toastScope';
@@ -34,7 +36,7 @@ const fields: Record<Kind, () => { label: string; placeholder: string; submit: s
 /** Commands whose progress is a transfer bar. */
 const transfers = new Set(['import_folder', 'download_file', 'open_file', 'export_vault', 'drain_uploads']);
 
-const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'cancel_export', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done', 'saved_import']);
+const edits = new Set(['retry_operation', 'cancel_operation', 'import_folder', 'import_paths', 'cancel_import', 'download_file', 'queue_downloads', 'cancel_download', 'create_folder', 'rename', 'move', 'trash', 'purge', 'restore', 'export_vault', 'cancel_export', 'open_file', 'background_drain', 'startup_check', 'reconnect_check', 'channel_recheck', 'realign_vault', 'apply_left_out', 'archive_check_done', 'saved_import']);
 
 /** The automatic channel checks: after opening and after a reconnection. */
 const channelChecks = new Set(['startup_check', 'reconnect_check', 'channel_recheck']);
@@ -110,6 +112,8 @@ function outcome(item: Finished): string {
       return reused ? t('toast.openedReused', { name }) : t('toast.opened', { name });
     }
     case 'import_paths': {
+      const cancelled = cancelledImport(item.result);
+      if (cancelled) return t(`reading.ends.${cancelled.end}`, { count: cancelled.files });
       const files = result.files ? t('toast.files', { count: result.files }) : '';
       const folders = result.folders ? t('toast.folders', { count: result.folders }) : '';
       const items = files && folders ? t('toast.both', { files, folders }) : files || folders;
@@ -264,12 +268,15 @@ function MainToast({ live, notices, quiet, listed }: { live: Live; notices: Noti
   const running = live.status?.snapshot?.busy ?? null;
   const busy = running && (edits.has(running) || transfers.has(running)) ? running : null;
   const now = live.status?.snapshot?.task ?? null;
-  const task = listed && now === 'download_file' ? null : now;
-  const pending = listed ? 0 : live.status?.snapshot?.pending_operations ?? 0;
+  // An upload being read has its own box, or its row in Transfers.
+  const reading = (live.status?.snapshot?.reading?.length ?? 0) > 0;
+  const task = (listed && now === 'download_file') || now === 'import_paths' ? null : now;
+  const pending = listed || reading ? 0 : live.status?.snapshot?.pending_operations ?? 0;
   const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
   // Only outcomes of the archive open now (UI-04): a notice of the previous
   // archive leaves when another one opens.
-  const last = shownOutcome(live.results, edits, notices.scope);
+  // That an upload is being cancelled is told by its box.
+  const last = shownOutcome(live.results.filter((item) => item.command !== 'cancel_import' || !item.ok), edits, notices.scope);
   const { close } = notices;
   const hidden = last && notices.closed.includes(last) ? last : null;
   // A failed background step must not hide behind the queue message.
@@ -336,6 +343,7 @@ function Status({ live, quiet, listed }: { live: Live; quiet?: boolean; listed?:
     <UpdateNotice status={live.status} />
     <Failures live={live} notices={notices} />
     {downloadNotice && <NoticeToast {...downloadNotice} close={live.dismissDownloadNotice} />}
+    {!listed && live.status?.snapshot?.reading?.map((one) => <ReadingToast key={one.id} one={one} live={live} />)}
     <MainToast live={live} notices={notices} quiet={quiet} listed={listed} />
   </div>;
 }

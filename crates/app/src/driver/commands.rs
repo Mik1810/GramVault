@@ -271,6 +271,14 @@ pub(super) async fn serve<I>(
             reads.begin(live, vault.as_ref(), read, sink).await;
             *work = Work::of(vault.as_ref()).await;
         }
+        Command::CancelImport { import } => {
+            let cancelled = match vault.as_ref() {
+                Some(open) => reads.cancel_import(open, import).await,
+                None => Ok(false),
+            };
+            let cancelled = cancelled.map(|cancelled| json!({ "cancelled": cancelled }));
+            sink.finished(id, label, cancelled.map_err(UserError::from));
+        }
         Command::SavedFiles { .. }
         | Command::StartSaved { .. }
         | Command::PauseSaved { .. }
@@ -325,6 +333,7 @@ pub(super) async fn serve<I>(
             busy.checkpointing = checkpoints.asked_for();
             busy.check = checks.state(live);
             busy.saved = saved.as_ref().and_then(SavedImport::progress);
+            busy.reading = reads.imports();
             busy.saved_new = saved.as_ref().and_then(SavedImport::unnamed);
             sink.state(&busy);
             *shown = Some(busy);

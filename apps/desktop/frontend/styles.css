@@ -670,6 +670,11 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .update-danger { color: var(--danger); }
 .failure-list { display: grid; gap: 4px; }
 .failure-list ul { margin: 0; padding-left: 18px; color: var(--muted); }
+.reading-toast { display: grid; gap: 8px; width: min(380px, calc(100vw - 64px)); }
+.reading-toast strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading-toast .hint { margin: 0; }
+.reading-toast .action { flex: none; height: 26px; padding: 0 10px; font-size: 0.92308rem; }
+.reading-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 26px; }
 .toast details { max-width: 320px; }
 /* Channel check with problems: message, then the report on request. */
 /* The collapsed technical detail under an error (#76). */

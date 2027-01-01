@@ -176,6 +176,11 @@ pub enum Command {
         #[serde(default)]
         parent: Option<NodeId>,
     },
+    /// Takes back one of them while its files are still being read (#139):
+    /// answered at once, the rest is told by the upload itself.
+    CancelImport {
+        import: gramvault_domain::JobId,
+    },
     /// Uploads `source` as the new content of the file `node`, which keeps
     /// its name and place: a file changed in a folder outside the app (#52).
     UploadVersion {
@@ -531,6 +536,7 @@ impl Command {
             Self::DrainUploads => "drain_uploads",
             Self::ImportFolder { .. } => "import_folder",
             Self::ImportPaths { .. } => "import_paths",
+            Self::CancelImport { .. } => "cancel_import",
             Self::UploadVersion { .. } => "upload_version",
             Self::SyncStep { .. } => "sync_step",
             Self::SyncStop { .. } => "sync_stop",
@@ -786,6 +792,7 @@ impl Command {
                 | Self::CancelDownload { .. }
                 | Self::Exports
                 | Self::CancelExport { .. }
+                | Self::CancelImport { .. }
                 | Self::ReadSaved { .. }
                 | Self::PauseSaved { .. }
                 | Self::CancelSaved { .. }

@@ -2449,6 +2449,194 @@ async fn an_upload_from_a_folder_that_does_not_answer_does_not_hold_the_commands
     .await;
 }
 
+impl Window {
+    /// Once some of its files are found.
+    async fn reading(&self) -> crate::vault::ReadingImport {
+        self.shown("the reading", |now| {
+            now.reading.first().is_some_and(|import| import.files > 0)
+        })
+        .await;
+        self.state().reading.remove(0)
+    }
+
+    async fn cancel_import(&self, import: gramvault_domain::JobId) -> Value {
+        self.ask(Command::CancelImport { import }).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn an_upload_cancelled_while_it_is_read_leaves_nothing() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let other = window.folder("other").join("1.txt");
+        std::fs::write(&other, "1").unwrap();
+        let other = window.import(other);
+        let import = window.import(folder_of(window, "big", 400));
+        window
+            .until("its folder", |window| {
+                window
+                    .state()
+                    .reading
+                    .iter()
+                    .any(|one| one.name == "big" && one.files > 20)
+            })
+            .await;
+        let reading = window
+            .state()
+            .reading
+            .into_iter()
+            .find(|one| one.name == "big")
+            .unwrap();
+        assert!(!reading.cancelling && reading.more == 0);
+        // Shown as one: its files are not in the list.
+        let list = window.ask(Command::Transfers).await.unwrap();
+        let active = list["active"].as_array().unwrap();
+        assert!(
+            active.iter().any(|entry| entry["reading"] == true),
+            "{list}"
+        );
+        assert!(window.replies(import).is_empty(), "still being read");
+
+        assert_eq!(
+            window.cancel_import(reading.id).await,
+            json!({ "cancelled": true })
+        );
+        // The commands go on, and its files are not listed one by one.
+        let mut looks = 0;
+        while window.replies(import).is_empty() {
+            let list = window.ask(Command::Transfers).await.unwrap();
+            let recent = list["recent"].as_array().unwrap();
+            assert!(
+                recent.iter().all(|entry| entry["stage"] != "cancelled"),
+                "{list}"
+            );
+            looks += 1;
+        }
+        assert!(looks > 1, "over before a look");
+        let report = window.reply(import).await.unwrap();
+        assert_eq!(
+            report,
+            json!({ "cancelled": true, "files": 0, "folders": 0 })
+        );
+        assert_eq!(
+            window.cancel_import(reading.id).await,
+            json!({ "cancelled": false })
+        );
+
+        window.reply(other).await.unwrap();
+        window.all_uploaded(vault, 1).await;
+        assert!(window.node(vault, "big").is_none());
+        assert!(window.state().reading.is_empty());
+        assert_eq!(notes(&window.data(), "imports.json"), 0);
+        // Thousands of cancelled files would hide everything else.
+        let list = window.ask(Command::Transfers).await.unwrap();
+        assert!(
+            list["recent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["stage"] != "cancelled"),
+            "{list}"
+        );
+
+        // The same folder can be uploaded again.
+        let again = window.import(folder_of(window, "big", 20));
+        window.reply(again).await.unwrap();
+        window
+            .until("the folder", |window| window.node(vault, "big").is_some())
+            .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_upload_cut_short_by_the_closing_is_cancelled_at_the_next_opening() {
+    let mut vault = None;
+    let (_, window) = session(async |window| {
+        vault = Some(window.archive().await);
+        window.import(folder_of(window, "big", 1000));
+        // Enough that they are not all taken back before the closing.
+        window
+            .shown("most files", |now| {
+                now.reading.first().is_some_and(|one| one.files > 300)
+            })
+            .await;
+        let reading = window.reading().await;
+        window.cancel_import(reading.id).await;
+    })
+    .await;
+    let vault = vault.unwrap();
+    assert_eq!(notes(&window.data(), "imports.json"), 1);
+
+    reopened(window, async |window| {
+        window.start(vault).await;
+        window
+            .until("the end", |window| window.background("import_paths") == 1)
+            .await;
+        window.all_uploaded(vault, 0).await;
+        assert!(window.node(vault, "big").is_none());
+        assert_eq!(notes(&window.data(), "imports.json"), 0);
+    })
+    .await;
+}
+
+/// Its folder is not needed to take back what was queued.
+#[tokio::test]
+async fn an_upload_is_cancelled_also_when_its_folder_does_not_answer() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let source = folder_of(window, "share/big", 200);
+        let share = window.folder("share");
+        let import = window.import(source);
+        let reading = window.reading().await;
+        let silent = silence_at_next_look(&share);
+        tokio::time::sleep(READ_POLL * 2).await;
+        window.cancel_import(reading.id).await;
+        let report = window.reply(import).await.unwrap();
+        assert_eq!(report["cancelled"], true);
+        drop(silent);
+        window
+            .until("the queue", |window| {
+                window.state().pending_operations == Some(0)
+            })
+            .await;
+        // Some may have been sent while nothing answered: those stay.
+        assert_eq!(report["files"], window.numbered(vault));
+    })
+    .await;
+}
+
+/// A folder made meanwhile inside one of the upload's keeps it.
+#[tokio::test]
+async fn a_cancelled_upload_leaves_the_folders_something_else_is_in() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let import = window.import(folder_of(window, "big", 400));
+        let reading = window.reading().await;
+        let derived = crate::folders::derived;
+        let job = gramvault_domain::JobId::from_bytes(derived(reading.id, b"job", "0")).unwrap();
+        let parent = NodeId::from_bytes(derived(job, b"node", "")).unwrap();
+        let name = "mine".to_owned();
+        let parent = Some(parent);
+        window
+            .ask(Command::CreateFolder { parent, name })
+            .await
+            .unwrap();
+        window.cancel_import(reading.id).await;
+        let report = window.reply(import).await.unwrap();
+        assert_eq!(
+            report,
+            json!({ "cancelled": true, "files": 0, "folders": 1 })
+        );
+        window
+            .until("the folder", |window| window.node(vault, "mine").is_some())
+            .await;
+        assert!(window.node(vault, "big").is_some());
+        assert_eq!(window.numbered(vault), 0);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn an_upload_cut_short_by_the_closing_goes_on_without_doubles() {
     let mut vault = None;

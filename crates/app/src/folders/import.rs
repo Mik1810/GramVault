@@ -81,11 +81,22 @@ pub(crate) struct Walk {
     stack: Vec<Frame>,
     /// Discovered and not recorded yet.
     batch: Vec<DiscoveredItem>,
+    /// Files queued, and what was queued since it was last asked.
+    files: u64,
+    queued: Vec<OperationId>,
 }
 
 impl Walk {
     pub(crate) fn source(&self) -> &Path {
         &self.source
+    }
+
+    pub(crate) fn files(&self) -> u64 {
+        self.files
+    }
+
+    pub(crate) fn take_queued(&mut self) -> Vec<OperationId> {
+        std::mem::take(&mut self.queued)
     }
 }
 
@@ -263,6 +274,8 @@ impl ImportService {
             started,
             stack,
             batch,
+            files: 0,
+            queued: vec![root_operation],
         })
     }
 
@@ -280,6 +293,8 @@ impl ImportService {
             started,
             stack,
             batch,
+            files,
+            queued,
             ..
         } = walk;
         while let Some(frame) = stack.last_mut() {
@@ -329,6 +344,7 @@ impl ImportService {
                         Err(error) => item.error = Some(skip_reason(&error).into()),
                         Ok(children) => {
                             operations.submit(intention).await?;
+                            queued.push(operation);
                             item.operation_id = Some(operation);
                             item.state = ItemState::Running;
                             stack.push(Frame {
@@ -360,6 +376,8 @@ impl ImportService {
                     intention.dependencies.push(parent_operation);
                     match self.upload.submit(intention).await {
                         Ok(_) => {
+                            *files += 1;
+                            queued.push(operation);
                             item.operation_id = Some(operation);
                             item.state = ItemState::Running;
                         }
@@ -404,6 +422,17 @@ impl ImportService {
                 .await?;
         }
         Ok(true)
+    }
+
+    /// Records what was found so far, for a reading that stops here.
+    pub(crate) async fn record(&self, walk: &mut Walk) -> Result<(), ImportError> {
+        if !walk.batch.is_empty() {
+            let batch = std::mem::take(&mut walk.batch);
+            (self.catalog)
+                .append_job_items(self.vault, walk.started.job, batch)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Persistent summary from recorded items and their operations. The job

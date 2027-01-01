@@ -6,6 +6,7 @@ import { importPercent, type SavedImport } from './importProgress';
 import { offline, openVault, type Live, type Transfer } from './live';
 import { dateFormat, numberFormat, t } from './i18n';
 import { errorText } from './i18n/errors';
+import { ReadingRow } from './ReadingUpload';
 import { line } from './progressText';
 
 type Entry = {
@@ -16,6 +17,8 @@ type Entry = {
   parts?: number | null; part?: number | null;
   /** Part of the import from the Saved Messages, which has one row for all. */
   saved?: boolean;
+  /** Of an upload still being read, which has one row for all. */
+  reading?: boolean;
 };
 type Listing = {
   vault_id: string; active: Entry[]; recent: Entry[];
@@ -246,8 +249,9 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
   // followed where it is started, in Settings.
   const opening = task === 'open_file';
   const saved = snapshot?.saved;
-  const active = listing.active.filter((entry) => !entry.saved);
-  const activeCount = active.length + listing.downloads.active.length;
+  const active = listing.active.filter((entry) => !entry.saved && !entry.reading);
+  const reading = snapshot?.reading ?? [];
+  const activeCount = reading.length + active.length + listing.downloads.active.length;
   const recent = [
     ...listing.recent.map((entry) => ({ at: entry.at, row: <Row key={entry.id} entry={entry} live={live} sent={null} /> })),
     ...listing.downloads.recent.map((item) => ({ at: item.at, row: <DownloadRow key={item.id} item={item} live={live} /> })),
@@ -259,6 +263,7 @@ export function Transfers({ live, openLeftOut }: { live: Live; openLeftOut?: () 
       {saved && <ImportRow live={live} saved={saved} />}
       {activeCount === 0 && saved ? null : activeCount === 0 && !opening ? <p className="hint">{t('transfers.none')}</p>
         : <ul>
+          {reading.map((one) => <ReadingRow key={one.id} one={one} live={live} />)}
           {listing.downloads.active.map((item) => <DownloadRow key={item.id} item={item} live={live} received={item.state === 'running' ? received : null} />)}
           {active.map((entry) => <Row key={entry.id} entry={entry} live={live} sent={sentBy(entry)} />)}
         </ul>}

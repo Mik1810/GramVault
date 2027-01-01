@@ -346,6 +346,7 @@ async fn drive<I>(
         snapshot.checkpointing = checkpoints.asked_for();
         snapshot.check = checks.state(live);
         snapshot.saved = saved.as_ref().and_then(SavedImport::progress);
+        snapshot.reading = reads.imports();
         snapshot.saved_new = saved.as_ref().and_then(SavedImport::unnamed);
         if shown.as_ref() != Some(&snapshot) {
             sink.state(&snapshot);

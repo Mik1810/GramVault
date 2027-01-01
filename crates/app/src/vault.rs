@@ -51,6 +51,7 @@ mod exports;
 pub(crate) use exports::ExportJob;
 mod imports;
 pub(crate) use imports::ImportJob;
+pub use imports::ReadingImport;
 mod left_out;
 mod notes;
 mod queued_download;
@@ -250,6 +251,8 @@ pub struct LiveVault {
     missing_events: MissingEvents,
     /// The folders still being read: their jobs are not over.
     importing: std::cell::RefCell<std::collections::HashSet<gramvault_domain::JobId>>,
+    /// What each upload still being read has queued: shown as one.
+    being_read: std::cell::RefCell<imports::BeingRead>,
     /// Bootstrap message verified when the vault was opened: a later
     /// reauthorization checks only this message, not the whole history.
     bootstrap_message: Cell<Option<i64>>,
@@ -483,6 +486,7 @@ impl LiveVault {
             folders: Arc::default(),
             missing_events: MissingEvents::default(),
             importing: Default::default(),
+            being_read: Default::default(),
             bootstrap_message: Cell::new(live.session().bootstrap_message()),
             saved: Default::default(),
         };
@@ -1302,6 +1306,7 @@ impl LiveVault {
                 let mut entry = self.transfer_entry(&op).await;
                 let ours = &self.saved.borrow().operations;
                 entry["saved"] = json!(ours.contains_key(&item.operation_id));
+                entry["reading"] = json!(self.is_being_read(item.operation_id));
                 // The catalog knows only that Telegram has not confirmed it.
                 if matches!(op.state, S::DataSending | S::DataUnknown)
                     && let Some((done, total)) = live.uploading(item.operation_id)

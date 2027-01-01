@@ -435,6 +435,7 @@ export const en = {
     storage_space: 'Archive space',
     reconcile: 'Channel check',
     import_paths: 'Upload',
+    cancel_import: 'Cancel upload',
     download_file: 'Download',
     download_version: 'Download a version',
     queue_downloads: 'Queue downloads',
@@ -659,6 +660,24 @@ export const en = {
   },
   /** STORAGE-03, phase 3: the changes a realignment left out. */
   files: { view: 'View', list: 'List', grid: 'Grid' },
+  reading: {
+    title: 'Reading “{name}”',
+    more: { one: '{name} and another item', other: '{name} and {count} more items' },
+    searching: 'Looking for files…',
+    found: { one: '1 file found so far', other: '{count} files found so far' },
+    row: 'Reading the folder: {step}',
+    cancel: 'Cancel',
+    cancelTip: 'Removes all of this upload from the queue; the files on the PC are not touched',
+    cancelling: 'Cancelling the upload',
+    removing: { one: 'Removing 1 file from the queue…', other: 'Removing {count} files from the queue…' },
+    ending: 'One moment…',
+    ends: {
+      nothing: 'Upload cancelled: nothing was added to the archive.',
+      files: { one: 'Upload cancelled. 1 file was already on Telegram and stays in the archive.', other: 'Upload cancelled. {count} files were already on Telegram and stay in the archive.' },
+      folders: 'Upload cancelled. A few folders already created stay in the archive, without the files.',
+      later: 'Cancelling was interrupted: it ends when the archive is opened next.',
+    },
+  },
   saved: {
     title: 'Import from Saved Messages',
     text: 'The originals stay on Telegram',

@@ -37,6 +37,8 @@ pub struct Snapshot {
     pub check: Option<CheckState>,
     /// Files of the Saved Messages being brought in, until all are.
     pub saved: Option<crate::vault::SavedProgress>,
+    /// Uploads whose files are still being read, or taken back (#139).
+    pub reading: Vec<crate::vault::ReadingImport>,
     /// The newest of the files that came by themselves and wait for a name.
     pub saved_new: Option<i64>,
     /// TDLib connection: `Ready`, `Updating`, `Connecting`, `WaitingForNetwork`.
@@ -97,6 +99,7 @@ impl Snapshot {
             checkpointing: false,
             check: None,
             saved: None,
+            reading: Vec::new(),
             saved_new: None,
             connection: format!("{:?}", session.connection()),
             account_id: session.account_id(),
@@ -125,6 +128,7 @@ impl Snapshot {
             checkpointing: false,
             check: None,
             saved: None,
+            reading: Vec::new(),
             saved_new: None,
             connection: "Unknown".into(),
             account_id: None,
