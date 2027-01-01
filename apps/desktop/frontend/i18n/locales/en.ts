@@ -1308,6 +1308,7 @@ export const en = {
     archive_in_use: 'This archive is already open in another GramVault window.',
     archive_title_invalid: 'The archive name is empty or too long (at most {max} characters).',
     saved_messages_off: 'Reading the Saved Messages is off: turn it on in Settings, Account.',
+    chats_off: 'Importing from chats is off: turn it on in Settings, Account.',
     no_saved_channel: 'No channel is saved: choose one.',
     channel_not_archive: 'This channel has other messages and no GramVault archive: choose an empty channel or create a new one.',
     channel_many_archives: 'This channel holds more than one archive and cannot be opened from the app.',

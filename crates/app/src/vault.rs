@@ -59,7 +59,8 @@ mod saved;
 mod scripted;
 pub(crate) use queued_download::DownloadRunner;
 pub(crate) use saved::SavedImport;
-pub use saved::{AutoSaved, SavedChoice, SavedProgress};
+pub(crate) use saved::{Allowed, Source};
+pub use saved::{AutoSaved, Origin, SavedChoice, SavedProgress};
 pub use scripted::Uploaded;
 mod transfer;
 pub(crate) mod watched;
@@ -263,7 +264,7 @@ pub struct LiveVault {
 #[derive(Default)]
 struct SavedQueue {
     /// By the message each is a file of.
-    operations: std::collections::HashMap<gramvault_domain::OperationId, i64>,
+    operations: std::collections::HashMap<gramvault_domain::OperationId, Origin>,
     paused: bool,
 }
 

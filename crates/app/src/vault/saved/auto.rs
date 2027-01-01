@@ -158,10 +158,14 @@ impl LiveVault {
         };
         auto.after = auto.after.max(look.newest.unwrap_or(0));
         for mut file in look.found {
-            let chosen = |item: &Item| item.message == file.message && item.active();
+            let origin = Origin {
+                chat: None,
+                message: file.message,
+            };
+            let chosen = |item: &Item| item.origin() == origin && item.active();
             if auto.has(file.message)
                 || import.noted.items.iter().any(chosen)
-                || self.has_saved(import, file.message).await?
+                || self.has_saved(import, origin).await?
             {
                 continue;
             }
@@ -192,7 +196,7 @@ impl LiveVault {
         import: &mut SavedImport,
         before: Option<i64>,
     ) -> Result<Value, LiveError> {
-        let account = self.know_chat(live, import).await?;
+        let account = self.know_chat(live, import, None).await?;
         ask(live, saved::history(account, before)).await
     }
 }

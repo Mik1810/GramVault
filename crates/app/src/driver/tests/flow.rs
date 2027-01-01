@@ -1,6 +1,6 @@
 //! The whole driver over a scripted Telegram: what is answered, how many
 //! times and in what order (#123).
-use super::telegram::{CHAT, Copies, Telegram};
+use super::telegram::{CHAT, Copies, FRIENDS, Telegram};
 use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
@@ -14,6 +14,7 @@ use crate::{
 use gramvault_catalog::outbox::{DataPlan, Intention};
 use gramvault_domain::{BlobId, LogicalName, OperationId, Revision, VersionId, commands::Action};
 use gramvault_protocol::scalars::Timestamp;
+use gramvault_telegram::saved::{Kinds, Wanted};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -2681,7 +2682,7 @@ impl Window {
         self.read_saved(true).await;
         let (mut files, mut before) = (Vec::new(), before);
         for _ in 0..30 {
-            let page = self.ask(Command::SavedFiles { before }).await.unwrap();
+            let page = self.ask(saved_files(before)).await.unwrap();
             files.extend(page["files"].as_array().unwrap().clone());
             before = page["next"].as_i64();
             if before.is_none() {
@@ -2717,6 +2718,7 @@ impl Window {
         let name = |name: &&str| gramvault_domain::LogicalName::new(*name).unwrap();
         self.ask(Command::StartSaved {
             vault_id,
+            chat: None,
             parent,
             own: own.iter().map(name).collect(),
             auto: false,
@@ -2745,6 +2747,7 @@ impl Window {
         let files: Vec<_> = files.collect();
         let start = Command::StartSaved {
             vault_id,
+            chat: None,
             parent: None,
             own: vec![gramvault_domain::LogicalName::new("Saved Messages").unwrap()],
             auto: true,
@@ -2849,7 +2852,7 @@ async fn saved_messages_are_listed_from_the_newest_through_short_pages() {
         for at in 0..8 {
             window.telegram.save_file(&format!("{at}.txt"), b"more.");
         }
-        let page = async |before| window.ask(Command::SavedFiles { before }).await;
+        let page = async |before| window.ask(saved_files(before)).await;
         let (mut found, mut before, mut refused) = (Vec::new(), None, 0);
         loop {
             if found.len() == 3 && refused == 0 {
@@ -3299,6 +3302,237 @@ async fn cancelling_an_import_keeps_what_the_archive_has() {
     .await;
 }
 
+/// A page of the Saved Messages, of every kind.
+fn saved_files(before: Option<i64>) -> Command {
+    Command::SavedFiles {
+        chat: None,
+        wanted: Default::default(),
+        before,
+    }
+}
+
+impl Window {
+    async fn read_chats(&self, on: bool) {
+        self.ask(Command::ReadChats { on }).await.unwrap();
+    }
+
+    /// Every file of the group that is asked for, by message.
+    async fn shared(&self, wanted: Wanted) -> Vec<(i64, bool)> {
+        let (chat, mut before, mut found) = (Some(FRIENDS), None, Vec::new());
+        loop {
+            let list = Command::SavedFiles {
+                chat,
+                wanted,
+                before,
+            };
+            let page = self.ask(list).await.unwrap();
+            let files = page["files"].as_array().unwrap().iter();
+            found.extend(files.map(|file| {
+                let message = file["message"].as_i64().unwrap();
+                (message, file["imported"] == true)
+            }));
+            before = page["next"].as_i64();
+            if before.is_none() {
+                return found;
+            }
+        }
+    }
+
+    async fn start_shared(&self, vault_id: VaultId, files: &[(i64, &str)]) -> Value {
+        let files = files
+            .iter()
+            .map(|(message, name)| crate::vault::SavedChoice {
+                message: *message,
+                name: gramvault_domain::LogicalName::new(*name).unwrap(),
+                size: 5,
+            });
+        let start = Command::StartSaved {
+            vault_id,
+            chat: Some(FRIENDS),
+            parent: None,
+            own: vec![gramvault_domain::LogicalName::new("Friends").unwrap()],
+            auto: false,
+            files: files.collect(),
+        };
+        self.ask(start).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_chats_are_read_only_when_the_user_lets_it() {
+    session(async |window| {
+        let vault = window.archive().await;
+        let one = window.telegram.share_file("1.txt", b"one..");
+        let refused = Err(UserError::from(CommandError::ChatsOff));
+        let list = |chat| Command::SavedFiles {
+            chat: Some(chat),
+            wanted: Wanted::default(),
+            before: None,
+        };
+        let pictures = || Command::OpenSavedPictures {
+            chat: Some(FRIENDS),
+            messages: vec![one],
+        };
+        // The other switch is another thing.
+        window.read_saved(true).await;
+        for off in [false, true] {
+            if off {
+                window.read_chats(false).await;
+            }
+            for command in [Command::ListChats, list(FRIENDS), pictures()] {
+                assert_eq!(window.ask(command).await, refused);
+            }
+        }
+        assert_eq!(window.telegram.asked("searchChatMessages"), 0);
+        window.read_chats(true).await;
+        // Neither the Saved Messages nor the archive are among them.
+        let chats = window.ask(Command::ListChats).await.unwrap();
+        let friends = json!({"chat_id":FRIENDS,"title":"Friends","kind":"group","protected":false});
+        assert_eq!(chats["chats"], json!([friends]));
+        assert!(window.ask(list(CHAT)).await.is_err());
+        assert_eq!(window.shared(Wanted::default()).await, [(one, false)]);
+        // What cannot be saved is not there.
+        window.telegram.protect();
+        assert!(window.shared(Wanted::default()).await.is_empty());
+        assert_eq!(window.telegram.asked("viewMessages"), 0);
+        window.read_saved(false).await;
+        assert!(window.ask(Command::ListChats).await.is_ok());
+        let _ = vault;
+    })
+    .await;
+}
+
+/// Messages have the same numbers in two chats.
+#[tokio::test]
+async fn files_of_a_chat_are_not_taken_for_those_of_the_saved_messages() {
+    let mut told = None;
+    let (_, window) = session(async |window| {
+        let vault = window.archive().await;
+        let mine = window.telegram.save_file("mine.txt", b"mine.");
+        let theirs = window.telegram.share_file("theirs.txt", b"other");
+        assert_eq!(mine, theirs);
+        window.read_chats(true).await;
+        window.ask(Command::ListChats).await.unwrap();
+        let chosen = [(theirs, "theirs.txt")];
+        assert_eq!(window.start_shared(vault, &chosen).await["added"], 1);
+        window.saved_ended().await;
+        window.all_uploaded(vault, 1).await;
+        assert!(window.telegram.received(b"other"));
+        assert!(!window.telegram.received(b"mine."));
+        let folder = window.node(vault, "Friends");
+        assert!(folder.is_some());
+        assert_eq!(window.parent(vault, "theirs.txt"), folder);
+        assert_eq!(window.shared(Wanted::default()).await, [(theirs, true)]);
+        assert_eq!(window.start_shared(vault, &chosen).await["added"], 0);
+        let (files, _) = window.saved_page(None).await;
+        assert_eq!(files[0]["imported"], false);
+        // Both at once, in one line.
+        window.telegram.hold_downloads(true);
+        let more = window.telegram.share_file("more.txt", b"more.");
+        window.start_shared(vault, &[(more, "more.txt")]).await;
+        assert_eq!(
+            window.start_saved(vault, &[(mine, "mine.txt")]).await["added"],
+            1
+        );
+        let status = window.saved_status().await;
+        assert_eq!(status["items"][0]["chat"], FRIENDS);
+        assert_eq!(status["items"][1]["chat"], Value::Null);
+        window.saved_downloading().await;
+        told = Some(vault);
+    })
+    .await;
+    let vault = told.unwrap();
+    // One that does not know of the chats finds only what it can read.
+    let notes = std::fs::read_to_string(window.saved_folder(vault).0).unwrap();
+    assert!(!notes.contains("more.txt") && !notes.contains("chat"));
+    window.telegram.hold_downloads(false);
+    window.telegram.forget_chats();
+    reopened(window, async |window| {
+        window.start(vault).await;
+        window.read_saved(true).await;
+        // It waits for the other switch to be told.
+        tokio::time::sleep(READ_POLL * 3).await;
+        assert!(window.node(vault, "more.txt").is_none());
+        window.read_chats(true).await;
+        window.saved_ended().await;
+        window.all_uploaded(vault, 3).await;
+        assert!(window.node(vault, "more.txt").is_some());
+        assert!(window.node(vault, "mine.txt").is_some());
+        assert_eq!(window.saved_copies(vault), 0);
+        let imported = window.shared(Wanted::default()).await;
+        assert!(imported.len() == 2 && imported.iter().all(|(_, imported)| *imported));
+    })
+    .await;
+}
+
+/// Each switch cancels only what comes from there.
+#[tokio::test]
+async fn turning_the_chats_off_leaves_the_saved_messages_going() {
+    session(async |window| {
+        let vault = window.archive().await;
+        window.read_chats(true).await;
+        window.ask(Command::ListChats).await.unwrap();
+        window.telegram.hold_downloads(true);
+        let theirs = window.telegram.share_file("theirs.txt", b"other");
+        window.start_shared(vault, &[(theirs, "theirs.txt")]).await;
+        window.saved_downloading().await;
+        let mine = window.telegram.save_file("mine.txt", b"mine.");
+        window.start_saved(vault, &[(mine, "mine.txt")]).await;
+        window.read_chats(false).await;
+        assert_eq!(window.saved_states().await.len(), 1);
+        window.telegram.hold_downloads(false);
+        window.saved_ended().await;
+        window.all_uploaded(vault, 1).await;
+        assert!(window.node(vault, "mine.txt").is_some());
+        assert!(window.node(vault, "theirs.txt").is_none());
+        assert_eq!(window.saved_copies(vault), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_files_of_a_chat_are_found_by_day_and_kind() {
+    session(async |window| {
+        window.archive().await;
+        window.read_chats(true).await;
+        window.ask(Command::ListChats).await.unwrap();
+        let sent: Vec<i64> = (1..=12)
+            .map(|n| window.telegram.share_file(&format!("{n}.txt"), b"bytes"))
+            .collect();
+        let of = |kinds, since, until| Wanted {
+            kinds,
+            since,
+            until,
+        };
+        let messages = async |wanted| {
+            let found = window.shared(wanted).await.into_iter();
+            found.map(|(message, _)| message).collect::<Vec<_>>()
+        };
+        // Sent one a second, from the first.
+        let found = messages(of(Kinds::All, Some(4), Some(9))).await;
+        assert_eq!(found, sent[3..9].iter().rev().copied().collect::<Vec<_>>());
+        assert_eq!(messages(of(Kinds::Documents, None, None)).await.len(), 12);
+        assert!(messages(of(Kinds::Pictures, None, None)).await.is_empty());
+        // Before the first message of the chat.
+        assert!(messages(of(Kinds::All, None, Some(0))).await.is_empty());
+        // Another list in the middle of one does not mix with it.
+        let page = async |wanted, before| {
+            let chat = Some(FRIENDS);
+            let list = Command::SavedFiles {
+                chat,
+                wanted,
+                before,
+            };
+            window.ask(list).await.unwrap()
+        };
+        let first = page(of(Kinds::Documents, None, None), None).await;
+        let next = first["next"].as_i64();
+        let other = page(of(Kinds::Pictures, None, None), next).await;
+        assert_eq!(other["files"], json!([]));
+    })
+    .await;
+}
+
 /// Nothing is read before the user lets it, nor after they change their mind.
 #[tokio::test]
 async fn the_saved_messages_are_read_only_when_the_user_lets_it() {
@@ -3306,8 +3540,9 @@ async fn the_saved_messages_are_read_only_when_the_user_lets_it() {
         let vault = window.archive().await;
         let one = window.telegram.save_file("1.txt", b"one..");
         let refused = Err(UserError::from(CommandError::SavedMessagesOff));
-        let list = || Command::SavedFiles { before: None };
+        let list = || saved_files(None);
         let pictures = || Command::OpenSavedPictures {
+            chat: None,
             messages: vec![one],
         };
         let resume = || Command::PauseSaved {

@@ -13,6 +13,8 @@ use std::{
 };
 
 pub(super) const ACCOUNT: i64 = 42;
+/// A group of the user, with files of others.
+pub(super) const FRIENDS: i64 = -555;
 pub(super) const CHAT: i64 = -1_000_000_000_001;
 const GROUP: i64 = 1;
 
@@ -46,6 +48,12 @@ struct Message {
 struct State {
     /// The Saved Messages: the content of each, by id.
     saved: BTreeMap<i64, Value>,
+    /// The same of the group.
+    friends: BTreeMap<i64, Value>,
+    /// TDLib knows the group in this session.
+    met: bool,
+    /// Its files cannot be saved.
+    protected: bool,
     /// The next requests of this kind are refused, for these seconds.
     flood: Option<(&'static str, u32)>,
     files_root: PathBuf,
@@ -103,12 +111,30 @@ impl State {
         value
     }
 
+    /// The messages of a chat that is not the archive's.
+    fn others(&self, chat: &Value) -> Option<&BTreeMap<i64, Value>> {
+        match chat.as_i64()? {
+            ACCOUNT => Some(&self.saved),
+            FRIENDS if self.met => Some(&self.friends),
+            _ => None,
+        }
+    }
+
     fn saved_message(&self, id: i64) -> Value {
-        let mut content = self.saved[&id].clone();
+        self.other_message(ACCOUNT, id)
+    }
+
+    fn other_message(&self, chat: i64, id: i64) -> Value {
+        let all = if chat == ACCOUNT {
+            &self.saved
+        } else {
+            &self.friends
+        };
+        let mut content = all[&id].clone();
         if let Some(file) = content["document"]["document"].as_i64() {
             content["document"]["document"] = self.file(file);
         }
-        json!({"@type":"message","id":id,"chat_id":ACCOUNT,"date":id >> 20,"can_be_saved":true,
+        json!({"@type":"message","id":id,"chat_id":chat,"date":id >> 20,"can_be_saved":chat == ACCOUNT || !self.protected,
             "content":content})
     }
 
@@ -192,7 +218,26 @@ impl State {
             "createPrivateChat" if request["user_id"] == ACCOUNT => json!({"@type":"chat",
                 "id":ACCOUNT,"title":"Me","positions":[],
                 "type":{"@type":"chatTypePrivate","user_id":ACCOUNT}}),
-            "searchChatMessages" if request["chat_id"] == ACCOUNT => {
+            "getChat" if request["chat_id"] == FRIENDS && self.met => friends(),
+            "getChat" if request["chat_id"] == FRIENDS => missing(),
+            "loadChats" => {
+                let first = !std::mem::replace(&mut self.met, true);
+                match first {
+                    true => return vec![ok(), json!({"@type":"updateNewChat","chat":friends()})],
+                    false => missing(),
+                }
+            }
+            "getChatMessageByDate" => {
+                let chat = request["chat_id"].as_i64().unwrap();
+                let date = request["date"].as_i64().unwrap();
+                let all = self.others(&request["chat_id"]).unwrap();
+                match all.range(..(date + 1) << 20).next_back() {
+                    Some((id, _)) => self.other_message(chat, *id),
+                    None => missing(),
+                }
+            }
+            "searchChatMessages" if self.others(&request["chat_id"]).is_some() => {
+                let chat = request["chat_id"].as_i64().unwrap();
                 let from = request["from_message_id"].as_i64().unwrap();
                 let kinds: &[&str] = match request["filter"]["@type"].as_str().unwrap() {
                     "searchMessagesFilterDocument" => &["messageDocument"],
@@ -202,23 +247,31 @@ impl State {
                         &["messageVoiceNote", "messageVideoNote"]
                     }
                     "searchMessagesFilterAnimation" => &["messageAnimation"],
+                    "searchMessagesFilterVideoNote" => &["messageVideoNote"],
+                    "searchMessagesFilterVoiceNote" => &["messageVoiceNote"],
                     other => panic!("the scripted Telegram does not know {other}"),
                 };
                 let wanted = |content: &Value| kinds.iter().any(|kind| content["@type"] == *kind);
-                let ids = (self.saved.iter().rev())
+                let all = self.others(&request["chat_id"]).unwrap();
+                let ids = (all.iter().rev())
                     .filter(|(id, content)| (from == 0 || **id < from) && wanted(content))
                     .map(|(id, _)| *id);
                 // Fewer than asked for, as Telegram may do.
                 let ids: Vec<i64> = ids.take(3).collect();
                 let next = ids.last().copied().unwrap_or(0);
-                let found: Vec<Value> = ids.iter().map(|id| self.saved_message(*id)).collect();
+                let found: Vec<Value> =
+                    ids.iter().map(|id| self.other_message(chat, *id)).collect();
                 json!({"@type":"foundChatMessages","total_count":found.len(),"messages":found,
                     "next_from_message_id":next})
             }
-            "getMessage" if request["chat_id"] == ACCOUNT => match request["message_id"].as_i64() {
-                Some(id) if self.saved.contains_key(&id) => self.saved_message(id),
-                _ => missing(),
-            },
+            "getMessage" if self.others(&request["chat_id"]).is_some() => {
+                let chat = request["chat_id"].as_i64().unwrap();
+                let all = self.others(&request["chat_id"]).unwrap();
+                match request["message_id"].as_i64() {
+                    Some(id) if all.contains_key(&id) => self.other_message(chat, id),
+                    _ => missing(),
+                }
+            }
             "getChatHistory" if request["chat_id"] == ACCOUNT => {
                 let from = request["from_message_id"].as_i64().unwrap();
                 let ids = self
@@ -362,6 +415,12 @@ impl State {
     }
 }
 
+fn friends() -> Value {
+    json!({"@type":"chat","id":FRIENDS,"title":"Friends",
+        "type":{"@type":"chatTypeBasicGroup","basic_group_id":555},
+        "positions":[{"list":{"@type":"chatListMain"},"order":"7"}]})
+}
+
 fn connection(state: &str) -> Value {
     json!({"@type":"updateConnectionState","state":{"@type":state}})
 }
@@ -390,6 +449,9 @@ impl Telegram {
         let telegram = Self {
             state: Arc::new(Mutex::new(State {
                 saved: BTreeMap::new(),
+                friends: BTreeMap::new(),
+                met: false,
+                protected: false,
                 flood: None,
                 files_root: PathBuf::new(),
                 files: BTreeMap::new(),
@@ -532,6 +594,29 @@ impl Telegram {
 
     /// A message with a file in the Saved Messages. Gives its id.
     pub(super) fn save_file(&self, name: &str, bytes: &[u8]) -> i64 {
+        let content = self.document(name, bytes);
+        self.save(content)
+    }
+
+    /// The same in the group, where messages are numbered from the start too.
+    pub(super) fn share_file(&self, name: &str, bytes: &[u8]) -> i64 {
+        let content = self.document(name, bytes);
+        let mut state = self.lock();
+        let id = state.friends.keys().last().copied().unwrap_or(0) + (1 << 20);
+        state.friends.insert(id, content);
+        id
+    }
+
+    pub(super) fn protect(&self) {
+        self.lock().protected = true;
+    }
+
+    /// TDLib starts again, and knows no chat until it loads the lists.
+    pub(super) fn forget_chats(&self) {
+        self.lock().met = false;
+    }
+
+    fn document(&self, name: &str, bytes: &[u8]) -> Value {
         let file = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let whole = File {
             bytes: bytes.to_vec(),
@@ -539,9 +624,9 @@ impl Telegram {
             wanted: false,
         };
         self.lock().files.insert(file, whole);
-        self.save(json!({"@type":"messageDocument",
+        json!({"@type":"messageDocument",
             "document":{"@type":"document","file_name":name,"document":file},
-            "caption":{"@type":"formattedText","text":""}}))
+            "caption":{"@type":"formattedText","text":""}})
     }
 
     /// One without a file.
@@ -624,7 +709,6 @@ impl Telegram {
         }
     }
 
-    /// How many requests of this kind were made so far.
     /// Whether any document in the channel has these bytes in it.
     #[cfg(windows)]
     pub(super) fn holds(&self, bytes: &[u8]) -> bool {
@@ -633,6 +717,14 @@ impl Telegram {
         files.any(|file| file.bytes.windows(bytes.len()).any(|found| found == bytes))
     }
 
+    /// Whether the archive's channel has a document with just these bytes.
+    pub(super) fn received(&self, bytes: &[u8]) -> bool {
+        let state = self.lock();
+        let mut files = state.messages.values().filter_map(|message| message.file);
+        files.any(|file| state.files[&file].bytes == bytes)
+    }
+
+    /// How many requests of this kind were made so far.
     pub(super) fn asked(&self, kind: &str) -> usize {
         self.lock()
             .log

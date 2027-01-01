@@ -11,6 +11,7 @@ use crate::{
         RemoteUpdate, VerifyRequest,
     },
     session::{Destination, SessionError},
+    vault::Origin,
 };
 use gramvault_catalog::{VaultRecord, VaultSeed, outbox::FailureCode};
 use gramvault_domain::{OperationId, VaultId};
@@ -57,8 +58,9 @@ pub struct TdDocuments<'a> {
     /// documents sent only once opened with `key`, so without it none is.
     encrypted: bool,
     key: Option<Arc<ArchiveKey>>,
-    /// The uploads whose file is already in a message of the Saved Messages.
-    originals: HashMap<OperationId, i64>,
+    /// The uploads whose file is already in a message of the Saved Messages,
+    /// or of another chat.
+    originals: HashMap<OperationId, Origin>,
 }
 
 /// How a request to send ended.
@@ -126,9 +128,9 @@ impl<'a> TdDocuments<'a> {
         self
     }
 
-    /// Files that Telegram copies from the Saved Messages by itself, instead
-    /// of having them uploaded. What is encrypted is another file.
-    pub fn with_originals(mut self, originals: HashMap<OperationId, i64>) -> Self {
+    /// Files that Telegram copies from another chat by itself, instead of
+    /// having them uploaded. What is encrypted is another file.
+    pub fn with_originals(mut self, originals: HashMap<OperationId, Origin>) -> Self {
         if !self.encrypted {
             self.originals = originals;
         }
@@ -485,11 +487,13 @@ impl<'a> TdDocuments<'a> {
         operation: OperationId,
         size: u64,
     ) -> Option<Original> {
-        let message = *self.originals.get(&operation)?;
+        let Origin { chat, message } = *self.originals.get(&operation)?;
         let account = self.destination.selection().account_id;
         // Unknown to TDLib until it is asked for, after a restart.
-        query(live, saved::open_chat(account)).await.ok()?;
-        let answer = query(live, saved::message(account, message)).await.ok()?;
+        let known = chat.map_or_else(|| saved::open_chat(account), saved::known_chat);
+        query(live, known).await.ok()?;
+        let chat = chat.unwrap_or(account);
+        let answer = query(live, saved::message(chat, message)).await.ok()?;
         let file = saved::file_of(answer.payload())?;
         let document = &answer.payload()["content"]["document"]["document"];
         (file.kind == SavedKind::Document && file.size == size).then_some(())?;

@@ -11,7 +11,7 @@ use crate::session::{
 use gramvault_platform::credentials::Credentials;
 use gramvault_protocol::scalars::RemoteLocator;
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge, Parameters};
-use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary};
+use gramvault_telegram::chats::{ChannelDirectory, ChannelSummary, ChatSummary};
 use gramvault_telegram::client::{Client, Options};
 use gramvault_telegram::requests::{Error, Request, Response};
 use gramvault_telegram::updates::{Observation, ObservationKind, ObservationSink};
@@ -23,6 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
+
+/// `loadChats` rounds of 200 chats at most for the two lists.
+const CHAT_LOADS: usize = 50;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LiveError {
@@ -639,6 +642,27 @@ impl LiveSession {
             self.directory.load_finished(result)?;
         }
         Ok(())
+    }
+
+    /// Loads every chat of the account, in both lists. loadChats answers
+    /// before all the chats it loads have arrived as updates: it is asked
+    /// until TDLib says the lists are complete, then the updates still queued
+    /// are taken.
+    pub(crate) async fn load_chats(&mut self) -> Result<(), LiveError> {
+        for _ in 0..CHAT_LOADS {
+            if self.channels_complete() {
+                break;
+            }
+            self.load_more_channels().await?;
+        }
+        self.observe_until(Duration::from_millis(300), |_| false)
+            .await?;
+        Ok(())
+    }
+
+    /// The chats loaded, in the order of the user.
+    pub(crate) fn chats(&self) -> Vec<ChatSummary> {
+        self.directory.all()
     }
 
     pub async fn select_channel(

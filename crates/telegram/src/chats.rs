@@ -1,6 +1,6 @@
 //! Ordered chat discovery from loadChats/updates, including the archive.
 use crate::requests::{Error, Request};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -16,6 +16,8 @@ struct WireChat {
     #[serde(rename = "type")]
     kind: Value,
     positions: Vec<Value>,
+    #[serde(default)]
+    has_protected_content: bool,
 }
 
 #[derive(Clone)]
@@ -29,9 +31,36 @@ impl fmt::Debug for ChannelSummary {
     }
 }
 
+/// What a chat is, for who chooses one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatKind {
+    Private,
+    Group,
+    Channel,
+}
+
+/// A chat whose files can be looked at.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ChatSummary {
+    pub chat_id: i64,
+    /// Empty for an account that was deleted.
+    pub title: String,
+    pub kind: ChatKind,
+    /// Its files cannot be saved.
+    pub protected: bool,
+}
+impl fmt::Debug for ChatSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ChatSummary([REDACTED])")
+    }
+}
+
 struct Record {
     title: String,
-    is_channel: bool,
+    /// None for a secret chat, that only its device can read.
+    kind: Option<ChatKind>,
+    protected: bool,
     supergroup_id: Option<i64>,
 }
 
@@ -84,11 +113,15 @@ impl ChannelDirectory {
                 {
                     return Err(Error::InvalidEnvelope);
                 }
-                let is_channel = match chat.kind["@type"].as_str() {
-                    Some("chatTypeSupergroup") => chat.kind["is_channel"]
-                        .as_bool()
-                        .ok_or(Error::InvalidEnvelope)?,
-                    Some("chatTypePrivate" | "chatTypeBasicGroup" | "chatTypeSecret") => false,
+                let kind = match chat.kind["@type"].as_str() {
+                    Some("chatTypeSupergroup") => match chat.kind["is_channel"].as_bool() {
+                        Some(true) => Some(ChatKind::Channel),
+                        Some(false) => Some(ChatKind::Group),
+                        None => return Err(Error::InvalidEnvelope),
+                    },
+                    Some("chatTypePrivate") => Some(ChatKind::Private),
+                    Some("chatTypeBasicGroup") => Some(ChatKind::Group),
+                    Some("chatTypeSecret") => None,
                     _ => return Err(Error::InvalidEnvelope),
                 };
                 let supergroup_id = chat.kind["supergroup_id"].as_i64().filter(|id| *id > 0);
@@ -99,7 +132,8 @@ impl ChannelDirectory {
                     chat.id,
                     Record {
                         title: chat.title,
-                        is_channel,
+                        kind,
+                        protected: chat.has_protected_content,
                         supergroup_id,
                     },
                 );
@@ -138,9 +172,35 @@ impl ChannelDirectory {
                     chat.title = title.into();
                 }
             }
+            Some("updateChatHasProtectedContent") => {
+                let id = update["chat_id"].as_i64().ok_or(Error::InvalidEnvelope)?;
+                let protected =
+                    (update["has_protected_content"].as_bool()).ok_or(Error::InvalidEnvelope)?;
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.protected = protected;
+                }
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Every chat in the lists of the user, in their order, but for the
+    /// secret ones.
+    pub fn all(&self) -> Vec<ChatSummary> {
+        let mut seen = HashSet::new();
+        let ids = self.ordered.iter().map(|(_, _, Reverse(id))| *id);
+        ids.filter(|id| seen.insert(*id))
+            .filter_map(|chat_id| {
+                let chat = self.chats.get(&chat_id)?;
+                Some(ChatSummary {
+                    chat_id,
+                    title: chat.title.clone(),
+                    kind: chat.kind?,
+                    protected: chat.protected,
+                })
+            })
+            .collect()
     }
 
     fn position(&mut self, id: i64, position: &Value) -> Result<(), Error> {
@@ -177,7 +237,7 @@ impl ChannelDirectory {
         self.chats
             .values()
             .filter(|chat| {
-                chat.is_channel
+                chat.kind == Some(ChatKind::Channel)
                     && !chat
                         .supergroup_id
                         .is_some_and(|group| self.created.contains(&group))
@@ -194,7 +254,7 @@ impl ChannelDirectory {
         }
         let owned = |id: &i64| {
             self.chats.get(id).filter(|chat| {
-                chat.is_channel
+                chat.kind == Some(ChatKind::Channel)
                     && chat
                         .supergroup_id
                         .is_some_and(|group| self.created.contains(&group))
@@ -342,6 +402,53 @@ mod tests {
             .observe(&status(-10, json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":true}})))
             .unwrap();
         assert!(directory.page(0, 10).unwrap().is_empty());
+    }
+    #[test]
+    fn every_chat_but_the_secret_ones_is_listed_in_the_order_of_the_user() {
+        let mut directory = ChannelDirectory::default();
+        let mut add = |id: i64, order: &str, list: &str, kind: Value| {
+            let mut one = chat(id, order, list);
+            one["chat"]["type"] = kind;
+            directory.observe(&one).unwrap();
+        };
+        let group = |channel: bool| json!({"@type":"chatTypeSupergroup","supergroup_id":9,"is_channel":channel});
+        add(
+            5,
+            "10",
+            "chatListMain",
+            json!({"@type":"chatTypePrivate","user_id":5}),
+        );
+        add(
+            -6,
+            "40",
+            "chatListMain",
+            json!({"@type":"chatTypeBasicGroup","basic_group_id":6}),
+        );
+        add(-7, "50", "chatListArchive", group(false));
+        add(-8, "30", "chatListMain", group(true));
+        add(
+            -9,
+            "60",
+            "chatListMain",
+            json!({"@type":"chatTypeSecret","secret_chat_id":9,"user_id":5}),
+        );
+        // Left: in no list any more.
+        add(-10, "0", "chatListMain", group(true));
+        directory
+            .observe(&json!({"@type":"updateChatHasProtectedContent","chat_id":-8,"has_protected_content":true}))
+            .unwrap();
+        let all = directory.all();
+        let found: Vec<_> = (all.iter())
+            .map(|chat| (chat.chat_id, chat.kind, chat.protected))
+            .collect();
+        let expected = [
+            (-6, ChatKind::Group, false),
+            (-8, ChatKind::Channel, true),
+            (5, ChatKind::Private, false),
+            (-7, ChatKind::Group, false),
+        ];
+        assert_eq!(found, expected);
+        assert!(!format!("{all:?}").contains("private title"));
     }
     #[test]
     fn owned_channels_without_a_list_position_are_still_offered() {

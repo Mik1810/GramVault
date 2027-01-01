@@ -469,10 +469,10 @@ impl Pictures {
     }
 }
 
-/// The pictures of the files in some Saved Messages, by message.
-fn saved_found(messages: &[Value], account: i64) -> Vec<Found<i64>> {
+/// The pictures of the files in some messages of a chat, by message.
+fn saved_found(messages: &[Value], chat: i64) -> Vec<Found<i64>> {
     (messages.iter())
-        .filter(|message| message["chat_id"].as_i64() == Some(account))
+        .filter(|message| message["chat_id"].as_i64() == Some(chat))
         .filter_map(|message| {
             let (file, mini) = saved::picture_of(message)?;
             picture(message["id"].as_i64()?, file, mini)
@@ -482,11 +482,9 @@ fn saved_found(messages: &[Value], account: i64) -> Vec<Found<i64>> {
 
 impl Pictures<i64> {
     /// Looks for the pictures of the files in `messages` of the Saved
-    /// Messages. Telegram has them already, so also with an encrypted archive.
-    pub(crate) fn open_saved(&self, live: &mut LiveSession, account: i64, messages: Vec<i64>) {
-        self.bring(live, account, messages, move |found| {
-            saved_found(found, account)
-        });
+    /// Messages, whose chat is the account's, or of another chat. Telegram has them already, so also with an encrypted archive.
+    pub(crate) fn open_saved(&self, live: &mut LiveSession, chat: i64, messages: Vec<i64>) {
+        self.bring(live, chat, messages, move |found| saved_found(found, chat));
     }
 }
 

@@ -13,7 +13,9 @@ use crate::recovery::{
 use crate::stream::{OpenStream, Player};
 use crate::transfer_progress::{Direction, TransferProgress};
 use crate::user_error::UserError;
-use crate::vault::{Batch, CopyCheck, DownloadRunner, LiveVault, SavedImport, checkpoint_json};
+use crate::vault::{
+    Allowed, Batch, CopyCheck, DownloadRunner, LiveVault, SavedImport, Source, checkpoint_json,
+};
 use gramvault_domain::{JobId, NodeId, Revision, VaultId, VersionId};
 use gramvault_protocol::crypto::{ArchiveKey, ExposeSecret, SecretString};
 use gramvault_telegram::auth::{AuthInput, AuthKind, Challenge};
@@ -147,8 +149,8 @@ struct Ongoing<I> {
     downloads: DownloadRunner,
     /// What comes from the Saved Messages; None without an archive.
     saved: Option<SavedImport>,
-    /// Whether the user lets those be read; None until the window says it.
-    read_saved: Option<bool>,
+    /// What of it the user lets be read.
+    allowed: Allowed,
     /// Where the new ones go by themselves, if they do.
     auto_saved: Option<crate::vault::AutoSaved>,
     work: Work,
@@ -199,7 +201,7 @@ pub async fn run<I>(
         reads: Reads::default(),
         downloads: DownloadRunner::default(),
         saved: None,
-        read_saved: None,
+        allowed: Allowed::default(),
         auto_saved: None,
         work: Work::default(),
         shown: None,
@@ -275,7 +277,7 @@ async fn drive<I>(
             reads,
             downloads,
             saved,
-            read_saved,
+            allowed,
             auto_saved,
             work,
             shown,
@@ -422,20 +424,21 @@ async fn drive<I>(
                 }
             }
             saved_ready = false;
-            if let (Some(open), Some(import), Some(on)) =
-                (vault.as_ref(), saved.as_mut(), *read_saved)
+            if let (Some(open), Some(import)) = (vault.as_ref(), saved.as_mut())
                 && import.active()
+                && import.told(*allowed)
                 && channel_check.due(open.vault(), Instant::now()) != Some(CheckKind::Startup)
             {
                 // Left by an archive that was closed when it was turned off.
-                let refused = if import.refused(!on) {
-                    let refused = open.refuse_saved(live, import).await;
-                    *work = Work::of(Some(open)).await;
-                    sink.catalog_changed();
-                    refused
-                } else {
-                    Ok(())
-                };
+                let mut refused = Ok(());
+                for source in [Source::SavedMessages, Source::Chats] {
+                    let off = allowed.of(source) == Some(false);
+                    if refused.is_ok() && import.refused(source, off) {
+                        refused = open.refuse_saved(live, import, source).await;
+                        *work = Work::of(Some(open)).await;
+                        sink.catalog_changed();
+                    }
+                }
                 let step = match refused {
                     Ok(()) => open.step_saved(live, import).await,
                     Err(error) => Err(error),
@@ -458,7 +461,7 @@ async fn drive<I>(
                 }
             }
             if let (Some(open), Some(import), true) =
-                (vault.as_ref(), saved.as_mut(), read_saved.is_some())
+                (vault.as_ref(), saved.as_mut(), allowed.saved.is_some())
                 && channel_check.due(open.vault(), Instant::now()) != Some(CheckKind::Startup)
             {
                 match open.watch_saved(live, import, *auto_saved).await {

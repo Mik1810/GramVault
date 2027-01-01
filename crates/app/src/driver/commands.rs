@@ -4,9 +4,6 @@
 use super::*;
 use crate::vault::ExportJob;
 
-/// `loadChats` rounds of 200 chats at most for one channel list.
-const CHANNEL_LOADS: usize = 50;
-
 /// The nodes an edit applies to: `node`, the selected `nodes`, or both,
 /// each once and in order.
 pub(super) fn selection(
@@ -51,7 +48,7 @@ pub(super) async fn serve<I>(
         reads,
         downloads,
         saved,
-        read_saved,
+        allowed,
         auto_saved,
         work,
         shown,
@@ -68,12 +65,16 @@ pub(super) async fn serve<I>(
         sink.finished(id, label, Err(UserError::from(CommandError::Offline)));
         return None;
     }
-    if command.reads_saved() && *read_saved != Some(true) {
-        sink.finished(
-            id,
-            label,
-            Err(UserError::from(CommandError::SavedMessagesOff)),
-        );
+    if let Some(error) = command.kept_out(*allowed) {
+        sink.finished(id, label, Err(UserError::from(error)));
+        return None;
+    }
+    // The messages of an archive are its own files, in pieces or encrypted.
+    let archive = live.saved_selection().map(|selection| selection.chat_id);
+    if let Some(Some(chat)) = command.reads_chat()
+        && archive == Some(chat)
+    {
+        sink.finished(id, label, Err(UserError::from(CommandError::NotAsked)));
         return None;
     }
     // Another archive or the end of the session: what goes on in this one is
@@ -208,15 +209,25 @@ pub(super) async fn serve<I>(
             });
             sink.finished(id, label, outcome);
         }
-        Command::ReadSaved { on, auto } => {
-            *read_saved = Some(on);
-            *auto_saved = auto.filter(|_| on);
+        Command::ReadSaved { .. } | Command::ReadChats { .. } => {
+            let (source, on) = match command {
+                Command::ReadSaved { on, auto } => {
+                    allowed.saved = Some(on);
+                    *auto_saved = auto.filter(|_| on);
+                    (Source::SavedMessages, on)
+                }
+                Command::ReadChats { on } => {
+                    allowed.chats = Some(on);
+                    (Source::Chats, on)
+                }
+                _ => unreachable!("only these two come here"),
+            };
             let mut outcome = Ok(Value::Null);
             if let (Some(open), Some(import)) = (vault.as_ref(), saved.as_mut())
-                && import.refused(!on)
+                && import.refused(source, !on)
             {
                 let before = live.leave_when_offline(true);
-                let done = open.refuse_saved(live, import).await;
+                let done = open.refuse_saved(live, import, source).await;
                 live.leave_when_offline(before);
                 // Tried again beside the other commands.
                 outcome = done.map(|()| Value::Null).map_err(UserError::from);
@@ -225,10 +236,10 @@ pub(super) async fn serve<I>(
             }
             sink.finished(id, label, outcome);
         }
-        Command::OpenSavedPictures { messages } => {
+        Command::OpenSavedPictures { chat, messages } => {
             let outcome = match (live.session().account_id(), sink.saved_pictures()) {
                 (Some(account), Some(pictures)) => {
-                    pictures.open_saved(live, account, messages);
+                    pictures.open_saved(live, chat.unwrap_or(account), messages);
                     Ok(Value::Null)
                 }
                 _ => Err(UserError::from(CommandError::NoVault)),
@@ -428,19 +439,30 @@ async fn saved_command(
         return Err(CommandError::VaultChanged.into());
     }
     let done = match command {
-        Command::SavedFiles { before } => open.saved_files(live, import, before).await,
+        Command::SavedFiles {
+            chat,
+            wanted,
+            before,
+        } => open.saved_files(live, import, chat, wanted, before).await,
         Command::StartSaved {
+            chat,
             parent,
             own,
             auto,
             files,
             ..
-        } => open.start_saved(import, files, parent, &own, auto).await,
+        } => {
+            let start = open.start_saved(import, chat, files, parent, &own, auto);
+            start.await
+        }
         Command::PauseSaved { paused, .. } => {
             let done = open.pause_saved(live, import, paused).await;
             done.map(|()| Value::Null)
         }
-        Command::CancelSaved { .. } => open.cancel_saved(live, import).await.map(|()| Value::Null),
+        Command::CancelSaved { .. } => {
+            let done = open.cancel_saved(live, import, None).await;
+            done.map(|()| Value::Null)
+        }
         command => {
             let mut view = match command {
                 Command::NewSaved { .. } => import.new_files(),
@@ -484,18 +506,7 @@ async fn execute(
         }
         Command::ListChannels { offset, limit } => {
             connected(live).await?;
-            // loadChats answers before all the chats it loads have arrived as
-            // updates: load until TDLib says the lists are complete, then take
-            // the updates still queued.
-            for _ in 0..CHANNEL_LOADS {
-                if live.channels_complete() {
-                    break;
-                }
-                live.load_more_channels().await.map_err(UserError::from)?;
-            }
-            live.observe_until(Duration::from_millis(300), |_| false)
-                .await
-                .map_err(UserError::from)?;
+            live.load_chats().await.map_err(UserError::from)?;
             let page = live.channel_page(offset, limit).map_err(UserError::from)?;
             // The titles name the archive folders in File Explorer (#52),
             // also offline later. Best effort: a failure changes nothing here.
@@ -515,6 +526,23 @@ async fn execute(
             Ok(
                 json!({"channels": channels, "complete": live.channels_complete(), "not_owned": live.channels_not_owned()}),
             )
+        }
+        Command::ListChats => {
+            live.load_chats().await.map_err(UserError::from)?;
+            let account = live.session().account_id();
+            let mut kept_out: std::collections::HashSet<i64> = account.into_iter().collect();
+            kept_out.extend(live.saved_selection().map(|selection| selection.chat_id));
+            if let Some(account) = account {
+                let archives = crate::mirror::archives(data_root, account);
+                let archives = archives.map_err(|error| {
+                    tracing::warn!(event = "archives_not_listed", error = %error);
+                });
+                let archives = archives.unwrap_or_default().into_iter();
+                kept_out.extend(archives.map(|archive| archive.chat_id));
+            }
+            let mut chats = live.chats();
+            chats.retain(|chat| !kept_out.contains(&chat.chat_id));
+            Ok(json!({ "chats": chats }))
         }
         Command::SelectChannel { chat_id, vault_id } => {
             if let Some(open) = vault.take() {

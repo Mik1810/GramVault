@@ -663,15 +663,17 @@ pub async fn take_saved_picture(
     Ok(tauri::ipc::Response::new(picture.unwrap_or_default()))
 }
 
-/// Looks for the small pictures of the files in some Saved Messages.
+/// Looks for the small pictures of the files in some messages of `chat`, or
+/// of the Saved Messages.
 #[tauri::command]
 pub async fn open_saved_pictures(
     state: tauri::State<'_, LiveState>,
+    chat: Option<i64>,
     messages: Vec<i64>,
 ) -> Result<serde_json::Value, UserError> {
     state
         .core
-        .request(Command::OpenSavedPictures { messages })
+        .request(Command::OpenSavedPictures { chat, messages })
         .await?;
     let listed = state.core.saved_pictures.clone().listed().await;
     listed.ok_or_else(|| UserError::new(Code::TelegramSlow))

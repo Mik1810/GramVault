@@ -324,14 +324,26 @@ pub enum Command {
         #[serde(default)]
         auto: Option<crate::vault::AutoSaved>,
     },
+    /// Whether the user lets GramVault read the chats they choose: the same as
+    /// `ReadSaved`, for `ListChats` and the commands with a `chat`.
+    ReadChats {
+        on: bool,
+    },
+    /// Every chat a file can come from, in the order of the user: not the
+    /// secret ones, the Saved Messages and the archives this PC knows.
+    ListChats,
     /// The files found by themselves, that wait for the window to name them
     /// and to start their import with `auto`.
     NewSaved {
         vault_id: VaultId,
     },
-    /// Files of the user's Saved Messages, newest first, from before the
-    /// message `before`. Reads only.
+    /// Files of the user's Saved Messages, or of `chat`, newest first, from
+    /// before the message `before`. Reads only, and marks nothing as read.
     SavedFiles {
+        #[serde(default)]
+        chat: Option<i64>,
+        #[serde(default)]
+        wanted: gramvault_telegram::saved::Wanted,
         #[serde(default)]
         before: Option<i64>,
     },
@@ -339,6 +351,8 @@ pub enum Command {
     /// `OpenPictures` does: the window takes them from
     /// [`DriverSink::saved_pictures`].
     OpenSavedPictures {
+        #[serde(default)]
+        chat: Option<i64>,
         messages: Vec<i64>,
     },
     /// Brings the chosen ones into the archive, below `parent`, beside the
@@ -347,6 +361,9 @@ pub enum Command {
     /// there is none, or at the top itself without names.
     StartSaved {
         vault_id: VaultId,
+        /// Where the messages are; None for the Saved Messages.
+        #[serde(default)]
+        chat: Option<i64>,
         #[serde(default)]
         parent: Option<NodeId>,
         #[serde(default)]
@@ -482,6 +499,8 @@ pub enum CommandError {
     NoDownloads,
     #[error("the user did not let the Saved Messages be read")]
     SavedMessagesOff,
+    #[error("the user did not let their chats be read")]
+    ChatsOff,
     #[error("no channel saved in the profile")]
     NoSavedChannel,
     #[error("channel has other messages and no vault bootstrap")]
@@ -561,6 +580,8 @@ impl Command {
             Self::Exports => "exports",
             Self::CancelExport { .. } => "cancel_export",
             Self::ReadSaved { .. } => "read_saved",
+            Self::ReadChats { .. } => "read_chats",
+            Self::ListChats => "list_chats",
             Self::SavedFiles { .. } => "saved_files",
             Self::OpenSavedPictures { .. } => "open_saved_pictures",
             Self::StartSaved { .. } => "start_saved",
@@ -729,7 +750,7 @@ impl Command {
             {
                 Err(CommandError::NoSelection)
             }
-            Self::OpenSavedPictures { messages }
+            Self::OpenSavedPictures { messages, .. }
                 if messages.is_empty() || messages.len() > crate::previews::MAX_ASKED =>
             {
                 Err(CommandError::NoSelection)
@@ -794,6 +815,7 @@ impl Command {
                 | Self::CancelExport { .. }
                 | Self::CancelImport { .. }
                 | Self::ReadSaved { .. }
+                | Self::ReadChats { .. }
                 | Self::PauseSaved { .. }
                 | Self::CancelSaved { .. }
                 | Self::SavedStatus
@@ -818,16 +840,31 @@ impl Command {
         )
     }
 
-    /// Commands that read the user's Saved Messages, or go on reading them.
-    pub(super) fn reads_saved(&self) -> bool {
-        matches!(
-            self,
-            Self::SavedFiles { .. }
-                | Self::NewSaved { .. }
-                | Self::OpenSavedPictures { .. }
-                | Self::StartSaved { .. }
-                | Self::PauseSaved { paused: false, .. }
-        )
+    /// The chat whose files a command reads: Some(None) for the Saved Messages.
+    pub(super) fn reads_chat(&self) -> Option<Option<i64>> {
+        match self {
+            Self::SavedFiles { chat, .. }
+            | Self::OpenSavedPictures { chat, .. }
+            | Self::StartSaved { chat, .. } => Some(*chat),
+            Self::NewSaved { .. } => Some(None),
+            _ => None,
+        }
+    }
+
+    /// Why a command may not read what it reads, or go on with it.
+    pub(super) fn kept_out(&self, allowed: Allowed) -> Option<CommandError> {
+        let on = |source| allowed.of(source) == Some(true);
+        let source = match self {
+            Self::ListChats => Source::Chats,
+            // Of either: what may not be read is not in the import.
+            Self::PauseSaved { paused: false, .. } if on(Source::Chats) => return None,
+            Self::PauseSaved { paused: false, .. } => Source::SavedMessages,
+            _ => Source::of(self.reads_chat()?),
+        };
+        (!on(source)).then_some(match source {
+            Source::SavedMessages => CommandError::SavedMessagesOff,
+            Source::Chats => CommandError::ChatsOff,
+        })
     }
 
     /// Commands that change the channel or the catalog; the explorer reloads

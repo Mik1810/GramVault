@@ -1280,6 +1280,7 @@ export const it: Messages = {
     archive_in_use: 'Questo archivio è già aperto in un’altra finestra di GramVault.',
     archive_title_invalid: 'Il nome dell’archivio è vuoto o troppo lungo (al massimo {max} caratteri).',
     saved_messages_off: 'La lettura dei Messaggi salvati è disattivata: si attiva in Impostazioni, Account.',
+    chats_off: 'L’importazione dalle chat è disattivata: si attiva in Impostazioni, Account.',
     no_saved_channel: 'Nessun canale salvato: scegline uno.',
     channel_not_archive: 'In questo canale ci sono altri messaggi e nessun archivio GramVault: scegli un canale vuoto o creane uno nuovo.',
     channel_many_archives: 'Questo canale contiene più archivi e non si può aprire dall’app.',

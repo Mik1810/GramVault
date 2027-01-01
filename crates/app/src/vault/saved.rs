@@ -1,10 +1,13 @@
-//! Files of the user's Saved Messages brought into the archive: downloaded
+//! Files of the user's Saved Messages, or of a chat they chose (#144),
+//! brought into the archive: downloaded
 //! one at a time into a folder of ours, then uploaded through the queue as
 //! any other file. The originals are never touched.
 //!
 //! What was chosen is on the disk before anything is downloaded, with every
 //! identifier, in `config/saved-messages.json`: closing the app neither loses
-//! nor repeats a file. The data folder is the account's and the archive's
+//! nor repeats a file. Those of the chats are in `config/chat-imports.json`: a
+//! GramVault that does not know of them would look for their numbers in the
+//! Saved Messages, as each chat counts its messages on its own. The data folder is the account's and the archive's
 //! own, so the notes of another are never read.
 mod auto;
 
@@ -28,7 +31,7 @@ use gramvault_domain::{
 };
 use gramvault_telegram::{
     requests::{Error, ErrorClass, Request},
-    saved::{self, Listing, SavedFile, SavedKind},
+    saved::{self, Listing, SavedFile, SavedKind, Wanted},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,6 +50,45 @@ const TRIES: u32 = 5;
 const TRY_AGAIN: Duration = Duration::from_secs(5);
 /// How often what is still being sent in a pause is asked to stop.
 const STOP_AGAIN: Duration = Duration::from_secs(2);
+
+/// A message with a file: `chat` is None for the Saved Messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Origin {
+    pub chat: Option<i64>,
+    pub message: i64,
+}
+
+/// What the user lets be read, each with a switch of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    SavedMessages,
+    Chats,
+}
+
+impl Source {
+    pub(crate) fn of(chat: Option<i64>) -> Self {
+        match chat {
+            None => Self::SavedMessages,
+            Some(_) => Self::Chats,
+        }
+    }
+}
+
+/// The switches, None until the window tells them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Allowed {
+    pub(crate) saved: Option<bool>,
+    pub(crate) chats: Option<bool>,
+}
+
+impl Allowed {
+    pub(crate) fn of(self, source: Source) -> Option<bool> {
+        match source {
+            Source::SavedMessages => self.saved,
+            Source::Chats => self.chats,
+        }
+    }
+}
 
 /// A file chosen in the window, with the name it gets.
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +114,9 @@ struct Item {
     /// Every identifier of the new file derives from it.
     id: JobId,
     message: i64,
+    /// The chat it is in; None for the Saved Messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<i64>,
     parent: NodeId,
     name: LogicalName,
     size: u64,
@@ -101,6 +146,17 @@ impl Item {
     fn active(&self) -> bool {
         matches!(self.state, State::Waiting | State::Queued)
     }
+
+    fn origin(&self) -> Origin {
+        Origin {
+            chat: self.chat,
+            message: self.message,
+        }
+    }
+
+    fn source(&self) -> Source {
+        Source::of(self.chat)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -113,6 +169,35 @@ struct Noted {
     /// Set while the new files are imported by themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto: Option<auto::Auto>,
+    /// The same as `imported`, for each chat. In their own notes.
+    #[serde(skip)]
+    chats: BTreeMap<i64, BTreeMap<i64, NodeId>>,
+}
+
+impl Noted {
+    fn imported(&self, origin: Origin) -> Option<NodeId> {
+        let messages = match origin.chat {
+            None => &self.imported,
+            Some(chat) => self.chats.get(&chat)?,
+        };
+        messages.get(&origin.message).copied()
+    }
+
+    fn import(&mut self, origin: Origin, node: NodeId) {
+        let messages = match origin.chat {
+            None => &mut self.imported,
+            Some(chat) => self.chats.entry(chat).or_default(),
+        };
+        messages.insert(origin.message, node);
+    }
+}
+
+/// What is noted of the chats.
+#[derive(Default, Serialize, Deserialize)]
+struct ChatsNoted {
+    paused: bool,
+    items: Vec<Item>,
+    imported: BTreeMap<i64, BTreeMap<i64, NodeId>>,
 }
 
 /// The file being downloaded.
@@ -142,13 +227,14 @@ pub struct SavedProgress {
 
 pub(crate) struct SavedImport {
     notes: Notes<Noted>,
+    chat_notes: Notes<ChatsNoted>,
     noted: Noted,
     folder: PathBuf,
     current: Option<Current>,
-    /// TDLib knows the chat in this session.
-    known: bool,
-    /// The list that the window is reading.
-    listing: Option<Listing>,
+    /// The chats TDLib knows in this session.
+    known: HashSet<i64>,
+    /// The list that the window is reading, and of which chat.
+    listing: Option<(Option<i64>, Listing)>,
     tries: u32,
     not_before: Option<Instant>,
     /// The wait Telegram asked for: the user cannot shorten it.
@@ -161,8 +247,9 @@ pub(crate) struct SavedImport {
     /// Its uploads that do not wait for the user.
     queued: usize,
     stop_at: Option<Instant>,
-    /// Cancelled since the user turned off the reading of the Saved Messages.
-    refused: bool,
+    /// Cancelled since the user turned off the reading of the Saved Messages,
+    /// and of the chats.
+    refused: [bool; 2],
     watch: auto::Watch,
 }
 
@@ -187,7 +274,18 @@ impl SavedImport {
         if self.unread {
             return Err(VaultError::Io);
         }
-        let noted = self.noted.clone();
+        let mut noted = self.noted.clone();
+        let (own, items) = (noted.items.into_iter()).partition(|item| item.chat.is_none());
+        noted.items = own;
+        let chats = ChatsNoted {
+            paused: noted.paused,
+            items,
+            imported: std::mem::take(&mut noted.chats),
+        };
+        let empty = chats.items.is_empty() && chats.imported.is_empty();
+        let change = |all: &mut Vec<_>| *all = if empty { Vec::new() } else { vec![chats] };
+        let kept = self.chat_notes.change(change);
+        kept.map_err(|_| VaultError::Io)?;
         let empty = noted.items.is_empty() && noted.imported.is_empty() && noted.auto.is_none();
         let change = |all: &mut Vec<Noted>| *all = if empty { Vec::new() } else { vec![noted] };
         self.notes.change(change).map_err(|_| VaultError::Io)
@@ -270,7 +368,7 @@ impl SavedImport {
                 State::Failed(reason) => ("failed", Some(reason)),
             };
             json!({
-                "message": item.message, "name": item.name, "size": item.size, "state": state,
+                "chat": item.chat, "message": item.message, "name": item.name, "size": item.size, "state": state,
                 "reason": reason, "received": current.map(|now| now.received),
             })
         };
@@ -285,13 +383,13 @@ impl SavedImport {
 
     fn settle(&mut self, at: usize, state: State) {
         let _ = std::fs::remove_file(self.source(&self.noted.items[at]));
-        let item = &mut self.noted.items[at];
+        let item = &self.noted.items[at];
         if state == State::Imported
             && let Ok(node) = item.node()
         {
-            self.noted.imported.insert(item.message, node);
+            self.noted.import(item.origin(), node);
         }
-        item.state = state;
+        self.noted.items[at].state = state;
     }
 
     /// Room on this PC for one more, before those in the queue are sent.
@@ -336,12 +434,23 @@ impl SavedImport {
         self.not_before = Some(Instant::now() + TRY_AGAIN * 6);
     }
 
-    /// Whether it has to be cancelled, now that the user does not let the
-    /// Saved Messages be read, or does.
-    pub(crate) fn refused(&mut self, off: bool) -> bool {
-        self.refused &= off;
-        let waiting = |item: &Item| item.state == State::Waiting;
-        off && self.active() && (!self.refused || self.noted.items.iter().any(waiting))
+    /// Whether what comes from there has to be cancelled, now that the user
+    /// does not let it be read, or does.
+    pub(crate) fn refused(&mut self, source: Source, off: bool) -> bool {
+        let refused = &mut self.refused[source as usize];
+        *refused &= off;
+        let items = self.noted.items.iter();
+        let mut items = items.filter(|item| item.source() == source && item.active());
+        off && match *refused {
+            true => items.any(|item| item.state == State::Waiting),
+            false => items.next().is_some(),
+        }
+    }
+
+    /// Whether the window has said if each thing it reads may be read.
+    pub(crate) fn told(&self, allowed: Allowed) -> bool {
+        let mut active = self.noted.items.iter().filter(|item| item.active());
+        active.all(|item| allowed.of(item.source()).is_some())
     }
 
     /// Lets go of the file being downloaded: TDLib keeps what it has of it.
@@ -373,15 +482,20 @@ fn refusal(error: &LiveError) -> Refusal {
 impl LiveVault {
     pub(crate) async fn saved_import(&self, live: &LiveSession) -> SavedImport {
         let notes = Notes::<Noted>::new(self.paths.config.join("saved-messages.json"));
+        let chat_notes = Notes::<ChatsNoted>::new(self.paths.config.join("chat-imports.json"));
         let mut unread = false;
-        let mut noted = notes.all().map_or_else(
-            |error| {
-                unread = true;
-                tracing::warn!(event = "saved_import_not_read", error = %error);
-                Noted::default()
-            },
-            |mut all| all.pop().unwrap_or_default(),
-        );
+        let mut missed = |error: std::io::Error| {
+            unread = true;
+            tracing::warn!(event = "saved_import_not_read", error = %error);
+        };
+        let own = notes.all().map_err(&mut missed).unwrap_or_default().pop();
+        let chats = chat_notes.all().map_err(&mut missed);
+        let mut noted = own.unwrap_or_default();
+        if let Some(chats) = chats.unwrap_or_default().pop() {
+            noted.paused |= chats.paused;
+            noted.items.extend(chats.items);
+            noted.chats = chats.imported;
+        }
         // How the last one ended has been told.
         if !noted.items.iter().any(Item::active) {
             noted.items.clear();
@@ -389,10 +503,11 @@ impl LiveVault {
         }
         let mut import = SavedImport {
             notes,
+            chat_notes,
             noted,
             folder: self.paths.vault_root.join("saved-messages"),
             current: None,
-            known: false,
+            known: HashSet::new(),
             listing: None,
             tries: 0,
             not_before: None,
@@ -402,7 +517,7 @@ impl LiveVault {
             moved: HashMap::new(),
             queued: 0,
             stop_at: None,
-            refused: false,
+            refused: [false; 2],
             watch: auto::Watch::default(),
         };
         // Queued just before the app was closed, and not noted.
@@ -440,7 +555,7 @@ impl LiveVault {
         let items = import.noted.items.iter();
         let queued = items.filter(|item| item.state == State::Queued);
         let operations: HashMap<_, _> = queued
-            .filter_map(|item| Some((item.operation().ok()?, item.message)))
+            .filter_map(|item| Some((item.operation().ok()?, item.origin())))
             .collect();
         import.queued = 0;
         for id in operations.keys() {
@@ -518,11 +633,11 @@ impl LiveVault {
     }
 
     /// Whether the archive still has the file this message became.
-    async fn has_saved(&self, import: &SavedImport, message: i64) -> Result<bool, VaultError> {
-        let Some(node) = import.noted.imported.get(&message) else {
+    async fn has_saved(&self, import: &SavedImport, origin: Origin) -> Result<bool, VaultError> {
+        let Some(node) = import.noted.imported(origin) else {
             return Ok(false);
         };
-        let node = self.handle().node(self.vault(), *node).await?;
+        let node = self.handle().node(self.vault(), node).await?;
         Ok(node.is_some_and(|node| !node.trashed))
     }
 
@@ -530,43 +645,70 @@ impl LiveVault {
         &self,
         live: &mut LiveSession,
         import: &mut SavedImport,
+        chat: Option<i64>,
     ) -> Result<i64, LiveError> {
         let account =
             (live.session().account_id()).ok_or(crate::session::SessionError::NotAuthorized)?;
-        if !import.known {
-            ask(live, saved::open_chat(account)).await?;
-            import.known = true;
+        let id = chat.unwrap_or(account);
+        if !import.known.contains(&id) {
+            if chat.is_none() {
+                ask(live, saved::open_chat(account)).await?;
+            } else if ask(live, saved::known_chat(id)).await.is_err() {
+                // After a restart it may come only with the lists.
+                live.load_chats().await?;
+                ask(live, saved::known_chat(id)).await?;
+            }
+            import.known.insert(id);
         }
-        Ok(account)
+        Ok(id)
     }
 
     /// Some files before the message `before`, newest first, and where the next
     /// ones start: there may be none yet. One request to Telegram, so that the
-    /// other commands do not wait.
+    /// other commands do not wait: with a last day, the first one only finds
+    /// where to start.
     pub(crate) async fn saved_files(
         &self,
         live: &mut LiveSession,
         import: &mut SavedImport,
+        chat: Option<i64>,
+        wanted: Wanted,
         before: Option<i64>,
     ) -> Result<Value, VaultError> {
-        let account = self.know_chat(live, import).await?;
-        let going = |listing: &Listing| before.is_some() && listing.next() == before;
-        let mut listing = (import.listing.take().filter(going)).unwrap_or(Listing::new(before));
-        let found = match listing.request(account) {
+        let id = self.know_chat(live, import, chat).await?;
+        if let (None, Some(until)) = (before, wanted.until) {
+            let start = match ask(live, saved::last_until(id, until)).await {
+                Ok(last) => saved::start_after(&last),
+                // Nothing was sent by then.
+                Err(LiveError::Telegram(Error::TdLib { code: 404, .. })) => None,
+                Err(error) => return Err(error.into()),
+            };
+            return Ok(json!({ "vault_id": self.vault(), "files": [], "next": start }));
+        }
+        let going = |(of, listing): &(Option<i64>, Listing)| {
+            *of == chat
+                && listing.wanted() == wanted
+                && before.is_some()
+                && listing.next() == before
+        };
+        let listing = import.listing.take().filter(going);
+        let mut listing = listing.map_or_else(|| Listing::new(wanted, before), |(_, known)| known);
+        let found = match listing.request(id) {
             Some(request) => match ask(live, request).await {
                 Ok(answer) => listing.answered(&answer),
                 Err(error) => {
-                    import.listing = Some(listing);
+                    import.listing = Some((chat, listing));
                     return Err(error.into());
                 }
             },
             None => Vec::new(),
         };
         let next = listing.next();
-        import.listing = next.map(|_| listing);
+        import.listing = next.map(|_| (chat, listing));
         let mut files: Vec<Value> = Vec::new();
         for file in found {
-            let imported = self.has_saved(import, file.message).await?;
+            let message = file.message;
+            let imported = self.has_saved(import, Origin { chat, message }).await?;
             let mut file = serde_json::to_value(&file).map_err(|_| VaultError::Io)?;
             file["imported"] = json!(imported);
             files.push(file);
@@ -630,6 +772,7 @@ impl LiveVault {
     pub(crate) async fn start_saved(
         &self,
         import: &mut SavedImport,
+        chat: Option<i64>,
         choices: Vec<SavedChoice>,
         parent: Option<NodeId>,
         own: &[LogicalName],
@@ -649,12 +792,15 @@ impl LiveVault {
         }
         let mut known = HashSet::new();
         for choice in &choices {
-            if self.has_saved(import, choice.message).await? {
-                known.insert(choice.message);
+            let message = choice.message;
+            if self.has_saved(import, Origin { chat, message }).await? {
+                known.insert(message);
             }
         }
         let before = import.noted.clone();
-        if let Some(auto) = &mut import.noted.auto {
+        if chat.is_none()
+            && let Some(auto) = &mut import.noted.auto
+        {
             choices
                 .iter()
                 .for_each(|choice| auto.forget(choice.message));
@@ -686,13 +832,16 @@ impl LiveVault {
         let items = &mut import.noted.items;
         let mut added = 0;
         for choice in choices {
-            if (items.iter()).any(|item| item.message == choice.message && item.active()) {
+            let message = choice.message;
+            let origin = Origin { chat, message };
+            if (items.iter()).any(|item| item.origin() == origin && item.active()) {
                 continue;
             }
-            items.retain(|item| item.message != choice.message);
+            items.retain(|item| item.origin() != origin);
             items.push(Item {
                 id: JobId::new_random(),
-                message: choice.message,
+                message,
+                chat,
                 parent,
                 name: choice.name,
                 size: choice.size,
@@ -735,29 +884,39 @@ impl LiveVault {
         Ok(())
     }
 
-    /// The files already in the archive stay.
+    /// The files already in the archive stay. With `only`, what comes from
+    /// elsewhere goes on.
     pub(crate) async fn cancel_saved(
         &self,
         live: &mut LiveSession,
         import: &mut SavedImport,
+        only: Option<Source>,
     ) -> Result<(), VaultError> {
+        let taken = |item: &Item| only.is_none_or(|only| item.source() == only);
         let before = import.noted.clone();
         import
             .noted
             .items
-            .retain(|item| item.state != State::Waiting);
-        import.noted.paused = false;
+            .retain(|item| item.state != State::Waiting || !taken(item));
+        import.noted.paused &= import
+            .noted
+            .items
+            .iter()
+            .any(|item| !taken(item) && item.active());
         if let Err(error) = import.save() {
             import.noted = before;
             return Err(error);
         }
-        if let Some(current) = import.current.take() {
+        let items = &import.noted.items;
+        let gone = |now: &mut Current| !items.iter().any(|item| item.id == now.item);
+        if let Some(current) = import.current.take_if(gone) {
             stop_mirror(live, current.file).await;
             crate::transfers::release_tdlib_copy(live, current.file).await;
         }
         for item in import.noted.items.clone() {
             // One Telegram may have by now is looked at until that is known.
             if item.state == State::Queued
+                && taken(&item)
                 && let Ok(operation) = item.operation()
             {
                 self.cancel_operation(live, operation).await?;
@@ -771,14 +930,15 @@ impl LiveVault {
         Ok(())
     }
 
-    /// Cancels it because the Saved Messages are not to be read any more.
+    /// Cancels what comes from there: it is not to be read any more.
     pub(crate) async fn refuse_saved(
         &self,
         live: &mut LiveSession,
         import: &mut SavedImport,
+        source: Source,
     ) -> Result<(), VaultError> {
-        self.cancel_saved(live, import).await?;
-        import.refused = true;
+        self.cancel_saved(live, import, Some(source)).await?;
+        import.refused[source as usize] = true;
         Ok(())
     }
 
@@ -909,7 +1069,7 @@ impl LiveVault {
                 return Ok(false);
             }
             // As it is now: it may have been deleted or replaced since.
-            let file = match self.saved_file(live, import, item.message).await {
+            let file = match self.saved_file(live, import, item.origin()).await {
                 Ok(file) => file,
                 Err(refusal) => return Ok(self.put_off(live, import, at, refusal)),
             };
@@ -963,14 +1123,14 @@ impl LiveVault {
         &self,
         live: &mut LiveSession,
         import: &mut SavedImport,
-        message: i64,
+        Origin { chat, message }: Origin,
     ) -> Result<SavedFile, Refusal> {
-        let account =
-            (self.know_chat(live, import).await).map_err(|error| match refusal(&error) {
-                Refusal::Gone => Refusal::Later(None),
-                later => later,
-            })?;
-        let answer = ask(live, saved::message(account, message)).await;
+        let known = self.know_chat(live, import, chat).await;
+        let chat = known.map_err(|error| match refusal(&error) {
+            Refusal::Gone => Refusal::Later(None),
+            later => later,
+        })?;
+        let answer = ask(live, saved::message(chat, message)).await;
         let answer = answer.map_err(|error| refusal(&error))?;
         saved::file_of(&answer).ok_or(Refusal::Gone)
     }
