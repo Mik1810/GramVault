@@ -198,6 +198,10 @@ impl LiveSession {
         self.pictures = maker;
     }
 
+    pub(crate) fn picture_maker(&self) -> &crate::previews::PictureMaker {
+        &self.pictures
+    }
+
     /// True once per session, when the window first asks for pictures.
     pub(crate) fn first_pictures(&mut self) -> bool {
         !std::mem::replace(&mut self.pictures_read, true)

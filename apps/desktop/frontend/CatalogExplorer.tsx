@@ -11,7 +11,8 @@ import { LeftOutDialog } from './LeftOutDialog';
 import type { LeftOutEntry } from './leftOut';
 import { startDownloads } from './downloads';
 import { transferCount } from './importProgress';
-import { onReadSaved, readSaved } from './readSaved';
+import { ChatsDialog } from './ChatsDialog';
+import { onReadSaved, readChats, readSaved } from './readSaved';
 import { SavedDialog } from './SavedDialog';
 import { VersionsDialog } from './VersionsDialog';
 import { downloadItem } from './EditBar';
@@ -74,6 +75,9 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // Whether the files of the Saved Messages are being chosen.
   const [savedOpen, setSavedOpen] = useState(false);
   const savedOn = useSyncExternalStore(onReadSaved, readSaved);
+  // The same, for a chat the user chooses.
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const chatsOn = useSyncExternalStore(onReadSaved, readChats);
   const [showTransfers, setShowTransfers] = useState(false);
   // STORAGE-03, phase 3: the window of the changes a realignment left out.
   // It opens by itself after a realignment that left some out, and from
@@ -358,7 +362,8 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   // The Transfers page shows the commands of the folder, never the trash ones.
   const editor = !canEdit || !live ? undefined : request.trash && !showTransfers
     ? <TrashBar live={live} selected={selectedEntry} many={selectedEntries} empty={!loading && !error && shown.length === 0} actions={trashActions} quiet={syncing} listed={showTransfers} />
-    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={savedOn ? () => setSavedOpen(true) : undefined} />;
+    : <EditBar live={live} folder={view.path.at(-1)!} selected={selectedEntry} many={selectedEntries} rename={setRenaming} actions={editActions} quiet={syncing} listed={showTransfers} fromSaved={savedOn ? () => setSavedOpen(true) : undefined}
+      fromChats={chatsOn ? () => setChatsOpen(true) : undefined} />;
 
   /** The right-click menu: the same commands as the bar above the list. */
   function menuItems(kind: MenuKind): MenuItem[] {
@@ -383,6 +388,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
       { label: t('commands.uploadFiles'), disabled: busy || !folderView, run: () => editActions.current?.upload(false) },
       { label: t('commands.uploadFolder'), disabled: busy || !folderView, run: () => editActions.current?.upload(true) },
       ...(savedOn ? [{ label: t('commands.fromSaved'), disabled: busy || !folderView, run: () => setSavedOpen(true) }] : []),
+      ...(chatsOn ? [{ label: t('chats.title'), disabled: busy || !folderView, run: () => setChatsOpen(true) }] : []),
       { label: t('commands.paste'), keys: 'Ctrl+V', separator: true, disabled: busy || !folderView, run: pasteClipboard },
       { label: t('explorer.refresh'), separator: true, run: first },
     ];
@@ -408,6 +414,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
   const leftOutDialog = leftOutOpen && live && canEdit ? <LeftOutDialog entries={leftOutEntries} vault={offline(live) ? undefined : source.vault} close={() => setLeftOut(null)}
     apply={(operations) => { setLeftOut(null); void live.send({ command: 'apply_left_out', vault_id: source.vault, operations }); }} /> : null;
   const savedDialog = savedOpen && live && canEdit ? <SavedDialog live={live} close={() => setSavedOpen(false)} /> : null;
+  const chatsDialog = chatsOpen && live && canEdit ? <ChatsDialog live={live} close={() => setChatsOpen(false)} /> : null;
   const versionsDialog = versionsOf && live && canEdit ? <VersionsDialog key={versionsOf.id} source={source} node={versionsOf.id} name={versionsOf.name}
     generation={generation} blocked={!!blocking(live)} close={() => setVersionsOf(null)}
     download={(version, label) => void (label === null
@@ -447,7 +454,7 @@ export function CatalogExplorer({ source, switchArchive, settings, live, archive
     archiveName={archiveTitle(live)}
     navigate={navigate} toggle={toggle} readFolders={readFolders} pathChildren={pathChildren} folderGeneration={generation} expanded={expanded}
     switchArchive={switchArchive} settings={settings} syncMark={syncMark} more={nextCursor !== null && !loading && !error ? more : undefined} loadingMore={loadingMore} total={view.total}
-    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}{savedDialog}</>;
+    reload={first} loading={loading} error={error} />{leftOutDialog}{versionsDialog}{savedDialog}{chatsDialog}</>;
 }
 
 /** The key fields `pastesFiles` reads. */

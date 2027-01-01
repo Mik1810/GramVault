@@ -4,7 +4,7 @@ use super::telegram::{CHAT, Copies, FRIENDS, Telegram};
 use super::*;
 use crate::{
     mirror::{HydrationEvent, Hydrations, hydration_folder},
-    previews::LeftOutFiles,
+    previews::{LeftOutFiles, Picture, PictureMaker},
     sync::{BlockResult, Run},
     transfers::{
         disk::hold,
@@ -19,6 +19,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -81,7 +85,19 @@ struct Window {
     sent: Cell<u32>,
     log: Log,
     labels: RefCell<BTreeMap<u32, &'static str>>,
+    /// Whether the small pictures of what is uploaded are made.
+    draws: Arc<AtomicBool>,
     root: tempfile::TempDir,
+}
+
+/// The picture of any file, but of a damaged one.
+fn draw(file: &Path) -> Option<Picture> {
+    let damaged = std::fs::read(file).ok()?.starts_with(b"bad");
+    (!damaged).then(|| Picture {
+        jpeg: vec![0xff, 0xd8, 0xff, 0xe0],
+        width: 226,
+        height: 320,
+    })
 }
 
 /// Longer than any wait of the driver in these tests.
@@ -281,6 +297,7 @@ async fn session_on(
         commands: RefCell::new(Some(sender)),
         sent: Cell::new(0),
         labels: RefCell::default(),
+        draws: Arc::default(),
         log: Log {
             said: Rc::default(),
             explorer: Hydrations::default(),
@@ -292,6 +309,7 @@ async fn session_on(
     let data = window.data();
     std::fs::create_dir_all(&data).unwrap();
     let mut live = telegram.sign_in(&data, PROFILE).await;
+    live.set_picture_maker(PictureMaker::new(Arc::new(draw), window.draws.clone()));
     let mut sink = window.log.clone();
     let driver = run(&mut live, &data, &mut commands, &mut sink);
     let told = async {
@@ -3210,6 +3228,60 @@ async fn a_document_is_copied_and_uploaded_only_if_telegram_cannot() {
     }
 }
 
+/// Imports four documents. How many Telegram copies by itself, and the ones
+/// sent with a small picture made here.
+async fn import_with_pictures(copies: Copies) -> (usize, Vec<&'static str>) {
+    let mut told = None;
+    session(async |window| {
+        window.draws.store(true, Ordering::Release);
+        window.telegram.copies(copies);
+        let vault = window.archive().await;
+        let telegram = &window.telegram;
+        let files = [
+            (telegram.save_file("new.pdf", b"one.."), "new.pdf"),
+            (telegram.save_pictured("seen.pdf", b"two.."), "seen.pdf"),
+            (telegram.save_file("notes.txt", b"three"), "notes.txt"),
+            (telegram.save_file("damaged.pdf", b"bad.."), "damaged.pdf"),
+        ];
+        window.start_saved(vault, &files).await;
+        window.saved_ended().await;
+        window
+            .until("the end of the queue", |window| {
+                window.state().pending_operations == Some(0)
+            })
+            .await;
+        for (bytes, (_, name)) in [b"one..", b"two..", b"three", b"bad.."].iter().zip(files) {
+            assert!(window.node(vault, name).is_some() && telegram.received(*bytes));
+        }
+        // What the bar of the import counts on, before the pictures are made.
+        let notes = std::fs::read(window.saved_folder(vault).0).unwrap();
+        let notes: Value = serde_json::from_slice(&notes).unwrap();
+        let items = notes[0]["items"].as_array().unwrap().iter();
+        let copied = items.filter(|item| item["copied"] == true);
+        let copied: Vec<_> = copied.map(|item| item["name"].as_str().unwrap()).collect();
+        assert_eq!(copied, ["notes.txt", "seen.pdf"]);
+        let drawn = |name: &&str| telegram.asked(&format!("picture of {name}")) == 1;
+        let drawn = files.iter().map(|(_, name)| *name).filter(drawn).collect();
+        told = Some((telegram.asked("copy"), drawn));
+    })
+    .await;
+    told.unwrap()
+}
+
+/// Telegram cannot add a picture to a file it copies: one that has none there
+/// is uploaded with its own, if that can be made.
+#[tokio::test]
+async fn a_document_without_a_picture_is_uploaded_to_have_one() {
+    let (copied, drawn) = import_with_pictures(Copies::Sent).await;
+    assert_eq!((copied, drawn), (3, vec!["new.pdf"]));
+}
+
+#[tokio::test]
+async fn a_document_telegram_does_not_copy_is_uploaded_with_its_picture() {
+    let (copied, drawn) = import_with_pictures(Copies::Refused).await;
+    assert_eq!((copied, drawn), (0, vec!["new.pdf", "seen.pdf"]));
+}
+
 /// Confirmed after a restart: it is the same document, so it is not read back.
 #[tokio::test]
 async fn a_copy_confirmed_later_is_not_downloaded_again() {
@@ -3387,7 +3459,8 @@ async fn the_chats_are_read_only_when_the_user_lets_it() {
         window.read_chats(true).await;
         // Neither the Saved Messages nor the archive are among them.
         let chats = window.ask(Command::ListChats).await.unwrap();
-        let friends = json!({"chat_id":FRIENDS,"title":"Friends","kind":"group","protected":false});
+        let friends = json!({"chat_id":FRIENDS,"title":"Friends","kind":"group","protected":false,
+            "color":0,"photo":null});
         assert_eq!(chats["chats"], json!([friends]));
         assert!(window.ask(list(CHAT)).await.is_err());
         assert_eq!(window.shared(Wanted::default()).await, [(one, false)]);

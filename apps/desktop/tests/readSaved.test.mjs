@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { autoSaved, onReadSaved, parseAutoSaved, parseReadSaved, readSaved, readSavedCommand, setAutoSaved, setReadSaved } from '../frontend/readSaved.ts';
+import { autoSaved, onReadSaved, parseAutoSaved, parseReadSaved, readChats, readSaved, readSavedCommand, setAutoSaved, setReadChats, setReadSaved } from '../frontend/readSaved.ts';
 
 test('the Saved Messages are not read unless the user said so', () => {
   assert.equal(parseReadSaved(null), false);
@@ -35,6 +35,18 @@ test('the new files go into one archive, only while the reading is on', () => {
   setReadSaved(false);
   setReadSaved(true);
   assert.equal(autoSaved(), null);
+});
+
+test('the chats have a switch of their own', () => {
+  setReadSaved(true);
+  assert.equal(readChats(), false);
+  let told = 0;
+  const stop = onReadSaved(() => { told += 1; });
+  setReadChats(true);
+  setReadSaved(false);
+  stop();
+  assert.equal(readChats(), true);
+  assert.equal(told, 2);
 });
 
 test('a setting that cannot be read is off', () => {

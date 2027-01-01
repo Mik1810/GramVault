@@ -84,6 +84,16 @@ export const startAfresh = (windows: boolean, ended: boolean, to: number, length
   windows || !ended ? null : to >= length ? 0 : Math.max(to, 0)
 );
 
+/**
+ * Whether a jump to `time` that shows `picture`, both moments of the film,
+ * missed the right one: a later picture stands still until its moment comes.
+ * VLC leaves the first complete picture of an MP4 out of its index, so jumps
+ * to before the second one find that. The film is then played from its start,
+ * which is worth it only for a moment near there. A film that begins with
+ * sound alone has nothing to show before `first`, its earliest picture so far.
+ */
+export const jumpMissed = (picture: number, first: number, time: number) => first <= time && time <= 60 && picture > time + 0.5;
+
 /** The end of what has arrived around `time`, from a media element's ranges. */
 export function loadedUntil(ranges: { length: number; start: (n: number) => number; end: (n: number) => number }, time: number): number {
   for (let n = 0; n < ranges.length; n += 1) {

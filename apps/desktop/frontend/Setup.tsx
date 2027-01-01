@@ -10,6 +10,7 @@ import { PasswordField } from './PasswordField';
 import { isWindows } from './platform';
 import { dayOf, initials, keyGroups } from './setupPages';
 import { useFromStore } from './storeInstall';
+import type { Picture } from './previews';
 import { useChatPhotos } from './usePictures';
 
 /** The five steps of the first configuration; the welcome comes before them. */
@@ -264,6 +265,14 @@ const COLORS = [['#ff845e', '#d45246'], ['#febb5b', '#f68136'], ['#b694f9', '#6c
 const dayMonth = dateFormat({ day: 'numeric', month: 'long' });
 const wholeDay = dateFormat({ day: 'numeric', month: 'long', year: 'numeric' });
 
+/** The photo of a chat, blurred until it arrives, or its initials. `fetched` is of `useChatPhotos`. */
+export function ChatFace({ chat, fetched }: { chat: Pick<ChannelRow, 'title' | 'color' | 'photo'>; fetched: Picture | undefined }) {
+  const blurred = chat.photo?.blurred;
+  const src = chat.photo ? (fetched && 'src' in fetched ? fetched.src : undefined) ?? (blurred ? `data:image/jpeg;base64,${blurred}` : undefined) : undefined;
+  return src ? <img className="setup-face" src={src} alt="" />
+    : <span className="setup-face" aria-hidden="true" style={{ background: `linear-gradient(${COLORS[(chat.color ?? 0) % COLORS.length].join(', ')})` }}>{initials(chat.title)}</span>;
+}
+
 /** The channels, as Telegram lists them: a click opens one. `opening` is the one being opened. */
 export function ChannelList({ channels, online, opening, pick }: { channels: ChannelRow[]; online: boolean; opening: number | null; pick: (chat: number) => void }) {
   const { t } = useI18n();
@@ -275,16 +284,12 @@ export function ChannelList({ channels, online, opening, pick }: { channels: Cha
     if (day === 'today' || day === 'yesterday') return t(`archive.${day}`);
     return (day === 'day' ? dayMonth : wholeDay).format(new Date(seconds * 1000));
   };
-  return <ul className="setup-channels">{channels.map((channel) => {
-    const fetched = channel.photo ? photo(channel.chat_id) : undefined;
-    const picture = channel.photo ? (fetched && 'src' in fetched ? fetched.src : undefined) ?? (channel.photo.blurred ? `data:image/jpeg;base64,${channel.photo.blurred}` : undefined) : undefined;
-    return <li key={channel.chat_id}><button type="button" disabled={opening !== null} aria-busy={opening === channel.chat_id || undefined} onClick={() => pick(channel.chat_id)}>
-      {picture ? <img className="setup-face" src={picture} alt="" />
-        : <span className="setup-face" aria-hidden="true" style={{ background: `linear-gradient(${COLORS[(channel.color ?? 0) % COLORS.length].join(', ')})` }}>{initials(channel.title)}</span>}
+  return <ul className="setup-channels">{channels.map((channel) =>
+    <li key={channel.chat_id}><button type="button" disabled={opening !== null} aria-busy={opening === channel.chat_id || undefined} onClick={() => pick(channel.chat_id)}>
+      <ChatFace chat={channel} fetched={channel.photo ? photo(channel.chat_id) : undefined} />
       <span><strong>{channel.title}</strong><span>{channel.last_message ? t('archive.lastMessage', { when: when(channel.last_message) }) : t('archive.noMessages')}</span></span>
       {slow && opening === channel.chat_id && <Loader2 aria-hidden="true" className="button-spinner" />}
-    </button></li>;
-  })}</ul>;
+    </button></li>)}</ul>;
 }
 
 /** The place of the channels while they are being listed. */

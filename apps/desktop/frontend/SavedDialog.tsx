@@ -1,6 +1,7 @@
-import { Check, CircleAlert, Loader2, Play, Send } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, Loader2, Play, Send } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderIcon } from './FolderIcon';
+import { FILE_KINDS, PERIODS, wantedFiles, type ChatRow, type FileKinds, type Period } from './chatFiles';
 import { ArchivePicker, type ArchiveFolder, type NewFolders } from './ArchivePicker';
 import { savedReason } from './EditBar';
 import { size } from './Explorer';
@@ -10,7 +11,7 @@ import { NoticeToast } from './NoticeToast';
 import { dateFormat, useI18n } from './i18n';
 import { errorText, type UserError } from './i18n/errors';
 import { offline, openVault, savedWords, type Live } from './live';
-import { batches, byMonth, captionStem, choosable, filmLength, isOwnFolder, ownFolders, suggestedName, validName, withPage, type SavedFile, type SavedItem, type SavedMonth, type SavedName, type SavedStatus } from './savedFiles';
+import { batches, byMonth, captionStem, chatFolder, choosable, filmLength, isOwnFolder, ownFolders, suggestedName, validName, withPage, type SavedFile, type SavedItem, type SavedMonth, type SavedName, type SavedStatus } from './savedFiles';
 import { savedPicture } from './previews';
 import { useSavedPictures } from './usePictures';
 
@@ -63,13 +64,17 @@ function useNewFolders(live: Live): NewFolders {
 }
 
 /**
- * The files of the Saved Messages, newest first, to bring into a folder of
+ * The files of the Saved Messages, or of the chat `from`, newest first, to bring into a folder of
  * their own, made by the first import, or into one the user chooses. It
  * closes once the import has started, as Transfers shows how it goes, and when
  * it cannot go on: the notices at the bottom right say why.
  */
-export function SavedDialog({ live, close }: { live: Live; close: () => void }) {
+export function SavedDialog({ live, close, from, back }: { live: Live; close: () => void; from?: ChatRow; back?: () => void }) {
   const { t } = useI18n();
+  const chat = from?.chat_id ?? null;
+  const [kinds, setKinds] = useState<FileKinds>('all');
+  const [period, setPeriod] = useState<Period>('any');
+  const filter = useMemo(() => wantedFiles(kinds, period, Date.now()), [kinds, period]);
   const vault = openVault(live.status);
   const [files, setFiles] = useState<SavedFile[]>([]);
   // Undefined until the first page; null after the oldest message.
@@ -93,18 +98,24 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
   const wanted = useRef(whole);
   wanted.current = whole;
   const round = useRef({ pages: 0, files: 0 });
+  // Another filter may come before the answer to the one before.
+  const turn = useRef(0);
 
   async function read(before: number | null, more = false) {
     if (!more) round.current = { pages: 0, files: 0 };
     setFailed(null);
     setAsked(-1);
-    if (!await live.send({ command: 'saved_files', before }, setAsked)) {
+    const mine = ++turn.current;
+    const latest = () => mine === turn.current;
+    const sent = await live.send({ command: 'saved_files', before, ...(from ? { chat, wanted: filter } : {}) }, (id) => { if (latest()) setAsked(id); });
+    if (!sent && latest()) {
       setAsked(null);
       unread();
     }
   }
   function unread(error?: UserError) {
-    const message = error ? `${t('saved.unread')} ${errorText(error)}` : t('saved.unread');
+    const unread = t(from ? 'chats.filesUnread' : 'saved.unread');
+    const message = error ? `${unread} ${errorText(error)}` : unread;
     // With nothing to choose from, the window is of no use.
     if (some.current) { setFailed({ message, error }); return; }
     close();
@@ -118,12 +129,18 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
   const readMore = useRef(read);
   readMore.current = read;
   useEffect(() => {
-    void read(null);
+    setFiles([]);
+    setNext(undefined);
+    setWhole(false);
+    wanted.current = false;
+    void readMore.current(null);
+  }, [filter]);
+  useEffect(() => {
     const status = () => void live.send({ command: 'saved_status' });
     status();
     const timer = window.setInterval(status, REFRESH_MS);
     return () => window.clearInterval(timer);
-    // Read once; the interval asks through the same `live`.
+    // The interval asks through the same `live`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // It may cover the buttons, and the list keeps "Try again": it leaves by itself.
@@ -138,7 +155,8 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
     if (asked === null) return;
     if (page?.id === asked) {
       const read = page.result as { files: SavedFile[]; next: number | null };
-      if (read.files.length) some.current = true;
+      // A chat may have other files with another filter.
+      if (read.files.length || from) some.current = true;
       setFiles((known) => withPage(known, read.files));
       setNext(read.next);
       if (wanted.current) setPicked((known) => new Set([...known, ...read.files.map((file) => file.message)]));
@@ -154,7 +172,7 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
   }, [page, refused, asked]);
 
   const status = live.lastOk.saved_status?.result as SavedStatus | undefined;
-  const items = useMemo(() => new Map((status?.vault_id === vault ? status?.items ?? [] : []).map((item) => [item.message, item])), [status, vault]);
+  const items = useMemo(() => new Map((status?.vault_id === vault ? status?.items ?? [] : []).filter((item) => (item.chat ?? null) === chat).map((item) => [item.message, item])), [status, vault, chat]);
   // The next import starts a new list: what this one brought in stays known.
   useEffect(() => setFiles((known) => (known.some((file) => !file.imported && items.get(file.message)?.state === 'imported')
     ? known.map((file) => (items.get(file.message)?.state === 'imported' ? { ...file, imported: true } : file)) : known)), [items]);
@@ -184,6 +202,7 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
     });
   };
 
+  const folder = from ? chatFolder(from.title, t('chats.folder')) : t('commands.pickSaved');
   async function start() {
     const wrong = chosen.find((file) => !validName(nameOf(file)));
     if (wrong) {
@@ -201,7 +220,7 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
         const { stem, extension } = nameOf(file);
         return { message: file.message, name: stem.trim() + extension, size: file.size };
       });
-      if (!await live.send({ command: 'start_saved', vault_id: vault, ...(target ? { parent: target.at(-1)!.id } : { own: ownFolders(t('commands.pickSaved')) }), files: list }, (id) => ids.push(id))) { all = false; break; }
+      if (!await live.send({ command: 'start_saved', vault_id: vault, ...(from ? { chat } : {}), ...(target ? { parent: target.at(-1)!.id } : { own: from ? [folder] : ownFolders(folder) }), files: list }, (id) => ids.push(id))) { all = false; break; }
     }
     if (!all) { notStarted(ids.length > 0); return; }
     setStarted({ ids, all });
@@ -234,7 +253,7 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
   const view = useGroups<SavedFile, SavedMonth>(months, grid);
   const { shape } = view;
   const drawn = drawnOf(view).filter(savedPicture).map((file) => file.message);
-  const pictureOf = useSavedPictures(drawn, !offline(live));
+  const pictureOf = useSavedPictures(chat, drawn, !offline(live));
   // The name to correct may be far from what is drawn: there first.
   useEffect(() => {
     if (problem === null || grid) return;
@@ -301,14 +320,23 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
     </li>;
   };
 
-  const into = target ? target.at(-1)!.name : t('commands.pickSaved');
-  const own = !target || (target.length === 2 && isOwnFolder({ name: into, parentId: target[0].id }, target[0].id));
-  return <><FilesWindow icon={<Send aria-hidden="true" />} title={t('saved.title')} text={t('saved.text')} grid={grid} setGrid={setGrid} close={close}
+  const into = target ? target.at(-1)!.name : folder;
+  const own = target ? target.length === 2 && isOwnFolder({ name: into, parentId: target[0].id }, target[0].id) : !from;
+  const destination = <div className="saved-into"><span className="hint">{t('saved.into')}</span>
+    <FolderIcon saved={own} /><b title={target?.map((folder) => folder.name).join(' / ') ?? into}>{into}</b>
+    <button type="button" className="link" disabled={starting} onClick={() => setPicking(true)}>{t('saved.change')}</button></div>;
+  const filters = from && <div className="files-filters">
+    <label className="language-picker"><select aria-label={t('chats.fileKind')} value={kinds} disabled={starting} onChange={(event) => setKinds(event.target.value as FileKinds)}>
+      {FILE_KINDS.map((one) => <option key={one} value={one}>{t(`chats.files.${one}`)}</option>)}</select><ChevronDown size={16} aria-hidden="true" /></label>
+    <label className="language-picker"><select aria-label={t('chats.period')} value={period} disabled={starting} onChange={(event) => setPeriod(event.target.value as Period)}>
+      {PERIODS.map((one) => <option key={one} value={one}>{t(`chats.periods.${one}`)}</option>)}</select><ChevronDown size={16} aria-hidden="true" /></label>
+  </div>;
+  return <><FilesWindow tools={filters}
+    icon={back ? <button type="button" className="files-back" aria-label={t('chats.back')} title={t('chats.back')} onClick={back}><ArrowLeft aria-hidden="true" /></button> : <Send aria-hidden="true" />}
+    title={from ? from.title || t('chats.deleted') : t('saved.title')} text={t('saved.text')} grid={grid} setGrid={setGrid} close={close}
     notice={failed && !failed.closed && <NoticeToast failed message={failed.message} error={failed.error} close={() => setFailed({ ...failed, closed: true })} />}
     submit={() => { if (chosen.length && !starting && !readingAll) void start(); }}>
-      <div className="saved-into"><span className="hint">{t('saved.into')}</span>
-        <FolderIcon saved={own} /><b title={target?.map((folder) => folder.name).join(' / ')}>{into}</b>
-        <button type="button" className="link" disabled={starting} onClick={() => setPicking(true)}>{t('saved.change')}</button></div>
+      {!from && destination}
       <div className="saved-all">
         <label><input type="checkbox" checked={every} disabled={!free.length} onChange={selectAll} />{t('saved.selectAll')}</label>
         <span className="hint" role="status">{readingAll && <Loader2 className="spinning" aria-hidden="true" />}
@@ -324,12 +352,13 @@ export function SavedDialog({ live, close }: { live: Live; close: () => void }) 
           <span className="saved-monthname">{title}</span>
         </label>;
       }}>
-        {!reading && !failed && next === null && files.length === 0 && <p className="files-note hint">{t('saved.empty')}</p>}
-        {reading && !readingAll && <p className="files-note hint"><Loader2 className="spinning" aria-hidden="true" />{t('saved.reading')}</p>}
+        {!reading && !failed && next === null && files.length === 0 && <p className="files-note hint">{t(!from ? 'saved.empty' : kinds === 'all' && period === 'any' ? 'chats.empty' : 'chats.filtered')}</p>}
+        {reading && !readingAll && <p className="files-note hint"><Loader2 className="spinning" aria-hidden="true" />{t(from ? 'chats.readingFiles' : 'saved.reading')}</p>}
         {!reading && next !== null && (next !== undefined || failed) && <p className="files-note">
           <button type="button" className="link" onClick={() => void read(next ?? null)}>{t(failed ? 'common.retry' : 'saved.older')}</button></p>}
       </FileGroups>
       <div className="files-foot">
+        {from && destination}
         <div className="files-actions">
           <button type="button" className="action" onClick={close}>{t('common.close')}</button>
           <button className="action primary" disabled={!chosen.length || starting || readingAll || offline(live)}>{chosen.length ? t('saved.start', { count: chosen.length }) : t('saved.startNone')}</button>

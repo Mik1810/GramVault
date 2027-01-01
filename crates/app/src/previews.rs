@@ -26,6 +26,9 @@ const MAX_SENT: usize = 200 * 1000;
 const MAX_READ: u64 = 512 * 1024;
 /// The blurred copy inside the message is less than a KB.
 const MAX_SMALL: usize = 8 * 1024;
+/// The largest file that is uploaded, instead of copied by Telegram, only to
+/// have its picture there.
+const MAX_UPLOADED_FOR_PICTURE: u64 = 20 * 1000 * 1000;
 /// A file whose picture takes longer is uploaded without.
 const MAKE_LIMIT: Duration = Duration::from_secs(5);
 /// How long the window waits for the list, and for one picture.
@@ -102,6 +105,15 @@ impl PictureMaker {
             on,
             ..Self::default()
         }
+    }
+
+    /// Whether to upload a file that Telegram has without a picture and could
+    /// copy by itself: a copy cannot be given one.
+    pub(crate) fn worth_an_upload(&self, file: &Path, size: u64) -> bool {
+        size <= MAX_UPLOADED_FOR_PICTURE
+            && self.make.is_some()
+            && self.on.load(Ordering::Acquire)
+            && has_picture(file)
     }
 
     /// The picture of `file`, or None: of another type, damaged, too

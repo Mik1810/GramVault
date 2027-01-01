@@ -1,12 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, Monitor, Moon, Palette, Scale, Send, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
+import { Archive, ArrowLeft, BookOpen, BrushCleaning, ChartPie, ChevronRight, Code, DatabaseBackup, Download, ExternalLink, FileText, FolderOpen, FolderSync, HardDrive, Image, Info, KeyRound, Languages, LogOut, MessagesSquare, Monitor, Moon, Palette, Scale, Send, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Type, UserRound, Wrench } from 'lucide-react';
 import { currentAppearance, saveAppearance, type Appearance } from './appearance';
 import { DiscreteSlider } from './DiscreteSlider';
 import { LIST_DENSITIES, listDensity, setListDensity } from './listDensity';
 import { openingAnimation, setOpeningAnimation } from './opening';
 import { PICTURE_FITS, previews, setPreviews, type PreviewSetting } from './previews';
 import { archiveTitle } from './Archives';
-import { autoSaved, onReadSaved, readSaved, setAutoSaved, setReadSaved } from './readSaved';
+import { autoSaved, onReadSaved, readChats, readSaved, setAutoSaved, setReadChats, setReadSaved } from './readSaved';
 import { TEXT_SIZES, setTextSize, textSize } from './textSize';
 import { explorerAvailable, explorerOn, paneState, setExplorer, setPane, type PaneState } from './shellFolders';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -143,6 +143,22 @@ function ReadSavedCard({ live }: { live: Live }) {
         : auto?.name ? t('settings.autoSaved.into', { name: auto.name })
           : auto && auto.vault !== vault ? t('settings.autoSaved.other') : auto || ready ? t('settings.autoSaved.hint') : t('settings.autoSaved.closed')}</p>
     </div>
+  </section>;
+}
+
+/** The import from the chats the user chooses (#144), in the same way. */
+function ReadChatsCard({ live }: { live: Live }) {
+  const { t } = useI18n();
+  const on = useSyncExternalStore(onReadSaved, readChats);
+  const importing = !!live.status?.snapshot?.saved;
+  return <section className="settings-card">
+    <div className="settings-switch-head">
+      <h2 id="read-chats-title"><MessagesSquare aria-hidden="true" />{t('settings.readChats.title')}</h2>
+      <span className="settings-switch-state">{on ? t('settings.on') : t('settings.off')}</span>
+      <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby="read-chats-title"
+        onClick={() => setReadChats(!on)}><span /></button>
+    </div>
+    <p className="hint">{t(on && importing ? 'settings.readChats.importing' : 'settings.readChats.hint')}</p>
   </section>;
 }
 
@@ -713,6 +729,7 @@ export function Advanced({ live, back, changeCredentials }: { live: Live; back: 
         </section>
         <ProxyCard live={live} />
         <ReadSavedCard live={live} />
+        <ReadChatsCard live={live} />
         {/* Signing out stays last, apart from the rest. */}
         <section className="settings-card">
           <h2><LogOut aria-hidden="true" />{t('settings.account.logout')}</h2>

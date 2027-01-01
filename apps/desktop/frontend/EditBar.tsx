@@ -13,11 +13,13 @@ import { numberFormat, t } from './i18n';
 import { ErrorDetails, errorText } from './i18n/errors';
 import { en } from './i18n/locales/en';
 import { blocking, commandLabel, offline, openCommand, openVault, purgeRemote, type Command, type Finished, type Live, type Transfer } from './live';
+import { queuedElsewhere } from './importProgress';
 import { finished, line } from './progressText';
 import { ReadingToast } from './ReadingUpload';
 import { cancelledImport } from './reading';
 import { NoticeToast } from './NoticeToast';
 import { useNotices, type Notices } from './notices';
+import { useDelayed } from './Setup';
 import { shownOutcome } from './toastScope';
 import { reasonText } from './LeftOutDialog';
 import { UpdateNotice } from './UpdateNotice';
@@ -258,6 +260,9 @@ function Failures({ live, notices }: { live: Live; notices: Notices }) {
   </div>;
 }
 
+/** How long the queue has work before it is told. */
+const QUEUE_TOLD_AFTER = 2000;
+
 /**
  * Offline notice, pending work and the last outcome, as a small toast. In
  * Transfers the progress is already `listed` in the page.
@@ -271,8 +276,13 @@ function MainToast({ live, notices, quiet, listed }: { live: Live; notices: Noti
   // An upload being read has its own box, or its row in Transfers.
   const reading = (live.status?.snapshot?.reading?.length ?? 0) > 0;
   const task = (listed && now === 'download_file') || now === 'import_paths' ? null : now;
-  const pending = listed || reading ? 0 : live.status?.snapshot?.pending_operations ?? 0;
-  const jobs = live.status?.snapshot?.interrupted_jobs ?? 0;
+  // Small edits go through the queue in a moment: only one that takes longer
+  // is told of, or the notice would flash at each.
+  const queue = listed || reading ? 0 : queuedElsewhere(live.status?.snapshot);
+  const unfinished = live.status?.snapshot?.interrupted_jobs ?? 0;
+  const lasting = useDelayed(queue + unfinished > 0, QUEUE_TOLD_AFTER);
+  const pending = lasting ? queue : 0;
+  const jobs = lasting ? unfinished : 0;
   // Only outcomes of the archive open now (UI-04): a notice of the previous
   // archive leaves when another one opens.
   // That an upload is being cancelled is told by its box.
@@ -357,9 +367,10 @@ export type EditActions = { newFolder: () => void; upload: (folders: boolean) =>
 /** What the right-click menu asks the trash bar to do (each asks first). */
 export type TrashActions = { purging: boolean; purge: (entries: Entry[]) => void; empty: () => void };
 
-export function EditBar({ live, folder, selected, many = [], rename, actions, quiet, listed, fromSaved }: {
+export function EditBar({ live, folder, selected, many = [], rename, actions, quiet, listed, fromSaved, fromChats }: {
   /** Opens the files of the Saved Messages. */
   fromSaved?: () => void;
+  fromChats?: () => void;
   /** An automatic sync queued what waits: it is marked elsewhere, not announced. */
   quiet?: boolean; listed?: boolean; live: Live; folder: Folder; selected: Entry | undefined; many?: Entry[]; rename: (id: string) => void; actions?: MutableRefObject<EditActions | null> }) {
   // Commands act on the whole selection; rename and open need exactly one.
@@ -448,7 +459,7 @@ export function EditBar({ live, folder, selected, many = [], rename, actions, qu
   return <>
     <Commands label={t('commands.label')}>
       <button className="command" disabled={!!busy} aria-pressed={kind === 'folder'} onClick={() => open('folder')}><FolderPlus aria-hidden="true" />{t('commands.newFolder')}</button>
-      <UploadMenu disabled={!!busy} files={() => void upload(false)} folder={() => void upload(true)} saved={fromSaved} />
+      <UploadMenu disabled={!!busy} files={() => void upload(false)} folder={() => void upload(true)} saved={fromSaved} chats={fromChats} />
       <span className="separator" />
       <button className="command" disabled={!!busy || !files.length} onClick={download}
         title={files.length > 1 ? t('commands.downloadMany', { count: files.length }) : undefined}><Download aria-hidden="true" />{t('commands.download')}</button>

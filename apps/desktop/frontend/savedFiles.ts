@@ -1,5 +1,5 @@
 /**
- * Files of the Saved Messages as the window lists them: the name each gets in
+ * Files of the Saved Messages, or of a chat, as the window lists them: the name each gets in
  * the archive, and how the import of the chosen ones is going.
  */
 
@@ -23,6 +23,8 @@ export type SavedFile = {
   imported: boolean;
 };
 export type SavedItem = {
+  /** None for the Saved Messages: each chat numbers its messages on its own. */
+  chat?: number | null;
   message: number; name: string; size: number;
   state: 'waiting' | 'downloading' | 'uploading' | 'imported' | 'failed';
   reason: string | null; received: number | null;
@@ -66,6 +68,11 @@ function fit(stem: string, extension: string): string {
   const letters = [...stem];
   while (letters.length > 1 && bytes(letters.join('') + extension) > MAX_BYTES) letters.pop();
   return letters.join('').trimEnd();
+}
+
+/** The folder the files of a chat go into; `other` when its name has nothing to give. */
+export function chatFolder(title: string, other: string): string {
+  return fit(clean(title).replace(/[. ]+$/, ''), '').replace(/[. ]+$/, '') || other;
 }
 
 /** The date and time of the PC, in the order that sorts. */

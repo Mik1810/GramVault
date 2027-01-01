@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -1069,14 +1069,16 @@ impl LiveVault {
                 return Ok(false);
             }
             // As it is now: it may have been deleted or replaced since.
-            let file = match self.saved_file(live, import, item.origin()).await {
-                Ok(file) => file,
+            let (file, pictured) = match self.saved_file(live, import, item.origin()).await {
+                Ok(found) => found,
                 Err(refusal) => return Ok(self.put_off(live, import, at, refusal)),
             };
+            let name = Path::new(item.name.as_str());
             import.noted.items[at].size = file.size;
             import.noted.items[at].copied = file.kind == SavedKind::Document
                 && file.size <= super::PART_BYTES
-                && !self.encrypted();
+                && !self.encrypted()
+                && (pictured || !live.picture_maker().worth_an_upload(name, file.size));
             import.current = Some(Current {
                 item: item.id,
                 file: file.file,
@@ -1119,12 +1121,13 @@ impl LiveVault {
         Ok(true)
     }
 
+    /// The file, and whether Telegram has a small picture of it.
     async fn saved_file(
         &self,
         live: &mut LiveSession,
         import: &mut SavedImport,
         Origin { chat, message }: Origin,
-    ) -> Result<SavedFile, Refusal> {
+    ) -> Result<(SavedFile, bool), Refusal> {
         let known = self.know_chat(live, import, chat).await;
         let chat = known.map_err(|error| match refusal(&error) {
             Refusal::Gone => Refusal::Later(None),
@@ -1132,7 +1135,8 @@ impl LiveVault {
         })?;
         let answer = ask(live, saved::message(chat, message)).await;
         let answer = answer.map_err(|error| refusal(&error))?;
-        saved::file_of(&answer).ok_or(Refusal::Gone)
+        let file = saved::file_of(&answer).ok_or(Refusal::Gone)?;
+        Ok((file, saved::picture_of(&answer).is_some()))
     }
 
     /// Asked again later, or given up. Whether it was given up.

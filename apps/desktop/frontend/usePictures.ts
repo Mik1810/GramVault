@@ -79,10 +79,16 @@ const useVersions = pictureSource<{ vaultId: string; nodes: ReadonlyMap<string, 
   take: (version) => invoke('take_picture', { version }),
 });
 
-const useMessages = pictureSource<true>({
-  open: (messages) => invoke('open_saved_pictures', { messages: messages.map(Number) }),
-  take: (message) => invoke('take_saved_picture', { message: Number(message) }),
+/** By chat and message, as each chat numbers its own; no chat is the Saved Messages. */
+const useMessages = pictureSource<{ chat: number | null }>({
+  open: async (keys, { chat }) => {
+    const found = await invoke<{ version: number; small: string | null }[]>('open_saved_pictures', { chat, messages: keys.map(messageOf) });
+    return found.map(({ version, small }) => ({ version: messageKey(chat, version), small }));
+  },
+  take: (key) => invoke('take_saved_picture', { message: messageOf(key) }),
 });
+const messageKey = (chat: number | null, message: number) => `${chat ?? ''}:${message}`;
+const messageOf = (key: string) => Number(key.slice(key.indexOf(':') + 1));
 
 /** The photos of the chats; their blurred copies come with the list. */
 const useChats = pictureSource<true>({
@@ -111,7 +117,7 @@ const useLeftOut = pictureSource<true>({
 });
 
 /** The version whose picture `entry` can have on Telegram. */
-function pictured(entry: Entry): string | null {
+export function pictured(entry: Entry): string | null {
   if (entry.kind !== 'file' || !('versionId' in entry) || !entry.versionId || !pictureKind(entry.name)) return null;
   return entry.status === 'available' || entry.status === 'unknown' ? entry.versionId : null;
 }
@@ -135,11 +141,11 @@ export function usePictures(entries: readonly Entry[], vault: string | undefined
   };
 }
 
-/** Those of the files drawn of the Saved Messages, by message, if `online`. */
-export function useSavedPictures(messages: readonly number[], online: boolean): (message: number) => Picture | undefined {
+/** Those of the files drawn of a chat, or of the Saved Messages, by message, if `online`. */
+export function useSavedPictures(chat: number | null, messages: readonly number[], online: boolean): (message: number) => Picture | undefined {
   const { on } = useSyncExternalStore(onPreviews, previews);
-  const get = useMessages(on ? messages.map(String) : [], online ? true : undefined);
-  return (message) => (on ? get(String(message)) : undefined);
+  const get = useMessages(on ? messages.map((message) => messageKey(chat, message)) : [], online ? { chat } : undefined);
+  return (message) => (on ? get(messageKey(chat, message)) : undefined);
 }
 
 /** The photos of `chats`, which have one, by chat. */

@@ -8,8 +8,10 @@ import { GRID_TOP, groupBlocks, groupShape, type FileGroup, type GroupBlock, typ
 import { useI18n } from './i18n';
 import type { Picture } from './previews';
 
-export function FilesWindow({ icon, title, text, grid, setGrid, close, submit, small, narrow, outside, locked, notice, children }: {
+export function FilesWindow({ icon, title, text, tools, grid, setGrid, close, submit, small, narrow, outside, locked, notice, children }: {
   icon: ReactNode; title: string; text?: ReactNode;
+  /** Beside the title, before the list and the grid: the window is wider for them. */
+  tools?: ReactNode;
   /** Whether the files are in a grid, and the choice; without it there are none. */
   grid?: boolean; setGrid?: (grid: boolean) => void;
   close: () => void; submit: () => void;
@@ -43,10 +45,11 @@ export function FilesWindow({ icon, title, text, grid, setGrid, close, submit, s
     onKeyDown={(event) => { if (locked && event.key === 'Escape') event.preventDefault(); }}
     onCancel={(event) => { event.preventDefault(); if (!locked) close(); }}
     onPointerDown={(event) => { if (outside && !locked && event.target === event.currentTarget) close(); }}>
-    <form className="dialog files-window" data-small={small || undefined} data-narrow={narrow || undefined} onSubmit={(event) => { event.preventDefault(); submit(); }}>
+    <form className="dialog files-window" data-small={small || undefined} data-narrow={narrow || undefined} data-wide={tools ? '' : undefined} onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <header className="files-head">
         {icon}
         <div><h2 id={label} title={title}>{title}</h2>{text && <p className="hint">{text}</p>}</div>
+        {tools}
         {setGrid && <div className="files-views" role="group" aria-label={t('files.view')}>
           <button type="button" aria-pressed={!grid} aria-label={t('files.list')} title={t('files.list')} onClick={() => setGrid(false)}><List aria-hidden="true" /></button>
           <button type="button" aria-pressed={grid} aria-label={t('files.grid')} title={t('files.grid')} onClick={() => setGrid(true)}><LayoutGrid aria-hidden="true" /></button>

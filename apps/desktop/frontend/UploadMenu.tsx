@@ -1,13 +1,15 @@
-import { ChevronDown, FileUp, FolderUp, Send, Upload } from 'lucide-react';
+import { ChevronDown, FileUp, FolderUp, MessagesSquare, Send, Upload } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
 import { t } from './i18n';
 import { Menu } from './Overflow';
 
 /** What can be put in the open folder: files, a folder, or the Saved Messages. */
-export function UploadMenu({ disabled, files, folder, saved }: {
+export function UploadMenu({ disabled, files, folder, saved, chats }: {
   disabled: boolean; files: () => void; folder: () => void;
   /** Missing unless the user lets the Saved Messages be read. */
   saved?: () => void;
+  /** The same, for the chats they choose. */
+  chats?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -23,6 +25,7 @@ export function UploadMenu({ disabled, files, folder, saved }: {
       <button type="button" role="menuitem" title={t('commands.uploadFilesTip')} onClick={pick(files)}><FileUp aria-hidden="true" />{t('commands.pickFiles')}</button>
       <button type="button" role="menuitem" onClick={pick(folder)}><FolderUp aria-hidden="true" />{t('commands.pickFolder')}</button>
       {saved && <button type="button" role="menuitem" onClick={pick(saved)}><Send aria-hidden="true" />{t('commands.pickSaved')}</button>}
+      {chats && <button type="button" role="menuitem" onClick={pick(chats)}><MessagesSquare aria-hidden="true" />{t('commands.pickChats')}</button>}
     </Menu>}
   </span>;
 }

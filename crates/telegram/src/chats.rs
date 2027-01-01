@@ -64,6 +64,9 @@ pub struct ChatSummary {
     pub kind: ChatKind,
     /// Its files cannot be saved.
     pub protected: bool,
+    /// Which of Telegram's seven colours stands behind the initials.
+    pub color: u8,
+    pub photo: Option<ChatPhoto>,
 }
 impl fmt::Debug for ChatSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,9 +75,10 @@ impl fmt::Debug for ChatSummary {
 }
 
 /// The small photo of a chat.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct ChatPhoto {
     /// TDLib's number for it, in this session.
+    #[serde(skip)]
     pub file: i32,
     /// The blurred copy that comes with the chat, in base64.
     pub blurred: Option<String>,
@@ -291,6 +295,8 @@ impl ChannelDirectory {
                     title: chat.title.clone(),
                     kind: chat.kind?,
                     protected: chat.protected,
+                    color: self.color(chat.accent),
+                    photo: chat.photo.clone(),
                 })
             })
             .collect()
@@ -583,6 +589,12 @@ mod tests {
         ];
         assert_eq!(found, expected);
         assert!(!format!("{all:?}").contains("private title"));
+        // TDLib's number of a photo is of no use to the window.
+        let photo = ChatPhoto {
+            file: 7,
+            blurred: Some("QUJD".into()),
+        };
+        assert_eq!(json!(photo), json!({"blurred":"QUJD"}));
     }
     #[test]
     fn owned_channels_without_a_list_position_are_still_offered() {

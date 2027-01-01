@@ -552,9 +552,17 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .detail-empty { padding: 32px 0; }
 
 /* ---------- Player (#117) ---------- */
-.details.with-player .detail-top { justify-content: flex-end; margin: -8px -8px 2px; }
-.details.with-player .detail-top .entry-icon { display: none; }
-.player { position: relative; margin-bottom: 12px; overflow: hidden; color: #fff; background: #000; border-radius: 6px; outline: none; }
+:is(.details.with-player, .details.with-art) .detail-top { justify-content: flex-end; margin: -8px -8px 2px; }
+:is(.details.with-player, .details.with-art) .detail-top .entry-icon { display: none; }
+/* As large as the player of a film, which takes its place. */
+.detail-art { position: relative; display: grid; grid-template: 100% / 100%; place-items: center; width: 100%; margin-bottom: 12px; padding: 0; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 6px; background: rgb(var(--contrast-rgb) / 5%); }
+.detail-art img { width: 100%; height: 100%; object-fit: contain; }
+.detail-art .entry-icon { width: 48px; height: 48px; stroke-width: 1.2; }
+button.detail-art { background: #000; }
+.detail-art .play-mark { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
+.detail-art .play-mark svg { width: 22px; height: 22px; }
+button.detail-art:hover .play-mark { background: #000000d9; border-color: #fff; }
+.player { position: relative; container-type: inline-size; margin-bottom: 12px; overflow: hidden; color: #fff; background: #000; border-radius: 6px; outline: none; }
 .player-screen { position: relative; aspect-ratio: 16 / 9; }
 .player-screen video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .player-bar { position: absolute; inset: auto 0 0; padding: 26px 8px 6px; background: linear-gradient(transparent, #000c); transition: opacity .2s; }
@@ -570,10 +578,19 @@ tbody tr.search-divider td, tbody tr.search-divider:hover td { padding-bottom: 4
 .player-buttons { display: flex; align-items: center; gap: 2px; font-size: .92308rem; font-variant-numeric: tabular-nums; }
 .player-buttons button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 4px; color: inherit; }
 .player-buttons button:hover { background: #ffffff24; }
-.player-buttons .player-sound { margin-left: auto; }
+.player-clock { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-loudness { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
 .player-volume { width: 60px; margin-right: 4px; }
+/* In a narrow pane the volume is there only while it is used, over the time. */
+@container (max-width: 299px) {
+  .player-volume { order: -1; margin: 0; }
+  .player-loudness:not(:hover, :active, :has(:focus-visible)) .player-volume { width: 0; opacity: 0; }
+  .player-clock:has(+ .player-loudness:is(:hover, :active, :has(:focus-visible))) { visibility: hidden; }
+}
 .player :focus-visible { outline-color: #fff; }
 .player-waiting { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding-bottom: 30px; pointer-events: none; background: #0008; font-size: .92308rem; animation: player-wait .2s .3s backwards; }
+/* Getting somewhere without a jump: what goes by is not to be seen. */
+.player.reaching .player-screen::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: #000; }
 .player-waiting svg { width: 28px; height: 28px; animation: spin 1s linear infinite; }
 @keyframes player-wait { from { opacity: 0; } }
 /* Music has no picture: its controls sit below the note. */
@@ -1173,6 +1190,27 @@ div.files-tile { cursor: default; }
 .files-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-change { display: inline-block; }
 .files-change::first-letter { text-transform: uppercase; }
+/* The files of a chat: its filters in the heading, the folder beside the buttons. */
+.dialog.files-window[data-wide] { width: min(940px, 100%); height: min(680px, 100%); }
+[data-wide] .files-head { flex-wrap: wrap; padding: 22px 24px 18px; }
+[data-wide] .files-head > div:first-of-type { min-width: 160px; }
+[data-wide] .saved-all { justify-content: flex-start; gap: 14px; padding: 0 24px 18px; }
+[data-wide] :is(.files-row, .files-group) { padding-inline: 24px; }
+[data-wide] .files-foot { display: flex; flex-wrap: wrap; align-items: center; padding: 14px 24px; }
+[data-wide] .saved-into { flex: 1 1 200px; padding: 0; }
+.files-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.files-filters .language-picker select { min-width: 0; }
+.files-back { display: grid; flex: none; place-items: center; width: 34px; height: 32px; margin: 0 -4px 0 -8px; border-radius: 5px; color: var(--muted); }
+.files-back:hover { background: var(--hover); }
+.files-back svg { width: 18px; height: 18px; }
+.dialog label.chat-search { display: flex; flex: none; margin: 0 20px 12px; }
+.chat-list li { padding: 0 8px; }
+.chat-list button { display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; padding: 0 12px; border-radius: 5px; text-align: left; }
+.chat-list button:hover:not(:disabled) { background: var(--hover); }
+.chat-list button:disabled { opacity: .5; }
+.chat-list .setup-face { flex: none; width: 38px; height: 38px; font-size: 15px; }
+.chat-list button > span:last-child { display: grid; min-width: 0; line-height: 1.4; }
+.chat-list button > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-foot { position: relative; display: grid; gap: 12px; padding: 14px 20px; }
 .files-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .files-actions .hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

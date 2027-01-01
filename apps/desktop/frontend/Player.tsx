@@ -7,13 +7,17 @@ import { Download, Loader2, Maximize2, Minimize2, Music, Pause, Play, RotateCw, 
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { t } from './i18n';
 import { errorText, toUserError } from './i18n/errors';
-import { clock, decoderMissing, decoderText, jumpArrived, jumpsGetLost, loadedUntil, playsOn, startAfresh } from './media';
+import { clock, decoderMissing, decoderText, jumpArrived, jumpMissed, jumpsGetLost, loadedUntil, playsOn, startAfresh } from './media';
 import { isWindows, packagedAs } from './platform';
 
 type Props = {
   vault: string; node: string; name: string; kind: 'video' | 'audio';
+  /** The picture of a film, until its first moment arrives. */
+  poster?: string;
+  /** Starts it: there as long as it has not started, and nothing of the file is read. */
+  begin?: () => void;
   download?: () => void;
-  /** The file cannot be read any more: back to the button. */
+  /** The file cannot be read any more: back to how it was before it started. */
   close: () => void;
 };
 
@@ -48,7 +52,8 @@ function savedVolume(): number {
   } catch { return 1; }
 }
 
-export function Player({ vault, node, name, kind, download, close }: Props) {
+export function Player({ vault, node, name, kind, poster, begin, download, close }: Props) {
+  const still = !!begin;
   const group = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   /** The window is in the notification area: nothing starts there. */
@@ -56,13 +61,13 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   const token = useRef<string | null>(null);
   const [source, setSource] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-  /** How many times it was played again from the end: each has its own element. */
+  /** How many times it went on in a new element. */
   const [round, setRound] = useState(0);
   /** Where to go on from after a new attempt. */
   const resume = useRef(0);
   const [problem, setProblem] = useState<{ text: string; retry: boolean } | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [waiting, setWaiting] = useState(true);
+  const [waiting, setWaiting] = useState(!still);
   /** The moment of the film at which it began to wait. */
   const waitingSince = useRef(0);
   const [time, setTime] = useState(0);
@@ -78,8 +83,15 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   /** The last jump, until it is seen to have got there (`jumpsGetLost`). */
   const jump = useRef<{ to: number; tries: number } | null>(null);
   const look = useRef<number | undefined>(undefined);
+  /** The moments of the last picture shown since the last jump, and of the earliest of all. */
+  const pictures = useRef({ last: NaN, first: Infinity });
+  /** The later picture that jumps near the start find, once one has (`jumpMissed`). */
+  const found = useRef(NaN);
+  /** Where the film is getting to without a jump, fast and unheard, and whether it plays on from there. */
+  const [reaching, setReaching] = useState<{ to: number; play: boolean } | null>(null);
 
   useEffect(() => {
+    if (still) return;
     let alive = true;
     let opened: string | null = null;
     setProblem(null);
@@ -100,27 +112,58 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
       setSource(undefined);
       if (opened) void closeStream(opened);
     };
-  }, [vault, node, attempt]);
+  }, [vault, node, attempt, still]);
 
-  useEffect(() => { if (media.current) { media.current.volume = volume; media.current.muted = muted; } }, [volume, muted, source, round]);
+  useEffect(() => { if (media.current) { media.current.volume = volume; media.current.muted = muted || !!reaching; } }, [volume, muted, source, round, reaching]);
+
+  useEffect(() => {
+    const film = media.current;
+    if (!isWindows || kind !== 'video' || !source || !film) return;
+    let next = 0;
+    const seen = (_: number, { mediaTime }: VideoFrameCallbackMetadata) => {
+      pictures.current.last = mediaTime;
+      pictures.current.first = Math.min(pictures.current.first, mediaTime);
+      next = film.requestVideoFrameCallback(seen);
+    };
+    next = film.requestVideoFrameCallback(seen);
+    return () => film.cancelVideoFrameCallback(next);
+  }, [kind, source, round]);
+
+  useEffect(() => {
+    const element = media.current;
+    if (!reaching || !element) return;
+    void element.play().catch(() => undefined);
+    const timer = window.setInterval(() => {
+      const left = reaching.to - element.currentTime;
+      if (left > 0 && !element.ended) { element.playbackRate = left > 1 ? 16 : 4; return; }
+      element.playbackRate = 1;
+      if (!reaching.play) element.pause();
+      setPlaying(reaching.play);
+      setTime(element.currentTime);
+      setReaching(null);
+    }, 20);
+    return () => { window.clearInterval(timer); element.playbackRate = 1; };
+  }, [reaching, round]);
 
   // The window went to the notification area.
   useEffect(() => {
-    const pause = () => { hidden.current = true; media.current?.pause(); };
-    const back = () => { hidden.current = false; };
+    const pause = () => { hidden.current = true; media.current?.pause(); setReaching((now) => now && { ...now, play: false }); };
+    // What was getting somewhere goes on, to stop there.
+    const back = () => { hidden.current = false; setReaching((now) => now && { ...now }); };
     window.addEventListener('gramvault-hidden', pause);
     window.addEventListener('focus', back);
     return () => { window.removeEventListener('gramvault-hidden', pause); window.removeEventListener('focus', back); };
   }, []);
 
-  // The button that opened it has gone: the keys work from here at once.
-  useEffect(() => group.current?.focus({ preventScroll: true }), []);
+  // What started it may be gone: the keys work from here at once.
+  useEffect(() => { if (!still && !group.current?.contains(document.activeElement)) group.current?.focus({ preventScroll: true }); }, [still]);
 
   /** Says what went wrong and lets the file go: others may be waiting for it. */
   const stop = (text: string, retry: boolean) => {
     const at = token.current;
     token.current = null;
-    resume.current = media.current?.currentTime || resume.current;
+    resume.current = reaching?.to || media.current?.currentTime || resume.current;
+    setReaching(null);
     if (at) void closeStream(at);
     setSource(undefined);
     setFull(false);
@@ -201,8 +244,26 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     }, after);
   };
   useEffect(() => () => window.clearTimeout(look.current), []);
+  /** Gets to `to` without a jump: from here, or from the start in a new element. */
+  const reach = (element: HTMLMediaElement, to: number, play: boolean) => {
+    if (element.currentTime >= to) afresh(element, 0);
+    setReaching({ to, play });
+  };
+  /** Looks whether the jump missed, two frames later: what it found has been shown by then. */
+  const lookAtPicture = () => {
+    const film = media.current;
+    if (!film) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const { last, first } = pictures.current;
+      if (media.current !== film || film.seeking || !jumpMissed(last, first, film.currentTime)) return;
+      found.current = last;
+      reach(film, film.currentTime, !film.paused);
+    }));
+  };
   const toggle = () => {
+    if (begin) { begin(); return; }
     const element = media.current;
+    if (reaching) { setReaching({ ...reaching, play: !reaching.play }); return; }
     // Not before the source is there: it starts by itself then.
     if (!element || !element.readyState) return;
     if (again(element, length)) return;
@@ -214,6 +275,14 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     if (element.ended && to >= length) return;
     if (again(element, to)) return;
     const place = Math.min(Math.max(to, 0), length);
+    const play = reaching ? reaching.play : !element.paused;
+    if (jumpMissed(found.current, pictures.current.first, place)) {
+      // A key held down asks for the start over and over.
+      const past = element.currentTime - place;
+      if (reaching || past < 0 || past > 0.25) reach(element, place, play);
+      return;
+    }
+    if (reaching) { setReaching(null); if (!play) element.pause(); }
     element.currentTime = place;
     setTime(place);
     if (!jumpsGetLost(isWindows, name)) return;
@@ -242,16 +311,18 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
   const sound = () => {
     if (muted && volume === 0) louder(0.5); else setMuted((value) => !value);
   };
+  /** Where it is, or will be in a moment. */
+  const now = reaching ? reaching.to : time;
   const keys = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target as HTMLElement;
     const bar = target.classList.contains('player-seek');
     if (event.key === ' ' && target.tagName !== 'BUTTON') toggle();
-    else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && (bar || target.tagName !== 'INPUT')) seek(time + (event.key === 'ArrowLeft' ? -STEP : STEP));
+    else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && (bar || target.tagName !== 'INPUT')) seek(now + (event.key === 'ArrowLeft' ? -STEP : STEP));
     else if (bar && event.key === 'Home') seek(0);
     else if (bar && event.key === 'End') seek(length - STEP);
-    else if (bar && (event.key === 'PageUp' || event.key === 'ArrowUp')) seek(time + STEP * 6);
-    else if (bar && (event.key === 'PageDown' || event.key === 'ArrowDown')) seek(time - STEP * 6);
+    else if (bar && (event.key === 'PageUp' || event.key === 'ArrowUp')) seek(now + STEP * 6);
+    else if (bar && (event.key === 'PageDown' || event.key === 'ArrowDown')) seek(now - STEP * 6);
     else return;
     event.preventDefault();
     event.stopPropagation();
@@ -265,9 +336,11 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     </div>;
   }
 
-  const at = dragged ?? time;
+  const at = dragged ?? now;
+  const arriving = waiting || !!reaching;
+  const plays = reaching ? reaching.play : playing;
   const part = (seconds: number) => `${length ? Math.min(100, seconds / length * 100) : 0}%`;
-  const calm = kind === 'video' && playing && !waiting && !shown && dragged === null;
+  const calm = kind === 'video' && plays && !arriving && !shown && dragged === null;
   const events = {
     onLoadedMetadata: () => {
       const element = media.current!;
@@ -286,13 +359,13 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     onPlay: () => { if (hidden.current) media.current!.pause(); else { setPlaying(true); lookAfterJump(media.current!.seeking ? JUMP_MS.ready : JUMP_MS.plays); } },
     onPause: () => setPlaying(false),
     onWaiting: () => { waitingSince.current = media.current!.currentTime; setWaiting(true); },
-    onSeeking: () => { waitingSince.current = media.current!.currentTime; setWaiting(true); },
-    onSeeked: () => { setWaiting(false); lookAfterJump(JUMP_MS.plays); },
+    onSeeking: () => { pictures.current.last = NaN; waitingSince.current = media.current!.currentTime; setWaiting(true); },
+    onSeeked: () => { setWaiting(false); lookAtPicture(); lookAfterJump(JUMP_MS.plays); },
     onPlaying: () => setWaiting(false),
     onCanPlay: () => setWaiting(false),
     onError: failed,
   };
-  return <div className={`player ${kind}${full ? ' full' : ''}${calm ? ' calm' : ''}`} role="group" aria-label={t('player.label', { name })}
+  return <div className={`player ${kind}${full ? ' full' : ''}${calm ? ' calm' : ''}${reaching ? ' reaching' : ''}`} role="group" aria-label={t('player.label', { name })}
     ref={group} tabIndex={-1} onKeyDown={keys} onPointerMove={wake} onFocus={wake}>
     {full && <header>
       <strong>{name}</strong>
@@ -301,9 +374,9 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
     </header>}
     <div className="player-screen">
       {kind === 'video'
-        ? <video key={`${source}#${round}`} ref={media} src={source} {...start} playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
+        ? <video key={`${source}#${round}`} ref={media} src={source} poster={round ? undefined : poster} {...start} playsInline disablePictureInPicture onClick={toggle} onDoubleClick={() => setFull((value) => !value)} {...events} />
         : <><Music aria-hidden="true" /><audio key={`${source}#${round}`} ref={media} src={source} {...start} {...events} /></>}
-      {waiting && <div className="player-waiting" role="status"><Loader2 aria-hidden="true" /><span>{t('player.arriving')}</span></div>}
+      {arriving && <div className="player-waiting" role="status"><Loader2 aria-hidden="true" /><span>{t('player.arriving')}</span></div>}
     </div>
     <div className="player-bar" style={{ '--at': part(at), '--loaded': part(Math.max(loaded, at)) } as CSSProperties}>
       <input className="player-seek" type="range" min={0} max={length || 1} step={0.1} value={Math.min(at, length || 1)} disabled={!length}
@@ -312,10 +385,12 @@ export function Player({ vault, node, name, kind, download, close }: Props) {
         onPointerUp={() => { if (dragged !== null) { seek(dragged); setDragged(null); } }}
         onBlur={() => setDragged(null)} />
       <div className="player-buttons">
-        <button aria-label={t(playing ? 'player.pause' : 'player.play')} data-tip={t(playing ? 'player.pause' : 'player.play')} onClick={toggle}>{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button>
-        <span>{clock(at)} / {clock(length)}</span>
-        <button className="player-sound" aria-label={t(muted ? 'player.unmute' : 'player.mute')} data-tip={t(muted ? 'player.unmute' : 'player.mute')} onClick={sound}>{muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}</button>
-        <input className="player-volume" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label={t('player.volume')} onChange={(event) => louder(Number(event.target.value))} />
+        <button aria-label={t(plays ? 'player.pause' : 'player.play')} data-tip={t(plays ? 'player.pause' : 'player.play')} onClick={toggle}>{plays ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button>
+        <span className="player-clock">{clock(at)}{length > 0 && ` / ${clock(length)}`}</span>
+        <div className="player-loudness">
+          <button aria-label={t(muted ? 'player.unmute' : 'player.mute')} data-tip={t(muted ? 'player.unmute' : 'player.mute')} onClick={sound}>{muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}</button>
+          <input className="player-volume" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label={t('player.volume')} onChange={(event) => louder(Number(event.target.value))} />
+        </div>
         {kind === 'video' && <button aria-label={t(full ? 'player.restore' : 'player.maximize')} data-tip={t(full ? 'player.restore' : 'player.maximize')} onClick={() => setFull((value) => !value)}>
           {full ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}</button>}
       </div>

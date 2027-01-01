@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clock, decoderMissing, decoderText, jumpArrived, jumpsGetLost, loadedUntil, mediaKind, playsOn, startAfresh } from '../frontend/media.ts';
+import { clock, decoderMissing, decoderText, jumpArrived, jumpMissed, jumpsGetLost, loadedUntil, mediaKind, playsOn, startAfresh } from '../frontend/media.ts';
 
 test('files are told apart by the end of their name', () => {
   assert.equal(mediaKind('Vacanze.2026.MP4'), 'video');
@@ -57,6 +57,20 @@ test('a jump lost by WebKitGTK is recognised', () => {
   for (const name of ['a.ogg', 'b.OPUS', 'c.oga', 'd.ogv']) assert.equal(jumpsGetLost(false, name), true, name);
   for (const name of ['a.mp3', 'film.mp4', 'ogg']) assert.equal(jumpsGetLost(false, name), false, name);
   assert.equal(jumpsGetLost(true, 'a.ogg'), false);
+});
+
+test('a jump that shows a later picture missed, near the start', () => {
+  // VLC's MP4: complete pictures at 0 and 10, the first one not in the index.
+  assert.equal(jumpMissed(10, 0, 4), true);
+  assert.equal(jumpMissed(10, 0, 0), true);
+  assert.equal(jumpMissed(10, 0, 9.8), false, 'it comes in a moment');
+  assert.equal(jumpMissed(14.02, 0, 14), false);
+  assert.equal(jumpMissed(10.96, 0, 17), false, 'pictures may be rare');
+  assert.equal(jumpMissed(12, 12, 4), false, 'sound alone until there');
+  assert.equal(jumpMissed(3610, 0, 3600), false, 'too far to be played up to');
+  // Nothing shown since the jump, or no jump that missed yet.
+  assert.equal(jumpMissed(NaN, 0, 4), false);
+  assert.equal(jumpMissed(10, Infinity, 4), false);
 });
 
 test('only a system package can get a missing decoder', () => {

@@ -389,6 +389,12 @@ impl State {
         if copied.is_some() {
             self.log.push("copy".into());
         }
+        if let Some(picture) = content["document"]["thumbnail"]["thumbnail"]["path"].as_str() {
+            assert!(Path::new(picture).is_file());
+            let name = Path::new(input["path"].as_str().unwrap()).file_name();
+            let name = name.and_then(|name| name.to_str()).unwrap();
+            self.log.push(format!("picture of {name}"));
+        }
         let sending = self.messages.keys().last().copied().unwrap_or(0) + 1;
         self.messages.insert(
             sending,
@@ -605,6 +611,14 @@ impl Telegram {
         let id = state.friends.keys().last().copied().unwrap_or(0) + (1 << 20);
         state.friends.insert(id, content);
         id
+    }
+
+    /// As `save_file`, and Telegram has a small picture of it.
+    pub(super) fn save_pictured(&self, name: &str, bytes: &[u8]) -> i64 {
+        let mut content = self.document(name, bytes);
+        content["document"]["thumbnail"] =
+            json!({"format":{"@type":"thumbnailFormatJpeg"},"file":{"id":1}});
+        self.save(content)
     }
 
     pub(super) fn protect(&self) {

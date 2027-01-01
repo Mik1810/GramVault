@@ -62,6 +62,18 @@ async fn a_picture_is_made_only_when_on_and_sound() {
     }
 }
 
+#[test]
+fn only_a_small_file_is_uploaded_for_its_picture() {
+    let maker = maker(picture(JPEG, 10));
+    let worth = |maker: &PictureMaker, name: &str, size| maker.worth_an_upload(name.as_ref(), size);
+    assert!(worth(&maker, "a.pdf", 1) && worth(&maker, "a.pdf", 20_000_000));
+    assert!(!worth(&maker, "a.pdf", 20_000_001));
+    assert!(!worth(&maker, "a.txt", 1));
+    assert!(!worth(&PictureMaker::default(), "a.pdf", 1));
+    maker.on.store(false, Ordering::Release);
+    assert!(!worth(&maker, "a.pdf", 1));
+}
+
 #[tokio::test]
 async fn a_decoder_that_is_stuck_or_fails_does_not_hold_uploads() {
     let (release, stuck) = std::sync::mpsc::channel::<()>();

@@ -76,6 +76,8 @@ enum Delivered {
 struct Original {
     file: i32,
     unique_id: String,
+    /// Telegram has a small picture of it, which a copy keeps.
+    pictured: bool,
 }
 
 /// What Telegram calls the file: the same in every message that has it.
@@ -129,7 +131,8 @@ impl<'a> TdDocuments<'a> {
     }
 
     /// Files that Telegram copies from another chat by itself, instead of
-    /// having them uploaded. What is encrypted is another file.
+    /// having them uploaded, but for the small ones that only so get a
+    /// picture. What is encrypted is another file.
     pub fn with_originals(mut self, originals: HashMap<OperationId, Origin>) -> Self {
         if !self.encrypted {
             self.originals = originals;
@@ -414,15 +417,16 @@ impl<'a> TdDocuments<'a> {
         };
         let plain = documents::send_document(document.chat.get(), path, &document.caption);
         let mut state = self.state.lock().await;
-        if let Some((operation, false)) = sent
-            && let Some(outcome) = self
-                .copy_original(
-                    &mut state,
-                    operation.into(),
-                    (document.chat, &document.caption),
-                    size,
-                )
-                .await
+        let to = (document.chat, document.caption.as_str());
+        let mut original = match sent {
+            Some((operation, false)) => self.original(state.live, operation.into(), size).await,
+            _ => None,
+        };
+        let maker = state.live.picture_maker();
+        let to_copy = original
+            .take_if(|original| original.pictured || !maker.worth_an_upload(Path::new(path), size));
+        if let Some(original) = to_copy
+            && let Some(outcome) = self.copy_original(&mut state, original, to, size).await
         {
             return outcome;
         }
@@ -440,6 +444,13 @@ impl<'a> TdDocuments<'a> {
             content = documents::with_thumbnail(content, staged, picture.width, picture.height);
             with_picture = true;
         }
+        // Without a picture there is no reason to upload it.
+        if !with_picture
+            && let Some(original) = original
+            && let Some(outcome) = self.copy_original(&mut state, original, to, size).await
+        {
+            return outcome;
+        }
         crate::debug_marks::mark("send_locked", &document.caption);
         loop {
             // A connection change revokes it, also while a picture is made.
@@ -454,15 +465,7 @@ impl<'a> TdDocuments<'a> {
             // second: wait for it here instead of looking again at the next
             // queue step.
             let wait = size <= CONFIRM_WAIT_BYTES;
-            match deliver(
-                &mut state,
-                content,
-                (document.chat, &document.caption),
-                size,
-                wait,
-            )
-            .await
-            {
+            match deliver(&mut state, content, to, size, wait).await {
                 Delivered::Outcome(outcome) => return outcome,
                 Delivered::Failed(temporary_message_id) => {
                     return SendOutcome::Pending {
@@ -500,6 +503,7 @@ impl<'a> TdDocuments<'a> {
         Some(Original {
             file: file.file,
             unique_id: unique_id(document)?.to_owned(),
+            pictured: saved::picture_of(answer.payload()).is_some(),
         })
     }
 
@@ -508,17 +512,16 @@ impl<'a> TdDocuments<'a> {
     async fn copy_original(
         &self,
         state: &mut State<'_>,
-        operation: OperationId,
+        original: Original,
         (chat, caption): (ChatId, &str),
         size: u64,
     ) -> Option<SendOutcome> {
-        let original = self.original(state.live, operation, size).await?;
         self.authority(state.live).ok()?;
         let request = documents::copy_document(chat.get(), original.file, caption);
         // No byte is on its way: it is confirmed at once, whatever its size.
         match deliver(state, request, (chat, caption), size, true).await {
             Delivered::Outcome(outcome) => {
-                crate::debug_marks::mark("original_copied", operation);
+                crate::debug_marks::mark("original_copied", caption);
                 Some(outcome)
             }
             Delivered::Refused => {

@@ -6,7 +6,14 @@ const storageKey = 'gramvault.readSaved';
 /** Off unless saved otherwise. */
 export const parseReadSaved = (saved: string | null) => saved === 'on';
 
+/**
+ * Whether it may read the chats the user chooses (#144): another switch, off
+ * too until they turn it on.
+ */
+const chatsKey = 'gramvault.readChats';
+
 let current: boolean | null = null;
+let chats: boolean | null = null;
 const listeners = new Set<() => void>();
 
 export function readSaved(): boolean {
@@ -24,6 +31,22 @@ export function setReadSaved(on: boolean) {
   } catch { /* kept for this session */ }
   // One depends on the other, and does not come back by itself.
   if (!on && autoSaved()) keepAuto(null);
+  listeners.forEach((listener) => listener());
+}
+
+export function readChats(): boolean {
+  if (chats === null) {
+    try { chats = parseReadSaved(window.localStorage.getItem(chatsKey)); } catch { chats = false; }
+  }
+  return chats;
+}
+
+export function setReadChats(on: boolean) {
+  chats = on;
+  try {
+    if (on) window.localStorage.setItem(chatsKey, 'on');
+    else window.localStorage.removeItem(chatsKey);
+  } catch { /* kept for this session */ }
   listeners.forEach((listener) => listener());
 }
 

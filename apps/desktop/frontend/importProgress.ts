@@ -21,6 +21,10 @@ type Counts = { pending_operations?: number | null; interrupted_jobs?: number | 
 /** Transfers still to end: a file being imported counts once, also while its upload is queued. */
 export function transferCount(snapshot: Counts | null | undefined): number {
   const saved = snapshot?.saved;
-  const others = Math.max(0, (snapshot?.pending_operations ?? 0) - (saved?.queued ?? 0));
-  return others + (snapshot?.interrupted_jobs ?? 0) + (snapshot?.pending_downloads ?? 0) + (saved ? saved.total - saved.done : 0);
+  return queuedElsewhere(snapshot) + (snapshot?.interrupted_jobs ?? 0) + (snapshot?.pending_downloads ?? 0) + (saved ? saved.total - saved.done : 0);
+}
+
+/** The edits in the queue that are not of the import, which has its own row. */
+export function queuedElsewhere(snapshot: Pick<Counts, 'pending_operations' | 'saved'> | null | undefined): number {
+  return Math.max(0, (snapshot?.pending_operations ?? 0) - (snapshot?.saved?.queued ?? 0));
 }
