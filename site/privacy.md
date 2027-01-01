@@ -11,7 +11,7 @@ Into the private channel you chose, in your own account:
 
 In an [encrypted archive](./guide/encryption), GramVault encrypts these documents on your PC. The channel also holds a small bootstrap with the archive ID and key fingerprint, and an archive key document encrypted with your password.
 
-To sign in, GramVault sends Telegram your phone number, the code and, if you use it, your two-step verification password, exactly as any Telegram app does. They go only to Telegram.
+To sign in with your number, GramVault sends Telegram the number and the code. With the QR code, it asks Telegram for a sign-in link and draws it on your PC: the link goes to no other service and is not written in the logs. Either way, if you use two-step verification, it sends your password too, exactly as any Telegram app does. All of this goes only to Telegram.
 
 ## What it reads on Telegram
 

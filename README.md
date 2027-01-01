@@ -89,7 +89,7 @@ GramVault puts a real file system on top of that channel:
    <img src="docs/images/readme-setup-welcome.png" alt="First-launch setup" width="720">
 
 3. **API credentials.** Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and personal: you create them once on [my.telegram.org](https://my.telegram.org), under "API development tools", and the setup tells you what to enter in each field. GramVault ships no credentials of its own.
-4. **Sign in** with your phone number, the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
+4. **Sign in** with your phone number and the code Telegram sends to your app, or scan the QR code on the page with Telegram on your phone. If you use two-step verification, GramVault then asks for its password. The session stays on your PC, so you do not sign in again after a restart.
 5. **Archive.** Create a new private channel just for GramVault, or pick one you already have: an existing GramVault archive is rebuilt, an empty channel is prepared.
 
    <img src="docs/images/readme-setup-archive.png" alt="Choosing the archive" width="720">

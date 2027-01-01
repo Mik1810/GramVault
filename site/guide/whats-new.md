@@ -1,8 +1,20 @@
-# What's new in 1.11
+# What's new in 1.12
 
-The new things in GramVault 1.11, and where to find them; those of [1.10](#new-in-1-10) are below. For every change, see the [changelog](https://github.com/Mik1810/GramVault/blob/main/CHANGELOG.md).
+The new things in GramVault 1.12, and where to find them; those of [1.11](#new-in-1-11) and [1.10](#new-in-1-10) are below. For every change, see the [changelog](https://github.com/Mik1810/GramVault/blob/main/CHANGELOG.md).
 
-## New files from your Saved Messages, by themselves
+## Sign in with a QR code
+
+Scan it with Telegram on your phone instead of typing your number.
+
+[How to sign in](./getting-started#_3-sign-in)
+
+## Cancel an upload while its folder is being read
+
+Dropped the wrong folder? Click **Cancel** in the notice or in **Transfers**. Files already on Telegram stay in the archive.
+
+## New in 1.11
+
+### New files from your Saved Messages, by themselves
 
 Send a file to yourself on Telegram, and GramVault brings it into the archive without you choosing it. It is off at first: in **Settings**, **Account**, turn on **Import new files by itself**, below **Saved Messages**.
 
@@ -10,13 +22,13 @@ Send a file to yourself on Telegram, and GramVault brings it into the archive wi
 
 [How it works](./uploading#new-files)
 
-## A folder for what you import
+### A folder for what you import
 
 Imported files now go into **Saved Messages**, always the first folder of the archive. You can choose another one with **Change**. The folders also have new icons: a sheet shows when there is something inside.
 
 <img class="shot" src="/images/saved-folder.png" alt="The archive in the grid: the blue Saved Messages folder first, then full and empty folders">
 
-## Commands for scripts
+### Commands for scripts
 
 List, upload, download and export from a terminal or a scheduled task, with `gramvault-cli`. It comes with the Windows installer, the `.deb`, the AppImage and the Flatpak.
 

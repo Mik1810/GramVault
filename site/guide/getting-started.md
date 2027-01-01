@@ -82,13 +82,20 @@ Telegram asks every app that uses its API for an `api_id` and an `api_hash`. The
    The other fields are optional. Then click **Create application**.
 3. Copy **App api_id** and **App api_hash** into GramVault and click **Next**.
 
-GramVault checks the format straight away. Telegram checks the pair itself when you enter your phone number: if it refuses them, the setup goes back to this page with a message. The credentials are encrypted for your user account, by Windows or on Linux with the system keyring, and saved only on this PC.
+GramVault checks the format straight away. Telegram checks the pair itself on the next page, when GramVault asks for the QR code or sends your number: if it refuses them, the setup goes back to this page with a message. The credentials are encrypted for your user account, by Windows or on Linux with the system keyring, and saved only on this PC.
 
 ### 3. Sign in
 
-<img class="shot" src="/images/setup-signin.png" alt="Signing in: the code Telegram sends">
+<img class="shot" src="/images/setup-signin.png" alt="Signing in: the phone number, and a QR code to scan">
 
-Enter your phone number, then the code Telegram sends to your app and, if you use it, your two-step verification password. The session stays on your PC, so you do not sign in again after a restart.
+Sign in in one of two ways:
+
+- **With your number.** Enter it, then the code Telegram sends to your app.
+- **With the QR code.** On your phone, open Telegram, go to **Settings**, **Devices**, **Link Desktop Device** and scan the code on the page. It renews by itself while the page is open.
+
+If you use two-step verification, GramVault then asks for its password. The session stays on your PC, so you do not sign in again after a restart.
+
+Scan only a code you opened yourself in GramVault: whoever shows you the code gets into your account.
 
 If your network blocks Telegram, click **Use a proxy** under the phone number: see [Proxy for Telegram](./settings#proxy).
 

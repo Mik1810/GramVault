@@ -43,7 +43,7 @@ export default defineConfig({
           text: 'Introduction',
           items: [
             { text: 'What is GramVault?', link: '/guide/' },
-            { text: 'What’s new in 1.11', link: '/guide/whats-new' },
+            { text: 'What’s new in 1.12', link: '/guide/whats-new' },
             { text: 'Getting started', link: '/guide/getting-started' },
           ],
         },
