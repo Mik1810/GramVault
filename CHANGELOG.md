@@ -4,9 +4,15 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Sign in with a QR code.** The sign-in page shows a code next to the phone number: scan it from Telegram, in Settings > Devices > Link Desktop Device. The phone number works as before.
+
 ### Fixed
 
 - An archive in a channel with very many messages opens again. Beyond about 20,000 messages it could stop opening, and beyond about 10,000 a new PC could say that the channel had no archive. Nothing was lost in the channel.
+- When the session is ended from the phone, GramVault goes back to the sign-in page by itself. Before, the start page could go on waiting forever.
+- On Windows, password boxes show one eye button instead of two.
 
 ## [1.11.1] - 2026-12-31
 

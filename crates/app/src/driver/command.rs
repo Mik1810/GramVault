@@ -74,6 +74,16 @@ pub enum Command {
         generation: u64,
         value: String,
     },
+    /// Asks for a QR code instead of sending a phone number (#144). The code
+    /// is then in the snapshot, and TDLib renews it.
+    SignInQr {
+        generation: u64,
+    },
+    /// Gives up the QR code: the session begins again and asks for a phone
+    /// number, which TDLib does not take while it waits for the scan.
+    SignInPhone {
+        generation: u64,
+    },
     /// One step from a channel to an open vault: finds the vault from the
     /// channel's bootstrap, saves the choice and opens the local catalog.
     /// Without `chat_id` the channel saved in the profile is used. When this
@@ -500,6 +510,8 @@ impl Command {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Answer { .. } => "answer",
+            Self::SignInQr { .. } => "sign_in_qr",
+            Self::SignInPhone { .. } => "sign_in_phone",
             Self::Start { .. } => "start",
             Self::CreateArchive { .. } => "create_archive",
             Self::InitializeChannel { .. } => "initialize_channel",

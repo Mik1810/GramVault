@@ -135,6 +135,8 @@ pub enum AuthInput {
     Password(String),
     EmailAddress(String),
     EmailCode(String),
+    /// Asks for a code to scan with a phone already signed in (#144).
+    QrCode,
 }
 
 impl fmt::Debug for AuthInput {
@@ -286,6 +288,16 @@ impl AuthMachine {
         }
     }
 
+    /// The link to show as a QR code while TDLib waits for another device.
+    /// Whoever confirms it gives this session access to their account: it goes
+    /// to the window only, never to a log.
+    pub fn qr_link(&self) -> Option<&str> {
+        match &self.state {
+            Some(WireState::OtherDevice { link }) => Some(link),
+            _ => None,
+        }
+    }
+
     pub fn email_identity_providers(&self) -> Option<(bool, bool)> {
         match self.state {
             Some(WireState::EmailAddress {
@@ -323,6 +335,17 @@ impl AuthMachine {
 
     pub fn answer(&mut self, challenge: Challenge, input: AuthInput) -> Result<Request, AuthError> {
         self.require(challenge)?;
+        if matches!(input, AuthInput::QrCode) {
+            if challenge.kind != AuthKind::Phone {
+                return Err(AuthError::WrongInput);
+            }
+            let request =
+                Request::new(json!({"@type":"requestQrCodeAuthentication","other_user_ids":[]}))
+                    .map_err(|_| AuthError::InvalidInput)?;
+            self.pending = true;
+            self.last_error = None;
+            return Ok(request);
+        }
         let (kind, field, value) = match (challenge.kind, input) {
             (AuthKind::Phone, AuthInput::Phone(value)) => {
                 ("setAuthenticationPhoneNumber", "phone_number", value)

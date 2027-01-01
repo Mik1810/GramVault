@@ -816,6 +816,8 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 /* A password box with its eye button inside the right edge. */
 .password-field { position: relative; display: grid; min-width: 0; }
 .password-field input { width: 100%; min-width: 0; padding-right: 38px; }
+/* Edge draws an eye of its own in password boxes: ours is enough. */
+input::-ms-reveal { display: none; }
 .password-eye {
   position: absolute; top: 3px; right: 3px; bottom: 3px; display: grid; place-items: center; width: 30px;
   border-radius: 3px; color: var(--muted);
@@ -889,6 +891,20 @@ label input:focus { outline: none; border-bottom: 2px solid var(--accent); backg
 
 .telegram-form { display: grid; gap: 10px; }
 .phone-label { display: grid; gap: 6px; color: var(--muted); }
+/* Signing in (#144): the number on the left, the code to scan against the
+   right edge, level with the title. */
+.setup-column:has(.sign-in) { width: min(100%, 680px); }
+.start-card:has(.sign-in) { width: min(100%, 640px); }
+.sign-in { display: flex; justify-content: space-between; gap: 40px; }
+.sign-in-number { display: grid; flex: 1; align-content: start; gap: 18px; min-width: 0; }
+.sign-in-code { flex: none; width: 200px; margin: -46px 0 0; transition: opacity 0.2s; }
+.sign-in-code.off { opacity: 0.35; }
+.sign-in-code figcaption { margin-top: 12px; color: var(--muted); font-size: 0.92308rem; line-height: 1.45; }
+.sign-in-code strong { color: var(--text); font-weight: 600; }
+.qr-code { display: block; width: 200px; height: 200px; border-radius: 10px; }
+.qr-empty { display: grid; place-content: center; justify-items: center; gap: 10px; padding: 18px; text-align: center; color: var(--muted); background: var(--layer); border: 1px solid var(--stroke); }
+.qr-empty svg { width: 22px; height: 22px; color: var(--accent); }
+.qr-loading { animation: spin 1s linear infinite; }
 .start-note { margin-top: -6px; }
 /* The proxy form: Settings, and the dialog of the opening and of the sign-in. */
 .proxy-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--stroke); }

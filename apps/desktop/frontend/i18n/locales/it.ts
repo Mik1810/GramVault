@@ -77,7 +77,6 @@ export const it: Messages = {
     phone: {
       title: 'Accedi con Telegram',
       intro: 'I tuoi file, in un canale privato del tuo account Telegram.',
-      note: 'Accedi una volta: la sessione resta su questo PC.',
       label: 'Numero di telefono',
       hint: 'Telegram ti invierà un codice per confermare l’accesso.',
       submit: 'Avanti',
@@ -93,8 +92,16 @@ export const it: Messages = {
       title: 'Verifica in due passaggi',
       intro: 'Il tuo account Telegram è protetto da una password aggiuntiva.',
       label: 'Password',
-      hint: 'È la password che hai scelto su Telegram, non il codice appena ricevuto.',
+      hint: 'È la password che hai scelto su Telegram, non un codice ricevuto.',
       submit: 'Accedi',
+    },
+    qr: {
+      label: 'Codice QR per accedere a Telegram',
+      how: 'Oppure inquadra il codice da Telegram: {path}.',
+      path: 'Impostazioni\u00a0> Dispositivi\u00a0> Collega\u00a0dispositivo',
+      loading: 'Preparo il codice…',
+      offline: 'Nessuna connessione. Il codice torna da solo.',
+      failed: 'Il codice non è arrivato.',
     },
     emailAddress: {
       title: 'Email di accesso',
@@ -129,7 +136,6 @@ export const it: Messages = {
     notStarted: 'Telegram non è partito',
     retry: 'Riprova',
     credentials: 'Credenziali',
-    closed: 'La sessione Telegram è chiusa.',
     unsupported: 'Telegram chiede un passaggio che GramVault non gestisce. Completalo da un’app Telegram ufficiale, poi riavvia GramVault.',
     offline: 'Sfoglia i cataloghi senza connessione',
   },
@@ -397,6 +403,8 @@ export const it: Messages = {
   },
   labels: {
     answer: 'Accesso',
+    sign_in_qr: 'Codice QR',
+    sign_in_phone: 'Accesso con il numero',
     list_channels: 'Elenco canali',
     select_channel: 'Scelta canale',
     open_vault: 'Apertura dell’archivio',

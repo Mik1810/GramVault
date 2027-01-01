@@ -16,7 +16,10 @@ import { batches, named, ownFolders, type NameWords, type SavedFile } from './sa
 
 export type Channel = { chat_id: number; vault_id: string };
 export type Snapshot = {
-  state: string; generation: number; code_delivery: string | null; account_verified: boolean;
+  state: string; generation: number; code_delivery: string | null;
+  /** The link to show as a QR code, while one waits to be scanned (#144). */
+  qr?: string | null;
+  account_verified: boolean;
   selection: Channel | null; saved_selection: Channel | null; write_authorized: boolean;
   vault_open: boolean; vault_encrypted?: boolean; busy: string | null;
   /** A checkpoint asked for is being published; other commands go on. */
@@ -43,6 +46,8 @@ export type Status = {
   running: boolean; snapshot: Snapshot | null; problem: UserError | null;
   /** No usable API credentials: the setup asks for them. */
   needsCredentials: boolean;
+  /** Signed in, then ended by itself, as from the phone: another is to begin. */
+  ended?: boolean;
   newProfile: boolean; transfer: Transfer | null;
   /** A catalog rebuild from the channel in progress (UI-03). */
   rebuild?: Rebuild | null;

@@ -336,6 +336,9 @@ pub struct LiveStatus {
     pub snapshot: Option<Snapshot>,
     /// Why the session cannot start or why it stopped.
     pub problem: Option<UserError>,
+    /// The session was signed in and ended by itself, as when it is ended
+    /// from the phone: the window begins another.
+    pub ended: bool,
     /// No usable API credentials: the setup asks for them before starting.
     pub needs_credentials: bool,
     pub new_profile: bool,
@@ -543,47 +546,80 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
     }
 }
 
+/// Runs until the session is over. True when it was signed in and ended by
+/// itself, and not because this app closed it.
 async fn session(
     config: LiveConfig,
-    credentials: Credentials,
+    mut credentials: Credentials,
     mut commands: tokio::sync::mpsc::Receiver<(CommandId, Command)>,
     sink: &mut dyn DriverSink<CommandId>,
     status: Arc<Mutex<LiveStatus>>,
     pictures: gramvault_app::previews::PictureMaker,
     line: ProxyLine,
-) -> Result<(), UserError> {
-    let mut live = LiveSession::open(
-        config.dll,
-        &config.data_root,
-        config.profile_id,
-        credentials,
-        QuietSink,
-    )
-    .await
-    .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
-    if let Err(problem) = line.open(&live, &config.data_root).await {
-        let _ = live.close().await;
-        return Err(problem);
-    }
-    live.set_picture_maker(pictures);
-    let rebuilding = status.clone();
-    live.set_progress_hook(Some(Box::new(move |progress| {
-        status.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
-    })));
-    live.set_rebuild_hook(Some(std::sync::Arc::new(move |progress| {
-        rebuilding.lock().unwrap_or_else(|e| e.into_inner()).rebuild = progress;
-    })));
-    let exit = driver::run(&mut live, &config.data_root, &mut commands, sink).await;
-    let closed = match exit {
-        Ok(Exit::Logout) => live.logout().await,
-        Ok(Exit::Close) => live.close().await,
-        Ok(Exit::Closed) => Ok(()),
-        Err(error) => {
+) -> Result<bool, UserError> {
+    // Once, but for a QR code given up for a phone number (#144) and for what
+    // is left of a session ended elsewhere, which TDLib deletes at the start.
+    let mut ended = 0;
+    loop {
+        let mut live = LiveSession::open(
+            config.dll.clone(),
+            &config.data_root,
+            config.profile_id,
+            credentials,
+            QuietSink,
+        )
+        .await
+        .map_err(|error| UserError::from(error).or(Code::TelegramStartFailed))?;
+        if let Err(problem) = line.open(&live, &config.data_root).await {
             let _ = live.close().await;
-            return Err(UserError::from(error).or(Code::SessionStopped));
+            return Err(problem);
         }
-    };
-    closed.map_err(|error| UserError::from(error).or(Code::CloseUnconfirmed))
+        live.set_picture_maker(pictures.clone());
+        let moving = status.clone();
+        live.set_progress_hook(Some(Box::new(move |progress| {
+            moving.lock().unwrap_or_else(|e| e.into_inner()).transfer = progress;
+        })));
+        let rebuilding = status.clone();
+        live.set_rebuild_hook(Some(std::sync::Arc::new(move |progress| {
+            rebuilding.lock().unwrap_or_else(|e| e.into_inner()).rebuild = progress;
+        })));
+        let exit = driver::run(&mut live, &config.data_root, &mut commands, sink).await;
+        let closed = match exit {
+            Ok(Exit::Logout) => live.logout().await,
+            Ok(Exit::Close) => live.close().await,
+            Ok(Exit::SignInAgain) => match live.forget_sign_in().await {
+                Ok(same) => {
+                    credentials = same;
+                    continue;
+                }
+                Err(error) => Err(error),
+            },
+            Ok(Exit::Closed) => {
+                let signed_in = live.was_signed_in();
+                let over = live.ended(Duration::from_secs(10)).await;
+                // The window begins another one: how this ended changes nothing.
+                if signed_in {
+                    return Ok(true);
+                }
+                ended += 1;
+                match over {
+                    Ok(same) if ended < 3 => {
+                        credentials = same;
+                        continue;
+                    }
+                    Ok(_) => return Err(UserError::new(Code::SessionClosed)),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => {
+                let _ = live.close().await;
+                return Err(UserError::from(error).or(Code::SessionStopped));
+            }
+        };
+        return closed
+            .map(|()| false)
+            .map_err(|error| UserError::from(error).or(Code::CloseUnconfirmed));
+    }
 }
 
 impl LiveCore {
@@ -715,6 +751,7 @@ impl LiveCore {
             running: true,
             snapshot: None,
             problem: None,
+            ended: false,
             needs_credentials: false,
             new_profile: config.new_profile,
             transfer: None,
@@ -770,6 +807,7 @@ impl LiveCore {
                     status.rebuild = None;
                     status.running = false;
                     status.snapshot = Some(Snapshot::closed());
+                    status.ended = matches!(result, Ok(true));
                     status.problem = result.err();
                 });
             });

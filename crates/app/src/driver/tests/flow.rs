@@ -304,7 +304,8 @@ async fn session_on(
     match exit {
         Exit::Close => live.close().await.unwrap(),
         Exit::Logout => live.logout().await.unwrap(),
-        Exit::Closed => {}
+        Exit::SignInAgain => drop(live.forget_sign_in().await.unwrap()),
+        Exit::Closed => drop(live.ended(LIMIT).await.unwrap()),
     }
     let mut replies = BTreeMap::<u32, usize>::new();
     for said in window.log.said.borrow().iter() {
@@ -923,6 +924,131 @@ async fn closing_leaves_downloads_and_later_commands_without_an_answer() {
     assert_eq!(window.replies(close).len(), 1);
     assert!(window.replies(close - 1).is_empty());
     assert!(window.replies(close + 1).is_empty());
+}
+
+/// What the window gets of the code, as it gets it.
+fn code_shown(state: &Snapshot) -> Value {
+    serde_json::to_value(state).unwrap()["qr"].clone()
+}
+
+#[tokio::test]
+async fn a_code_is_shown_renewed_and_scanned() {
+    let root = tempfile::tempdir().unwrap();
+    let (exit, _) = session_on(Telegram::signed_out(), root, async |window| {
+        window
+            .shown("the number", |state| state.state == "Phone")
+            .await;
+        let generation = window.state().generation;
+        assert_eq!(code_shown(&window.state()), Value::Null);
+        window.ask(Command::SignInQr { generation }).await.unwrap();
+        window
+            .shown("a code", |state| {
+                code_shown(state) == "tg://login?token=made-up-1"
+            })
+            .await;
+        // Seen in the window, never printed.
+        assert!(!format!("{:?}", window.state()).contains("made-up"));
+        window.telegram.renew_code();
+        window
+            .shown("another", |state| {
+                code_shown(state) == "tg://login?token=made-up-2"
+            })
+            .await;
+        window.telegram.scan(false);
+        window
+            .shown("the account", |state| {
+                state.state == "Ready" && state.account_verified
+            })
+            .await;
+        assert_eq!(code_shown(&window.state()), Value::Null);
+    })
+    .await;
+    assert_eq!(exit, Exit::Close);
+}
+
+#[tokio::test]
+async fn after_the_code_the_password_may_be_asked_for() {
+    let root = tempfile::tempdir().unwrap();
+    session_on(Telegram::signed_out(), root, async |window| {
+        window
+            .shown("the number", |state| state.state == "Phone")
+            .await;
+        let generation = window.state().generation;
+        window.ask(Command::SignInQr { generation }).await.unwrap();
+        window.telegram.scan(true);
+        window
+            .shown("the password", |state| state.state == "Password")
+            .await;
+        // Too late to go back to the number: the phone has confirmed.
+        let generation = window.state().generation;
+        let back = window.ask(Command::SignInPhone { generation }).await;
+        assert_eq!(code(back), refused(CommandError::NotAsked));
+        assert_eq!(window.telegram.asked("logOut"), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_number_after_a_code_goes_in_a_session_begun_again() {
+    let root = tempfile::tempdir().unwrap();
+    let (exit, window) = session_on(Telegram::signed_out(), root, async |window| {
+        window
+            .shown("the number", |state| state.state == "Phone")
+            .await;
+        let generation = window.state().generation;
+        // Nothing to give up yet.
+        let back = window.ask(Command::SignInPhone { generation }).await;
+        assert_eq!(code(back), refused(CommandError::NotAsked));
+        window.ask(Command::SignInQr { generation }).await.unwrap();
+        window
+            .shown("a code", |state| state.state == "OtherDeviceConfirmation")
+            .await;
+        // A click on what was there before the code.
+        let back = window.ask(Command::SignInPhone { generation }).await;
+        assert_eq!(code(back), refused(CommandError::StaleChallenge));
+        let generation = window.state().generation;
+        window
+            .ask(Command::SignInPhone { generation })
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(exit, Exit::SignInAgain);
+    assert_eq!(window.telegram.asked("logOut"), 1);
+    // The same profile, with its folder free again.
+    reopened(window, async |window| {
+        window
+            .shown("the number again", |state| state.state == "Phone")
+            .await;
+        let generation = window.state().generation;
+        let value = "+390000000000".into();
+        window
+            .ask(Command::Answer { generation, value })
+            .await
+            .unwrap();
+        window
+            .shown("the password", |state| state.state == "Password")
+            .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn without_a_connection_the_code_is_neither_asked_for_nor_given_up() {
+    let root = tempfile::tempdir().unwrap();
+    session_on(Telegram::signed_out(), root, async |window| {
+        window
+            .shown("the number", |state| state.state == "Phone")
+            .await;
+        let generation = window.state().generation;
+        window.connection(NO_NETWORK, "WaitingForNetwork").await;
+        let asked = window.ask(Command::SignInQr { generation }).await;
+        assert_eq!(code(asked), refused(CommandError::Offline));
+        assert_eq!(window.telegram.asked("requestQrCodeAuthentication"), 0);
+        let back = window.ask(Command::SignInPhone { generation }).await;
+        assert_eq!(code(back), refused(CommandError::Offline));
+    })
+    .await;
 }
 
 #[tokio::test]

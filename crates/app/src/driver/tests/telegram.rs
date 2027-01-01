@@ -62,6 +62,8 @@ struct State {
     fail: Option<&'static str>,
     /// Gives no messages to who asks for the oldest ones.
     only_newest: bool,
+    /// The state of the sign-in.
+    auth: Value,
     log: Vec<String>,
 }
 
@@ -157,9 +159,28 @@ impl State {
         let missing = || json!({"@type":"error","code":404,"message":"Not Found"});
         let file = request["file_id"].as_i64().unwrap_or(0);
         let one = match kind.as_str() {
-            "getAuthorizationState" => json!({"@type":"authorizationStateReady"}),
+            "getAuthorizationState" => self.auth.clone(),
+            // A scan, or a number in a session where a code was asked for.
+            "requestQrCodeAuthentication" => {
+                self.auth = qr_code(1);
+                return vec![ok(), authorization(&self.auth)];
+            }
+            "setAuthenticationPhoneNumber" => {
+                if self.auth["@type"] != "authorizationStateWaitPhoneNumber" {
+                    return vec![json!({"@type":"error","code":400,"message":"Unexpected"})];
+                }
+                self.auth = json!({"@type":"authorizationStateWaitPassword","password_hint":""});
+                return vec![ok(), authorization(&self.auth)];
+            }
             "getMe" => json!({"@type":"user","id":ACCOUNT}),
-            "close" | "logOut" => return vec![closed()],
+            "close" => return vec![closed()],
+            "logOut" => {
+                // Not signed in yet: the next session asks from the start.
+                if self.auth["@type"] != "authorizationStateReady" {
+                    self.auth = json!({"@type":"authorizationStateWaitPhoneNumber"});
+                }
+                return vec![closed()];
+            }
             // Its only channel, as if made now.
             "createNewSupergroupChat" => self.chat(),
             "getChat" if request["chat_id"] == CHAT => self.chat(),
@@ -345,9 +366,17 @@ fn connection(state: &str) -> Value {
     json!({"@type":"updateConnectionState","state":{"@type":state}})
 }
 
+fn authorization(state: &Value) -> Value {
+    json!({"@type":"updateAuthorizationState","authorization_state":state})
+}
+
+fn qr_code(turn: u32) -> Value {
+    json!({"@type":"authorizationStateWaitOtherDeviceConfirmation",
+        "link":format!("tg://login?token=made-up-{turn}")})
+}
+
 fn closed() -> Value {
-    json!({"@type":"updateAuthorizationState",
-        "authorization_state":{"@type":"authorizationStateClosed"}})
+    authorization(&json!({"@type":"authorizationStateClosed"}))
 }
 
 impl Telegram {
@@ -372,6 +401,7 @@ impl Telegram {
                 mute: None,
                 fail: None,
                 only_newest: false,
+                auth: json!({"@type":"authorizationStateReady"}),
                 log: Vec::new(),
             })),
             wire: Wire::default(),
@@ -558,6 +588,31 @@ impl Telegram {
     }
 
     /// The session ends from another device.
+    /// Nobody signed in on this PC yet.
+    pub(super) fn signed_out() -> Self {
+        let telegram = Self::new();
+        telegram.lock().auth = json!({"@type":"authorizationStateWaitPhoneNumber"});
+        telegram
+    }
+
+    /// The code expired and TDLib has another.
+    pub(super) fn renew_code(&self) {
+        let code = qr_code(2);
+        self.lock().auth = code.clone();
+        self.wire.push(authorization(&code));
+    }
+
+    /// The code was confirmed on the phone; with a password, that comes next.
+    pub(super) fn scan(&self, password: bool) {
+        let state = if password {
+            json!({"@type":"authorizationStateWaitPassword","password_hint":""})
+        } else {
+            json!({"@type":"authorizationStateReady"})
+        };
+        self.lock().auth = state.clone();
+        self.wire.push(authorization(&state));
+    }
+
     pub(super) fn end_session(&self) {
         self.wire.push(closed());
     }

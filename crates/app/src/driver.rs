@@ -105,6 +105,8 @@ pub const BACKGROUND_DRAIN: &str = "background_drain";
 pub enum Exit {
     Close,
     Logout,
+    /// The QR code is given up for a phone number: the session begins again.
+    SignInAgain,
     /// TDLib closed by itself (e.g. the session was terminated elsewhere).
     Closed,
 }

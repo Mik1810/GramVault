@@ -78,7 +78,6 @@ export const en = {
     phone: {
       title: 'Sign in with Telegram',
       intro: 'Your files, in a private channel of your Telegram account.',
-      note: 'Sign in once: the session stays on this PC.',
       label: 'Phone number',
       hint: 'Telegram will send you a code to confirm the sign-in.',
       submit: 'Next',
@@ -94,8 +93,16 @@ export const en = {
       title: 'Two-step verification',
       intro: 'Your Telegram account is protected by an additional password.',
       label: 'Password',
-      hint: 'It is the password you chose in Telegram, not the code you just received.',
+      hint: 'It is the password you chose in Telegram, not a code you received.',
       submit: 'Sign in',
+    },
+    qr: {
+      label: 'QR code to sign in to Telegram',
+      how: 'Or scan the code with Telegram: {path}.',
+      path: 'Settings\u00a0> Devices\u00a0> Link\u00a0Desktop\u00a0Device',
+      loading: 'Getting the code…',
+      offline: 'No connection. The code comes back by itself.',
+      failed: 'The code did not arrive.',
     },
     emailAddress: {
       title: 'Sign-in email',
@@ -130,7 +137,6 @@ export const en = {
     notStarted: 'Telegram did not start',
     retry: 'Try again',
     credentials: 'Credentials',
-    closed: 'The Telegram session is closed.',
     unsupported: 'Telegram is asking for a step GramVault does not handle. Complete it in an official Telegram app, then restart GramVault.',
     offline: 'Browse the catalogs without a connection',
   },
@@ -406,6 +412,8 @@ export const en = {
   /** Short names of the commands, used as titles in notices. */
   labels: {
     answer: 'Sign-in',
+    sign_in_qr: 'QR code',
+    sign_in_phone: 'Sign-in by number',
     list_channels: 'Channel list',
     select_channel: 'Channel choice',
     open_vault: 'Opening the archive',

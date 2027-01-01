@@ -194,6 +194,35 @@ fn stale_inputs_email_flows_and_unknown_methods_are_explicit() {
 }
 
 #[test]
+fn a_code_to_scan_is_asked_for_only_instead_of_a_number() {
+    let mut auth = AuthMachine::default();
+    auth.observe(&update(
+        json!({"@type":"authorizationStateWaitPhoneNumber"}),
+    ))
+    .unwrap();
+    let phone = auth.challenge().unwrap();
+    assert_eq!(auth.qr_link(), None);
+    auth.answer(phone, AuthInput::QrCode).unwrap();
+    assert!(auth.pending());
+    auth.observe(&update(json!({"@type":"authorizationStateWaitOtherDeviceConfirmation","link":"tg://login?token=one"}))).unwrap();
+    assert_eq!(auth.qr_link(), Some("tg://login?token=one"));
+    let first = auth.challenge().unwrap();
+    assert!(!auth.pending());
+    assert_eq!(
+        auth.answer(first, AuthInput::QrCode).err(),
+        Some(AuthError::WrongInput)
+    );
+    auth.observe(&update(json!({"@type":"authorizationStateWaitOtherDeviceConfirmation","link":"tg://login?token=two"}))).unwrap();
+    assert_eq!(auth.qr_link(), Some("tg://login?token=two"));
+    assert_ne!(auth.challenge(), Some(first));
+    auth.observe(&update(
+        json!({"@type":"authorizationStateWaitPassword","password_hint":""}),
+    ))
+    .unwrap();
+    assert_eq!(auth.qr_link(), None);
+}
+
+#[test]
 fn auth_debug_errors_never_contain_credentials_codes_links_or_hints() {
     let mut auth = AuthMachine::default();
     auth.observe(&update(json!({"@type":"authorizationStateWaitOtherDeviceConfirmation","link":"tg://login?token=secret-token"}))).unwrap();

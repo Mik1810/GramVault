@@ -56,6 +56,7 @@ pub struct LiveSession {
     directory: ChannelDirectory,
     credentials: Credentials,
     initialized_generation: Option<u64>,
+    signed_in: bool,
     effects: VecDeque<SessionEffect>,
     transfers: crate::transfer_progress::Transfers,
     rebuild: crate::rebuild_progress::RebuildReporter,
@@ -136,6 +137,7 @@ impl LiveSession {
             directory: ChannelDirectory::default(),
             credentials,
             initialized_generation: None,
+            signed_in: false,
             effects: VecDeque::new(),
             transfers: Default::default(),
             rebuild: Default::default(),
@@ -531,6 +533,11 @@ impl LiveSession {
         }
     }
 
+    /// Whether this session was signed in at some point, also once it ended.
+    pub fn was_signed_in(&self) -> bool {
+        self.signed_in
+    }
+
     /// TDLib said that the session is over: nothing more comes from it.
     pub(crate) fn closed(&self) -> bool {
         let challenge = self.session.auth().challenge();
@@ -579,6 +586,7 @@ impl LiveSession {
                         }
                         let account_id = self.session.identify_account(response.payload())?;
                         self.profile.bind_account(account_id)?;
+                        self.signed_in = true;
                     }
                     return Ok(challenge);
                 }
@@ -801,7 +809,7 @@ impl LiveSession {
         )?)
     }
 
-    async fn close_inner(mut self, logout: bool) -> Result<(), LiveError> {
+    async fn close_inner(&mut self, logout: bool) -> Result<(), LiveError> {
         if logout {
             self.session.begin_logout();
         } else {
@@ -837,15 +845,41 @@ impl LiveSession {
             }
         }
         result?;
-        if logout {
-            self.profile.confirmed_logout(&self.session)?;
-        }
         Ok(())
     }
-    pub async fn close(self) -> Result<(), LiveError> {
+    pub async fn close(mut self) -> Result<(), LiveError> {
         self.close_inner(false).await
     }
-    pub async fn logout(self) -> Result<(), LiveError> {
-        self.close_inner(true).await
+    /// Waits for a session ended elsewhere, from the phone say, to be over:
+    /// TDLib deletes what it kept of it, and the next session opens the same
+    /// folder. Not longer than `limit` before it is closed. Gives back the
+    /// credentials, to begin again with.
+    pub async fn ended(mut self, limit: Duration) -> Result<Credentials, LiveError> {
+        let deadline = tokio::time::Instant::now() + limit;
+        while !self.closed() {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if self.poll_update(left).await.is_err() {
+                break;
+            }
+        }
+        let closed = self.close_inner(false).await;
+        if let Err(error) = &closed {
+            tracing::warn!(event = "session_end_unconfirmed", error = %error);
+        }
+        closed.map(|()| self.credentials)
+    }
+    pub async fn logout(mut self) -> Result<(), LiveError> {
+        self.close_inner(true).await?;
+        self.profile.confirmed_logout(&self.session)?;
+        Ok(())
+    }
+
+    /// Gives up a sign-in waiting for a QR code to be scanned: TDLib takes a
+    /// phone number only in a session begun again (#144). TDLib deletes what
+    /// it kept of it; the profile, its key and its archives stay.
+    /// Gives back the credentials, to begin again with.
+    pub async fn forget_sign_in(mut self) -> Result<Credentials, LiveError> {
+        self.close_inner(true).await?;
+        Ok(self.credentials)
     }
 }

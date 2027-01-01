@@ -93,6 +93,22 @@ pub(super) async fn serve<I>(
             sink.finished(id, label, Ok(Value::Null));
             return Some(Exit::Logout);
         }
+        Command::SignInPhone { generation } => {
+            let challenge = turn.challenge;
+            let refused = if generation != challenge.generation {
+                Some(CommandError::StaleChallenge)
+            } else if challenge.kind != AuthKind::OtherDeviceConfirmation {
+                Some(CommandError::NotAsked)
+            } else {
+                None
+            };
+            if let Some(error) = refused {
+                sink.finished(id, label, Err(UserError::from(error)));
+                return None;
+            }
+            sink.finished(id, label, Ok(Value::Null));
+            return Some(Exit::SignInAgain);
+        }
         Command::AutoCheckpoint { every, prune } => {
             checkpoints.auto.set(every);
             checkpoints.auto.set_prune(prune);
@@ -441,6 +457,18 @@ async fn execute(
         Command::Answer { generation, value } => {
             let input = auth_input(challenge, generation, value).map_err(UserError::from)?;
             live.answer(challenge, input)
+                .await
+                .map_err(UserError::from)?;
+            Ok(Value::Null)
+        }
+        Command::SignInQr { generation } => {
+            if generation != challenge.generation {
+                return Err(UserError::from(CommandError::StaleChallenge));
+            }
+            if challenge.kind != AuthKind::Phone {
+                return Err(UserError::from(CommandError::NotAsked));
+            }
+            live.answer(challenge, AuthInput::QrCode)
                 .await
                 .map_err(UserError::from)?;
             Ok(Value::Null)

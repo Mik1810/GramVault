@@ -1,13 +1,27 @@
 //! What the driver shows of the session and of the open archive.
 use super::*;
 
-/// What the frontend shows. It holds no secret, no channel title and no path.
+/// The link of a sign-in by QR code. Whoever confirms it on a phone gives
+/// this session their account, so it is never printed.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct QrLink(String);
+
+impl std::fmt::Debug for QrLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QrLink([REDACTED])")
+    }
+}
+
+/// What the frontend shows. It holds no channel title, no path and no secret
+/// but the code to scan, which is there to be seen.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
     /// Authentication state, e.g. `Phone`, `Code`, `Ready`, `Closed`.
     pub state: String,
     pub generation: u64,
     pub code_delivery: Option<String>,
+    /// What to show as a QR code, while one waits to be scanned (#144).
+    pub qr: Option<QrLink>,
     pub account_verified: bool,
     pub selection: Option<SelectedChannel>,
     /// The channel saved in the profile, offered as the default choice.
@@ -72,6 +86,7 @@ impl Snapshot {
                 .auth()
                 .code_delivery()
                 .map(|delivery| format!("{delivery:?}")),
+            qr: session.auth().qr_link().map(|link| QrLink(link.into())),
             account_verified: session.account_id().is_some(),
             selection: session.selected_channel().map(channel),
             saved_selection: live.saved_selection().map(channel),
@@ -99,6 +114,7 @@ impl Snapshot {
             state: "Closed".into(),
             generation: 0,
             code_delivery: None,
+            qr: None,
             account_verified: false,
             selection: None,
             saved_selection: None,

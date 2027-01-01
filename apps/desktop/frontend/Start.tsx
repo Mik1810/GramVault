@@ -12,6 +12,8 @@ import { HELP, OpeningHelp, proxyUnread, WaitScreen } from './OpeningScreen';
 import { PasswordField } from './PasswordField';
 import { ProxyOffer } from './ProxySettings';
 import { RebuildBar } from './RebuildBar';
+import { numberLooksRight, passing, questionState } from './signIn';
+import { SignInPage, useSignIn } from './SignInPage';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
 const promptSteps: Record<string, { key: 'phone' | 'code' | 'password' | 'emailAddress' | 'emailCode'; type: string }> = {
@@ -22,16 +24,15 @@ const promptSteps: Record<string, { key: 'phone' | 'code' | 'password' | 'emailA
   EmailCode: { key: 'emailCode', type: 'text' },
 };
 
-type Prompt = { title: string; intro: string; note?: string; label: string; type: string; hint: string; submit: string };
+type Prompt = { title: string; intro: string; label: string; type: string; hint: string; submit: string };
 
 /** One step of the sign-in, in the current language: a title, why it is asked, the field and a hint. */
 function prompt(state: string): Prompt | undefined {
-  const step = promptSteps[state];
+  const step = promptSteps[questionState(state)];
   if (!step) return undefined;
   const base = `signIn.${step.key}` as const;
   return {
     title: translate(`${base}.title`), intro: translate(`${base}.intro`),
-    note: step.key === 'phone' ? translate('signIn.phone.note') : undefined,
     label: translate(`${base}.label`), type: step.type, hint: translate(`${base}.hint`), submit: translate(`${base}.submit`),
   };
 }
@@ -97,6 +98,7 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   const snapshot = status?.running ? status.snapshot ?? null : null;
   const [answer, setAnswer] = useState('');
   const [answerMissing, setAnswerMissing] = useState(false);
+  const [numberWrong, setNumberWrong] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   // The last archive result seen when the user picked: only a newer one
   // tells that the archive picked is the one now open.
@@ -137,16 +139,19 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   // Each sign-in step starts with an empty field: the phone field reports
   // its value again after every render, so the number would otherwise
   // reappear in the code field.
-  const authState = snapshot?.state ?? null;
-  useEffect(() => { setAnswer(''); setAnswerMissing(false); }, [authState]);
-  const phoneChange = useCallback((value: string) => { setAnswer(value); if (value) setAnswerMissing(false); }, []);
+  const authState = snapshot ? questionState(snapshot.state) : null;
+  const lastAnswer = results.find((item) => item.command === 'answer');
+  // What was refused to an earlier question is not shown under the next one:
+  // a number refused, then the code scanned and the password asked for.
+  const [earlierAnswer, setEarlierAnswer] = useState<Finished | undefined>(undefined);
+  useEffect(() => { setAnswer(''); setAnswerMissing(false); setNumberWrong(false); setEarlierAnswer(lastAnswer); }, [authState]);
+  const phoneChange = useCallback((value: string) => { setAnswer(value); setNumberWrong(false); if (value) setAnswerMissing(false); }, []);
   // The last sign-in question shown: while Telegram checks the answer and
   // the next state arrives, the setup keeps that page instead of a wait page.
   const lastPrompt = useRef<string | null>(null);
-  if (snapshot && prompt(snapshot.state)) lastPrompt.current = snapshot.state;
+  if (snapshot && prompt(snapshot.state)) lastPrompt.current = questionState(snapshot.state);
   if (signedIn) lastPrompt.current = null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
-  const lastAnswer = results.find((item) => item.command === 'answer');
   // `Choose another channel` sets aside the question of this result.
   const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
   const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
@@ -177,16 +182,20 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   const setup = setupLatch.current;
   const current = page ?? (needsCredentials ? (status?.problem ? 'credentials' : 'welcome') : null);
 
+  const signIn = useSignIn(live, current === null);
+
   useEffect(() => {
     if (current === 'credentials') void loadApiInfo().then(setApiInfo, () => setApiInfo(null));
   }, [current]);
 
-  // Telegram refused the credentials at sign-in: back to their page.
+  // Telegram refused the credentials at sign-in, to the code or to the
+  // number: back to their page.
+  const lastSignIn = results.find((item) => item.command === 'answer' || item.command === 'sign_in_qr');
   useEffect(() => {
-    if (!lastAnswer || lastAnswer.ok || lastAnswer === handledRefusal.current || lastAnswer.error?.code !== 'api_credentials_refused') return;
-    handledRefusal.current = lastAnswer;
+    if (!lastSignIn || lastSignIn.ok || lastSignIn === handledRefusal.current || lastSignIn.error?.code !== 'api_credentials_refused') return;
+    handledRefusal.current = lastSignIn;
     if (setup) { setRefused(translate('errors.api_credentials_refused')); setPage('credentials'); }
-  }, [lastAnswer, setup]);
+  }, [lastSignIn, setup]);
 
   // Reopen the saved channel on its own; list channels when there is none.
   useEffect(() => {
@@ -222,7 +231,7 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   const starting = !!status && !status.running && !status.problem;
   const signingIn = !!status?.running && !signedIn && !promptShown;
   const vaultPending = setup && !!vault && !readySource;
-  const slow = useDelayed(connecting || starting || signingIn || vaultPending || (!!busy && busy !== 'list_channels'));
+  const slow = useDelayed(connecting || starting || signingIn || vaultPending || !!signIn.now.number || (!!busy && busy !== 'list_channels' && !busy.startsWith('sign_in_')));
   const channelsSlow = useDelayed(signedIn && channels === null);
   const keyringWait = useKeyringWait(live);
   /** The button of a page waiting for Telegram: plain at first, then a spinner and what is happening. */
@@ -242,7 +251,7 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
     unread
     || (!status?.running && !status?.problem)
     || (!!status?.running && !snapshot)
-    || (!!snapshot && !signedIn && ['Parameters', 'Ready'].includes(snapshot.state))
+    || (!!snapshot && !signedIn && [...passing, 'Ready'].includes(snapshot.state))
     || savedPending);
   const quietSlow = useDelayed(quiet, 700);
   const quietLong = useDelayed(quiet, HELP);
@@ -281,10 +290,19 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
     void live.send({ command: 'create_archive', title: create, description: t('archive.channelDescription'), encryption: takeEncryption?.() });
   });
 
+  // The number can be typed while the code is asked for.
+  const answering = !!signIn.now.number || (!!busy && !busy.startsWith('sign_in_'));
+
   function submitAnswer(event: FormEvent) {
     event.preventDefault();
-    if (!snapshot || busy) return;
+    if (!snapshot || answering) return;
     if (!answer.trim()) { setAnswerMissing(true); return; }
+    // The number stays in its field, to correct it if it is refused.
+    if (authState === 'Phone') {
+      if (numberLooksRight(answer)) signIn.submit(answer.trim());
+      else setNumberWrong(true);
+      return;
+    }
     void live.send({ command: 'answer', generation: snapshot.generation, value: answer }).then((queued) => { if (queued) setAnswer(''); });
   }
 
@@ -379,30 +397,46 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   if (!snapshot) return show(STEP.signIn, t('signIn.connection'), <><Waiting text={t('signIn.connecting')} />{offlineLink}</>);
 
   const question = prompt(snapshot.state);
-  if (question) return show(STEP.signIn, question.title, <>
-    <p>{(snapshot.state === 'Code' ? codeSent(snapshot.code_delivery) : null) ?? question.intro}</p>
-    {question.note && <p className="hint start-note">{question.note}</p>}
-    <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
-      {snapshot.state === 'Phone'
-        ? <div className="phone-label"><span>{question.label}</span><PhoneField change={phoneChange} disabled={!!busy} /></div>
-        : <label>{question.label}
+  if (question) {
+    const refusal = lastAnswer && !lastAnswer.ok && lastAnswer !== earlierAnswer && !signIn.now.number ? lastAnswer.error : null;
+    const problems = <>
+      {answerMissing && <p role="alert" className="start-error">{t('signIn.fillIn', { field: question.label })}</p>}
+      {numberWrong && <p role="alert" className="start-error">{t('answer.phone')}</p>}
+      {refusal && <div role="alert" className="start-error"><p>{answerProblem(authState!, refusal)}</p><ErrorDetails error={refusal} /></div>}
+      <ErrorMessage error={signIn.now.error} />
+      {notice && <p role="alert">{notice}</p>}
+      <ErrorMessage error={lastStart?.error} />
+    </>;
+    const next: StepButton = answering ? waitButton(question.submit, t('signIn.checking')) : { label: question.submit, form: ANSWER_FORM };
+    if (authState === 'Phone') return show(STEP.signIn, question.title, <>
+      <SignInPage live={live} flow={signIn}>
+        <p>{question.intro}</p>
+        <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
+          <div className="phone-label"><span>{question.label}</span><PhoneField change={phoneChange} disabled={answering} /></div>
+          <p className="hint">{question.hint}</p>
+        </form>
+        <ProxyOffer className="hint" open={proxy} />
+        {problems}
+      </SignInPage>
+      {offlineLink}
+    </>, next, setup ? { label: t('setup.back'), run: () => setPage('credentials'), disabled: answering } : undefined);
+    return show(STEP.signIn, question.title, <>
+      <p>{(snapshot.state === 'Code' ? codeSent(snapshot.code_delivery) : null) ?? question.intro}</p>
+      <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
+        <label>{question.label}
           {question.type === 'password'
             ? <PasswordField value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />
+              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={answering} autoFocus />
             : <input type={question.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={!!busy} autoFocus />}
-        </label>}
-      <p className="hint">{question.hint}</p>
-    </form>
-    {snapshot.state === 'Phone' && <ProxyOffer className="hint" open={proxy} />}
-    {answerMissing && <p role="alert" className="start-error">{t('signIn.fillIn', { field: question.label })}</p>}
-    {lastAnswer && !lastAnswer.ok && <div role="alert" className="start-error"><p>{answerProblem(snapshot.state, lastAnswer.error)}</p><ErrorDetails error={lastAnswer.error} /></div>}
-    {notice && <p role="alert">{notice}</p>}
-    <ErrorMessage error={lastStart?.error} />
-    {/* Catalogs already on this PC stay readable without signing in. */}
-    {offlineLink}
-  </>, busy ? waitButton(question.submit, t('signIn.checking')) : { label: question.submit, form: ANSWER_FORM },
-  setup && snapshot.state === 'Phone' ? { label: t('setup.back'), run: () => setPage('credentials'), disabled: !!busy } : undefined);
+              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={answering} autoFocus />}
+        </label>
+        <p className="hint">{question.hint}</p>
+      </form>
+      {problems}
+      {/* Catalogs already on this PC stay readable without signing in. */}
+      {offlineLink}
+    </>, next);
+  }
 
   // Answer accepted, next state on its way: the setup keeps the last question.
   const asked = lastPrompt.current ? prompt(lastPrompt.current) : undefined;
@@ -410,10 +444,9 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
     <p>{asked.intro}</p>, waitButton(asked.submit, t('signIn.signingIn')));
 
   if (!signedIn) return show(STEP.signIn, t('signIn.connection'), <>
-    {snapshot.state === 'Closed' ? <p>{t('signIn.closed')}</p>
-      : prompt(snapshot.state) === undefined && !['Parameters', 'Ready'].includes(snapshot.state)
-        ? <p>{t('signIn.unsupported')}</p>
-        : <Waiting text={t('signIn.connecting')} />}
+    {prompt(snapshot.state) === undefined && ![...passing, 'Ready'].includes(snapshot.state)
+      ? <p>{t('signIn.unsupported')}</p>
+      : <Waiting text={t('signIn.connecting')} />}
     {offlineLink}
   </>);
 

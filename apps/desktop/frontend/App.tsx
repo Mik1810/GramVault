@@ -147,6 +147,11 @@ function CatalogLauncher() {
   useEffect(() => {
     if (sessionClosed && (screen.kind === 'explorer' || screen.kind === 'advanced')) setScreen({ kind: 'start', pick: false });
   }, [sessionClosed, screen.kind]);
+  // The start page begins one session: a new page for the next, also when the
+  // session was ended from the phone while that page was there.
+  const [session, setSession] = useState(0);
+  const ended = !!live.status?.ended;
+  useEffect(() => { if (ended) setSession((count) => count + 1); }, [ended]);
 
   function renderScreen() {
     switch (screen.kind) {
@@ -163,7 +168,7 @@ function CatalogLauncher() {
             pendingEncryption.current = archive.encryption;
             setScreen({ kind: 'start', pick: true, create: archive.title });
           }} />} />;
-      case 'start': return <Start key={`${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
+      case 'start': return <Start key={`${session}:${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
         takeEncryption={takeEncryption} credentialsFirst={screen.credentials} covered={opening === 'waiting'} waits={startWaits} offline={goOffline} proxy={openProxy} demo={() => setScreen({ kind: 'demo' })} />;
     }
   }
