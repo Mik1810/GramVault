@@ -84,6 +84,15 @@ const useMessages = pictureSource<true>({
   take: (message) => invoke('take_saved_picture', { message: Number(message) }),
 });
 
+/** The photos of the chats; their blurred copies come with the list. */
+const useChats = pictureSource<true>({
+  open: async (chats) => {
+    await invoke('open_chat_photos', { chats: chats.map(Number) });
+    return chats.map((version) => ({ version, small: null }));
+  },
+  take: (chat) => invoke('take_chat_photo', { chat: Number(chat) }),
+});
+
 /** Made from the files of this PC: few at a time, as each takes a moment and
  * those scrolled past are not waited for. */
 const useLocal = pictureSource<true>({
@@ -131,6 +140,12 @@ export function useSavedPictures(messages: readonly number[], online: boolean): 
   const { on } = useSyncExternalStore(onPreviews, previews);
   const get = useMessages(on ? messages.map(String) : [], online ? true : undefined);
   return (message) => (on ? get(String(message)) : undefined);
+}
+
+/** The photos of `chats`, which have one, by chat. */
+export function useChatPhotos(chats: readonly number[], online: boolean): (chat: number) => Picture | undefined {
+  const get = useChats(chats.map(String), online ? true : undefined);
+  return (chat) => get(String(chat));
 }
 
 /** Those of the changes drawn: from the file on this PC, or from Telegram. */

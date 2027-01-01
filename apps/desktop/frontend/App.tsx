@@ -150,8 +150,11 @@ function CatalogLauncher() {
   // The start page begins one session: a new page for the next, also when the
   // session was ended from the phone while that page was there.
   const [session, setSession] = useState(0);
+  // Whoever signed out knows the setup already: its pages, without the steps.
+  const [again, setAgain] = useState(false);
   const ended = !!live.status?.ended;
-  useEffect(() => { if (ended) setSession((count) => count + 1); }, [ended]);
+  useEffect(() => { if (ended) { setSession((count) => count + 1); setAgain(true); } }, [ended]);
+  useEffect(() => { if (loggedOut) setAgain(true); }, [loggedOut]);
 
   function renderScreen() {
     switch (screen.kind) {
@@ -168,7 +171,7 @@ function CatalogLauncher() {
             pendingEncryption.current = archive.encryption;
             setScreen({ kind: 'start', pick: true, create: archive.title });
           }} />} />;
-      case 'start': return <Start key={`${session}:${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} pick={screen.pick} chat={screen.chat} create={screen.create}
+      case 'start': return <Start key={`${session}:${screen.pick}:${screen.chat ?? ''}:${screen.create ?? ''}:${screen.credentials ? 'api' : ''}`} live={live} ready={ready} again={again} pick={screen.pick} chat={screen.chat} create={screen.create}
         takeEncryption={takeEncryption} credentialsFirst={screen.credentials} covered={opening === 'waiting'} waits={startWaits} offline={goOffline} proxy={openProxy} demo={() => setScreen({ kind: 'demo' })} />;
     }
   }

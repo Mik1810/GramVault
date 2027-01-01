@@ -355,6 +355,11 @@ pub enum Command {
         chat: Option<i64>,
         messages: Vec<i64>,
     },
+    /// Has the small photos of these chats fetched: the window takes them
+    /// from [`DriverSink::chat_photos`].
+    OpenChatPhotos {
+        chats: Vec<i64>,
+    },
     /// Brings the chosen ones into the archive, below `parent`, beside the
     /// other commands. More can be added. Without it they go into the folder
     /// at the top with one of the names `own`, made with the first of them if
@@ -584,6 +589,7 @@ impl Command {
             Self::ListChats => "list_chats",
             Self::SavedFiles { .. } => "saved_files",
             Self::OpenSavedPictures { .. } => "open_saved_pictures",
+            Self::OpenChatPhotos { .. } => "open_chat_photos",
             Self::StartSaved { .. } => "start_saved",
             Self::PauseSaved { .. } => "pause_saved",
             Self::CancelSaved { .. } => "cancel_saved",
@@ -755,6 +761,11 @@ impl Command {
             {
                 Err(CommandError::NoSelection)
             }
+            Self::OpenChatPhotos { chats }
+                if chats.is_empty() || chats.len() > MAX_CHANNEL_PAGE =>
+            {
+                Err(CommandError::NoSelection)
+            }
             Self::ApplyLeftOut { operations, .. }
                 if operations.is_empty() || operations.len() > 1000 =>
             {
@@ -794,6 +805,7 @@ impl Command {
                 | Self::AutoCheck { .. }
                 | Self::OpenPictures { .. }
                 | Self::OpenSavedPictures { .. }
+                | Self::OpenChatPhotos { .. }
                 | Self::SyncStep { .. }
                 | Self::UploadVersion { .. }
         )

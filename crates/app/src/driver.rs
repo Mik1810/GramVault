@@ -75,6 +75,10 @@ pub trait DriverSink<I> {
     fn saved_pictures(&self) -> Option<crate::previews::Pictures<i64>> {
         None
     }
+    /// Where it takes the photos of the chats, by chat.
+    fn chat_photos(&self) -> Option<crate::previews::Pictures<i64>> {
+        None
+    }
     /// Where the files of the changes left out are told to the window.
     fn left_out_files(&self) -> Option<crate::previews::LeftOutFiles> {
         None

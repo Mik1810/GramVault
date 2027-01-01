@@ -382,7 +382,7 @@ export function offline(live: Live | undefined): boolean {
 }
 
 /** Short reads that never change anything: they do not grey out commands. */
-const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'read_saved', 'saved_files', 'saved_status', 'new_saved', 'start_saved', 'pause_saved', 'cancel_saved']);
+const lightReads = new Set(['open_stream', 'close_stream', 'open_pictures', 'open_chat_photos', 'list_channels', 'cache_usage', 'vault_status', 'transfers', 'exports', 'auto_checkpoint', 'checkpoint_status', 'storage_space', 'check_status', 'start_check', 'stop_check', 'auto_check', 'read_saved', 'saved_files', 'saved_status', 'new_saved', 'start_saved', 'pause_saved', 'cancel_saved']);
 
 /** Short reads and settings that never deserve a progress notice. */
 export function isLightRead(command: string): boolean {

@@ -7,6 +7,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 const MAX_CHATS: usize = 10000;
+/// The blurred copy of a photo is about a kilobyte of base64.
+const MAX_BLURRED: usize = 4096;
+/// Telegram's own colours; the others are made of these.
+const COLORS: i64 = 7;
 type SortKey = (u8, Reverse<i64>, Reverse<i64>);
 
 #[derive(Deserialize)]
@@ -18,12 +22,23 @@ struct WireChat {
     positions: Vec<Value>,
     #[serde(default)]
     has_protected_content: bool,
+    #[serde(default)]
+    accent_color_id: i64,
+    #[serde(default)]
+    photo: Value,
+    #[serde(default)]
+    last_message: Value,
 }
 
 #[derive(Clone)]
 pub struct ChannelSummary {
     pub chat_id: i64,
     pub title: String,
+    /// Which of Telegram's seven colours stands behind the initials.
+    pub color: u8,
+    /// When the last message was sent, in seconds from 1970.
+    pub last_message: Option<i64>,
+    pub photo: Option<ChatPhoto>,
 }
 impl fmt::Debug for ChannelSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -56,12 +71,43 @@ impl fmt::Debug for ChatSummary {
     }
 }
 
+/// The small photo of a chat.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatPhoto {
+    /// TDLib's number for it, in this session.
+    pub file: i32,
+    /// The blurred copy that comes with the chat, in base64.
+    pub blurred: Option<String>,
+}
+impl ChatPhoto {
+    /// None without a photo, or with one that is not understood: a list of
+    /// chats does not fail for it.
+    fn read(photo: &Value) -> Option<Self> {
+        let file = photo["small"]["id"].as_i64()?;
+        let blurred = photo["minithumbnail"]["data"].as_str().filter(|data| {
+            data.len() <= MAX_BLURRED
+                && (data.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+        });
+        Some(Self {
+            file: i32::try_from(file).ok().filter(|file| *file > 0)?,
+            blurred: blurred.map(str::to_owned),
+        })
+    }
+}
+
+fn sent(message: &Value) -> Option<i64> {
+    message["date"].as_i64().filter(|date| *date > 0)
+}
+
 struct Record {
     title: String,
     /// None for a secret chat, that only its device can read.
     kind: Option<ChatKind>,
     protected: bool,
     supergroup_id: Option<i64>,
+    accent: i64,
+    photo: Option<ChatPhoto>,
+    last_message: Option<i64>,
 }
 
 #[derive(Default)]
@@ -72,6 +118,8 @@ pub struct ChannelDirectory {
     loaded: [bool; 2],
     /// Supergroups whose creator is this account, from `updateSupergroup`.
     created: HashSet<i64>,
+    /// Which of the seven colours the other ones stand for.
+    accents: HashMap<i64, u8>,
 }
 
 impl ChannelDirectory {
@@ -135,6 +183,9 @@ impl ChannelDirectory {
                         kind,
                         protected: chat.has_protected_content,
                         supergroup_id,
+                        accent: chat.accent_color_id,
+                        photo: ChatPhoto::read(&chat.photo),
+                        last_message: sent(&chat.last_message),
                     },
                 );
             }
@@ -172,6 +223,34 @@ impl ChannelDirectory {
                     chat.title = title.into();
                 }
             }
+            Some("updateChatPhoto") => {
+                if let Some(chat) = self.known(update) {
+                    chat.photo = ChatPhoto::read(&update["photo"]);
+                }
+            }
+            Some("updateChatLastMessage") => {
+                if let Some(chat) = self.known(update) {
+                    chat.last_message = sent(&update["last_message"]);
+                }
+            }
+            Some("updateChatAccentColors") => {
+                if let (Some(accent), Some(chat)) =
+                    (update["accent_color_id"].as_i64(), self.known(update))
+                {
+                    chat.accent = accent;
+                }
+            }
+            Some("updateAccentColors") => {
+                let colors = update["colors"].as_array().into_iter().flatten();
+                self.accents = colors
+                    .take(1000)
+                    .filter_map(|color| {
+                        let like = color["built_in_accent_color_id"].as_i64();
+                        let like = like.filter(|like| (0..COLORS).contains(like))?;
+                        Some((color["id"].as_i64()?, like as u8))
+                    })
+                    .collect();
+            }
             Some("updateChatHasProtectedContent") => {
                 let id = update["chat_id"].as_i64().ok_or(Error::InvalidEnvelope)?;
                 let protected =
@@ -183,6 +262,20 @@ impl ChannelDirectory {
             _ => {}
         }
         Ok(())
+    }
+
+    fn known(&mut self, update: &Value) -> Option<&mut Record> {
+        self.chats.get_mut(&update["chat_id"].as_i64()?)
+    }
+
+    /// The small photo of a chat.
+    pub fn photo(&self, chat: i64) -> Option<&ChatPhoto> {
+        self.chats.get(&chat)?.photo.as_ref()
+    }
+
+    fn color(&self, accent: i64) -> u8 {
+        let known = self.accents.get(&accent).copied();
+        known.unwrap_or(accent.rem_euclid(COLORS) as u8)
     }
 
     /// Every chat in the lists of the user, in their order, but for the
@@ -297,6 +390,9 @@ impl ChannelDirectory {
             output.push(ChannelSummary {
                 chat_id: id,
                 title: chat.title.clone(),
+                color: self.color(chat.accent),
+                last_message: chat.last_message,
+                photo: chat.photo.clone(),
             });
             if output.len() == limit {
                 break;
@@ -402,6 +498,44 @@ mod tests {
             .observe(&status(-10, json!({"@type":"chatMemberStatusAdministrator","rights":{"can_post_messages":true}})))
             .unwrap();
         assert!(directory.page(0, 10).unwrap().is_empty());
+    }
+    #[test]
+    fn a_channel_comes_with_its_look() {
+        let mut directory = ChannelDirectory::default();
+        owned(&mut directory, -10);
+        let mut new = chat(-10, "5", "chatListMain");
+        new["chat"]["accent_color_id"] = json!(12);
+        new["chat"]["last_message"] = json!({"@type":"message","date":1700000000});
+        new["chat"]["photo"] =
+            json!({"small":{"id":31},"minithumbnail":{"data":"/9j/4AA="},"has_animation":false});
+        directory.observe(&new).unwrap();
+        directory
+            .observe(&json!({"@type":"updateAccentColors","colors":[{"id":12,"built_in_accent_color_id":3}]}))
+            .unwrap();
+        let look = |directory: &ChannelDirectory| {
+            let one = directory.page(0, 10).unwrap().remove(0);
+            let photo = one.photo.map(|photo| (photo.file, photo.blurred));
+            (one.color, one.last_message, photo)
+        };
+        assert_eq!(
+            look(&directory),
+            (3, Some(1700000000), Some((31, Some("/9j/4AA=".into()))))
+        );
+
+        for update in [
+            json!({"@type":"updateChatAccentColors","chat_id":-10,"accent_color_id":5}),
+            json!({"@type":"updateChatLastMessage","chat_id":-10,"last_message":null,"positions":[]}),
+            json!({"@type":"updateChatPhoto","chat_id":-10,"photo":{"small":{"id":32},"minithumbnail":{"data":"<svg>"}}}),
+            // Of a chat that is not known: nothing to change.
+            json!({"@type":"updateChatPhoto","chat_id":-99,"photo":null}),
+        ] {
+            directory.observe(&update).unwrap();
+        }
+        assert_eq!(look(&directory), (5, None, Some((32, None))));
+        directory
+            .observe(&json!({"@type":"updateChatPhoto","chat_id":-10,"photo":null}))
+            .unwrap();
+        assert_eq!(look(&directory), (5, None, None));
     }
     #[test]
     fn every_chat_but_the_secret_ones_is_listed_in_the_order_of_the_user() {

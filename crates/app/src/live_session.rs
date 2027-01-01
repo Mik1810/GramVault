@@ -362,6 +362,10 @@ impl LiveSession {
     ) -> Result<Vec<ChannelSummary>, LiveError> {
         Ok(self.directory.page(offset, limit)?)
     }
+    /// TDLib's number for the small photo of a chat.
+    pub(crate) fn chat_photo(&self, chat: i64) -> Option<i32> {
+        self.directory.photo(chat).map(|photo| photo.file)
+    }
 
     /// Drains updates while a request is pending: waiting for a response must
     /// never block the consumer of the bounded update queue.

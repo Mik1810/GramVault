@@ -1,41 +1,29 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useArchiveEncryption, type Encryption } from './ArchiveEncryption';
-import { Loader2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Encryption } from './ArchiveEncryption';
 import type { Source } from './CatalogExplorer';
 import { PhoneField } from './PhoneField';
-import { t as translate, useI18n } from './i18n';
-import { ErrorDetails, ErrorMessage, errorText, type UserError } from './i18n/errors';
-import { CREDENTIALS_FORM, CredentialsPage, loadApiInfo, ReadyPage, SetupFrame, STEP, useDelayed, useKeyringWait, Welcome, type ApiInfo, type StepButton } from './Setup';
-import { commandLabel, type Finished, type Live } from './live';
+import { rich, t as translate, useI18n } from './i18n';
+import { errorText, type UserError } from './i18n/errors';
+import { Busy, ChannelList, ChoosePage, CodesPage, Failed, GhostList, Go, Head, loadApiInfo, NO_CODES, Quiet, RecoveryCard, SetupForm, SetupPage, SitePage, STEP, useDelayed, useKeyringWait, Welcome, Wrong, type ApiInfo, type ChannelRow, type Wait } from './Setup';
+import { archivePage, passwordProblem, worthRetrying, type Wanted } from './setupPages';
+import { commandLabel, type Command, type Finished, type Live } from './live';
 import { HELP, OpeningHelp, proxyUnread, WaitScreen } from './OpeningScreen';
 import { PasswordField } from './PasswordField';
-import { ProxyOffer } from './ProxySettings';
+import { ProxyPage } from './ProxySettings';
 import { RebuildBar } from './RebuildBar';
-import { numberLooksRight, passing, questionState } from './signIn';
-import { SignInPage, useSignIn } from './SignInPage';
+import { disconnected, numberLooksRight, OFFLINE_AFTER, passing, questionState } from './signIn';
+import { CodeBox, useSignIn } from './SignInPage';
 
 /** The sign-in states that ask the user for a value, with their dictionary key and field type. */
-const promptSteps: Record<string, { key: 'phone' | 'code' | 'password' | 'emailAddress' | 'emailCode'; type: string }> = {
+const prompts = {
   Phone: { key: 'phone', type: 'tel' },
   Code: { key: 'code', type: 'text' },
   Password: { key: 'password', type: 'password' },
   EmailAddress: { key: 'emailAddress', type: 'email' },
   EmailCode: { key: 'emailCode', type: 'text' },
-};
-
-type Prompt = { title: string; intro: string; label: string; type: string; hint: string; submit: string };
-
-/** One step of the sign-in, in the current language: a title, why it is asked, the field and a hint. */
-function prompt(state: string): Prompt | undefined {
-  const step = promptSteps[questionState(state)];
-  if (!step) return undefined;
-  const base = `signIn.${step.key}` as const;
-  return {
-    title: translate(`${base}.title`), intro: translate(`${base}.intro`),
-    label: translate(`${base}.label`), type: step.type, hint: translate(`${base}.hint`), submit: translate(`${base}.submit`),
-  };
-}
+} as const;
+const prompt = (state: string) => (prompts as Record<string, (typeof prompts)[keyof typeof prompts] | undefined>)[questionState(state)];
 
 /**
  * A refused answer, in the user's words. TDLib's description is redacted on
@@ -60,38 +48,25 @@ function codeSent(delivery: string | null): string | null {
   return known ? translate(`signIn.codeSent.${known}`) : null;
 }
 
-type ChannelRow = { chat_id: number; title: string };
 type Adopt = { chat_id: number; genesis_hash: string | null };
 type Unlock = Adopt & { rebuild: boolean };
+/** A new archive being described. Its secrets stay here only until it is open. */
+type NewArchive = { title: string; secret: boolean; password: string; repeat: string; key: string };
 
 const archiveCommands = ['start', 'adopt_vault', 'create_archive', 'initialize_channel', 'unlock_archive'];
-const ANSWER_FORM = 'start-answer';
-const ARCHIVE_FORM = 'setup-archive';
-const UNLOCK_FORM = 'setup-archive-unlock';
-
-function Card({ children }: { children: ReactNode }) {
-  return <main className="catalog-launcher"><section className="catalog-card start-card">
-    <p className="section-label">GramVault</p>
-    {children}
-  </section></main>;
-}
-
-function Waiting({ text }: { text: string }) {
-  return <p className="waiting" role="status"><Loader2 aria-hidden="true" />{text}</p>;
-}
 
 /**
  * From launch to an open vault with as few questions as possible: the
  * session starts by itself, sign-in asks one value at a time, the saved
  * channel is reopened without asking, otherwise the user picks a channel.
- * The first configuration (no credentials, sign-in, first archive) runs in
- * the setup frame with its sections; reopening and changing archive stay
- * single cards. `chat` opens an archive picked in the navigation pane;
- * `create` creates one named in the New archive dialog. `waits` is told
+ * One page for each thing to do; the first configuration also shows its
+ * steps, which `again` leaves out after signing out. `chat` opens an archive
+ * picked in the navigation pane; `create` creates one named in the New
+ * archive dialog. `waits` is told
  * whether there is nothing to show yet; `covered`: the opening is over the
  * window meanwhile.
  */
-export function Start({ live, ready, offline, proxy, demo, pick = false, chat, create, takeEncryption, credentialsFirst = false, covered = false, waits }: { live: Live; ready: (source: Source) => void; offline: () => void; proxy?: () => void; demo?: () => void; pick?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean; covered?: boolean; waits?: (waits: boolean) => void }) {
+export function Start({ live, ready, offline, proxy, demo, pick = false, again = false, chat, create, takeEncryption, credentialsFirst = false, covered = false, waits }: { live: Live; ready: (source: Source) => void; offline: () => void; proxy?: () => void; demo?: () => void; pick?: boolean; again?: boolean; chat?: number; create?: string; takeEncryption?: () => Encryption | undefined; credentialsFirst?: boolean; covered?: boolean; waits?: (waits: boolean) => void }) {
   const { status, results, notice } = live;
   const { t } = useI18n();
   // A stopped session (after logout, say) leaves its last state behind: ignore it.
@@ -103,20 +78,21 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   // The last archive result seen when the user picked: only a newer one
   // tells that the archive picked is the one now open.
   const [baseline, setBaseline] = useState<Finished | undefined>(undefined);
-  const [title, setTitle] = useState('GramVault');
-  const [confirmCreate, setConfirmCreate] = useState(false);
-  const protection = useArchiveEncryption();
+  const [wanted, setWanted] = useState<Wanted>('choose');
+  const [draft, setDraft] = useState<NewArchive>({ title: 'GramVault', secret: false, password: '', repeat: '', key: '' });
+  const [draftProblem, setDraftProblem] = useState<'minimum' | 'mismatch' | 'generationFailed' | null>(null);
+  const [making, setMaking] = useState(false);
   const [unlockValue, setUnlockValue] = useState('');
   const [recoveryKey, setRecoveryKey] = useState(false);
-  const [writerStopped, setWriterStopped] = useState(false);
   const [unlockErrorDismissed, setUnlockErrorDismissed] = useState(false);
-  const [choice, setChoice] = useState<'new' | number>('new');
-  // Pages of the setup before the session: welcome and credentials.
-  const [page, setPage] = useState<'welcome' | 'credentials' | null>(credentialsFirst ? 'credentials' : null);
+  // Pages of the setup before the session: welcome, my.telegram.org and its codes.
+  const [page, setPage] = useState<'welcome' | 'site' | 'codes' | null>(credentialsFirst ? 'codes' : null);
   const [apiInfo, setApiInfo] = useState<ApiInfo | null>(null);
+  const [codes, setCodes] = useState(NO_CODES);
+  const [byNumber, setByNumber] = useState(false);
+  const [proxying, setProxying] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const [readySource, setReadySource] = useState<Source | null>(null);
   // Credentials saved: the page stays until Telegram asks the first question.
   const [connecting, setConnecting] = useState(false);
   const started = useRef(false);
@@ -152,6 +128,24 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   if (snapshot && prompt(snapshot.state)) lastPrompt.current = questionState(snapshot.state);
   if (signedIn) lastPrompt.current = null;
   const lastStart = results.find((item) => archiveCommands.includes(item.command));
+  // Sent and not over yet: no second press can send it twice while the
+  // window does not know that it is at work.
+  const [sent, setSent] = useState<string | null>(null);
+  useEffect(() => setSent(null), [lastStart?.id]);
+  const held = useRef<Command | null>(null);
+  const submit = (command: Command) => void live.send(command).then((queued) => { if (!queued) setSent(null); });
+  const ask = (command: Command) => {
+    setSent(command.command);
+    // The channels are being read again: it goes right after.
+    if (busy) held.current = command;
+    else submit(command);
+  };
+  useEffect(() => {
+    if (busy || !held.current) return;
+    submit(held.current);
+    held.current = null;
+  }, [busy]);
+  const lastList = results.find((item) => item.command === 'list_channels');
   // `Choose another channel` sets aside the question of this result.
   const [setAside, setSetAside] = useState<Finished | undefined>(undefined);
   const asking = lastStart?.ok && lastStart.command === 'start' && lastStart !== setAside;
@@ -163,13 +157,11 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   useEffect(() => {
     setUnlockValue('');
     setRecoveryKey(false);
-    setWriterStopped(false);
     setUnlockErrorDismissed(false);
   }, [unlockStart?.id]);
   const emptyChannel = asking ? (lastStart.result as { empty_channel?: { chat_id: number } }).empty_channel ?? null : null;
-  const listing = live.lastOk.list_channels?.result as { channels: ChannelRow[]; not_owned?: number } | undefined;
+  const listing = live.lastOk.list_channels?.result as { channels: ChannelRow[] } | undefined;
   const channels = listing?.channels ?? null;
-  const notOwned = listing?.not_owned ?? 0;
   const needsCredentials = !!status?.needsCredentials && !saved;
 
   // While changing channel the archive still open does not count: only the
@@ -180,13 +172,15 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   if (!pick && chat === undefined && (credentialsFirst || needsCredentials || (snapshot && prompt(snapshot.state))
     || (signedIn && !snapshot?.saved_selection && !vaultOpen))) setupLatch.current = true;
   const setup = setupLatch.current;
-  const current = page ?? (needsCredentials ? (status?.problem ? 'credentials' : 'welcome') : null);
+  const current = page ?? (needsCredentials ? (status?.problem ? 'codes' : 'welcome') : null);
 
   const signIn = useSignIn(live, current === null);
 
   useEffect(() => {
-    if (current === 'credentials') void loadApiInfo().then(setApiInfo, () => setApiInfo(null));
+    if (current) void loadApiInfo().then(setApiInfo, () => setApiInfo(null));
   }, [current]);
+  // Telegram took them: nothing keeps them any longer.
+  useEffect(() => { if (signedIn) setCodes(NO_CODES); }, [signedIn]);
 
   // Telegram refused the credentials at sign-in, to the code or to the
   // number: back to their page.
@@ -194,7 +188,7 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   useEffect(() => {
     if (!lastSignIn || lastSignIn.ok || lastSignIn === handledRefusal.current || lastSignIn.error?.code !== 'api_credentials_refused') return;
     handledRefusal.current = lastSignIn;
-    if (setup) { setRefused(translate('errors.api_credentials_refused')); setPage('credentials'); }
+    if (setup) { setRefused(translate('setup.codes.refused')); setPage('codes'); }
   }, [lastSignIn, setup]);
 
   // Reopen the saved channel on its own; list channels when there is none.
@@ -209,20 +203,17 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
     }
   }, [signedIn, busy, vaultOpen, snapshot, live, pick, lastStart]);
 
-  // The vault is open: hand over to Explorer with its catalog. The setup
-  // shows its last page first.
+  // The vault is open: hand over to Explorer with its catalog.
   const vault = vaultOpen ? snapshot?.selection?.vault_id ?? null : null;
   useEffect(() => {
     if (!vault) return;
     let active = true;
     void invoke<Source[]>('catalog_sources').then((list) => {
       const source = list.find((item) => item.vault === vault);
-      if (!active || !source) return;
-      if (setup) setReadySource(source);
-      else ready(source);
+      if (active && source) ready(source);
     }, () => undefined);
     return () => { active = false; };
-  }, [vault, ready, setup]);
+  }, [vault, ready]);
 
   // The setup never swaps to a page that only waits: the page stays and its
   // button shows the wait, and only after half a second (short waits show
@@ -230,12 +221,11 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   const promptShown = !!snapshot && !!prompt(snapshot.state);
   const starting = !!status && !status.running && !status.problem;
   const signingIn = !!status?.running && !signedIn && !promptShown;
-  const vaultPending = setup && !!vault && !readySource;
-  const slow = useDelayed(connecting || starting || signingIn || vaultPending || !!signIn.now.number || (!!busy && busy !== 'list_channels' && !busy.startsWith('sign_in_')));
-  const channelsSlow = useDelayed(signedIn && channels === null);
+  const slow = useDelayed(connecting || starting || signingIn || !!vault || !!signIn.now.number || (!!busy && busy !== 'list_channels' && !busy.startsWith('sign_in_')));
   const keyringWait = useKeyringWait(live);
-  /** The button of a page waiting for Telegram: plain at first, then a spinner and what is happening. */
-  const waitButton = (label: string, text: string): StepButton => slow ? { label: text, busy: true } : { label, disabled: true };
+  /** What a button waits for, if it does. */
+  const waitFor = (active: boolean, text: string): Wait => active ? { slow, text } : null;
+  const late = useDelayed(!!snapshot && disconnected(snapshot.connection), OFFLINE_AFTER);
 
   // Reopening the saved archive goes through several states (starting,
   // connecting, signed in, opening) in about a second. At launch the opening
@@ -286,24 +276,25 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   useEffect(() => {
     if (create === undefined || createSent.current || !signedIn || busy) return;
     createSent.current = true;
-    pickArchive(0);
-    void live.send({ command: 'create_archive', title: create, description: t('archive.channelDescription'), encryption: takeEncryption?.() });
+    const secrets = takeEncryption?.();
+    const archive = { title: create, secret: !!secrets, password: secrets?.password ?? '', repeat: secrets?.password ?? '', key: secrets?.recovery_key ?? '' };
+    setDraft(archive);
+    createArchive(archive);
   });
 
   // The number can be typed while the code is asked for.
   const answering = !!signIn.now.number || (!!busy && !busy.startsWith('sign_in_'));
 
-  function submitAnswer(event: FormEvent) {
-    event.preventDefault();
+  function submitAnswer() {
     if (!snapshot || answering) return;
     if (!answer.trim()) { setAnswerMissing(true); return; }
-    // The number stays in its field, to correct it if it is refused.
+    // What is written stays in its field, to correct it if it is refused.
     if (authState === 'Phone') {
       if (numberLooksRight(answer)) signIn.submit(answer.trim());
       else setNumberWrong(true);
       return;
     }
-    void live.send({ command: 'answer', generation: snapshot.generation, value: answer }).then((queued) => { if (queued) setAnswer(''); });
+    void live.send({ command: 'answer', generation: snapshot.generation, value: answer });
   }
 
   /** Credentials saved (or kept): start, or restart, the session. */
@@ -323,58 +314,74 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
 
   function choose(chat: number) {
     pickArchive(chat);
-    void live.send({ command: 'start', chat_id: chat });
+    ask({ command: 'start', chat_id: chat });
   }
 
-  function createArchive(event: FormEvent) {
-    event.preventDefault();
-    if (!title.trim() || !protection.ready) return;
-    if (!confirmCreate) { setConfirmCreate(true); return; }
-    setConfirmCreate(false);
+  /** Pressing the button is the confirmation, also of having saved the recovery key. */
+  function createArchive(archive: NewArchive) {
     // A new archive counts as the pick while changing channel.
     pickArchive(0);
+    const encryption: Encryption | undefined = archive.secret ? { password: archive.password, recovery_key: archive.key, recovery_saved: true } : undefined;
     // The channel description is written in the user's language.
-    void live.send({ command: 'create_archive', title: title.trim(), description: t('archive.channelDescription'), encryption: protection.encryption })
-      .then((queued) => { if (queued) protection.clear(); });
+    ask({ command: 'create_archive', title: archive.title.trim(), description: t('archive.channelDescription'), encryption });
   }
 
-  function submitArchive(event: FormEvent) {
-    if (choice === 'new') { createArchive(event); return; }
-    event.preventDefault();
-    choose(choice);
+  function nameChosen() {
+    if (!draft.title.trim()) return;
+    if (draft.secret) setWanted('password');
+    else createArchive(draft);
   }
 
-  function showChannels() {
+  function passwordChosen() {
+    const problem = passwordProblem(draft.password, draft.repeat);
+    setDraftProblem(problem);
+    if (problem || making) return;
+    if (draft.key) { setWanted('recovery'); return; }
+    setMaking(true);
+    invoke<string>('new_archive_recovery_key').then((key) => {
+      setDraft((now) => ({ ...now, key }));
+      setWanted('recovery');
+    }, () => setDraftProblem('generationFailed')).finally(() => setMaking(false));
+  }
+
+  /** Leaves what the last command asked or told, for a page of the archive. */
+  function goTo(next: Wanted) {
     setSetAside(unlock ? unlockStart : lastStart);
     setUnlockValue('');
+    setDraftProblem(null);
+    setWanted(next);
+    if (next !== 'existing') return;
     listed.current = true;
-    void live.send({ command: 'list_channels', offset: 0, limit: 200 });
+    if (!busy) void live.send({ command: 'list_channels', offset: 0, limit: 200 });
   }
 
-  /** One page: a setup section, or a single card outside the setup. */
-  function show(step: number, heading: string, body: ReactNode, next?: StepButton, back?: StepButton) {
-    if (setup) return <SetupFrame step={step} title={heading} next={next} back={back}>{body}</SetupFrame>;
-    return <Card>
-      <h1>{heading}</h1>
+  const firstTime = setup && !again;
+  const show = (name: string, step: number, body: ReactNode, options: { back?: () => void; wide?: boolean; about?: string } = {}) =>
+    <SetupPage name={name} step={firstTime ? step : null} {...options}>
       {body}
-      {(next || back) && <div className="actions" key={heading}>
-        {next && <button className="action primary" type={next.form ? 'submit' : 'button'} form={next.form} disabled={next.disabled} onClick={next.run}>{next.label}</button>}
-        {back && <button className="action" type="button" disabled={back.disabled} onClick={back.run}>{back.label}</button>}
-      </div>}
-    </Card>;
-  }
+      {notice && <Wrong>{notice}</Wrong>}
+      {/* Catalogs already on this PC stay readable without signing in; a first configuration has none. */}
+      {!firstTime && !busy && <Quiet run={offline}>{t('signIn.offline')}</Quiet>}
+    </SetupPage>;
 
-  // Read-only browsing of catalogs already on this PC; a first configuration
-  // has none, so the setup does not offer it.
-  const offlineLink = setup ? null : <button className="link-button" onClick={offline}>{t('signIn.offline')}</button>;
+  if (proxying) return show('proxy', STEP.signIn, <ProxyPage done={() => {
+    setProxying(false);
+    if (!live.status?.running && live.status?.problem) live.start();
+  }} />, { back: () => setProxying(false) });
+  const proxyLink = <button type="button" className="setup-link" onClick={() => setProxying(true)}>{t('proxy.use')}</button>;
+  const blocked = <p className="setup-small setup-under">{t('proxy.blocked')} {proxyLink}</p>;
 
-  if (setup && current === 'welcome') return show(STEP.welcome, t('setup.welcome.title'), <Welcome demo={demo} />,
-    { label: t('setup.next'), run: () => setPage('credentials') });
+  if (setup && current === 'welcome') return show('welcome', STEP.welcome,
+    <Welcome begin={() => setPage(!apiInfo || apiInfo.source === 'none' ? 'site' : 'codes')} demo={demo} />, { about: t('setup.welcome.about') });
 
-  if (setup && current === 'credentials') return show(STEP.credentials, t('setup.credentials.title'),
-    <CredentialsPage info={apiInfo} refused={refused ?? (needsCredentials && status?.problem ? errorText(status.problem) : null)} saved={credentialsSaved} />,
-    connecting ? waitButton(t('setup.next'), t('setup.credentials.connecting')) : { label: t('setup.next'), form: CREDENTIALS_FORM },
-    { label: t('setup.back'), run: () => setPage('welcome'), disabled: connecting });
+  if (setup && current === 'site') return show('site', STEP.site, <SitePage next={() => setPage('codes')} />, { back: () => setPage('welcome'), wide: true });
+
+  if (keyringWait && !quiet) return show('keyring', STEP.signIn, <Busy title={t('signIn.keyringTitle')}>{t('signIn.keyringHow')}</Busy>);
+
+  if (setup && current === 'codes') return show('codes', STEP.codes,
+    <CodesPage codes={codes} change={setCodes} info={apiInfo} refused={refused ?? (needsCredentials && status?.problem ? errorText(status.problem) : null)}
+      wait={waitFor(connecting, t('signIn.checking'))} saved={credentialsSaved} />,
+    { back: connecting ? undefined : () => setPage('site') });
 
   // The first poll arrives within milliseconds: nothing to show until then.
   if (!status) return <main className="catalog-launcher" />;
@@ -382,187 +389,178 @@ export function Start({ live, ready, offline, proxy, demo, pick = false, chat, c
   if (quiet) return quietSlow && !covered ? <WaitScreen text={unread ? undefined : keyringWait ? t('signIn.keyring') : signedIn ? t('archive.waitStart') : t('signIn.connecting')}
     help={(unread || quietLong) && <OpeningHelp unread={unread} offline={offline} proxy={proxy} />} /> : <main className="catalog-launcher" />;
 
-  // Telegram is starting: in the setup, the sign-in page without its field yet.
-  if (setup && ((!status.running && !status.problem) || !snapshot)) return show(STEP.signIn, t('signIn.phone.title'),
-    slow ? <Waiting text={keyringWait ? t('signIn.keyring') : t('signIn.connecting')} /> : null);
+  const toCodes = setup ? () => setPage('codes') : undefined;
+  if (!status.running && status.problem && !needsCredentials) return show('notStarted', STEP.signIn,
+    <Failed title={t('signIn.notStarted')} error={status.problem}>
+      <Go label={t('signIn.retry')} run={live.start} />
+      {status.problem.code === 'proxy_not_saved' && <Quiet run={() => setProxying(true)}>{t('proxy.use')}</Quiet>}
+    </Failed>, { back: toCodes });
 
-  if ((!status.running && !status.problem) || needsCredentials) return show(STEP.signIn, t('signIn.starting'), <Waiting text={keyringWait ? t('signIn.keyring') : t('signIn.startingApp')} />);
+  const scanning = (waiting: boolean) => <>
+    <Head title={t('signIn.title')}>{rich('signIn.qr.how', { path: <strong>{t('signIn.qr.path')}</strong> })}</Head>
+    <CodeBox snapshot={waiting ? null : snapshot} flow={signIn} late={late} />
+  </>;
+  // Telegram is starting: the page of the code, which is on its way.
+  // The number given meanwhile keeps its page.
+  const question = snapshot ? prompt(snapshot.state) ?? (signIn.now.number ? prompts.Phone : undefined) : undefined;
+  if (!snapshot || (setup && !signedIn && !question && snapshot.state === 'Parameters')) return setup ? show('signIn', STEP.signIn, scanning(true), { back: toCodes })
+    : show('starting', STEP.signIn, slow ? <Busy title={t('signIn.connecting')} /> : null);
 
-  if (!status.running) return show(STEP.signIn, t('signIn.notStarted'),
-    <><ErrorMessage error={status.problem} />
-      {status.problem?.code === 'proxy_not_saved' && <button type="button" className="link-button" onClick={proxy}>{t('proxy.use')}</button>}
-      {offlineLink}</>,
-    { label: t('signIn.retry'), run: live.start }, setup ? { label: t('signIn.credentials'), run: () => setPage('credentials') } : undefined);
-
-  if (!snapshot) return show(STEP.signIn, t('signIn.connection'), <><Waiting text={t('signIn.connecting')} />{offlineLink}</>);
-
-  const question = prompt(snapshot.state);
   if (question) {
-    const refusal = lastAnswer && !lastAnswer.ok && lastAnswer !== earlierAnswer && !signIn.now.number ? lastAnswer.error : null;
-    const problems = <>
-      {answerMissing && <p role="alert" className="start-error">{t('signIn.fillIn', { field: question.label })}</p>}
-      {numberWrong && <p role="alert" className="start-error">{t('answer.phone')}</p>}
-      {refusal && <div role="alert" className="start-error"><p>{answerProblem(authState!, refusal)}</p><ErrorDetails error={refusal} /></div>}
-      <ErrorMessage error={signIn.now.error} />
-      {notice && <p role="alert">{notice}</p>}
-      <ErrorMessage error={lastStart?.error} />
-    </>;
-    const next: StepButton = answering ? waitButton(question.submit, t('signIn.checking')) : { label: question.submit, form: ANSWER_FORM };
-    if (authState === 'Phone') return show(STEP.signIn, question.title, <>
-      <SignInPage live={live} flow={signIn}>
-        <p>{question.intro}</p>
-        <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
-          <div className="phone-label"><span>{question.label}</span><PhoneField change={phoneChange} disabled={answering} /></div>
-          <p className="hint">{question.hint}</p>
-        </form>
-        <ProxyOffer className="hint" open={proxy} />
-        {problems}
-      </SignInPage>
-      {offlineLink}
-    </>, next, setup ? { label: t('setup.back'), run: () => setPage('credentials'), disabled: answering } : undefined);
-    return show(STEP.signIn, question.title, <>
-      <p>{(snapshot.state === 'Code' ? codeSent(snapshot.code_delivery) : null) ?? question.intro}</p>
-      <form id={ANSWER_FORM} className="telegram-form" onSubmit={submitAnswer}>
-        <label>{question.label}
-          {question.type === 'password'
-            ? <PasswordField value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={answering} autoFocus />
-            : <input type={question.type} value={answer} autoComplete="off" spellCheck={false} maxLength={256}
-              onChange={(event) => { setAnswer(event.target.value); setAnswerMissing(false); }} disabled={answering} autoFocus />}
-        </label>
-        <p className="hint">{question.hint}</p>
-      </form>
-      {problems}
-      {/* Catalogs already on this PC stay readable without signing in. */}
-      {offlineLink}
-    </>, next);
+    const refusal = lastAnswer && !lastAnswer.ok && lastAnswer !== earlierAnswer && !answering ? lastAnswer.error : null;
+    const label = t(`signIn.${question.key}.label`);
+    const wrong = answerMissing ? <Wrong>{t('signIn.fillIn', { field: label })}</Wrong>
+      : numberWrong ? <Wrong>{t('answer.phone')}</Wrong>
+        : refusal ? <Wrong error={refusal}>{answerProblem(authState!, refusal)}</Wrong>
+          : signIn.now.error ? <Wrong error={signIn.now.error}>{errorText(signIn.now.error)}</Wrong> : null;
+    const go = <Go label={t(question.key === 'password' ? 'signIn.enter' : 'setup.next')} wait={waitFor(answering, t('signIn.checking'))} />;
+    if (question.key === 'phone') {
+      if (!byNumber) return show('signIn', STEP.signIn, <>
+        {scanning(false)}
+        {late ? blocked : <Quiet run={() => setByNumber(true)}>{t('signIn.byNumber')}</Quiet>}
+      </>, { back: toCodes });
+      return show('number', STEP.signIn, <>
+        <Head title={t('signIn.title')}>{t('signIn.phone.intro')}</Head>
+        <SetupForm send={submitAnswer} fields={<><PhoneField change={phoneChange} disabled={answering} />{wrong}</>}>{go}</SetupForm>
+        <Quiet disabled={answering} run={() => setByNumber(false)}>{t('signIn.byCode')}</Quiet>
+        {late && blocked}
+      </>, { back: answering ? undefined : () => setByNumber(false) });
+    }
+    const field = { value: answer, autoComplete: 'off', spellCheck: false, maxLength: 256, disabled: answering, autoFocus: true,
+      onChange: (event: { target: { value: string } }) => { setAnswer(event.target.value); setAnswerMissing(false); } };
+    return show(question.key, STEP.signIn, <>
+      <Head title={t(`signIn.${question.key}.title`)}>{(snapshot.state === 'Code' ? codeSent(snapshot.code_delivery) : null) ?? t(`signIn.${question.key}.intro`)}</Head>
+      <SetupForm send={submitAnswer} fields={<>
+        <label>{label}{question.type === 'password' ? <PasswordField {...field} />
+          : <input type={question.type} inputMode={question.type === 'text' ? 'numeric' : undefined} placeholder={question.key === 'emailAddress' ? t('signIn.emailAddress.example') : undefined} {...field} />}</label>
+        {wrong}
+      </>}>{go}</SetupForm>
+    </>);
   }
 
-  // Answer accepted, next state on its way: the setup keeps the last question.
-  const asked = lastPrompt.current ? prompt(lastPrompt.current) : undefined;
-  if (setup && !signedIn && asked && snapshot.state === 'Ready') return show(STEP.signIn, asked.title,
-    <p>{asked.intro}</p>, waitButton(asked.submit, t('signIn.signingIn')));
+  if (!signedIn && ![...passing, 'Ready'].includes(snapshot.state)) return show('unsupported', STEP.signIn,
+    <Failed title={t('signIn.unsupportedTitle')} why={t('signIn.unsupported')} error={null} />);
+  // The answer was accepted, or Telegram is being reached: nothing to say at once.
+  if (!signedIn) return show('signingIn', STEP.signIn, slow ? <Busy title={t(lastPrompt.current ? 'signIn.signingIn' : 'signIn.connecting')} /> : null);
 
-  if (!signedIn) return show(STEP.signIn, t('signIn.connection'), <>
-    {prompt(snapshot.state) === undefined && ![...passing, 'Ready'].includes(snapshot.state)
-      ? <p>{t('signIn.unsupported')}</p>
-      : <Waiting text={t('signIn.connecting')} />}
-    {offlineLink}
-  </>);
+  const nameOf = (id: number | null | undefined) => channels?.find((channel) => channel.chat_id === id)?.title;
+  const reading = !!status.rebuild;
+  const working = sent ?? busy;
+  const asks = unlock ? 'unlock' : adopt ? 'adopt' : emptyChannel ? 'empty' : null;
+  // A password refused is told in its page, and goes with it.
+  const last = lastStart && lastStart !== setAside && lastStart.command !== 'unlock_archive' ? lastStart : null;
+  const now = archivePage({ wanted, busy: working, reading, open: !!vault, last, asks, channels: channels?.length ?? null });
+  const catalogRead = working === 'adopt_vault' || (working === 'unlock_archive' && reading);
 
   // An archive picked in the navigation pane: one loading screen until it is
   // open, unless its result needs an answer (rebuild, empty channel, error).
   const awaitingPick = picked === null || lastStart === baseline;
-  if ((chat !== undefined || create !== undefined) && !unlock && (awaitingPick || busy || vault || (lastStart?.ok && lastStart !== setAside && !adopt && !emptyChannel))) return <WaitScreen text={create !== undefined ? t('archive.waitCreate') : t('archive.openingPicked')}>
-    {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
-  </WaitScreen>;
-
-  if (setup && vault) return show(STEP.ready, t('setup.ready.title'), <ReadyPage />,
-    readySource ? { label: t('setup.ready.open'), run: () => ready(readySource) } : waitButton(t('setup.ready.open'), t('setup.ready.opening')));
-
-  // Re-reading the channel list keeps the list on screen instead of a wait.
-  const waiting = busy === 'list_channels' && channels !== null ? null : busy;
-  if (!setup && !unlock && (waiting || vault)) return <WaitScreen text={busy === 'start' ? t('archive.waitStart')
+  if ((chat !== undefined || create !== undefined) && !catalogRead && !unlock
+    && (awaitingPick || busy || vault || (last?.ok && !asks))) return <WaitScreen text={t(create !== undefined ? 'archive.waitCreate' : 'archive.openingPicked')} />;
+  if (!setup && !catalogRead && !unlock && (vault || (busy && busy !== 'list_channels'))) return <WaitScreen text={busy === 'start' ? t('archive.waitStart')
     : busy === 'create_archive' ? t('archive.waitCreate')
       : busy === 'initialize_channel' ? t('archive.waitInitialize')
-        : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')}>
-    {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
-  </WaitScreen>;
+        : busy ? `${commandLabel(busy)}…` : t('archive.waitExplorer')} />;
 
-  if (unlock) {
-    const canUnlock = !!unlock.genesis_hash && !!unlockValue.trim() && (!unlock.rebuild || writerStopped);
-    return show(STEP.archive, t('archive.unlockTitle'), <form id={UNLOCK_FORM} className="telegram-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!canUnlock || busy) return;
-        setUnlockErrorDismissed(false);
-        void live.send({
-          command: 'unlock_archive', confirm_chat_id: unlock.chat_id, genesis_hash: unlock.genesis_hash,
-          recovery_key: recoveryKey, previous_writer_stopped: writerStopped, value: unlockValue,
-        }).then((queued) => { if (queued) setUnlockValue(''); });
-      }}>
-      <p>{t(unlock.rebuild ? 'archive.unlockRebuild' : 'archive.unlockLocal')}</p>
-      <label>{t(recoveryKey ? 'archiveEncryption.recovery' : 'archiveEncryption.password')}
-        <PasswordField autoComplete={recoveryKey ? 'off' : 'current-password'} maxLength={1024}
-          value={unlockValue} disabled={!!busy} onChange={(event) => {
-            setUnlockValue(event.target.value);
-            setUnlockErrorDismissed(true);
-          }} />
-      </label>
-      <div className="actions"><button type="button" className="action" disabled={!!busy} onClick={() => {
-        setRecoveryKey(!recoveryKey);
-        setUnlockValue('');
-        setUnlockErrorDismissed(true);
-      }}>{t(recoveryKey ? 'archive.usePassword' : 'archive.useRecoveryKey')}</button></div>
-      {unlock.rebuild && <label className="archive-unlock-confirm">
-        <input type="checkbox" checked={writerStopped} disabled={!!busy} onChange={(event) => setWriterStopped(event.target.checked)} />
-        {t('archive.confirmWriterStopped')}
-      </label>}
-      {busy === 'unlock_archive' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
-      {!unlockErrorDismissed && lastStart?.command === 'unlock_archive' && !lastStart.ok && <ErrorMessage error={lastStart.error} />}
-      {notice && <p role="alert">{notice}</p>}
-    </form>, busy === 'unlock_archive' ? waitButton(t('archive.unlock'), t('archive.unlocking'))
-      : { label: t('archive.unlock'), form: UNLOCK_FORM, disabled: !canUnlock || !!busy },
-    { label: t('archive.otherChannel'), run: showChannels, disabled: !!busy });
+  const toList = () => goTo('existing');
+  const title = nameOf(unlock?.chat_id ?? adopt?.chat_id ?? picked);
+  const closeOthers = <p className="setup-small">{t('archive.closeOthers')}</p>;
+  const offlineNow = snapshot.connection === 'Connecting' && late;
+
+  switch (now) {
+    case 'creating': return show(now, STEP.archive, <Busy title={t('archive.creating')}>{t('archive.creatingHint')}</Busy>);
+    case 'opening': return show(now, STEP.archive, slow ? <Busy title={title ? t('archive.openingNamed', { title }) : t('archive.opening')} /> : null);
+    case 'reading': return show(now, STEP.archive, <>
+      <Head title={title ? t('archive.openingNamed', { title }) : t('archive.opening')}>{t('archive.reading')}<br />{t('archive.readingTime')}</Head>
+      {status.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} bare />}
+    </>);
+    case 'unlock': {
+      const failure = !unlockErrorDismissed && !working && lastStart?.command === 'unlock_archive' && !lastStart.ok ? lastStart.error : null;
+      const change = (value: string) => { setUnlockValue(value); setUnlockErrorDismissed(true); };
+      return show(recoveryKey ? 'unlockKey' : 'unlock', STEP.archive, <>
+        <Head title={title ? t('archive.openNamed', { title }) : t('archive.unlockTitle')}>{t(recoveryKey ? 'archive.unlockKey' : 'archive.unlockPassword')}</Head>
+        <SetupForm send={() => {
+          if (!unlock!.genesis_hash || !unlockValue.trim() || working) return;
+          setUnlockErrorDismissed(false);
+          // The page asks to close the others first: opening confirms it.
+          ask({ command: 'unlock_archive', confirm_chat_id: unlock!.chat_id, genesis_hash: unlock!.genesis_hash,
+            recovery_key: recoveryKey, previous_writer_stopped: unlock!.rebuild, value: unlockValue });
+        }} fields={<>
+          <label>{t(recoveryKey ? 'archiveEncryption.recovery' : 'archiveEncryption.password')}
+            <PasswordField autoComplete={recoveryKey ? 'off' : 'current-password'} maxLength={1024} spellCheck={false} placeholder={recoveryKey ? 'AGE-SECRET-KEY-PQ-1…' : undefined}
+              value={unlockValue} disabled={!!working} autoFocus onChange={(event) => change(event.target.value)} /></label>
+          {failure && (failure.code === 'archive_unlock_failed' ? <Wrong>{t(recoveryKey ? 'archive.wrongKey' : 'archive.wrongPassword')}</Wrong> : <Wrong error={failure}>{errorText(failure)}</Wrong>)}
+        </>}>
+          {unlock!.rebuild && closeOthers}
+          <Go label={t('archive.open')} disabled={!unlock!.genesis_hash || !unlockValue.trim()} wait={waitFor(!!working, t('archive.openingNow'))} />
+        </SetupForm>
+        <Quiet disabled={!!working} run={() => { setRecoveryKey(!recoveryKey); change(''); }}>{t(recoveryKey ? 'archive.usePassword' : 'archive.useRecoveryKey')}</Quiet>
+      </>, { back: working ? undefined : toList });
+    }
+    case 'adopt': return show(now, STEP.archive, <>
+      <Head title={title ? t('archive.openNamed', { title }) : t('archive.openThis')}>{t('archive.rebuildText')}</Head>
+      {closeOthers}
+      <Go label={t('archive.open')} disabled={!adopt!.genesis_hash} run={() => ask({ command: 'adopt_vault', confirm_chat_id: adopt!.chat_id, genesis_hash: adopt!.genesis_hash })} />
+    </>, { back: toList });
+    case 'empty': return show(now, STEP.archive, <>
+      <Head title={t('archive.emptyTitle')}>{t('archive.emptyText')}</Head>
+      <p className="setup-small">{t('archive.emptyHint')}</p>
+      <Go label={t('archive.useAsArchive')} run={() => { pickArchive(emptyChannel!.chat_id); ask({ command: 'initialize_channel', chat_id: emptyChannel!.chat_id }); }} />
+    </>, { back: toList });
+    case 'failed': {
+      const creation = last!.command === 'create_archive';
+      const retry = () => { if (creation) createArchive(draft); else if (picked) choose(picked); else ask({ command: 'start' }); };
+      const retriable = creation || worthRetrying(last!.error?.code);
+      return show(now, STEP.archive, <Failed title={t(creation ? 'archive.failedCreate' : 'archive.failedOpen')} error={last!.error}>
+        {retriable ? <Go label={t('signIn.retry')} run={retry} /> : <Go label={t('archive.otherChannel')} run={toList} />}
+        {retriable && !creation && <Quiet run={toList}>{t('archive.otherChannel')}</Quiet>}
+        {!!picked && snapshot.saved_selection && snapshot.saved_selection.chat_id !== picked
+          && <Quiet run={() => ask({ command: 'start' })}>{t('archive.retrySaved')}</Quiet>}
+      </Failed>, { back: creation ? () => goTo('name') : toList });
+    }
+    case 'name': return show(now, STEP.archive, <>
+      <Head title={t('archive.nameTitle')}>{t('archive.nameIntro')}</Head>
+      <SetupForm send={nameChosen} fields={<>
+        <label>{t('archive.name')}<input value={draft.title} maxLength={128} spellCheck={false} autoFocus onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
+        <div className="setup-protect"><div><strong id="setup-protect">{t('archive.protect')}</strong><p className="setup-small" id="setup-protect-hint">{t('archive.protectHint')}</p></div>
+          <button type="button" className="switch" role="switch" aria-checked={draft.secret} aria-labelledby="setup-protect" aria-describedby="setup-protect-hint"
+            onClick={() => setDraft({ ...draft, secret: !draft.secret, password: '', repeat: '', key: '' })}><span /></button></div>
+      </>}><Go label={t(draft.secret ? 'setup.next' : 'archive.createArchive')} disabled={!draft.title.trim()} /></SetupForm>
+    </>, { back: () => goTo('choose') });
+    case 'password': {
+      const type = (next: Partial<NewArchive>) => { setDraftProblem(null); setDraft({ ...draft, ...next }); };
+      return show(now, STEP.archive, <>
+        <Head title={t('archive.passwordTitle')}>{t('archive.passwordIntro')}</Head>
+        <SetupForm send={passwordChosen} fields={<>
+          <label>{t('archiveEncryption.password')}<PasswordField autoComplete="new-password" maxLength={1024} value={draft.password} disabled={making} autoFocus onChange={(event) => type({ password: event.target.value })} /></label>
+          <label>{t('archiveEncryption.repeat')}<PasswordField autoComplete="new-password" maxLength={1024} value={draft.repeat} disabled={making} onChange={(event) => type({ repeat: event.target.value })} /></label>
+          {draftProblem && <Wrong>{t(`archiveEncryption.${draftProblem}`)}</Wrong>}
+        </>}><Go label={t('setup.next')} wait={making ? { slow: false, text: '' } : null} /></SetupForm>
+      </>, { back: () => goTo('name') });
+    }
+    case 'recovery': return show(now, STEP.archive, <>
+      <Head title={t('archive.recoveryTitle')}>{t('archive.recoveryIntro')}</Head>
+      <RecoveryCard value={draft.key} title={draft.title.trim()} />
+      <p className="setup-small">{t('archive.recoveryKeep')}</p>
+      <Go label={t('archive.recoverySaved')} run={() => createArchive(draft)} />
+    </>, { back: () => goTo('password') });
+    case 'loading': {
+      const failure = lastList && !lastList.ok && !working ? lastList.error : null;
+      if (failure) return show('notListed', STEP.archive, <Failed title={t('archive.notListed')} error={failure}><Go label={t('signIn.retry')} run={toList} /></Failed>, { back: () => goTo('choose') });
+      return show('existing', STEP.archive, <>
+        <Head title={t('archive.whichOne')}>{t('archive.loadingChannels')}</Head>
+        <GhostList label={t('archive.loadingChannels')} />
+        {offlineNow && blocked}
+      </>, { back: () => goTo('choose') });
+    }
+    case 'existing': return show(now, STEP.archive, <>
+      <Head title={t('archive.whichOne')}>{t('archive.yourChannels')}</Head>
+      <ChannelList channels={channels!} online={snapshot.connection === 'Ready'} opening={working === 'start' ? picked : null} pick={choose} />
+    </>, { back: working === 'start' ? undefined : () => goTo('choose') });
+    case 'none': return show(now, STEP.archive, <>
+      <Head title={t('archive.noChannelsTitle')}>{t('archive.noChannels')}</Head>
+      <Go label={t('archive.createNew')} run={() => goTo('name')} />
+    </>, { back: () => goTo('choose') });
+    case 'choose': return show(now, STEP.choose, <ChoosePage create={() => goTo('name')} open={toList}>{offlineNow && blocked}</ChoosePage>);
   }
-
-  if (adopt) return show(STEP.archive, t('archive.rebuildTitle'), <>
-    <p>{t('archive.rebuildText')}</p>
-    <p className="hint">{t('archive.rebuildHint')}</p>
-    {busy === 'adopt_vault' && status?.rebuild && <RebuildBar rebuild={status.rebuild} transfer={status.transfer} />}
-  </>, busy === 'adopt_vault' ? waitButton(t('archive.rebuild'), t('archive.rebuilding'))
-    : { label: t('archive.rebuild'), disabled: !adopt.genesis_hash || !!busy, run: () => void live.send({ command: 'adopt_vault', confirm_chat_id: adopt.chat_id, genesis_hash: adopt.genesis_hash }) },
-  { label: t('archive.otherChannel'), run: showChannels, disabled: !!busy });
-
-  if (emptyChannel) return show(STEP.archive, t('archive.emptyTitle'), <>
-    <p>{t('archive.emptyText')}</p>
-    <p className="hint">{t('archive.emptyHint')}</p>
-  </>, busy === 'initialize_channel' ? waitButton(t('archive.useAsArchive'), t('archive.preparingNow'))
-    : { label: t('archive.useAsArchive'), disabled: !!busy, run: () => { pickArchive(emptyChannel.chat_id); void live.send({ command: 'initialize_channel', chat_id: emptyChannel.chat_id }); } },
-  { label: t('archive.otherChannel'), run: showChannels, disabled: !!busy });
-
-  const archiveError = lastStart && !lastStart.ok && <ErrorMessage error={lastStart.error}
-    prefix={lastStart.command === 'create_archive' ? t('archive.failedCreate') : lastStart.command === 'initialize_channel' ? t('archive.failedPrepare') : t('archive.failedOpen')} />;
-  const retrySaved = lastStart && !lastStart.ok && snapshot.saved_selection && <div className="actions"><button className="action" type="button" onClick={() => void live.send({ command: 'start' })}>{t('archive.retrySaved')}</button></div>;
-  const createHint = confirmCreate
-    ? <p className="hint">{t('archive.createConfirmHint', { title: title.trim() })}</p>
-    : <p className="hint">{t('archive.createHint')}</p>;
-  const channelList = channels === null ? <Waiting text={t('archive.loadingChannels')} />
-    : channels.length === 0 ? <p>{notOwned ? t('archive.noChannelsExcluded', { count: notOwned }) : t('archive.noChannels')}</p>
-      : null;
-
-  // The same page in the first configuration and when an archive could not
-  // be opened (outside the setup it is a single card, with the offline link).
-  return show(STEP.archive, t('archive.chooseTitle'), <form id={ARCHIVE_FORM} className="telegram-form" onSubmit={submitArchive}>
-    <p>{t('archive.chooseIntro')}</p>
-    <label className="setup-choice">
-      <input type="radio" name="archive" checked={choice === 'new'} onChange={() => setChoice('new')} />
-      <span><strong>{t('archive.createNew')}</strong>{t('archive.createNewHint')}</span>
-    </label>
-    {choice === 'new' && <div className="setup-choice-detail">
-      <label>{t('archive.channelName')}
-        <input value={title} maxLength={128} spellCheck={false} onChange={(event) => { setTitle(event.target.value); setConfirmCreate(false); }} />
-      </label>
-      {createHint}
-      {protection.fields}
-    </div>}
-    <label className="setup-choice">
-      <input type="radio" name="archive" checked={choice !== 'new'} disabled={!channels?.length}
-        onChange={() => { if (channels?.length) { setChoice(channels[0].chat_id); setConfirmCreate(false); protection.clear(); } }} />
-      <span><strong>{t('archive.useExisting')}{channelsSlow && <span className="setup-loading" role="status"><Loader2 aria-hidden="true" />{t('archive.loadingInline')}</span>}</strong>
-        {t('archive.useExistingHint')}</span>
-    </label>
-    {choice !== 'new' && channels && <ul className="channel-list setup-choice-detail">{channels.map((channel) => <li key={channel.chat_id}>
-      <button type="button" className="action" aria-pressed={choice === channel.chat_id} onClick={() => setChoice(channel.chat_id)}>{channel.title}</button>
-    </li>)}</ul>}
-    {channels?.length === 0 && channelList}
-    {archiveError}
-    {retrySaved}
-    {notice && <p role="alert">{notice}</p>}
-    {!setup && offlineLink}
-    {snapshot.connection === 'Connecting' && <ProxyOffer className="hint" open={proxy} />}
-  </form>, busy === 'create_archive' ? waitButton(t('setup.next'), t('archive.creatingNow'))
-    : busy === 'start' ? waitButton(t('archive.open'), t('archive.openingNow'))
-      : { label: choice !== 'new' ? t('archive.open') : confirmCreate ? t('archive.confirmCreate') : t('setup.next'), form: ARCHIVE_FORM, disabled: choice === 'new' && (!title.trim() || !protection.ready) },
-  confirmCreate ? { label: t('archive.cancel'), run: () => setConfirmCreate(false) } : undefined);
 }

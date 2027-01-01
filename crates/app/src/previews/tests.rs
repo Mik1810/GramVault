@@ -260,6 +260,24 @@ async fn the_window_takes_each_picture_once() {
     assert_eq!(pictures.listed().await, None);
 }
 
+#[tokio::test]
+async fn the_photo_of_a_channel_is_taken_by_its_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let copy = root.join("photo.jpg");
+    std::fs::write(&copy, JPEG).unwrap();
+    let fake = Fake::default();
+    *fake.paths.lock().unwrap() = vec![Some(copy.clone())];
+    let pictures = Pictures::<i64>::default();
+    let (turn, _) = pictures.begin();
+    let found = photos(&[-10, -20], |chat| (chat == -20).then_some(31));
+    assert_eq!(found.len(), 1);
+    pictures.offer(turn, Arc::new(fake), found, &root);
+    assert_eq!(pictures.take(-10).await, None);
+    assert_eq!(pictures.take(-20).await.as_deref(), Some(JPEG));
+    assert!(!copy.exists());
+}
+
 #[test]
 fn the_saved_messages_are_known_by_the_message() {
     let film = |id: i64, chat: i64, size: u64| {

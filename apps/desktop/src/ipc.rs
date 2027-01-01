@@ -679,6 +679,26 @@ pub async fn open_saved_pictures(
     listed.ok_or_else(|| UserError::new(Code::TelegramSlow))
 }
 
+/// Has the small photos of these chats fetched.
+#[tauri::command]
+pub async fn open_chat_photos(
+    state: tauri::State<'_, LiveState>,
+    chats: Vec<i64>,
+) -> Result<serde_json::Value, UserError> {
+    state.core.request(Command::OpenChatPhotos { chats }).await
+}
+
+/// The photo of a chat asked for with the last `open_chat_photos`: a JPEG,
+/// or nothing.
+#[tauri::command]
+pub async fn take_chat_photo(
+    state: tauri::State<'_, LiveState>,
+    chat: i64,
+) -> Result<tauri::ipc::Response, UserError> {
+    let photo = state.core.chat_photos.clone().take(chat).await;
+    Ok(tauri::ipc::Response::new(photo.unwrap_or_default()))
+}
+
 /// Whether uploaded photos and films carry a small picture (#121): the
 /// setting is the window's, which tells it when it opens.
 #[tauri::command]

@@ -288,6 +288,8 @@ fn main() -> tauri::Result<()> {
             ipc::take_picture,
             ipc::open_saved_pictures,
             ipc::take_saved_picture,
+            ipc::open_chat_photos,
+            ipc::take_chat_photo,
             ipc::set_previews,
             ipc::new_archive_recovery_key,
             ipc::default_download_dir,

@@ -6,7 +6,15 @@ The new things in GramVault 1.12, and where to find them; those of [1.11](#new-i
 
 Scan it with Telegram on your phone instead of typing your number.
 
-[How to sign in](./getting-started#_3-sign-in)
+[How to sign in](./getting-started#sign-in)
+
+## A simpler first setup
+
+One thing to do on each page, with what to press on my.telegram.org shown in small. Your channels appear with their photo and the date of the last message, and one click opens the archive.
+
+<img class="shot" src="/images/setup-channels.png" alt="The channels you created, with the date of their last message">
+
+[The setup, step by step](./getting-started#first-launch)
 
 ## Cancel an upload while its folder is being read
 

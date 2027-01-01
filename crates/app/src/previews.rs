@@ -480,11 +480,37 @@ fn saved_found(messages: &[Value], chat: i64) -> Vec<Found<i64>> {
         .collect()
 }
 
+fn photos(chats: &[i64], file: impl Fn(i64) -> Option<i32>) -> Vec<Found<i64>> {
+    (chats.iter())
+        .filter_map(|chat| {
+            Some(Found {
+                version: *chat,
+                file: file(*chat)?,
+                small: None,
+            })
+        })
+        .collect()
+}
+
 impl Pictures<i64> {
     /// Looks for the pictures of the files in `messages` of the Saved
-    /// Messages, whose chat is the account's, or of another chat. Telegram has them already, so also with an encrypted archive.
+    /// Messages, whose chat is the account's, or of another chat. Telegram
+    /// has them already, so also with an encrypted archive.
     pub(crate) fn open_saved(&self, live: &mut LiveSession, chat: i64, messages: Vec<i64>) {
         self.bring(live, chat, messages, move |found| saved_found(found, chat));
+    }
+
+    /// Has the small photos of `chats` fetched, for those that have one.
+    pub(crate) fn open_photos(&self, live: &LiveSession, chats: &[i64]) {
+        let (turn, _) = self.begin();
+        let (Some(requests), Ok(root)) = (
+            live.reader_requests(),
+            live.session_directory().canonicalize(),
+        ) else {
+            return;
+        };
+        let found = photos(chats, |chat| live.chat_photo(chat));
+        self.offer(turn, Arc::new(requests), found, &root);
     }
 }
 

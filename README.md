@@ -84,13 +84,13 @@ GramVault puts a real file system on top of that channel:
    - **Linux** (Ubuntu 22.04, Debian 12 or later, and derivatives): `gramvault-<version>-amd64.deb`. Install it with `sudo apt install ./gramvault-<version>-amd64.deb`. A system keyring, such as GNOME Keyring or KWallet, protects your session and credentials.
    - **Other Linux distributions** (glibc 2.35 or newer, such as Fedora, Arch or openSUSE): `gramvault-<version>-x86_64.AppImage`. Make it executable with `chmod +x gramvault-<version>-x86_64.AppImage` and run it. It needs FUSE, present on most desktops, and a system keyring.
    - **Flatpak** (any distribution with Flatpak): `gramvault-<version>-x86_64.flatpak`. Install it with `flatpak install --user ./gramvault-<version>-x86_64.flatpak`, which also fetches the GNOME runtime from Flathub, and start it from the applications menu. It needs a system keyring too.
-2. **Follow the setup.** On first launch GramVault walks you through five steps: what to know, API credentials, Telegram sign-in, archive, done.
+2. **Follow the setup.** On first launch GramVault walks you through it, one thing to do on each page: your Telegram codes, the sign-in and the archive.
 
    <img src="docs/images/readme-setup-welcome.png" alt="First-launch setup" width="720">
 
-3. **API credentials.** Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and personal: you create them once on [my.telegram.org](https://my.telegram.org), under "API development tools", and the setup tells you what to enter in each field. GramVault ships no credentials of its own.
-4. **Sign in** with your phone number and the code Telegram sends to your app, or scan the QR code on the page with Telegram on your phone. If you use two-step verification, GramVault then asks for its password. The session stays on your PC, so you do not sign in again after a restart.
-5. **Archive.** Create a new private channel just for GramVault, or pick one you already have: an existing GramVault archive is rebuilt, an empty channel is prepared.
+3. **API credentials.** Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and personal: you create them once on [my.telegram.org](https://my.telegram.org), under "Development Tools", and the setup shows you what to press there. GramVault ships no credentials of its own.
+4. **Sign in** by scanning the QR code on the page with Telegram on your phone, or with your phone number and the code Telegram sends to your app. If you use two-step verification, GramVault then asks for its password. The session stays on your PC, so you do not sign in again after a restart.
+5. **Archive.** Create a new one, in a private channel just for GramVault and encrypted if you want, or open one you already have. An empty channel of yours can become an archive too.
 
    <img src="docs/images/readme-setup-archive.png" alt="Choosing the archive" width="720">
 
@@ -134,7 +134,7 @@ GramVault has no servers of its own. It collects no statistics, sends no telemet
 - **Logs:** GramVault keeps a local technical log of archive steps, without file names or contents. It leaves the PC only if you attach it to a report yourself.
 
 > [!WARNING]
-> **Encrypted archives.** Choose **Encrypt this archive** at creation and save the recovery key outside the archive. See [Encrypted archives](https://mik1810.github.io/GramVault/guide/encryption).
+> **Encrypted archives.** Turn on the encryption when you create the archive and save the recovery key outside the archive. See [Encrypted archives](https://mik1810.github.io/GramVault/guide/encryption).
 >
 > **Inactive accounts.** Telegram deletes accounts that stay inactive, with all their data and therefore the channel too: after 18 months by default. You can change the period in Telegram under Settings, Privacy and Security. This is Telegram's rule, not GramVault's.
 

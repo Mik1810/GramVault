@@ -9,9 +9,10 @@ const count = numberFormat({ maximumFractionDigits: 0 });
 /**
  * The bar of a catalog rebuild from the channel (UI-03): the phase, its
  * percentage when it has a total, and the time left for the long phases
- * (checkpoint and changes), from the speed observed.
+ * (checkpoint and changes), from the speed observed. `bare`, under a page
+ * that says what goes on already: without the phase.
  */
-export function RebuildBar({ rebuild, transfer }: { rebuild: Rebuild; transfer: Transfer | null }) {
+export function RebuildBar({ rebuild, transfer, bare = false }: { rebuild: Rebuild; transfer: Transfer | null; bare?: boolean }) {
   const tracker = useRef<Tracker>(emptyTracker);
   const now = performance.now();
   const done = doneOf(rebuild, transfer);
@@ -25,10 +26,10 @@ export function RebuildBar({ rebuild, transfer }: { rebuild: Rebuild; transfer: 
         : rebuild.total > 0 ? t('rebuild.changes', { done: count.format(done), total: count.format(rebuild.total) })
           : t('rebuild.noChanges');
   return <div className="progress rebuild-progress">
-    <div className="progress-head">
+    {!bare && <div className="progress-head">
       <strong>{t(`rebuild.${rebuild.phase}`)}</strong>
       <span>{percent !== null ? `${percent}%` : ''}</span>
-    </div>
+    </div>}
     <div className="progress-track" role="progressbar" aria-label={t(`rebuild.${rebuild.phase}`)}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
       <div className={`progress-fill${percent === null ? ' indeterminate' : ''}`} style={percent === null ? undefined : { width: `${percent}%` }} />

@@ -56,61 +56,59 @@ The first time GramVault saves your credentials, the system keyring may ask you 
 
 ## First launch
 
-On first launch GramVault opens a setup with five sections on the left and **Back** and **Next** at the bottom. You can go back at any time before the archive is created.
-
-### 1. Welcome
+On first launch GramVault opens a setup with one thing to do on each page. The line at the top shows how far you are, and the arrow at the top left goes back.
 
 <img class="shot" src="/images/setup-welcome.png" alt="The Welcome page of the setup">
 
-Choose English or Italian at the top of the page. The welcome page explains that GramVault uses the Telegram API, that you can turn on encryption when creating a new archive and that Telegram deletes accounts that stay inactive.
+Choose English or Italian at the top right, then click **Get started**.
 
-### 2. API credentials
+### 1. Your Telegram codes {#api-credentials}
 
-<img class="shot" src="/images/setup-credentials.png" alt="The API credentials page of the setup">
+<img class="shot" src="/images/setup-credentials.png" alt="Create your codes: what to press on my.telegram.org, in three steps">
 
 Telegram asks every app that uses its API for an `api_id` and an `api_hash`. They are free and belong to you. GramVault does not ship any of its own.
 
-1. Sign in to [my.telegram.org](https://my.telegram.org) with your phone number. The confirmation code arrives in your Telegram app.
-2. Open **API development tools**. The first time, Telegram asks you to create an app. Fill in:
+1. Click [my.telegram.org](https://my.telegram.org) on the page and sign in with your phone number. The confirmation code arrives in your Telegram app.
+2. Open **Development Tools**. The first time, Telegram asks you to create an app. Fill in:
 
    | Field | What to enter |
    | --- | --- |
-   | App title | Any name, for example "My archive" |
-   | Short name | 5 to 32 letters or digits, no spaces, for example "myarchive" |
+   | App title | Any name of at least 5 characters, without the word "Telegram" |
+   | Short name | 5 to 32 letters or digits, also without the word "Telegram" |
    | Platform | Desktop |
 
-   The other fields are optional. Then click **Create application**.
-3. Copy **App api_id** and **App api_hash** into GramVault and click **Next**.
+   The rest can stay empty.
+3. Back in GramVault, click **Next**, paste **App api_id** and **App api_hash** and click **Next** again.
 
-GramVault checks the format straight away. Telegram checks the pair itself on the next page, when GramVault asks for the QR code or sends your number: if it refuses them, the setup goes back to this page with a message. The credentials are encrypted for your user account, by Windows or on Linux with the system keyring, and saved only on this PC.
+If Telegram refuses the codes, GramVault comes back to this page and says so. They are encrypted for your user account, by Windows or on Linux with the system keyring, and saved only on this PC.
 
-### 3. Sign in
+### 2. Sign in {#sign-in}
 
-<img class="shot" src="/images/setup-signin.png" alt="Signing in: the phone number, and a QR code to scan">
+<img class="shot" src="/images/setup-signin.png" alt="Signing in: a QR code to scan, and the phone number below">
 
-Sign in in one of two ways:
+On your phone, open Telegram, go to **Settings**, **Devices**, **Link Desktop Device** and scan the code on the page. It renews by itself while the page is open.
 
-- **With your number.** Enter it, then the code Telegram sends to your app.
-- **With the QR code.** On your phone, open Telegram, go to **Settings**, **Devices**, **Link Desktop Device** and scan the code on the page. It renews by itself while the page is open.
+To sign in with your number instead, click **Use the phone number**, enter it, then enter the code Telegram sends you. For some accounts Telegram also asks for an email address.
 
 If you use two-step verification, GramVault then asks for its password. The session stays on your PC, so you do not sign in again after a restart.
 
 Scan only a code you opened yourself in GramVault: whoever shows you the code gets into your account.
 
-If your network blocks Telegram, click **Use a proxy** under the phone number: see [Proxy for Telegram](./settings#proxy).
+If GramVault cannot reach Telegram, after a few seconds the page offers **Use a proxy**, for networks that block it: see [Proxy for Telegram](./settings#proxy).
 
-### 4. Archive
+### 3. The archive {#archive}
 
-<img class="shot" src="/images/setup-archive.png" alt="Choosing the archive">
+<img class="shot" src="/images/setup-archive.png" alt="Choosing the archive: a new one, or one you already have">
 
-- **Create a new archive**: GramVault creates a private channel with the name you choose and posts a small message that marks it as an archive. Turn on **Encrypt this archive** to [set a password and save the recovery key](./encryption#create-an-encrypted-archive).
-- **Use a channel you already have**: lists the channels you own. A channel that already holds a GramVault archive is rebuilt on this PC; an empty channel is prepared as a new archive.
+**Create a new archive.** Choose its name: GramVault creates a private channel with that name and posts a small message that marks it as an archive. To encrypt it, turn on **Encrypt the files**, choose a password and [save the recovery key](./encryption#create-an-encrypted-archive).
 
-### 5. Ready
+<img class="shot" src="/images/setup-recovery.png" alt="Saving the recovery key of an encrypted archive">
 
-<img class="shot" src="/images/setup-ready.png" alt="The archive is ready">
+**Open an archive you already have.** Click its channel in the list. The first time on a PC, GramVault reads the list of files from the channel. If the channel is empty, you can use it as a new archive.
 
-The archive is open. Click **Open GramVault**. On later launches GramVault reopens this archive by itself.
+<img class="shot" src="/images/setup-channels.png" alt="The channels you created, with the date of their last message">
+
+The archive opens as soon as it is ready. On later launches GramVault reopens it by itself.
 
 ## Your first upload
 

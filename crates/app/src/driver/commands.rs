@@ -246,6 +246,12 @@ pub(super) async fn serve<I>(
             };
             sink.finished(id, label, outcome);
         }
+        Command::OpenChatPhotos { chats } => {
+            if let Some(photos) = sink.chat_photos() {
+                photos.open_photos(live, &chats);
+            }
+            sink.finished(id, label, Ok(Value::Null));
+        }
         Command::CloseStream { token } => {
             if watching.player.is(&token) {
                 watching.close(live).await;
@@ -521,7 +527,15 @@ async fn execute(
             }
             let channels = page
                 .into_iter()
-                .map(|channel| json!({"chat_id": channel.chat_id, "title": channel.title}))
+                .map(|channel| {
+                    json!({
+                        "chat_id": channel.chat_id,
+                        "title": channel.title,
+                        "color": channel.color,
+                        "last_message": channel.last_message,
+                        "photo": channel.photo.map(|photo| json!({"blurred": photo.blurred})),
+                    })
+                })
                 .collect::<Vec<_>>();
             Ok(
                 json!({"channels": channels, "complete": live.channels_complete(), "not_owned": live.channels_not_owned()}),

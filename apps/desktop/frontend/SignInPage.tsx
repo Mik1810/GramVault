@@ -1,9 +1,9 @@
 import { Loader2, QrCode, WifiOff } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { encode } from 'uqr';
-import { rich, useI18n } from './i18n';
-import type { Command, Live } from './live';
-import { codeShown, disconnected, notSent, OFFLINE_AFTER, SIGN_IN, signInStep, type Ask, type SignIn } from './signIn';
+import { useI18n } from './i18n';
+import type { Command, Live, Snapshot } from './live';
+import { codeShown, notSent, SIGN_IN, signInStep, type Ask, type SignIn } from './signIn';
 
 export type SignInFlow = { now: SignIn; submit: (number: string) => void; retry: () => void };
 
@@ -52,34 +52,20 @@ function Code({ link }: { link: string }) {
     const code = encode(link, { ecc: 'M', border: 4 });
     return { size: code.size, path: code.data.flatMap((row, y) => row.map((dark, x) => dark ? `M${x} ${y}h1v1h-1z` : '')).join('') };
   }, [link]);
-  return <svg className="qr-code" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={t('signIn.qr.label')} shapeRendering="crispEdges">
+  return <svg className="setup-qr" viewBox={`0 0 ${size} ${size}`} role="img" aria-label={t('signIn.qr.label')} shapeRendering="crispEdges">
     <rect width={size} height={size} fill="#fff" /><path d={path} fill="#000" />
   </svg>;
 }
 
-/** The number on the left, the code against the right edge. */
-export function SignInPage({ live, flow, children }: { live: Live; flow: SignInFlow; children: ReactNode }) {
+/** The code to scan, or what there is in its place. `late`: the connection has been missing for a while. */
+export function CodeBox({ snapshot, flow, late }: { snapshot: Snapshot | null; flow: SignInFlow; late: boolean }) {
   const { t } = useI18n();
-  const snapshot = live.status!.snapshot!;
-  const missing = disconnected(snapshot.connection);
-  const [late, setLate] = useState(false);
-  useEffect(() => {
-    setLate(false);
-    if (!missing) return;
-    const timer = window.setTimeout(() => setLate(true), OFFLINE_AFTER);
-    return () => window.clearTimeout(timer);
-  }, [missing]);
-  const shown = codeShown(flow.now, snapshot, snapshot.qr, late);
-  return <div className="sign-in">
-    <div className="sign-in-number">{children}</div>
-    <figure className={flow.now.number ? 'sign-in-code off' : 'sign-in-code'}>
-      {shown === 'code' ? <Code link={snapshot.qr!} /> : <div className="qr-code qr-empty" role="status">
-        {shown === 'loading' && <><Loader2 aria-hidden="true" className="qr-loading" /><span>{t('signIn.qr.loading')}</span></>}
-        {shown === 'offline' && <><WifiOff aria-hidden="true" /><span>{t('signIn.qr.offline')}</span></>}
-        {shown === 'failed' && <><QrCode aria-hidden="true" /><span>{t('signIn.qr.failed')}</span>
-          <button type="button" className="action" onClick={flow.retry}>{t('signIn.retry')}</button></>}
-      </div>}
-      <figcaption>{rich('signIn.qr.how', { path: <strong>{t('signIn.qr.path')}</strong> })}</figcaption>
-    </figure>
+  const shown = snapshot ? codeShown(flow.now, snapshot, snapshot.qr, late) : 'loading';
+  if (shown === 'code') return <Code link={snapshot!.qr!} />;
+  return <div className="setup-qr setup-qr-box" role="status">
+    {shown === 'loading' && <><Loader2 aria-hidden="true" className="button-spinner" /><span>{t('signIn.qr.loading')}</span></>}
+    {shown === 'offline' && <><WifiOff aria-hidden="true" /><span>{t('signIn.qr.offline')}</span></>}
+    {shown === 'failed' && <><QrCode aria-hidden="true" /><span>{t('signIn.qr.failed')}</span>
+      <button type="button" className="action" onClick={flow.retry}>{t('signIn.retry')}</button></>}
   </div>;
 }

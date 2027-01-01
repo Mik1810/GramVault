@@ -7,7 +7,7 @@ import { errorText, toUserError, type UserError } from './i18n/errors';
 import type { Live } from './live';
 import { PasswordField } from './PasswordField';
 import { fromFields, NO_FIELDS, PROTOCOLS, readLink, toFields, type Proxy, type ProxyFields, type ProxyInfo, type ProxyKind } from './proxy';
-import { useDelayed } from './Setup';
+import { Go, Head, Quiet, SetupForm, useDelayed, Wrong } from './Setup';
 
 type Way = 'link' | ProxyKind;
 const WAYS: { id: Way; Icon: typeof Globe }[] = [
@@ -17,28 +17,17 @@ const WAYS: { id: Way; Icon: typeof Globe }[] = [
 /** Milliseconds without reaching Telegram before the saved proxy is said not to answer. */
 const SILENT = 5000;
 
-/**
- * A link, or the fields of one protocol. Saving tries the proxy first; one
- * that does not answer is saved by a second press. `remove`, where given,
- * takes the saved one away.
- */
-function ProxyForm({ saved, cancel, done, remove }: { saved: Proxy | null; cancel: () => void; done: () => void; remove?: () => Promise<void> }) {
-  const { t } = useI18n();
+/** A link, or the fields of one protocol, and what becomes of them. */
+function useProxyForm(saved: Proxy | null, done: () => void) {
   const [way, setWay] = useState<Way>(saved?.kind ?? 'link');
   const [link, setLink] = useState('');
   const [fields, setFields] = useState<ProxyFields>(saved ? toFields(saved) : NO_FIELDS);
   const [working, setWorking] = useState(false);
   const [trying, setTrying] = useState(false);
   const [error, setError] = useState<UserError | null>(null);
-  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
-  const form = useRef<HTMLFormElement>(null);
   // Closed while the proxy is tried: it is not saved any more.
   const here = useRef(true);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
-  // Only when it opens: moving along the tabs keeps the focus on them.
-  useEffect(() => { form.current?.querySelector<HTMLInputElement>('.proxy-fields input')?.focus(); }, []);
-  // The button pressed was disabled meanwhile: back to it, now that it may say something else.
-  useEffect(() => { if (error && !working && document.activeElement === document.body) form.current?.querySelector<HTMLButtonElement>('[type=submit]')?.focus(); }, [error, working]);
 
   const linked = readLink(link);
   // A link typed as the address counts too.
@@ -62,15 +51,6 @@ function ProxyForm({ saved, cancel, done, remove }: { saved: Proxy | null; cance
 
   function pick(next: Way) { setWay(next); setError(null); }
 
-  function moveTab(key: string, index: number): boolean {
-    const to = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: WAYS.length - 1 }[key];
-    if (to === undefined) return false;
-    const next = (to + WAYS.length) % WAYS.length;
-    pick(WAYS[next].id);
-    tabs.current[next]?.focus();
-    return true;
-  }
-
   async function save(work: () => Promise<void>) {
     setWorking(true);
     setError(null);
@@ -84,19 +64,66 @@ function ProxyForm({ saved, cancel, done, remove }: { saved: Proxy | null; cance
     }
   }
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
+  /** Tries the proxy before saving it, unless it is wanted `anyway`. */
+  function submit(anyway: boolean) {
     if (!proxy || working) return;
     void save(async () => {
-      if (!silent) {
+      if (!anyway) {
         setTrying(true);
         await invoke('proxy_test', { proxy }).finally(() => { if (here.current) setTrying(false); });
       }
       if (here.current) await invoke('proxy_save', { proxy });
     });
   }
+  const typeLink = (value: string) => { setLink(value); setError(null); };
 
-  return <form ref={form} className="telegram-form proxy-form" onSubmit={submit}>
+  return { way, link, fields, working, trying, error, linked, proxy, silent, set, pasted, pick, save, submit, typeLink };
+}
+type Form = ReturnType<typeof useProxyForm>;
+
+/** Address, port and what the protocol asks for. */
+function ProxyInputs({ form: { way, fields, working, set, pasted }, focus = false }: { form: Form; focus?: boolean }) {
+  const { t } = useI18n();
+  if (way === 'link') return null;
+  return <>
+    <div className="proxy-address">
+      <label>{t('proxy.address')}<input value={fields.server} placeholder={t('proxy.addressExample')} autoComplete="off" spellCheck={false} disabled={working} autoFocus={focus} onPaste={pasted} onChange={set('server')} /></label>
+      <label>{t('proxy.port')}<input value={fields.port} placeholder={PROTOCOLS[way].port} inputMode="numeric" autoComplete="off" maxLength={5} disabled={working} onChange={set('port')} /></label>
+    </div>
+    {way === 'mtproto'
+      ? <label>{t('proxy.key')}<PasswordField value={fields.secret} autoComplete="off" spellCheck={false} disabled={working} onChange={set('secret')} /></label>
+      : <div className="proxy-user">
+        <label>{t('proxy.user')}<input value={fields.username} autoComplete="off" spellCheck={false} disabled={working} onChange={set('username')} /></label>
+        <label>{t('proxy.password')}<PasswordField value={fields.password} autoComplete="off" disabled={working} onChange={set('password')} /></label>
+      </div>}
+  </>;
+}
+
+/**
+ * Saving tries the proxy first; one that does not answer is saved by a
+ * second press. `remove`, where given, takes the saved one away.
+ */
+function ProxyForm({ saved, cancel, done, remove }: { saved: Proxy | null; cancel: () => void; done: () => void; remove?: () => Promise<void> }) {
+  const { t } = useI18n();
+  const state = useProxyForm(saved, done);
+  const { way, link, working, trying, error, linked, proxy, silent, pick, save, submit, typeLink } = state;
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const form = useRef<HTMLFormElement>(null);
+  // Only when it opens: moving along the tabs keeps the focus on them.
+  useEffect(() => { form.current?.querySelector<HTMLInputElement>('.proxy-fields input')?.focus(); }, []);
+  // The button pressed was disabled meanwhile: back to it, now that it may say something else.
+  useEffect(() => { if (error && !working && document.activeElement === document.body) form.current?.querySelector<HTMLButtonElement>('[type=submit]')?.focus(); }, [error, working]);
+
+  function moveTab(key: string, index: number): boolean {
+    const to = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: WAYS.length - 1 }[key];
+    if (to === undefined) return false;
+    const next = (to + WAYS.length) % WAYS.length;
+    pick(WAYS[next].id);
+    tabs.current[next]?.focus();
+    return true;
+  }
+
+  return <form ref={form} className="telegram-form proxy-form" onSubmit={(event: FormEvent) => { event.preventDefault(); submit(silent); }}>
     <div role="tablist" aria-label={t('proxy.kind')} className="proxy-tabs">
       {WAYS.map(({ id, Icon }, index) => <button key={id} ref={(element) => { tabs.current[index] = element; }} type="button" role="tab"
         id={`proxy-tab-${id}`} aria-controls="proxy-fields" aria-selected={way === id} tabIndex={way === id ? 0 : -1} disabled={working}
@@ -108,20 +135,9 @@ function ProxyForm({ saved, cancel, done, remove }: { saved: Proxy | null; cance
       {way === 'link' ? <>
         <label>{t('proxy.linkLabel')}
           <input value={link} placeholder="https://t.me/proxy?…" autoComplete="off" spellCheck={false} disabled={working}
-            onChange={(event) => { setLink(event.target.value); setError(null); }} /></label>
+            onChange={(event) => typeLink(event.target.value)} /></label>
         {linked && <p className="hint">{t('proxy.recognised', { kind: PROTOCOLS[linked.kind].name, server: linked.server, port: String(linked.port) })}</p>}
-      </> : <>
-        <div className="proxy-address">
-          <label>{t('proxy.address')}<input value={fields.server} placeholder={t('proxy.addressExample')} autoComplete="off" spellCheck={false} disabled={working} onPaste={pasted} onChange={set('server')} /></label>
-          <label>{t('proxy.port')}<input value={fields.port} placeholder={PROTOCOLS[way].port} inputMode="numeric" autoComplete="off" maxLength={5} disabled={working} onChange={set('port')} /></label>
-        </div>
-        {way === 'mtproto'
-          ? <label>{t('proxy.key')}<PasswordField value={fields.secret} autoComplete="off" spellCheck={false} disabled={working} onChange={set('secret')} /></label>
-          : <div className="proxy-user">
-            <label>{t('proxy.user')}<input value={fields.username} autoComplete="off" spellCheck={false} disabled={working} onChange={set('username')} /></label>
-            <label>{t('proxy.password')}<PasswordField value={fields.password} autoComplete="off" disabled={working} onChange={set('password')} /></label>
-          </div>}
-      </>}
+      </> : <ProxyInputs form={state} />}
     </div>
     {trying && <p className="waiting" role="status"><Loader2 aria-hidden="true" />{t('proxy.trying')}</p>}
     {error && <p role="alert" className="start-error">{errorText(error)}</p>}
@@ -240,8 +256,36 @@ export function ProxyDialog({ close, changed }: { close: () => void; changed: ()
   </dialog>, document.body);
 }
 
-/** Where Telegram may be out of reach and Settings too: a line that opens the form. */
-export function ProxyOffer({ className, open }: { className: string; open?: () => void }) {
+/**
+ * The proxy as a page of the setup: the link somebody gave, or its fields
+ * by hand. One already saved is there to change or take away.
+ */
+export function ProxyPage({ done }: { done: () => void }) {
+  const [saved, setSaved] = useState<Proxy | null>();
+  const [unread, setUnread] = useState(false);
+  useEffect(() => { invoke<Proxy | null>('proxy_edit').then(setSaved, () => { setUnread(true); setSaved(null); }); }, []);
+  return saved === undefined ? null : <ProxyPageForm saved={saved} removable={!!saved || unread} done={done} />;
+}
+
+function ProxyPageForm({ saved, removable, done }: { saved: Proxy | null; removable: boolean; done: () => void }) {
   const { t } = useI18n();
-  return open && <p className={className}>{t('proxy.blocked')} <button type="button" className="link-button" onClick={open}>{t('proxy.use')}</button></p>;
+  const form = useProxyForm(saved, done);
+  const { way, link, working, trying, error, proxy, silent, pick, save, submit, typeLink } = form;
+  const byLink = way === 'link';
+  const wait = trying ? { slow: true, text: t('setup.proxy.trying') } : working ? { slow: false, text: '' } : null;
+  return <>
+    <Head title={t('proxy.use')}>{t(byLink ? 'setup.proxy.link' : 'setup.proxy.hand')}</Head>
+    {!byLink && <div className="setup-kinds" role="tablist" aria-label={t('proxy.kind')}>{WAYS.flatMap(({ id }) => id === 'link' ? [] :
+      <button type="button" role="tab" key={id} aria-selected={way === id} disabled={working} onClick={() => pick(id)}>{PROTOCOLS[id].name}</button>)}</div>}
+    <SetupForm send={() => submit(false)} fields={<>
+      {byLink ? <label>{t('proxy.linkLabel')}<input value={link} placeholder={`https://t.me/proxy?server=${t('proxy.addressExample')}&port=443…`} autoComplete="off" spellCheck={false}
+        disabled={working} autoFocus onChange={(event) => typeLink(event.target.value)} /></label> : <ProxyInputs form={form} focus />}
+      {error && <Wrong error={silent ? null : error}>{silent ? t(byLink ? 'setup.proxy.silentLink' : 'setup.proxy.silentHand') : errorText(error)}</Wrong>}
+    </>}>
+      <Go label={t(silent ? 'signIn.retry' : 'setup.next')} disabled={!proxy} wait={wait} />
+    </SetupForm>
+    {silent ? <Quiet disabled={working} run={() => submit(true)}>{t('setup.proxy.anyway')}</Quiet>
+      : <Quiet disabled={working} run={() => pick(byLink ? 'mtproto' : 'link')}>{t(byLink ? 'setup.proxy.byHand' : 'setup.proxy.byLink')}</Quiet>}
+    {removable && <Quiet disabled={working} run={() => void save(() => invoke<void>('proxy_remove'))}>{t('setup.proxy.remove')}</Quiet>}
+  </>;
 }

@@ -173,8 +173,8 @@ The tests run against a simulated channel unless said otherwise. Paths are under
 The old PC is lost or closed for good. You need the same Telegram account and the password or the recovery key.
 
 1. Close GramVault on the old PC, if it still runs. What was queued there and not confirmed is not in the archive.
-2. Install GramVault, sign in, choose **Use a channel you already have** and pick the archive's channel.
-3. Confirm that the other PCs are closed, then enter the password or choose the recovery key.
+2. Install GramVault, sign in, choose **Open an archive you already have** and pick the archive's channel.
+3. Enter the password, or choose the recovery key, and click **Open**: opening confirms that the other PCs are closed.
 4. GramVault reads the channel, takes the newest valid checkpoint (or starts from the bootstrap), applies the later events in a temporary catalog and publishes it only when the replay is verified.
 5. Files are downloaded when asked. Each is checked against its stored hash, decrypted, and checked against the hash of the plain file.
 6. **Settings → Maintenance → Check the archive** says whether the data documents are still there.

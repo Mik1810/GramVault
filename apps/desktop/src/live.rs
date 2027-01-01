@@ -434,6 +434,8 @@ pub struct LiveCore {
     pub pictures: gramvault_app::previews::Pictures,
     /// Those of the files in the Saved Messages, by message.
     pub saved_pictures: gramvault_app::previews::Pictures<i64>,
+    /// The photos of the chats, by chat.
+    pub chat_photos: gramvault_app::previews::Pictures<i64>,
     /// The files on this PC of the changes left out (STORAGE-03).
     pub left_out_files: gramvault_app::previews::LeftOutFiles,
     /// How this system makes them.
@@ -458,6 +460,7 @@ struct ThreadSink<E> {
     player: gramvault_app::stream::Player,
     pictures: gramvault_app::previews::Pictures,
     saved_pictures: gramvault_app::previews::Pictures<i64>,
+    chat_photos: gramvault_app::previews::Pictures<i64>,
     left_out_files: gramvault_app::previews::LeftOutFiles,
     replies: Arc<CommandReplies>,
     rebuilding: Option<RebuildingHook>,
@@ -533,6 +536,10 @@ impl<E: Emit> DriverSink<CommandId> for ThreadSink<E> {
 
     fn saved_pictures(&self) -> Option<gramvault_app::previews::Pictures<i64>> {
         Some(self.saved_pictures.clone())
+    }
+
+    fn chat_photos(&self) -> Option<gramvault_app::previews::Pictures<i64>> {
+        Some(self.chat_photos.clone())
     }
 
     fn left_out_files(&self) -> Option<gramvault_app::previews::LeftOutFiles> {
@@ -635,6 +642,7 @@ impl LiveCore {
             player: gramvault_app::stream::Player::default(),
             pictures: gramvault_app::previews::Pictures::default(),
             saved_pictures: gramvault_app::previews::Pictures::default(),
+            chat_photos: gramvault_app::previews::Pictures::default(),
             left_out_files: gramvault_app::previews::LeftOutFiles::default(),
             make_picture: None,
             local_pictures: None,
@@ -775,6 +783,7 @@ impl LiveCore {
             player: self.player.clone(),
             pictures: self.pictures.clone(),
             saved_pictures: self.saved_pictures.clone(),
+            chat_photos: self.chat_photos.clone(),
             left_out_files: self.left_out_files.clone(),
             replies: replies.clone(),
             rebuilding: self.rebuilding.clone(),

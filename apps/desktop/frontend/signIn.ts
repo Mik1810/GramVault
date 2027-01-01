@@ -1,4 +1,4 @@
-// The sign-in page shows a phone number field and a QR code together (#144).
+// The sign-in page shows a QR code, and the phone number behind a link (#144).
 // TDLib takes one or the other: while a code waits to be scanned, a number
 // needs the session to begin again. What to send next is decided here.
 import type { UserError } from './i18n/errors';
@@ -21,7 +21,7 @@ type Result = { id: number; command: string; ok: boolean; error: UserError | nul
 export const SIGN_IN: SignIn = { number: null, waiting: null, failed: false, error: null };
 export const SCAN = 'OtherDeviceConfirmation';
 
-/** The question the user sees: the code is on the page of the number. */
+/** The question the user sees: the number or the code, either signs in. */
 export function questionState(state: string): string {
   return state === SCAN ? 'Phone' : state;
 }

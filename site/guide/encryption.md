@@ -4,8 +4,16 @@ When you create an encrypted archive, GramVault encrypts the files, file and fol
 
 ## Create an encrypted archive
 
-1. In setup, choose **Create a new archive**. If GramVault is already set up, open the archive menu and choose **New archive**.
-2. Turn on **Encrypt this archive**. Enter and repeat a password with at least 12 characters.
+In the first setup:
+
+1. Choose **Create a new archive**, give it a name and turn on **Encrypt the files**.
+2. Enter and repeat a password with at least 12 characters.
+3. Copy the recovery key somewhere safe outside the archive, then click **I saved it, create the archive**.
+
+If GramVault is already set up:
+
+1. Open the archive menu, choose **New archive** and turn on **Encrypt this archive**.
+2. Enter and repeat a password with at least 12 characters.
 3. Generate the recovery key, copy it somewhere safe outside the archive and check **I saved the recovery key**. Finish creating the archive.
 
 <img class="shot" src="/images/encryption-create.png" alt="Creating an encrypted archive: password and recovery key">
@@ -18,7 +26,7 @@ To move an existing archive to encryption, [export it](./backup), create a new e
 
 ## Open it on another PC
 
-Follow [New PC and recovery](./recovery). Choose the existing channel, close GramVault on the old PC and confirm that it is closed. Enter the archive password, or select **Use the recovery key**, then click **Unlock archive**. GramVault rebuilds the catalog from the channel and downloads individual files when you ask for them.
+Follow [New PC and recovery](./recovery). Close GramVault on the old PC, then click the archive's channel. Enter the archive password, or click **Use the recovery key**, then click **Open**. GramVault rebuilds the catalog from the channel and downloads individual files when you ask for them.
 
 On Windows the key is protected for your Windows user. On Linux GramVault uses the system keyring. With a saved key, reopening GramVault on the same PC does not prompt again. Signing out of Telegram from GramVault removes the local key, so the next opening asks for the password or recovery key.
 

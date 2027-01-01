@@ -6,13 +6,13 @@ GramVault records every change in the channel, so most problems are solved by re
 
 1. On the old PC, open [Transfers](./transfers) and wait until everything is confirmed in the channel. Then close GramVault and do not use it there anymore.
 2. On the new PC, [install GramVault](./getting-started#install) and go through the setup with the same Telegram account.
-3. At the **Archive** step choose **Use a channel you already have** and pick the archive's channel.
-4. For an encrypted archive, confirm the old PC is closed and [unlock it with the password or recovery key](./encryption#open-it-on-another-pc). For an unencrypted archive, click **Rebuild**. GramVault reads the latest usable checkpoint and the remaining changes.
+3. Choose **Open an archive you already have** and click the archive's channel.
+4. Make sure GramVault is closed on the old PC, then click **Open**. An encrypted archive also asks for [its password or recovery key](./encryption#open-it-on-another-pc). GramVault reads the latest usable checkpoint and the remaining changes.
 
 Folders, names and states come back as they were. Files are downloaded only when you open or download them.
 
 ::: tip Close the old PC
-Rebuild on the new PC once the old one is no longer used: changes still waiting there would otherwise reach the archive later. If it happens anyway, see [Two PCs at the same time](#two-pcs-at-the-same-time).
+Open the archive on the new PC once the old one is no longer used: changes still waiting there would otherwise reach the archive later. If it happens anyway, see [Two PCs at the same time](#two-pcs-at-the-same-time).
 :::
 
 To check that the channel can rebuild your archive without moving PC, use **Try a restore** in [Settings](./settings#maintenance): it rebuilds the archive in a test copy and compares it with yours.

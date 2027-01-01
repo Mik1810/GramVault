@@ -30,6 +30,7 @@ async fn download_batch_replies_wait_for_the_driver_and_survive_inbox_polls() {
         mirror: gramvault_app::mirror::Hydrations::default(),
         pictures: Default::default(),
         saved_pictures: Default::default(),
+        chat_photos: Default::default(),
         left_out_files: Default::default(),
         player: gramvault_app::stream::Player::default(),
         replies: replies.clone(),

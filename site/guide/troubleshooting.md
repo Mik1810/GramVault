@@ -52,11 +52,11 @@ Another GramVault window is running on this PC, and only one can use the Telegra
 
 ### GramVault does not connect to Telegram
 
-If other sites work, your network may block Telegram. On the opening screen, click **It is taking longer than usual**, which appears after a few seconds, then **Use a proxy**; the phone number page has it too. You can also add one later in [Settings, Account](./settings#proxy).
+If other sites work, your network may block Telegram. On the opening screen, click **It is taking longer than usual**, which appears after a few seconds, then **Use a proxy**; the sign-in page offers it too when there is no connection. You can also add one later in [Settings, Account](./settings#proxy).
 
 ### Telegram does not accept the API credentials
 
-The setup goes back to the credentials page. Check `api_id` and `api_hash` on [my.telegram.org](https://my.telegram.org), under "API development tools", or create a new app there; see [API credentials](./getting-started#_2-api-credentials).
+The setup goes back to the page of the codes. Check `api_id` and `api_hash` on [my.telegram.org](https://my.telegram.org), under "Development Tools", and paste them again; see [Your Telegram codes](./getting-started#api-credentials).
 
 ### A file is refused as too large
 

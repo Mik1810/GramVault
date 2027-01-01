@@ -6,8 +6,14 @@ All notable changes to GramVault are listed here. The format follows [Keep a Cha
 
 ### Added
 
-- **Sign in with a QR code.** The sign-in page shows a code next to the phone number: scan it from Telegram, in Settings > Devices > Link Desktop Device. The phone number works as before.
+- **Sign in with a QR code.** The sign-in page shows a code: scan it from Telegram, in Settings > Devices > Link Desktop Device. You can still use the phone number, one click away.
 - **Cancel an upload while its folder is still being read.** The notice at the bottom and the Transfers page show each upload as one item, with its own Cancel button. Files already on Telegram stay in the archive.
+
+### Changed
+
+- **New first setup**, with one thing to do on each page. It shows what to press on my.telegram.org to get your codes, and opens the archive as soon as it is ready. You see the same pages when you sign in again or change archive.
+- **The list of your channels** shows their photo, or their initials in Telegram's colors, and the date of the last message. One click opens the archive.
+- **The recovery key of a new encrypted archive** has a page of its own in the setup, with a button to copy it.
 
 ### Fixed
 
